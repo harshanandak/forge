@@ -1,3 +1,5 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -174,12 +176,16 @@ test("closeAll after a successful closeAll does not close handles again", async 
   expect(closed).toHaveLength(1);
 }, 30_000);
 
+const busyTimeoutOf = (db: TestDatabase): number =>
+  Number(db.get("PRAGMA busy_timeout")?.timeout);
+
 test("open closes the database when the WAL pragma fails", async () => {
   const closed: TestDatabase[] = [];
   const registry = new Registry(makeDatabase());
   registry.init();
   registry.register("proj", "/data/proj.sqlite", 1);
   const db = makeDatabase();
+  db.exec("PRAGMA busy_timeout=1234");
   const originalExec = db.exec.bind(db);
   db.exec = (sql: string) => {
     if (sql.includes("journal_mode=WAL")) throw new Error("wal failed");
@@ -201,6 +207,75 @@ test("open closes the database when the WAL pragma fails", async () => {
   }
   expect((caught as Error).message).toBe("wal failed");
   expect(closed).toEqual([db]);
+  expect(busyTimeoutOf(db)).toBe(1_234);
+}, 30_000);
+
+const openWhileLocked = async (
+  busyTimeoutMs: number,
+  releaseAfterRefusals: number,
+) => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-serve-busy-"));
+  const path = join(dir, "proj.sqlite");
+  const registry = new Registry(makeDatabase());
+  registry.init();
+  registry.register("proj", path, 1);
+  const holder = makeDatabase(path);
+  holder.exec("BEGIN IMMEDIATE");
+  const db = makeDatabase(path);
+  db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
+  const originalExec = db.exec.bind(db);
+  let refusals = 0;
+  db.exec = (sql: string) => {
+    try {
+      originalExec(sql);
+    } catch (error) {
+      refusals += 1;
+      if (refusals === releaseAfterRefusals) holder.exec("COMMIT");
+      throw error;
+    }
+  };
+  const timeoutsAtClose: number[] = [];
+  const projects = new ProjectStore(
+    registry,
+    dir,
+    () => Promise.resolve(db),
+    () => {
+      timeoutsAtClose.push(busyTimeoutOf(db));
+      db.close();
+    },
+  );
+  try {
+    await projects.open("proj");
+    const journal = db.get("PRAGMA journal_mode")?.journal_mode;
+    return { refusals, journal, busyTimeoutMs: busyTimeoutOf(db) };
+  } catch (error) {
+    if (!(error instanceof ForgeFailure)) throw error;
+    return { error: error.error, timeoutsAtClose };
+  } finally {
+    await projects.closeAll();
+    holder.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+test("open waits for another connection that refuses the WAL switch at once", async () => {
+  expect(await openWhileLocked(5_000, 2)).toEqual({
+    refusals: 2,
+    journal: "wal",
+    busyTimeoutMs: 5_000,
+  });
+}, 30_000);
+
+test("open says the database is busy when the other connection never lets go", async () => {
+  expect(await openWhileLocked(200, Infinity)).toEqual({
+    error: {
+      code: "UNAVAILABLE",
+      message:
+        "The Serve database is busy in another Forge process; run the command again",
+      retry: "safe",
+    },
+    timeoutsAtClose: [200],
+  });
 }, 30_000);
 
 test("open closes the database when sealing the project fails", async () => {
@@ -263,4 +338,95 @@ test("open rejects after closeAll has started", async () => {
   }
   expect(caught).toBeInstanceOf(ForgeFailure);
   expect((caught as ForgeFailure).error.code).toBe("UNAVAILABLE");
+}, 30_000);
+
+test("two first opens of a real file prepare it once and later checks reuse it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-project-store-"));
+  const registry = new Registry(makeDatabase());
+  registry.init();
+  const path = join(root, "proj.sqlite");
+  registry.register("proj", path, 1);
+  registry.sealFor("proj");
+  makeDatabase(path).close();
+  const writable: TestDatabase[] = [];
+  let checks = 0;
+  const projects = new ProjectStore(
+    registry,
+    root,
+    (target) => {
+      const db = makeDatabase(target);
+      writable.push(db);
+      return Promise.resolve(db);
+    },
+    (db) => (db as TestDatabase).close(),
+    (target) => {
+      checks += 1;
+      return Promise.resolve(makeDatabase(target));
+    },
+  );
+  try {
+    expect(projects.opened("proj")).toBeUndefined();
+    const first = await Promise.all(
+      [1, 2].map(async (value) => {
+        expect(
+          await projects.inspect("proj", () => Promise.resolve(value)),
+        ).toBe(value);
+        return projects.open("proj");
+      }),
+    );
+    expect(first[0]).toBe(first[1]);
+    expect(writable).toHaveLength(1);
+    expect(
+      writable[0]!.execLog.filter((sql) => sql.includes("journal_mode=WAL")),
+    ).toHaveLength(1);
+    expect(await projects.opened("proj")).toBe(first[0]);
+    expect(checks).toBe(2);
+  } finally {
+    await projects.closeAll();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("inspect finds nothing without a file, a seal or a way to open read-only", async () => {
+  const { registry, projects } = setup();
+  const unreachable = () => Promise.reject(new Error("Unexpected check"));
+  registry.sealFor("proj");
+  expect(await projects.inspect("proj", unreachable)).toBeUndefined();
+  const absent = new ProjectStore(
+    registry,
+    "/data",
+    unreachable,
+    undefined,
+    () => Promise.resolve(undefined),
+  );
+  expect(await absent.inspect("proj", unreachable)).toBeUndefined();
+  expect(await absent.inspect("ghost", unreachable)).toBeUndefined();
+  expect(registry.existingSeal("ghost")).toBeUndefined();
+}, 30_000);
+
+test("closeAll waits for a running check to close its database", async () => {
+  const { registry } = setup();
+  registry.sealFor("proj");
+  const events: string[] = [];
+  const projects = new ProjectStore(
+    registry,
+    "/data",
+    () => Promise.reject(new Error("Unexpected open")),
+    () => {
+      events.push("closed");
+    },
+    () => Promise.resolve(makeDatabase()),
+  );
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const checking = projects.inspect("proj", () => {
+    started.resolve();
+    return finish.promise;
+  });
+  await started.promise;
+  const closing = projects.closeAll().then(() => events.push("done"));
+  await Bun.sleep(5);
+  finish.resolve();
+  await Promise.all([checking, closing]);
+  expect(events).toEqual(["closed", "done"]);
 }, 30_000);

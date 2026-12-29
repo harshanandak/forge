@@ -33,8 +33,8 @@ import {
   explainIntentConflict,
   resolveIntent,
   resolveSnapshotRev,
-  withIntentId,
 } from "./mcp-idempotency.ts";
+import { PINNED_ALL_MCP_TOOLS, PINNED_MCP_TOOLS } from "./mcp-pinned-tools.ts";
 import {
   ifNoneMatchMatches,
   notModifiedResponse,
@@ -162,14 +162,8 @@ export function isClerkMcpRoute(request: Request): boolean {
   );
 }
 
-const PINNED_TOOLS: readonly McpTool[] = [
-  ...MCP_TOOLS,
-  ...MEMORY_TOOLS,
-  ...BLOCK_TOOLS,
-  PROJECT_PREFLIGHT_TOOL,
-].map(withIntentId);
-
-const PINNED_ALL_TOOLS: readonly McpTool[] = [...PINNED_TOOLS, FEEDBACK_TOOL];
+const PINNED_TOOLS: readonly McpTool[] = PINNED_MCP_TOOLS;
+const PINNED_ALL_TOOLS: readonly McpTool[] = PINNED_ALL_MCP_TOOLS;
 const PINNED_READONLY_TOOLS: readonly McpTool[] = PINNED_ALL_TOOLS.filter(
   (tool) => tool.annotations.readOnlyHint,
 );

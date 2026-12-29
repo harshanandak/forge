@@ -91,6 +91,7 @@ test("scoped CLI help includes the built-in catalog declarations", async () => {
                 { op: "catalog.describe" },
                 { op: "catalog.list" },
                 { op: "catalog.search" },
+                { op: "catalog.batch" },
                 { op: "catalog.call" },
               ]
             : [{ op: "catalog.list" }],
@@ -134,6 +135,10 @@ test("unadmitted operations stay out of discovery but named calls reach admissio
     status: "INCOMPLETE" as const,
   };
   const catalog = fakeCatalog([entry], refusal);
+  const displayed = {
+    ...refusal,
+    error: { ...refusal.error, disposition: { retry: "unsafe" as const } },
+  };
   expect((await runCli(catalog, ["--help"])).stdout).not.toContain(entry.op);
   expect((await runCli(catalog, ["catalog.list"])).stdout).not.toContain(
     entry.op,
@@ -164,10 +169,10 @@ test("unadmitted operations stay out of discovery but named calls reach admissio
     error: { code: "UNKNOWN_COMMAND" },
   });
   expect(await handlers.callTool("catalog_call", { op: entry.op })).toEqual(
-    refusal,
+    displayed,
   );
   expect((await runCli(catalog, [entry.op, "--input", "{}"])).envelope).toEqual(
-    refusal,
+    displayed,
   );
   expect(
     (
@@ -177,7 +182,7 @@ test("unadmitted operations stay out of discovery but named calls reach admissio
         JSON.stringify({ op: entry.op }),
       ])
     ).envelope,
-  ).toEqual(refusal);
+  ).toEqual(displayed);
   expect(catalog.calls).toHaveLength(3);
 }, 30_000);
 
@@ -323,9 +328,13 @@ test("05538ad7: failures retain their full envelope and contract exit, batches s
     const mcp = await createMcpHandlers(catalog).callTool("sample_echo", {
       value: "x",
     });
-    expect(JSON.parse(cli.stdout)).toEqual(answer);
-    expect(hook.envelope).toEqual(answer);
-    expect(mcp).toEqual(answer);
+    const displayed = {
+      ...answer,
+      error: { ...answer.error, disposition: { retry: "unsafe" as const } },
+    };
+    expect(JSON.parse(cli.stdout)).toEqual(displayed);
+    expect(hook.envelope).toEqual(displayed);
+    expect(mcp).toEqual(displayed);
     expect(cli.exitCode).toBe(exit);
     expect(hook.exitCode).toBe(exit);
     expect(exitCode(answer)).toBe(exit);
@@ -360,7 +369,10 @@ test("stable budget is configurable; discovery preserves human and read-only bou
   const catalog = fakeCatalog(entries);
   const handlers = createMcpHandlers(catalog);
   const coreTools = discoveryOperations
-    .filter(({ declaration }) => declaration.callers.includes("agent"))
+    .filter(
+      ({ op, declaration }) =>
+        op !== "catalog.batch" && declaration.callers.includes("agent"),
+    )
     .map(({ op }) => op.replaceAll(".", "_"));
   expect(handlers.listTools()).toHaveLength(40 + coreTools.length);
   expect(
@@ -526,6 +538,7 @@ test("catalog_search names catalog commands directly because catalog_call refuse
     (searched?.ok ? searched.result : []) as Array<{ op: string; call: string }>
   ).filter((item) => item.op.startsWith("catalog."));
   expect(found.map((item) => item.op).sort()).toEqual([
+    "catalog.batch",
     "catalog.call",
     "catalog.describe",
     "catalog.list",
@@ -662,3 +675,131 @@ test("catalog_search refuses empty queries, returns empty on no match, caps outp
   });
   expect(secondRun).toEqual(cappedMax);
 }, 30_000);
+
+test("former names dispatch only the current operation on both surfaces", async () => {
+  const catalog = fakeCatalog([
+    candidate("sample.echo", { formerly: ["sample.old"] }),
+  ]);
+  const handlers = createMcpHandlers(catalog, { expose: ["sample.echo"] });
+  expect(
+    handlers
+      .listTools()
+      .map((t) => t.name)
+      .filter((n) => n.startsWith("sample_")),
+  ).toEqual(["sample_echo"]);
+  const listing = await handlers.callTool("catalog_list", {});
+  expect(listing?.ok && JSON.stringify(listing.result)).not.toContain(
+    "sample.old",
+  );
+  for (const result of [
+    (await runCli(catalog, ["sample", "old", "hello"])).envelope,
+    await handlers.callTool("sample_old", { value: "hello" }),
+    await handlers.callTool("catalog_call", {
+      op: "sample.old",
+      input: { value: "hello" },
+    }),
+  ]) {
+    expect(result).toMatchObject({
+      ok: true,
+      op: "sample.echo",
+      result: { value: "hello" },
+    });
+    expect(result?.warnings[0]?.message).toContain("sample.echo");
+  }
+  expect(catalog.calls.map((c) => c.op)).toEqual(
+    Array<string>(3).fill("sample.echo"),
+  );
+}, 5000);
+
+test("former names cannot bypass MCP exposure or compact write restrictions", async () => {
+  const catalog = fakeCatalog([
+    candidate("sample.echo", {
+      formerly: ["sample.old"],
+      effects: ["sample:write"],
+    }),
+  ]);
+  const hidden = createMcpHandlers(catalog, { expose: ["sample.old"] });
+  expect(await hidden.callTool("sample_old", {})).toBeUndefined();
+  expect(
+    await hidden.callTool("catalog_call", { op: "sample.old" }),
+  ).toMatchObject({ ok: false });
+  const compact = createMcpHandlers(catalog, { profile: "compact" });
+  expect(
+    await compact.callTool("catalog_call", { op: "sample.old" }),
+  ).toMatchObject({ ok: false, op: "sample.echo" });
+  expect(catalog.calls).toHaveLength(0);
+}, 5000);
+
+test("renamed former CLI calls keep value output clean and warn on stderr", async () => {
+  const catalog = fakeCatalog([
+    {
+      ...candidate("local.echo", { formerly: ["sample.old"] }),
+      declaredOp: "sample.echo",
+      rename: { sample: "local" },
+      outputSchema: { "x-cli-output": "value" },
+    },
+  ]);
+  const output = new PassThrough();
+  const errorOutput = new PassThrough();
+  expect(
+    await runCommand(["local.old", "hello"], {
+      catalog,
+      version: "1.0.0",
+      output,
+      errorOutput,
+    }),
+  ).toBe(0);
+  expect(String(output.read())).toBe('{"value":"hello"}\n');
+  expect(String(errorOutput.read())).toContain("local.echo");
+}, 5000);
+
+test("hook resolves a former operation before dispatch", async () => {
+  const catalog = fakeCatalog([
+    candidate("sample.echo", { formerly: ["sample.old"] }),
+  ]);
+  const answer = await runHook(
+    catalog,
+    "sample.old",
+    chunks('{"value":"hello"}'),
+  );
+  expect(answer.envelope).toMatchObject({
+    ok: true,
+    op: "sample.echo",
+    warnings: [{ code: "OPERATION_DEPRECATED" }],
+  });
+}, 5000);
+
+test("MCP refuses former foreground names before catalog call validation", async () => {
+  const catalog = fakeCatalog([
+    candidate("sample.echo", {
+      formerly: ["sample.old"],
+      foregroundOnly: true,
+    }),
+  ]);
+  const handlers = createMcpHandlers(catalog);
+  for (const op of ["sample.echo", "sample.old"])
+    expect(await handlers.callTool("catalog_call", { op })).toMatchObject({
+      ok: false,
+      error: { code: "UNAVAILABLE" },
+    });
+  expect(catalog.calls).toHaveLength(0);
+}, 5000);
+
+test("former CLI names keep text output and name the command to type", async () => {
+  const catalog = {
+    ...fakeCatalog([
+      candidate("sample.echo-list", {
+        cli: "sample.echo.list",
+        formerly: ["sample.old"],
+      }),
+    ]),
+    textLines: () => ["plain line"],
+  };
+  const answer = await runCli(catalog, ["sample", "old", "hello", "--text"]);
+  expect(answer.stdout).toBe("plain line\n");
+  expect(answer.stderr).toContain("Use sample.echo.list.");
+  for (const args of [["hello"], ["hello", "--json"], []]) {
+    const { stderr } = await runCli(catalog, ["sample", "old", ...args]);
+    expect(stderr).toContain("Use sample.echo.list.");
+  }
+}, 5000);

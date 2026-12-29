@@ -14,7 +14,7 @@ export function spawnCapture(
   options: {
     cwd: string;
     env: NodeJS.ProcessEnv;
-    timeout: number;
+    timeout?: number;
     input?: string;
   },
 ): Promise<CapturedProcess> {

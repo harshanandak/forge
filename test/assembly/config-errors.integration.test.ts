@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type {
   FailureEnvelope,
   ResultEnvelope,
@@ -28,6 +28,7 @@ import { candidate } from "../surface/fixtures/catalog.ts";
 import { removeQuietly, spawnBudget } from "../spawn-budget.ts";
 import { readProject } from "../../src/core/config/store.ts";
 import { nodeConfigFiles, yamlConfigCodec } from "../../src/assembly/config.ts";
+import { missingOperationHint } from "../../src/assembly/stale-build.ts";
 
 type HintedFailure = FailureEnvelope & {
   readonly error: FailureEnvelope["error"] & {
@@ -70,7 +71,7 @@ for (const [name, text, fields, pointers] of [
     ["/template"],
   ],
 ] as const) {
-  test(`${name} names all invalid fields and the project root`, () => {
+  test(`${name} names all invalid fields and only the project folder`, () => {
     const root = mkdtempSync(join(tmpdir(), "forge-old-config-"));
     const file = join(root, ".forge/config.yaml");
     mkdirSync(join(root, ".forge"));
@@ -108,11 +109,18 @@ for (const [name, text, fields, pointers] of [
           ok: false,
           error: {
             code: "INPUT_INVALID",
-            retry: "reconcile_first",
+            retry: "never",
             reconcileWith: "config.show",
           },
         });
-        expect(envelope.error.message).toContain(realpathSync(root));
+        const project = realpathSync(root);
+        expect(envelope.error.message).toContain(
+          `Project ${basename(project)}: .forge/config.yaml`,
+        );
+        for (const spelling of [project, project.replaceAll("\\", "/")])
+          expect(JSON.stringify(envelope.error)).not.toContain(
+            JSON.stringify(spelling).slice(1, -1),
+          );
         if (name === "current config with stray template") {
           expect(envelope.error.message).toContain("template: unknown field");
           expect(envelope.error.message).not.toContain("old adoption-template");
@@ -275,6 +283,42 @@ test("generated builtin skills record the generator version and block provenance
   ).not.toContain("<!-- forge block:");
 }, 30_000);
 
+test("missingOperationHint reads reference.md beside a marked SKILL.md", () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-reference-hint-"));
+  const dir = join(root, ".agents/skills/check");
+  const skillFile = join(dir, "SKILL.md");
+  const referenceFile = join(dir, "reference.md");
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      skillFile,
+      `${GENERATED_MARKER}\n<!-- forge version: ${version} -->\n<!-- forge block: forge/check -->\n## \`check.list\`\n`,
+    );
+    expect(missingOperationHint(root, "check.future", "forge/check")).toBe(
+      undefined,
+    );
+    writeFileSync(
+      referenceFile,
+      `<!-- forge version: 999.0.0 -->\n## \`check.future\`\n`,
+    );
+    expect(missingOperationHint(root, "check.future", "forge/check")).toBe(
+      undefined,
+    );
+    writeFileSync(
+      referenceFile,
+      `${GENERATED_MARKER}\n<!-- forge version: 999.0.0 -->\n## \`check.future\`\n`,
+    );
+    expect(
+      missingOperationHint(root, "check.future", "forge/check"),
+    ).toMatchObject({
+      required:
+        "Forge 999.0.0 for check.future, declared by .agents/skills/check/reference.md",
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
 test("repo-declared missing operations carry a build hint while unknown names stay plain", () => {
   const root = mkdtempSync(join(tmpdir(), "forge-stale-command-"));
   const repo = resolve(import.meta.dirname, "../..");
@@ -322,7 +366,7 @@ test("repo-declared missing operations carry a build hint while unknown names st
       error: {
         code: "UNKNOWN_COMMAND",
         retry: "never",
-        message: "Unknown operation: check.future",
+        message: "Unknown check command",
         hint: {
           running: {
             version: expect.any(String) as unknown,
@@ -342,7 +386,7 @@ test("repo-declared missing operations carry a build hint while unknown names st
     );
     expect(missing.error.hint.cwd).toContain(realpathSync(privateBuild));
     const text = invokePrivateCli(["check", "future", "--text"], 3);
-    expect(text).toContain("Unknown operation: check.future");
+    expect(text).toContain("Unknown check command");
     expect(
       text.split("\n").filter((line) => line.includes("bun install")),
     ).toHaveLength(1);
@@ -353,7 +397,7 @@ test("repo-declared missing operations carry a build hint while unknown names st
           error: unknown;
         }
       ).error,
-    ).not.toHaveProperty("hint");
+    ).toHaveProperty("hint", "Run forge --help to list commands.");
     writeFileSync(
       join(root, ".forge/config.yaml"),
       "blocks:\n  check:\n    enabled: false\n",
@@ -365,7 +409,10 @@ test("repo-declared missing operations carry a build hint while unknown names st
     expect(
       (JSON.parse(invokePrivateCli(["check", "list"], 3)) as { error: unknown })
         .error,
-    ).not.toHaveProperty("hint");
+    ).toHaveProperty(
+      "hint",
+      "Enable the forge/check block in .forge/config.yaml to use check.",
+    );
     writeFileSync(
       join(root, ".forge/config.yaml"),
       "blocks:\n  check:\n    commands: {}\n",
@@ -377,7 +424,7 @@ test("repo-declared missing operations carry a build hint while unknown names st
           error: unknown;
         }
       ).error,
-    ).not.toHaveProperty("hint");
+    ).toHaveProperty("hint", "Run forge --help to list commands.");
     for (const evidence of [
       futureSkill("check.future", "custom/check"),
       futureSkill("check.future", "forge/check", version),
@@ -390,7 +437,7 @@ test("repo-declared missing operations carry a build hint while unknown names st
             error: unknown;
           }
         ).error,
-      ).not.toHaveProperty("hint");
+      ).toHaveProperty("hint", "Run forge --help to list commands.");
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -436,11 +483,14 @@ test("a retained newer skill cannot suggest rebuilding an operation exposed unde
       ok: false,
       error: {
         code: "UNKNOWN_COMMAND",
-        message: "Unknown operation: check.run",
+        message: "Unknown command",
         retry: "never",
       },
     });
-    expect(envelope.error).not.toHaveProperty("hint");
+    expect(envelope.error).toHaveProperty(
+      "hint",
+      "Run forge --help to list commands.",
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -485,7 +535,10 @@ test("newer generated skills for disabled builtin and custom blocks do not sugge
         ok: false,
         error: { code: "UNKNOWN_COMMAND" },
       });
-      expect(envelope.error).not.toHaveProperty("hint");
+      expect(envelope.error).toHaveProperty(
+        "hint",
+        "Enable the forge/check block in .forge/config.yaml to use check.",
+      );
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -613,34 +666,32 @@ test("unknown commands retain exit 3 unless configuration hides a declared opera
     expect(result.status, result.stdout + result.stderr).toBe(code);
     return result.stdout;
   };
-  const unknown = (args: string[], suggest?: string) => {
+  const unknown = (args: string[], message: string, suggest?: string) => {
     const result = JSON.parse(cli(args, 3)) as ResultEnvelope;
     expect(result).toMatchObject({
       ok: false,
       error: { code: "UNKNOWN_COMMAND" },
     });
     if (result.ok) throw Error("Expected unknown command");
-    expect(result.error.message).toBe(
-      `Unknown operation: ${args[0]}.${args[1] ?? ""}`,
-    );
+    expect(result.error.message).toBe(message);
     if (suggest) expect(result.error.suggest).toContain(suggest);
   };
   try {
-    unknown(["unknown-command"]);
+    unknown(["unknown-command"], "Unknown command");
     mkdirSync(join(root, ".forge"));
     const file = join(root, ".forge/config.yaml");
     writeFileSync(file, "blocks:\n  check:\n    commands: {}\n");
-    unknown(["check", "lst"], "check.list");
-    unknown(["unknown-command"]);
+    unknown(["check", "lst"], "Unknown check command", "check.list");
+    unknown(["unknown-command"], "Unknown command");
     const text = cli(["check", "lst", "--text"], 3);
-    expect(text).toContain("Unknown operation: check.lst");
+    expect(text).toContain("Unknown check command");
     expect(text).toContain("check.list");
     writeFileSync(
       file,
       "blocks:\n  check:\n    commands: {}\n    timoutMs: 3000\n",
     );
-    unknown(["check", "lst"]);
-    unknown(["unknown-command"]);
+    unknown(["check", "lst"], "Unknown command");
+    unknown(["unknown-command"], "Unknown command");
     const hidden = JSON.parse(cli(["check", "list"], 6)) as ResultEnvelope;
     if (hidden.ok) throw Error("Expected invalid config");
     expect(hidden.error.message).toContain(".forge/config.yaml");
@@ -659,9 +710,9 @@ test("unknown commands retain exit 3 unless configuration hides a declared opera
       error: { code: "INPUT_INVALID" },
     });
     writeFileSync(file, "blocks:\n  memory:\n    typo: true\n");
-    unknown(["check", "list"]);
+    unknown(["check", "list"], "Unknown command");
     writeFileSync(file, "blocks: {}\nmcp: false\n");
-    unknown(["check", "list"]);
+    unknown(["check", "list"], "Unknown command");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -85,6 +85,7 @@ const flight = (request: InvocationRequest) => ({
   },
 });
 const runtime = {
+  deadline: () => ({ remaining: () => 5000 }),
   preflight: (
     value: InvocationRequest,
     accepted?: (valid: InvocationRequest) => void,
@@ -108,6 +109,7 @@ interface Rig {
 
 async function rig(
   options: {
+    labelOrder?: string[];
     steps?: fx.Step[];
     bind?: boolean;
     creds?: boolean;
@@ -151,7 +153,15 @@ async function rig(
       };
       return selectCloud(
         deps,
-        runtime as never,
+        (options.labelOrder
+          ? {
+              ...runtime,
+              preflight: (...args: Parameters<typeof runtime.preflight>) => ({
+                ...runtime.preflight(...args),
+                config: { labelOrder: options.labelOrder },
+              }),
+            }
+          : runtime) as never,
         request,
         undefined,
         undefined,
@@ -203,6 +213,19 @@ const userVersion = (path: string): Promise<number> =>
       return Number(
         row === null || row === undefined ? 0 : Object.values(row)[0],
       );
+    } finally {
+      statement.finalize?.();
+    }
+  });
+
+const invalidationCount = (path: string): Promise<number> =>
+  withConnection(path, (db) => {
+    const statement = db.prepare(
+      "SELECT value FROM meta WHERE name = 'invalidations'",
+    );
+    try {
+      const row = statement.get() as { value?: unknown } | null | undefined;
+      return Number(row?.value);
     } finally {
       statement.finalize?.();
     }
@@ -683,6 +706,18 @@ test("a write whose cache invalidation fails still returns the cloud reply with 
     await r.select("issue.show", { id: "forge-1" });
     await r.select("issue.list", {});
     expect(opsOf(r.net)).toEqual(["issue.show", "issue.list"]);
+    const beforeList = (await storedRows(r.cache)).find(
+      (row) => row.op === "issue.list",
+    );
+    expect(beforeList).toEqual({
+      op: "issue.list",
+      input: "{}",
+      result: JSON.stringify(PAGE),
+      fetchedAt: NOW,
+      readAt: NOW,
+    });
+    const beforeInvalidations = await invalidationCount(r.cache);
+    expect(beforeInvalidations).toBeGreaterThan(0);
     const connect = await loadBinding();
     const trigger = connect(r.cache, false);
     try {
@@ -705,6 +740,11 @@ test("a write whose cache invalidation fails still returns the cloud reply with 
     expect(write.warnings.map((warning) => warning.code)).toContain(
       "CLOUD_REPLY_CACHE_UNAVAILABLE",
     );
+    const afterList = (await storedRows(r.cache)).find(
+      (row) => row.op === "issue.list",
+    );
+    expect(afterList).toBeUndefined();
+    expect(await invalidationCount(r.cache)).toBe(beforeInvalidations + 4);
     await r.select("issue.show", { id: "forge-1" });
     expect(opsOf(r.net)).toEqual([
       "issue.show",
@@ -1319,8 +1359,11 @@ test("a cached cloud read starts one hidden refresher without blocking the read 
     expect(starts).toHaveLength(1);
     const [executable, argv, options] = starts[0]!;
     expect(executable.path).toBe(process.execPath);
-    expect(argv).toHaveLength(1);
-    expect(argv[0]).toMatch(/cloud-reply-refresher\.ts$/);
+    expect(argv).toEqual([
+      "--no-wasm-dynamic-tiering",
+      "--no-wasm-tier-up",
+      expect.stringMatching(/cloud-reply-refresher\.ts$/),
+    ]);
     const encoded = options.env[CLOUD_REPLY_REFRESH_ENV];
     expect(encoded).toBeDefined();
     expect(encoded).not.toContain(TOKEN);
@@ -1443,3 +1486,234 @@ test("a reply cache session asked to create with no home calls unavailable once,
   passive.close();
   expect(calls).toBe(1);
 });
+
+const show = (id = "forge-1") => ({ id });
+const rowTuple = async (path: string) => {
+  const [r] = await storedRows(path);
+  return [r!.result, r!.fetchedAt, r!.readAt];
+};
+const putShow = async (
+  home: string,
+  res: object,
+  at: number,
+  readAt = 0,
+  stale = false,
+) => {
+  const c = (await openReplyCache(home, KEY))!;
+  try {
+    if (stale) c.invalidate(["issue.show"]);
+    return c.write(
+      "issue.show",
+      '{"id":"forge-1"}',
+      JSON.stringify(res),
+      at,
+      readAt,
+      c.invalidations(),
+    );
+  } finally {
+    c.close();
+  }
+};
+
+test("a slow normal read landing after a later refresh does not replace it", async () => {
+  let release!: (response: Response) => void;
+  let saw!: () => void;
+  const fetched = new Promise<void>((res) => (saw = res));
+  const r = await rig({
+    steps: [
+      () =>
+        new Promise<Response>((res) => {
+          release = res;
+          saw();
+        }),
+    ],
+  });
+  try {
+    const slow = r.select("issue.show", show());
+    await fetched;
+    r.time.advance(500);
+    expect(await putShow(r.s.home, UPDATED, r.time.now())).toBe(true);
+    r.time.advance(500);
+    release(answer(ISSUE));
+    await slow;
+    expect(await rowTuple(r.cache)).toEqual([
+      JSON.stringify(UPDATED),
+      NOW + 500,
+      NOW + 1000,
+    ]);
+  } finally {
+    r.close();
+  }
+});
+
+test("a slow refresh landing after a later normal read does not replace it", async () => {
+  const r = await rig({ steps: [() => answer(UPDATED)] });
+  try {
+    r.time.advance(500);
+    await r.select("issue.show", show());
+    expect(await putShow(r.s.home, ISSUE, NOW)).toBe(false);
+    expect(await rowTuple(r.cache)).toEqual([
+      JSON.stringify(UPDATED),
+      NOW + 500,
+      NOW + 500,
+    ]);
+  } finally {
+    r.close();
+  }
+});
+
+test("a later request still replaces an earlier one", async () => {
+  const s = fx.sandbox();
+  try {
+    expect(await putShow(s.home, ISSUE, NOW)).toBe(true);
+    expect(await putShow(s.home, UPDATED, NOW + 1)).toBe(true);
+    expect(await rowTuple(replyCachePath(s.home, KEY))).toEqual([
+      JSON.stringify(UPDATED),
+      NOW + 1,
+      0,
+    ]);
+  } finally {
+    s.close();
+  }
+});
+
+test("a stored stamp from the future is replaced by the next normal read", async () => {
+  const r = await rig({ steps: [() => answer(ISSUE), () => answer(UPDATED)] });
+  try {
+    await r.select("issue.show", show());
+    r.time.advance(-60 * 60 * 1000);
+    expect(await putShow(r.s.home, OTHER, r.time.now() - 1000)).toBe(false);
+    await r.select("issue.show", show());
+    const expectedAt = NOW - 60 * 60 * 1000;
+    expect(await rowTuple(r.cache)).toEqual([
+      JSON.stringify(UPDATED),
+      expectedAt,
+      NOW,
+    ]);
+  } finally {
+    r.close();
+  }
+});
+
+test("a row marked stale is still replaced", async () => {
+  const s = fx.sandbox();
+  try {
+    expect(await putShow(s.home, ISSUE, NOW + 500, NOW + 500)).toBe(true);
+    expect(await putShow(s.home, UPDATED, NOW + 100, 0, true)).toBe(true);
+    expect(await rowTuple(replyCachePath(s.home, KEY))).toEqual([
+      JSON.stringify(UPDATED),
+      NOW + 100,
+      NOW + 500,
+    ]);
+  } finally {
+    s.close();
+  }
+});
+
+test("confirm moves only the stamp it was shown and never revives an invalidated row", async () => {
+  const s = fx.sandbox();
+  try {
+    await putShow(s.home, ISSUE, NOW, NOW);
+    const c = (await openReplyCache(s.home, KEY))!;
+    const input = '{"id":"forge-1"}';
+    try {
+      expect(c.confirm("issue.show", input, NOW, NOW + 1000)).toBe(true);
+      expect(c.confirm("issue.show", input, NOW, NOW + 2000)).toBe(false);
+      expect(await rowTuple(replyCachePath(s.home, KEY))).toEqual([
+        JSON.stringify(ISSUE),
+        NOW + 1000,
+        NOW,
+      ]);
+      c.invalidate(["issue.show"]);
+      expect(c.confirm("issue.show", input, NOW + 1000, NOW + 2000)).toBe(
+        false,
+      );
+    } finally {
+      c.close();
+    }
+  } finally {
+    s.close();
+  }
+});
+
+test("a fresh hit whose stamp write fails carries both warnings and returns the cached result", async () => {
+  let spawnNow = NOW;
+  const handoff: ProcessHandoffPort = {
+    start: () => Promise.resolve(),
+  };
+  const r = await rig({ refresher: { handoff, now: () => spawnNow } });
+  try {
+    await r.select("issue.show", show());
+    expect(r.net.calls).toHaveLength(1);
+    await execute(
+      r.cache,
+      "CREATE TRIGGER refuse_spawn_stamp BEFORE INSERT ON meta WHEN NEW.name = 'cloud_reply_refresher_spawned_at' BEGIN SELECT RAISE(ABORT, 'stamp refused'); END",
+      "CREATE TRIGGER refuse_spawn_update BEFORE UPDATE ON meta WHEN NEW.name = 'cloud_reply_refresher_spawned_at' BEGIN SELECT RAISE(ABORT, 'stamp refused'); END",
+    );
+    r.time.advance(100);
+    spawnNow += CLOUD_REPLY_REFRESH_RESPAWN_MS;
+    const hit = (await r.select("issue.show", show())) as {
+      ok: boolean;
+      result: unknown;
+      warnings: readonly { code: string; message: string }[];
+    };
+    expect(hit.ok).toBe(true);
+    expect(hit.result).toEqual(ISSUE);
+    expect(r.net.calls).toHaveLength(1);
+    expect(hit.warnings.map((warning) => warning.code)).toEqual([
+      "CLOUD_REPLY_CACHED",
+      "CLOUD_REPLY_CACHE_UNAVAILABLE",
+    ]);
+    expect(hit.warnings[1]!.message).toContain("local cache");
+    expect(hit.warnings[1]!.message).not.toContain("straight from the cloud");
+  } finally {
+    r.close();
+  }
+});
+
+test("ready sends one request per cache miss and accepts legacy replies", async () => {
+  const labelOrder = ["优先, high", "b"];
+  const page = () => answer(PAGE, "issue.ready");
+  const r = await rig({ labelOrder, steps: [page, page] });
+  try {
+    for (const count of [1, 2]) {
+      const reply = await r.select("issue.ready", {});
+      expect(reply).toMatchObject({ ok: true, result: PAGE });
+      expect(r.net.calls).toHaveLength(count);
+      const call = r.net.calls[count - 1]!;
+      expect(call.body).not.toHaveProperty("labelOrder");
+      expect(call.headers["x-forge-label-order"]).toBe(
+        encodeURIComponent(JSON.stringify(labelOrder)),
+      );
+      await r.select("issue.ready", {});
+      expect(r.net.calls).toHaveLength(count);
+      labelOrder.reverse();
+    }
+  } finally {
+    r.close();
+  }
+}, 30000);
+
+test("oversized ready orders warn on fresh and cached replies", async () => {
+  const labelOrder = Array.from({ length: 64 }, (_, i) =>
+    String(i).padStart(100, "x"),
+  );
+  const r = await rig({
+    labelOrder,
+    steps: [() => answer(PAGE, "issue.ready")],
+  });
+  try {
+    for (const _ of [1, 2]) {
+      const reply = (await r.select("issue.ready", {})) as {
+        warnings: { message: string }[];
+      };
+      expect(
+        reply.warnings.some((w) => /too long.*stored order/.test(w.message)),
+      ).toBe(true);
+      expect(r.net.calls).toHaveLength(1);
+      expect(r.net.calls[0]!.headers["x-forge-label-order"]).toBeUndefined();
+    }
+  } finally {
+    r.close();
+  }
+}, 30000);

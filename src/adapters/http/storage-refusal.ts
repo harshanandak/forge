@@ -1,12 +1,5 @@
+import type { StorageDetails } from "../../ports/cloud-http.ts";
 import type { ForgeError } from "../../generated/types.ts";
-
-export interface StorageDetails {
-  readonly dimension: string;
-  readonly usedBytes: number;
-  readonly limitBytes: number;
-  readonly buckets: number;
-  readonly fillBytes: number;
-}
 
 const DIMENSIONS = [
   "transcript",
@@ -60,6 +53,7 @@ function renderStorage(details: StorageDetails): string {
 export function storageRefusal(
   code: string,
   details?: StorageDetails,
+  message?: string,
 ): ForgeError | undefined {
   if (code === "QUOTA_EXHAUSTED")
     return {
@@ -70,12 +64,19 @@ export function storageRefusal(
   if (code === "STORAGE_LIMIT_EXCEEDED") {
     const checked =
       details === undefined ? undefined : storageDetailsOf(details);
+    if (checked?.dimension === "leases")
+      return {
+        code,
+        message: `Too many live claims (limit ${checked.limitBytes}). Release one with forge issue release <id> and retry.`,
+        retry: "reconcile_first",
+      };
     return {
       code,
       message:
-        checked === undefined
+        message ??
+        (checked === undefined
           ? "Project storage limit exceeded"
-          : renderStorage(checked),
+          : renderStorage(checked)),
       retry: "never",
     };
   }

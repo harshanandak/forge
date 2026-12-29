@@ -1,6 +1,5 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,8 +9,7 @@ import {
 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { inlineWorkPrimitives } from "../../tools/bundle-work-primitives.ts";
+import { join } from "node:path";
 import {
   createAssembly,
   localCall,
@@ -21,14 +19,15 @@ import {
 import { localIdentityResolver } from "../../src/assembly/identity.ts";
 import { createProjectContextResources } from "../../src/assembly/context-resources.ts";
 import { runCli } from "../../src/surface/cli.ts";
-import { dispatch } from "../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
 import { createProcessPort } from "../../src/adapters/process/index.ts";
-import { relay } from "../fixtures/owner-approval.ts";
+import { serveShipped } from "../support/shipped-blocks.ts";
+import { stageWork } from "../support/stage-work.ts";
 
 let assembly: Assembly;
 let root: string;
 let device: string;
+let release: (() => void) | undefined;
 
 type Envelope = {
   ok: boolean;
@@ -36,6 +35,7 @@ type Envelope = {
     id?: string;
     digest?: string;
     pack?: string;
+    inconsistent?: true;
     lease?: { expiresAt?: string };
     status?: string;
   };
@@ -70,32 +70,12 @@ async function created(input: object): Promise<string> {
   return issue.result?.id as string;
 }
 
-const repo = resolve(import.meta.dirname, "../..");
-
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "forge-issue-orient-"));
   device = mkdtempSync(join(tmpdir(), "forge-issue-orient-device-"));
-  const stageWork = async (folder: string) => {
-    const block = join(root, "blocks", folder);
-    cpSync(join(repo, "src/blocks/work"), block, {
-      recursive: true,
-      filter: (path) => !path.endsWith(".cts"),
-    });
-    const source = readFileSync(
-      join(repo, "src/blocks/work/entry.cts"),
-      "utf8",
-    );
-    writeFileSync(
-      join(block, "entry.cjs"),
-      await inlineWorkPrimitives(
-        new Bun.Transpiler({ loader: "ts" }).transformSync(source),
-        join(repo, "src/blocks/work/record-primitives.ts"),
-      ),
-    );
-  };
-  await stageWork("work");
-  await stageWork("work-alpha");
-  await stageWork("work-beta");
+  release = serveShipped({
+    "forge/work": await stageWork(join(root, "builtins", "work")),
+  });
   mkdirSync(join(root, ".forge"), { recursive: true });
   writeFileSync(
     join(root, ".forge", "config.yaml"),
@@ -103,11 +83,11 @@ beforeAll(async () => {
       schemaVersion: "forge.config/1",
       blocks: {
         work: {
-          source: { path: "./blocks/work" },
+          source: { builtin: "forge/work" },
           bind: { state: "core" },
         },
         alpha: {
-          source: { path: "./blocks/work-alpha" },
+          source: { builtin: "forge/work" },
           bind: { state: "core" },
           rename: {
             issue: "alpha",
@@ -117,7 +97,7 @@ beforeAll(async () => {
           config: { idPrefix: "alpha" },
         },
         beta: {
-          source: { path: "./blocks/work-beta" },
+          source: { builtin: "forge/work" },
           bind: { state: "core" },
           rename: {
             issue: "beta",
@@ -134,30 +114,11 @@ beforeAll(async () => {
     root,
     deviceRoot: device,
   });
-  const digest = (await forge(["block", "check", "./blocks/work"])).result
-    ?.digest as string;
-  const approve = (op: string, input: Record<string, unknown>) =>
-    relay(
-      (nextOp, nextInput) =>
-        dispatch(assembly.catalog, nextOp, nextInput, localCall(assembly)),
-      op,
-      input,
-    );
-  expect((await approve("block.admit", { digest })).ok).toBe(true);
-  const granted = await approve("config.grant", {
-    digest,
-    effects: [
-      "issue:write",
-      "external:process",
-      "external:network",
-      "environment:read",
-    ],
-  });
-  expect(granted.ok).toBe(true);
 }, 60_000);
 
 afterAll(async () => {
   await assembly.close();
+  release?.();
   rmSync(root, { recursive: true, force: true });
   rmSync(device, { recursive: true, force: true });
 }, 30_000);
@@ -253,6 +214,17 @@ test("issue orient refuses a malformed id with INPUT_INVALID", async () => {
   ]);
   expect(refused.ok).toBe(false);
   expect(refused.error?.code).toBe("INPUT_INVALID");
+}, 60_000);
+
+test("local issue orient refuses since instead of returning a misleading full packet", async () => {
+  const id = await created({ title: "Local packet" });
+  const reply = await forge([
+    "issue",
+    "orient",
+    "--input",
+    JSON.stringify({ id, since: {} }),
+  ]);
+  expect(reply.error?.code).toBe("UNSUPPORTED");
 }, 60_000);
 
 test("issue orient accepts an optional minTrust and refuses a tier it does not know", async () => {
@@ -562,3 +534,50 @@ test("issue orient still returns its packet when git log uses up the recheck bud
     "Recheck unavailable: git log timed out",
   );
 }, 60_000);
+
+for (const writes of [0, 1, 2]) {
+  test(`local orient reads each section once per pass with ${writes} intervening writes`, async () => {
+    const id = await created({ title: "Generation check" });
+    const invoke = assembly.catalog.invoke.bind(assembly.catalog);
+    const reads: string[] = [];
+    let writing = false;
+    let shows = 0;
+    const spy = spyOn(assembly.catalog, "invoke").mockImplementation(
+      async (...args) => {
+        if (writing) return invoke(...args);
+        const answer = await invoke(...args);
+        const op = args[0].op;
+        if (op === "issue.show" || op === "issue.links") reads.push(op);
+        if (op === "issue.show" && ++shows <= writes) {
+          writing = true;
+          const linked =
+            shows === 1
+              ? await forge(["issue", "claim", id])
+              : await forge([
+                  "issue",
+                  "link",
+                  "--input",
+                  JSON.stringify({
+                    id,
+                    relation: "relates",
+                    url: "https://example.test/" + shows,
+                  }),
+                ]);
+          writing = false;
+          expect(linked.ok).toBe(true);
+        }
+        return answer;
+      },
+    );
+    try {
+      const result = await forge(["issue", "orient", id]);
+      expect(result.ok).toBe(true);
+      const pass = ["issue.show", "issue.links"];
+      expect(reads).toEqual(writes ? [...pass, ...pass] : pass);
+      expect(result.result?.inconsistent).toBe(writes === 2 ? true : undefined);
+      if (writes) expect(result.result?.pack).toContain("- Claim:");
+    } finally {
+      spy.mockRestore();
+    }
+  }, 60_000);
+}

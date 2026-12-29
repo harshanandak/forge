@@ -30,18 +30,11 @@ afterEach(async () => {
 const agent = { caller: "agent" as const };
 const config = { decisions: { idPattern: "D-NNN" } };
 
-async function setupAdopted(
-  settings: Readonly<Record<string, unknown>> = {},
-  grants?: readonly string[],
-) {
-  h = await openHarness(
-    ["memory"],
-    {
-      "memory.decisions": { idPattern: "D-NNN" },
-      ...settings,
-    },
-    grants === undefined ? {} : { grants },
-  );
+async function setupAdopted(settings: Readonly<Record<string, unknown>> = {}) {
+  h = await openHarness(["memory"], {
+    "memory.decisions": { idPattern: "D-NNN" },
+    ...settings,
+  });
   const proposed = done(
     await h.call("decision.propose", { title: "First", text: "One." }, agent),
   ) as { id: string; revision: number };
@@ -1463,13 +1456,7 @@ test("doc-sync refuses a stale expectRevision with no prior receipts", async () 
 }, 30_000);
 
 test("doc-sync on a cloud-bound project is refused before any provider read", async () => {
-  const { h: harness, adopted } = await setupAdopted({}, [
-    "memory:write",
-    "decision:write",
-    "external:process",
-    "external:network",
-    "environment:read",
-  ]);
+  const { h: harness, adopted } = await setupAdopted();
   const superseded = done(
     await harness.call("decision.supersede", {
       id: adopted.id,

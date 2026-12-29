@@ -10,8 +10,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
+import { projectTemp } from "../support/project-temp.ts";
 import { parse } from "yaml";
 import {
   CHANGE_MANIFEST_MAX_BYTES,
@@ -45,7 +45,11 @@ test("subsystem scope selects suites from subsystem imports (forge-2462)", () =>
   });
   expect(
     subsystemScope(["src/assembly/board/auth.ts", "test/assembly/board/a.ts"]),
-  ).toEqual({ cloud: false, team: false });
+  ).toEqual({ cloud: true, team: false });
+  expect(subsystemScope(["test/assembly/board/a.ts"])).toEqual({
+    cloud: false,
+    team: false,
+  });
   expect(subsystemScope(["src/core/state/index.ts"])).toEqual({
     cloud: true,
     team: false,
@@ -98,13 +102,14 @@ test("the classifier self-test runs without CI diff environment variables", () =
 }, 10_000);
 
 test("the classifier self-test fails when a named policy case is wrong", () => {
-  const work = mkdtempSync(join(tmpdir(), "forge-change-self-test-"));
+  const work = mkdtempSync(join(projectTemp(), "forge-change-self-test-"));
   const tools = join(work, "tools");
   const ci = join(tools, "ci");
   try {
     mkdirSync(ci, { recursive: true });
     for (const name of [
       "change-scope.ts",
+      "packed-scope.ts",
       "subsystem-scope.ts",
       "windows-risk.ts",
     ])
@@ -133,7 +138,7 @@ test("the classifier self-test fails when a named policy case is wrong", () => {
 }, 10_000);
 
 test("the manifest binds the PR diff and synthetic merge diff to the tested commit", () => {
-  const work = mkdtempSync(join(tmpdir(), "forge-change-manifest-"));
+  const work = mkdtempSync(join(projectTemp(), "forge-change-manifest-"));
   const git = (...args: string[]) =>
     execFileSync("git", args, {
       cwd: work,
@@ -535,7 +540,7 @@ test("the docs-only migration README has no non-fixture source readers", () => {
 }, 10_000);
 
 test("H2: a code-to-doc rename requires full CI through the real selector", () => {
-  const work = mkdtempSync(join(tmpdir(), "forge-change-scope-"));
+  const work = mkdtempSync(join(projectTemp(), "forge-change-scope-"));
   const git = (...args: string[]) =>
     execFileSync("git", args, {
       cwd: work,
@@ -611,7 +616,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(
-        `scope=full\nwindows=true\ncomment_guard=${selected}\ncloud=true\nteam=true\nnative=false\nnative_packages=false`,
+        `scope=full\nwindows=true\ncomment_guard=${selected}\ncloud=true\nteam=true\nnative=false\nnative_packages=false\npacked=false`,
       );
     }
     expect(changedPaths(base, head, work).sort()).toEqual([
@@ -619,7 +624,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       "src/a.ts",
     ]);
     expect(scopeOf(changedPaths(base, base, work))).toBe("full");
-    for (const event of ["push", "schedule"]) {
+    for (const event of ["push", "workflow_dispatch"]) {
       const main = spawnSync(
         process.execPath,
         [resolve("tools/ci/change-scope.ts")],
@@ -632,7 +637,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(main.status, main.stderr).toBe(0);
       expect(main.stdout.trim()).toBe(
-        "scope=full\nwindows=true\ncomment_guard=true\ncloud=true\nteam=true\nnative=true\nnative_packages=true",
+        "scope=full\nwindows=true\ncomment_guard=true\ncloud=true\nteam=true\nnative=true\nnative_packages=true\npacked=true",
       );
     }
     const invalid = spawnSync(
@@ -659,7 +664,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
 }, 30_000);
 
 test("diverged histories retain a source patch shared by the base tip and PR head", () => {
-  const work = mkdtempSync(join(tmpdir(), "forge-change-scope-diverged-"));
+  const work = mkdtempSync(join(projectTemp(), "forge-change-scope-diverged-"));
   const git = (...args: string[]) =>
     execFileSync("git", args, {
       cwd: work,
@@ -711,7 +716,7 @@ test("CI finishes a running main verification and cancels only superseded runs",
     concurrency: { group: string; "cancel-in-progress": string };
   };
   expect(concurrency.group).toBe(
-    "${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'ci-main' || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}",
+    "${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'ci-main' || (github.event.action == 'edited' && github.event.changes.base.ref.from == '') && format('ci-edit-{0}', github.run_id) || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}",
   );
   expect(concurrency["cancel-in-progress"]).toBe(
     "${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}",
@@ -720,7 +725,7 @@ test("CI finishes a running main verification and cancels only superseded runs",
 
 function coverShards(count: number) {
   const root = resolve(import.meta.dir, "../..");
-  const work = mkdtempSync(join(tmpdir(), "forge-test-shards-"));
+  const work = mkdtempSync(join(projectTemp(), "forge-test-shards-"));
   const files = execFileSync("git", ["ls-files", "--", "*.test.ts"], {
     cwd: root,
     encoding: "utf8",
@@ -914,7 +919,7 @@ test.each([
       expect(action.runs.steps[0]!.shell).toBe("bash");
       setupRun = action.runs.steps[0]!.run;
     }
-    const work = mkdtempSync(join(tmpdir(), "forge-macos-git-"));
+    const work = mkdtempSync(join(projectTemp(), "forge-macos-git-"));
     const bin = join(
       work,
       "Xcode test.app",
@@ -1046,6 +1051,7 @@ test("Windows admission and the main matrices use their Changes selections", () 
     "tools/bun-builtin.ts",
     "tools/bun-lint-version.json",
     "test/structure/no-comments.integration.test.ts",
+    "test/support/project-temp.ts",
     "package.json",
     "bun.lock",
     "bunfig.toml",
@@ -1071,7 +1077,7 @@ test("Windows admission and the main matrices use their Changes selections", () 
   const node26 = jobs["verify-node26"]!;
   const mainJobsCondition = "needs.changes.outputs.main_jobs == 'true'";
   expect(node26.if).toBe(mainJobsCondition);
-  expect(node26.needs).toEqual(["changes", "pack"]);
+  expect(node26.needs).toBe("changes");
   expect(node26["timeout-minutes"]).toBe(20);
   expect(node26.steps).toEqual(jobs["verify"]!.steps);
   const mainOnly = jobs["verify-main"]!;
@@ -1083,6 +1089,7 @@ test("Windows admission and the main matrices use their Changes selections", () 
     ...jobs["verify"]!.strategy!.matrix.include,
     ...jobs["verify-windows"]!.strategy!.matrix.include,
     ...mainOnly.strategy!.matrix.include,
+    ...jobs["verify-macos"]!.strategy!.matrix.include,
   ];
   const windows24 = fullMatrix.filter((leg) => leg.os === "windows-latest");
   expect(windows24).toEqual([
@@ -1090,24 +1097,34 @@ test("Windows admission and the main matrices use their Changes selections", () 
     { os: "windows-latest", node: "24", suite: "tests", shard: "2/4" },
     { os: "windows-latest", node: "24", suite: "tests", shard: "3/4" },
     { os: "windows-latest", node: "24", suite: "tests", shard: "4/4" },
-    { os: "windows-latest", node: "24", suite: "pack" },
   ]);
   expect(node26.strategy!.matrix.include).toEqual([
     { os: "windows-latest", node: "26", suite: "tests", shard: "1/3" },
     { os: "windows-latest", node: "26", suite: "tests", shard: "2/3" },
     { os: "windows-latest", node: "26", suite: "tests", shard: "3/3" },
-    { os: "windows-latest", node: "26", suite: "pack" },
-    { os: "macos-latest", node: "26", suite: "pack" },
   ]);
+  const packed = jobs["verify-packed"]!;
+  expect(packed.needs).toEqual(["changes", "pack"]);
+  expect(packed.steps).toEqual(jobs["verify"]!.steps);
+  expect(packed.strategy!.matrix.include).toEqual(
+    ["ubuntu-latest", "macos-latest", "windows-latest"].flatMap((os) =>
+      ["24", "26"].map((node) => ({ os, node, suite: "pack" })),
+    ),
+  );
   expect(
     fullMatrix.some((leg) => leg.os === "macos-latest" && leg.node === "26"),
   ).toBe(false);
 }, 1000);
 
+const tiers: Record<string, string> = {
+  pull_request: "merge",
+  push: "main",
+  workflow_dispatch: "full",
+};
 const unselectedPr = {
   scope: "full",
   event: "pull_request",
-  pack: "success",
+  pack: "skipped",
   verify: "skipped",
   mainJobs: false,
   expected: 0,
@@ -1123,7 +1140,7 @@ test.each(
       ...selectedPr,
       scope: "docs",
       verify: "skipped",
-      pack: "skipped",
+      pack: "success",
       expected: 1,
     },
     ...["node26", "verifyMain", "speedWindows"].flatMap((job) => [
@@ -1137,22 +1154,22 @@ test.each(
     {
       scope: "full",
       event: "push",
-      pack: "success",
+      pack: "skipped",
       verify: "success",
       expected: 0,
     },
     {
       scope: "full",
-      event: "schedule",
+      event: "workflow_dispatch",
       pack: "success",
       verify: "success",
       expected: 0,
     },
     ...["failure", "cancelled", "skipped"].flatMap((node26) =>
-      ["push", "schedule"].map((event) => ({
+      ["push", "workflow_dispatch"].map((event) => ({
         scope: "full",
         event,
-        pack: "success",
+        pack: event === "push" ? "skipped" : "success",
         verify: "success",
         node26,
         expected: 1,
@@ -1162,12 +1179,12 @@ test.each(
       {
         scope: "full",
         event: "pull_request",
-        pack: "success",
+        pack: "skipped",
         verify: result,
         expected: 1,
       },
     ]),
-    ...["failure", "cancelled", "skipped"].flatMap((result) => [
+    ...["failure", "cancelled", "success"].flatMap((result) => [
       {
         scope: "full",
         event: "pull_request",
@@ -1175,7 +1192,21 @@ test.each(
         verify: "skipped",
         expected: 1,
       },
+      {
+        scope: "full",
+        event: "push",
+        pack: result,
+        verify: "success",
+        expected: 1,
+      },
     ]),
+    ...["failure", "cancelled", "skipped"].map((result) => ({
+      scope: "full",
+      event: "workflow_dispatch",
+      pack: result,
+      verify: "success",
+      expected: 1,
+    })),
     {
       scope: "docs",
       event: "pull_request",
@@ -1218,7 +1249,7 @@ test.each(
         changes,
         scope: "full",
         event: "pull_request",
-        pack: "success",
+        pack: "skipped",
         verify: "skipped",
         expected: 1,
       },
@@ -1234,7 +1265,7 @@ test.each(
     ...["failure", "cancelled", "skipped"].map((commentGuard) => ({
       scope: "full",
       event: "pull_request",
-      pack: "success",
+      pack: "skipped",
       verify: "skipped",
       commentGuard,
       expected: 1,
@@ -1250,7 +1281,7 @@ test.each(
     ...["failure", "cancelled", "skipped"].map((speed) => ({
       scope: "full",
       event: "pull_request",
-      pack: "success",
+      pack: "skipped",
       verify: "skipped",
       speed,
       expected: 1,
@@ -1266,7 +1297,7 @@ test.each(
     ...["skipped", "success", "failure", "cancelled"].map((commentGuard) => ({
       scope: "full",
       event: "pull_request",
-      pack: "success",
+      pack: "skipped",
       verify: "skipped",
       guardChanged: "false",
       commentGuard,
@@ -1323,12 +1354,13 @@ test.each(
     const subsystemChanged = String(
       event !== "pull_request" || scope !== "docs",
     );
+    const fullRun = event === "workflow_dispatch" ? "success" : "skipped";
     const result = spawnSync("bash", ["-c", gate.steps[0]!.run], {
       env: {
         ...process.env,
         EVENT: event,
         DRAFT: event === "pull_request" ? "false" : "",
-        TIER: event === "pull_request" ? "merge" : "full",
+        TIER: tiers[event],
         SCOPE: scope,
         MAIN_JOBS: String(mainJobs),
         STARTED: "",
@@ -1340,15 +1372,19 @@ test.each(
           event === "pull_request" && scope === "full" ? "success" : "skipped",
         VERIFY_WINDOWS: windowsChanged ? "success" : "skipped",
         VERIFY_MAIN: verifyMain,
+        VERIFY_MACOS: fullRun,
+        VERIFY_PACKED: fullRun,
+        VERIFY_PACKED_PR: "skipped",
         VERIFY_NODE26: node26,
         NATIVE: event === "pull_request" ? "skipped" : "success",
-        NATIVE_PACKAGES: event === "pull_request" ? "skipped" : "success",
+        NATIVE_MACOS: fullRun,
+        NATIVE_PACKAGES: fullRun,
         WINDOWS_CHANGED: String(windowsChanged),
         GUARD_CHANGED: guardChanged,
         CLOUD_CHANGED: subsystemChanged,
         TEAM_CHANGED: subsystemChanged,
         NATIVE_CHANGED: String(event !== "pull_request"),
-        NATIVE_PACKAGES_CHANGED: String(event !== "pull_request"),
+        PACKED_CHANGED: String(event !== "pull_request"),
         PACK: pack,
         SERVE_CONFORMANCE: pack,
         SPEED: speed,

@@ -50,6 +50,7 @@ export function mcpGuide(surface: McpGuideSurface): string {
       `Projects: call ${surface.projectsTool}, pass project on every call, never copy content between projects (work and personal are separate projects).`,
     );
   lines.push(
+    "See [Forge features](https://github.com/harshanandak/forge/blob/main/docs/product.md) for supported operations.",
     "Results are JSON envelopes; on failure follow error.code and retry.",
   );
   return lines.join("\n");

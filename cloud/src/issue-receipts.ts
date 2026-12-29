@@ -1,6 +1,7 @@
 // Typed command receipts are server data; legacy evented records stay frozen in forge/cloud.
 // A receipt holds the input fingerprint, the outcome and the result, and never a credential. It is
 // written in the same transaction as the work it answers, so a dropped response cannot repeat it.
+import { requestConflict } from "./lease-command.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   REMAINS_REFUSED_MESSAGE,
@@ -22,12 +23,15 @@ export const RETENTION_MS = 24 * 60 * 60 * 1000;
 // Imported audit bytes retain their original expiry; old live rows use the new deadline too.
 const DEADLINE = `CASE WHEN imported=0 THEN min(expires_at, created_at+${RETENTION_MS}) ELSE expires_at END`;
 const RETRY_UNTIL = `CASE WHEN outcome='refused' THEN expires_at ELSE ${DEADLINE} END`;
-export function expiredReplay(refused: boolean): never {
-  throw new ForgeFailure({
-    code: "INPUT_CONFLICT",
-    message: refused ? REMAINS_REFUSED_MESSAGE : REPLAY_ENDED_MESSAGE,
-    retry: "never",
-  });
+export function expiredReplay(refused: boolean, intent = false): never {
+  throw new ForgeFailure(
+    {
+      code: "INPUT_CONFLICT",
+      message: refused ? REMAINS_REFUSED_MESSAGE : REPLAY_ENDED_MESSAGE,
+      retry: "never",
+    },
+    intent ? "intent.expired" : undefined,
+  );
 }
 interface Receipt {
   readonly fingerprint: string;
@@ -152,6 +156,7 @@ export function replay(
   owner: StateOwner,
   requestId: string,
   fingerprint: string | ((result: unknown) => string | undefined),
+  intent = false,
 ): unknown {
   const row = db.get(
     `SELECT fingerprint, outcome, result, created_at, expires_at, ${DEADLINE} AS deadline FROM ${COMMAND_RECEIPTS} WHERE request_id=? AND imported=0`,
@@ -163,7 +168,7 @@ export function replay(
     now >= Number(row.deadline) &&
     now < Number(row.expires_at)
   )
-    expiredReplay(true);
+    expiredReplay(true, intent);
   if (
     row !== undefined &&
     (now < Number(row.created_at) || now >= Number(row.deadline))
@@ -185,11 +190,7 @@ export function replay(
         ? fingerprint(prior.result)
         : undefined;
   if (expected === undefined || prior.fingerprint !== expected)
-    throw new ForgeFailure({
-      code: "INPUT_CONFLICT",
-      message: "Request ID belongs to a different input",
-      retry: "reconcile_first",
-    });
+    throw requestConflict(intent);
   if (prior.outcome === "refused")
     throw new ForgeFailure(prior.result as ForgeError);
   return prior.result;

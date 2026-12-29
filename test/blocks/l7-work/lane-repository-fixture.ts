@@ -28,7 +28,7 @@ const built = (name: string) =>
 const { createProcessPort, processStartTime, proveAdvisoryGit } = (await import(
   built("adapters/process/index")
 )) as typeof import("../../../src/adapters/process/index.ts");
-export { processStartTime };
+export { createProcessPort, processStartTime };
 
 export async function advisoryGitAvailable(
   repo: string,
@@ -66,6 +66,7 @@ export function laneCli(
   nodeArgs: readonly string[] = [],
   input?: string,
 ) {
+  const start = performance.now();
   const result = childStdoutSync("node", [...nodeArgs, laneBin, ...args], {
     cwd,
     input,
@@ -77,10 +78,11 @@ export function laneCli(
     },
     timeout: 20000,
   });
+  const elapsed = Math.round(performance.now() - start);
   expect(result.error).toBeUndefined();
   expect(
     result.stdout.length,
-    `lane CLI produced no stdout (exit ${result.status}): ${result.stderr}`,
+    `lane CLI produced no stdout (exit ${result.status}, signal ${result.signal}, pid ${result.pid}, elapsed ${elapsed} ms)`,
   ).toBeGreaterThan(0);
   return { ...JSON.parse(result.stdout), exit: result.status } as LaneReply;
 }
@@ -197,6 +199,7 @@ export async function laneCommands(
   root: string,
   repo: string,
   device?: string,
+  processPort?: ReturnType<typeof createProcessPort>,
 ) {
   const { createAssembly, localContext } = (await import(
     built("assembly/index")
@@ -217,7 +220,7 @@ export async function laneCommands(
     root: repo,
     deviceRoot,
     singleFlight: true,
-    providers: { env },
+    providers: { env, ...(processPort && { processPort }) },
   });
   const controller = new AbortController();
   const active = new Set<Promise<unknown>>();

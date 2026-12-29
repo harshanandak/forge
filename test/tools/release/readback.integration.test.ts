@@ -151,7 +151,7 @@ const validRun = () => ({
   repository: { full_name: repoName },
   head_repository: { full_name: repoName },
   path: ".github/workflows/ci.yml",
-  event: "push",
+  event: "workflow_dispatch",
   head_branch: "main",
   head_sha: commit,
   status: "completed",

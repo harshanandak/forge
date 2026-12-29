@@ -13,12 +13,16 @@ import { SCHEMA_DOCUMENTS } from "../generated/schemas.ts";
 import type {
   AmbientContext,
   Caller,
+  FailureEnvelope,
+  ForgeError,
+  InvocationRequest,
   ResultEnvelope,
   OperationDeclaration,
 } from "../generated/types.ts";
 import { cliOperation, type McpCandidate } from "../contract/mcp.ts";
-import type { SurfaceCatalog } from "./catalog.ts";
+import { formerTarget, warnFormer, type SurfaceCatalog } from "./catalog.ts";
 import { displayEnvelope, failure } from "./result.ts";
+import { runBatch, type BatchRuntime } from "./mcp-batch.ts";
 import { discoveryOperations } from "./discovery.ts";
 import { validateInvocationRequest } from "../generated/validators.ts";
 import { observeFriction } from "./friction.ts";
@@ -28,6 +32,11 @@ export interface ReportFailure {
   readonly code: string;
   readonly kind: "bug" | "missing" | "friction";
   readonly message: string;
+}
+
+export interface CatalogCallPolicy {
+  readonly refuseWrite?: (entry: McpCandidate) => ForgeError | undefined;
+  readonly callHint?: (entry: McpCandidate) => string;
 }
 
 export interface CallOptions {
@@ -44,6 +53,8 @@ export interface CallOptions {
   readonly dryRun?: boolean;
   readonly explicitContext?: boolean;
   readonly cacheReplies?: boolean;
+  readonly batch?: BatchRuntime;
+  readonly catalogCallPolicy?: CatalogCallPolicy;
   /** The embedding resolves local identity only when the declared context needs it. */
   readonly resolveContext?: (
     declaration: OperationDeclaration,
@@ -115,7 +126,10 @@ function wordTokens(text: string): string[] {
     .filter(Boolean);
 }
 
-function searchEntry(entry: McpCandidate): {
+function searchEntry(
+  entry: McpCandidate,
+  callHint?: (entry: McpCandidate) => string,
+): {
   op: string;
   declaredOp?: string;
   summary: string;
@@ -128,7 +142,12 @@ function searchEntry(entry: McpCandidate): {
     ...(declaredOp !== undefined && declaredOp !== op ? { declaredOp } : {}),
     summary: oneLineSummary(docs.summary),
     effects: declaration.effects,
-    call: op.startsWith("catalog.") ? op : `catalog.call { op: "${op}" }`,
+    call:
+      callHint !== undefined
+        ? callHint(entry)
+        : op.startsWith("catalog.")
+          ? op
+          : `catalog.call { op: "${op}" }`,
   };
 }
 
@@ -168,6 +187,7 @@ function searchCatalog(
   entries: readonly McpCandidate[],
   query: string,
   requestedLimit?: number,
+  callHint?: (entry: McpCandidate) => string,
 ) {
   const tokens = [...new Set(wordTokens(query))];
   if (tokens.length === 0) return [];
@@ -185,7 +205,7 @@ function searchCatalog(
         (a.entry.op < b.entry.op ? -1 : a.entry.op > b.entry.op ? 1 : 0),
     )
     .slice(0, limit)
-    .map((item) => searchEntry(item.entry));
+    .map((item) => searchEntry(item.entry, callHint));
 }
 
 function compactEntry({ op, declaredOp, docs }: McpCandidate): {
@@ -211,6 +231,34 @@ export function suggestions(
     visible(catalog, caller).map((entry) => entry.op),
   );
 }
+function withHint(
+  result: FailureEnvelope,
+  hint: ForgeError["hint"],
+): FailureEnvelope {
+  return hint === undefined
+    ? result
+    : { ...result, error: { ...result.error, hint } };
+}
+
+const commandHelp = "Run forge --help to list commands.";
+
+export function unknownCommand(
+  catalog: SurfaceCatalog,
+  op: string,
+): { op: string; message: string; hint?: string } {
+  const noun = op.split(".")[0]!;
+  const known = [...discoveryOperations, ...catalog.list(op)].flatMap(
+    (entry) => [entry.op, cliOperation(entry)],
+  );
+  if (known.includes(op)) return { op, message: `Unknown operation: ${op}` };
+  if (known.some((name) => name.split(".")[0] === noun))
+    return { op: noun, message: `Unknown ${noun} command`, hint: commandHelp };
+  return {
+    op: "unknown",
+    message: "Unknown command",
+    hint: catalog.disabledBlockHint?.(noun) ?? commandHelp,
+  };
+}
 
 /** All execution, including overflow tools and hooks, joins the injected runtime here. */
 export async function dispatch(
@@ -219,14 +267,26 @@ export async function dispatch(
   input: unknown,
   options: CallOptions,
 ): Promise<ResultEnvelope> {
-  const result = await dispatchKeyed(catalog, op, input, options);
+  const args = op === "catalog.call" ? record(input) : undefined;
+  const former =
+    typeof args?.op === "string"
+      ? formerTarget(catalog.list(args.op), args.op)
+      : undefined;
+  if (former) input = { ...args, op: former.op };
+  const result = warnFormer(
+    await dispatchKeyed(catalog, op, input, options),
+    former,
+  );
   if (
     options.dryRun !== true &&
     !options.captureSilentNouns?.includes(op.split(".")[0]!)
   )
     for (const friction of observeFriction(op, input, result))
       notifyReportFailure(options, friction);
-  return displayEnvelope(result);
+  const reply = displayEnvelope(result);
+  const confirm = options.batch?.pending.get(result);
+  if (confirm) options.batch?.pending.set(reply, confirm);
+  return reply;
 }
 
 async function dispatchKeyed(
@@ -318,6 +378,17 @@ async function dispatchRaw(
         warnings: [],
       };
   }
+  if (op === "catalog.batch")
+    return options.batch
+      ? runBatch(
+          options.batch,
+          input as Parameters<typeof runBatch>[1],
+          options.signal,
+        )
+      : failure(
+          "UNKNOWN_COMMAND",
+          "Batching requires local MCP with FORGE_MCP_BATCH=1.",
+        );
   if (op === "catalog.list") {
     const entries = visible(catalog, options.caller, options.readOnly);
     return success(
@@ -330,16 +401,24 @@ async function dispatchRaw(
   if (op === "catalog.search") {
     const args = input as { query: string; limit?: number };
     const entries = visible(catalog, options.caller, options.readOnly);
-    return success(op, searchCatalog(entries, args.query, args.limit));
+    return success(
+      op,
+      searchCatalog(
+        entries,
+        args.query,
+        args.limit,
+        options.catalogCallPolicy?.callHint,
+      ),
+    );
   }
   if (op === "catalog.describe") {
     const { op: name } = input as { op: string };
     const entry = visible(catalog, options.caller, options.readOnly, name).find(
       (c) => c.op === name,
     );
-    return entry === undefined
-      ? failure("UNKNOWN_COMMAND", `Unknown operation: ${String(name)}`)
-      : success(op, publicEntry(entry));
+    if (entry !== undefined) return success(op, publicEntry(entry));
+    const { message, hint } = unknownCommand(catalog, name);
+    return withHint(failure("UNKNOWN_COMMAND", message), hint);
   }
   if (op === "catalog.call") {
     const args = record(input);
@@ -359,6 +438,27 @@ async function dispatchRaw(
     if (!checked.ok)
       return failure("INPUT_INVALID", "Invalid catalog invocation request.");
     const request = checked.value;
+    if (options.catalogCallPolicy !== undefined && !options.readOnly) {
+      const target = [...discoveryOperations, ...catalog.list(request.op)].find(
+        (candidate) => candidate.op === request.op,
+      );
+      if (
+        target !== undefined &&
+        (target.declaration.callers?.includes(options.caller) ??
+          options.caller === "human") &&
+        target.declaration.effects.length > 0
+      ) {
+        const error = options.catalogCallPolicy.refuseWrite?.(target);
+        if (error !== undefined)
+          return {
+            ok: false,
+            op: request.op,
+            status: "FAIL",
+            error,
+            warnings: [],
+          };
+      }
+    }
     return dispatch(catalog, request.op, request.input, {
       caller: options.caller,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -407,28 +507,33 @@ async function dispatchRaw(
     )
   ) {
     const error = catalog.diagnose?.(op);
-    if (error) return { ok: false, op, status: "FAIL", error, warnings: [] };
-    const message = `Unknown operation: ${op}`;
+    if (error)
+      return {
+        ok: false,
+        ...(entry !== undefined || catalog.declaresOperation?.(op)
+          ? { op }
+          : {}),
+        status: "FAIL",
+        error,
+        warnings: [],
+      };
+    const unknown = unknownCommand(catalog, op);
     const result = failure(
       "UNKNOWN_COMMAND",
-      message,
+      unknown.message,
       suggestions(op, catalog, options.caller),
     );
     if (
       entry === undefined &&
       options.readOnly !== true &&
       !options.captureSilentNouns?.includes(op.split(".")[0]!)
-    ) {
-      const knownNoun = [...discoveryOperations, ...catalog.list()].some((c) =>
-        c.op.startsWith(`${op.split(".")[0]}.`),
-      );
+    )
       notifyReportFailure(options, {
-        op: knownNoun ? op : "unknown",
+        op: unknown.op,
         code: "UNKNOWN_COMMAND",
         kind: "missing",
-        message: knownNoun ? message : "Unknown operation",
+        message: unknown.message,
       });
-    }
     const hint = entry === undefined ? catalog.upgradeHint?.(op) : undefined;
     const template =
       entry === undefined && hint === undefined
@@ -443,9 +548,7 @@ async function dispatchRaw(
           hint: template,
         },
       };
-    return hint === undefined
-      ? result
-      : { ...result, error: { ...result.error, hint } };
+    return withHint(result, hint ?? unknown.hint);
   }
   try {
     // Before identity resolution and any lookup: a refused op needs neither.
@@ -500,7 +603,7 @@ async function dispatchRaw(
           repair:
             acquire === undefined
               ? "Take the lease again and try again."
-              : `Run \`${cliOperation(acquire).replaceAll(".", " ")} ${id}\` and try again.`,
+              : `Run \`forge ${cliOperation(acquire).replaceAll(".", " ")} ${id}\` and try again.`,
         },
       };
     }
@@ -594,10 +697,12 @@ function acquireById(
   op: string,
 ): McpCandidate | undefined {
   const noun = `${op.split(".")[0]}.`;
-  return catalog.list().find(({ op: candidate, declaration, inputSchema }) => {
+  const entries = catalog.list();
+  const owner = entries.find((entry) => entry.op === op)?.blockId;
+  const choices = entries.filter(({ blockId, declaration, inputSchema }) => {
     const { required } = inputSchema;
     return (
-      candidate.startsWith(noun) &&
+      blockId === owner &&
       declaration.context === "leased" &&
       declaration.leaseMode === "acquire" &&
       declaration.args?.[0] === "id" &&
@@ -606,6 +711,15 @@ function acquireById(
       required[0] === "id"
     );
   });
+  const local = choices.find((entry) => entry.op.startsWith(noun));
+  if (local || !owner) return local;
+  const shared = choices.filter((entry) =>
+    entries.some(
+      (read) =>
+        read.blockId === owner && read.op === `${entry.op.split(".")[0]}.show`,
+    ),
+  );
+  return shared.length === 1 ? shared[0] : undefined;
 }
 
 /**
@@ -624,7 +738,12 @@ async function heldContext(
   readonly leaseMissing?: boolean;
 }> {
   const context = options.context ?? {};
-  const declaration = catalog.list().find((c) => c.op === op)?.declaration;
+  const entries = catalog.list();
+  const declaration = entries.find((c) => c.op === op)?.declaration;
+  const lookup = async (request: InvocationRequest) =>
+    entries.some((c) => c.op === request.op && c.declaration.foregroundOnly)
+      ? failure(foregroundRequired.code, foregroundRequired.message)
+      : catalog.invoke(request, options.signal);
   const id = record(input)?.id;
   const show = `${op.split(".")[0] ?? ""}.show`;
   if (
@@ -651,18 +770,28 @@ async function heldContext(
       caller: options.caller,
       context,
     } as const;
-    shown = await catalog.invoke(request, options.signal);
+    shown = await lookup(request);
+    if (!shown.ok) {
+      const acquire = acquireById(catalog, op);
+      const source = `${acquire?.op.split(".")[0]}.show`;
+      if (!acquire || source === show) return { context };
+      const subject = await lookup({
+        ...request,
+        requestId: randomUUID(),
+        op: source,
+        input: { id },
+      });
+      return subject.ok && !record(subject.result)?.lease
+        ? { context, leaseMissing: true }
+        : { context };
+    }
   } catch {
     return { context };
   }
-  const generation = shown.ok
-    ? record(record(shown.result)?.lease)?.generation
-    : undefined;
+  const generation = record(record(shown.result)?.lease)?.generation;
   return typeof generation === "number"
     ? { context: { ...context, leaseGeneration: generation } }
-    : shown.ok
-      ? { context, leaseMissing: true }
-      : { context };
+    : { context, leaseMissing: true };
 }
 
 export function record(

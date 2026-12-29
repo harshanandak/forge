@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import {
   classify,
   MAX_CLASSIFY_INPUT_LENGTH,
@@ -427,3 +427,353 @@ test("a decoded layer joining two nested encoded floors is secret-denied", () =>
   expect(result.label).toBe("secret-denied");
   expect(result.rendered).toBe("payload [redacted] arrived");
 }, 30_000);
+
+test.each([
+  ["base64", Buffer.from(fakeGithubToken + "!!").toString("base64") + "Z"],
+  ["hex", Buffer.from(fakeGithubToken).toString("hex") + "a"],
+])(
+  "a trailing partial byte cannot hide a %s secret",
+  (encoding, text) => {
+    const result = classify(text);
+    expect(result.label).toBe("secret-denied");
+    expect(result.rendered).toBe("[redacted]");
+    expect(result.findings[0]?.rule).toBe(`encoded/${encoding}`);
+  },
+  30_000,
+);
+
+const keyHeader = "-----BEGIN " + "RSA PRIVATE KEY-----";
+
+test("an unfinished private key is masked through the last byte", () => {
+  const result = classify("before\n" + keyHeader + "\n" + "abCD".repeat(12));
+  expect(result.rendered).toBe("before\n[redacted]");
+  expect(result.label).toBe("secret-denied");
+}, 30_000);
+
+test("repeated unfinished headers at the input limit", () => {
+  const text = (keyHeader + "\n")
+    .repeat(4000)
+    .slice(0, MAX_CLASSIFY_INPUT_LENGTH);
+  const start = performance.now();
+  const result = classify(text);
+  console.log("classify repeated headers ms", performance.now() - start);
+  expect(result.findings[0]?.rule).toBe("private-key");
+}, 30_000);
+
+test("a longer email preserves the presence of an overlapping secret", () => {
+  const result = classify(fakeGithubToken + "@example.test");
+  expect(result.findings.map(({ rule }) => rule)).toEqual([
+    "pii/EMAIL_ADDRESS",
+  ]);
+  expect(result).toMatchObject({ hasNonPiiFinding: true });
+}, 30_000);
+
+test.each([fakeEmail, fakePhone])(
+  "contact information alone has no non-PII finding",
+  (text) => {
+    expect(classify(text)).toMatchObject({ hasNonPiiFinding: false });
+  },
+  30_000,
+);
+
+test.each([
+  "The quick brown fox jumps over the lazy dog.",
+  "abcdef01".repeat(5),
+  "abcdef01".repeat(5) + "a",
+  "123e4567-e89b-12d3-a456-426614174000",
+  "sha512-" + Buffer.alloc(64, 173).toString("base64"),
+])(
+  "ordinary prose and identifiers remain clean: %s",
+  (text) => {
+    expect(classify(text).findings).toEqual([]);
+  },
+  30_000,
+);
+
+test.each(
+  ["A", "AB", "ABC", "config/", "x_"].flatMap((prefix) => [
+    ["base64", prefix, Buffer.from(fakeGithubToken).toString("base64")],
+    ["hex", prefix, Buffer.from(fakeGithubToken).toString("hex")],
+  ]),
+)(
+  "a %s secret is found behind the leading text %s",
+  (_encoding, prefix, encoded) => {
+    const result = classify(`${prefix}${encoded}`);
+    expect(result.label).toBe("secret-denied");
+    expect(result.rendered).not.toContain(encoded);
+  },
+  30_000,
+);
+
+test("normalizeForClassification preserves windows paths and regex backslashes", () => {
+  expect(normalizeForClassification(String.raw`C:\new\path`)).toBe(
+    String.raw`C:\new\path`,
+  );
+  expect(normalizeForClassification(String.raw`\"a\/b\\c\"`)).toBe(
+    String.raw`\"a\/b\\c\"`,
+  );
+}, 30_000);
+
+test("classify still detects secrets preceded by a prefix longer than 64 characters", () => {
+  const prefix = "ab-".repeat(40);
+  expect(classify(prefix + "password=" + fakeSecretValue).label).toBe(
+    "secret-denied",
+  );
+  expect(
+    classify(prefix + "https://user:" + fakeSecretValue + "@example.test")
+      .label,
+  ).toBe("secret-denied");
+  expect(classify(prefix + fakeEmail).label).toBe("secret-denied");
+}, 30_000);
+
+test("classify capture callback reports raw and decoded findings", () => {
+  const captured: Array<[string, string]> = [];
+  const wrapped = Buffer.from(fakeAwsKey, "utf8").toString("base64");
+  classify(`see ${wrapped}`, {}, (rule, value) => {
+    captured.push([rule, value]);
+  });
+  expect(captured).toContainEqual(["aws-access-key-id", fakeAwsKey]);
+}, 30_000);
+
+const keyStart = "-----BEGIN " + "PRIVATE KEY-----";
+const wideGap = " ".repeat(40);
+
+test.each([
+  [
+    "unterminated key before a complete key",
+    `${keyStart}\npretendOne\n${keyStart}\npretendTwo\n-----END PRIVATE KEY-----`,
+    "[redacted]",
+  ],
+  [
+    "80-character email local part",
+    "v".repeat(80) + "@example.test",
+    "[redacted]",
+  ],
+  [
+    "quoted password ending in a backslash",
+    'password="toy\\"',
+    'password="[redacted]"',
+  ],
+  [
+    "secret flag with 40 spaces",
+    `--secret${wideGap}toyValue`,
+    `--secret${wideGap}[redacted]`,
+  ],
+  [
+    "URL password after a long scheme",
+    "s".repeat(70) + "://user:toyValue@localhost",
+    "[redacted]localhost",
+  ],
+])(
+  "fully hides %s",
+  (_, input, expected) => {
+    expect(classify(input).rendered).toBe(expected);
+  },
+  5000,
+);
+
+test("three base64 layers expose the underlying finding", () => {
+  let text = fakeGithubToken;
+  for (let i = 0; i < 3; i++) text = btoa(text);
+  const captured: string[] = [];
+  expect(classify(text, {}, (_, value) => captured.push(value)).rendered).toBe(
+    "[redacted]",
+  );
+  expect(captured).toContain(fakeGithubToken);
+}, 5000);
+
+test("deep percent and backslash escapes never silently pass", () => {
+  for (const prefix of [
+    "%" + "25".repeat(100),
+    "\\" + "x5c".repeat(100) + "x",
+  ]) {
+    expect(classify(prefix + "67" + fakeGithubToken.slice(1)).label).toBe(
+      "secret-denied",
+    );
+  }
+}, 5000);
+
+test("escaped fullwidth letters normalize after Unicode and UTF-8 decoding", () => {
+  for (const prefix of ["\\uff47", encodeURIComponent("\uff47")]) {
+    expect(classify(prefix + fakeGithubToken.slice(1)).rendered).toBe(
+      "[redacted]",
+    );
+  }
+}, 5000);
+
+test("uniform eight-character base64 fragments allow a short tail", () => {
+  expect(
+    classify(
+      btoa(fakeForgeToken)
+        .match(/.{1,8}/g)!
+        .join(" "),
+    ).rendered,
+  ).toBe("[redacted]");
+}, 5000);
+
+test("directional isolates and variation selectors cannot split tokens", () => {
+  for (const mark of [
+    "\u2066",
+    "\u2067",
+    "\u2068",
+    "\u2069",
+    "\ufe00",
+    "\ufe0f",
+  ]) {
+    expect(classify(fakeGithubToken.replace("_", mark + "_")).rendered).toBe(
+      "[redacted]",
+    );
+  }
+}, 5000);
+
+test("ordinary code, hashes, UUIDs, emoji and RTL prose stay clean", () => {
+  for (const text of [
+    "The build is ready.",
+    "const result = items.map(x => x.id);",
+    "0123456789abcdef".repeat(4),
+    "123e4567-e89b-12d3-a456-426614174000",
+    "✈️",
+    "\u2067مرحبا بالعالم\u2069",
+  ]) {
+    expect(classify(text).findings).toEqual([]);
+  }
+}, 5000);
+
+test("slowly shrinking escapes exhaust a linear character budget", () => {
+  const input = "%" + "25".repeat(4000) + "67" + fakeGithubToken.slice(1);
+  const normalize = spyOn(String.prototype, "normalize");
+  try {
+    expect(classify(input)).toMatchObject({
+      label: "secret-denied",
+      rendered: "[redacted]",
+      findings: [{ rule: "encoded/budget", start: 0, end: input.length }],
+    });
+    const work = normalize.mock.results.reduce(
+      (total, result) =>
+        total + (result.type === "return" ? result.value.length : 0),
+      0,
+    );
+    expect(work).toBeGreaterThan(input.length);
+    expect(work).toBeLessThanOrEqual(65 * input.length);
+  } finally {
+    normalize.mockRestore();
+  }
+}, 5000);
+
+test("decoded delimiters cannot erase direct or wrapped URL credentials", () => {
+  for (const slash of ["%EF%BC%8F", "\\uff0f"]) {
+    const url = [
+      "https://user",
+      ["made", slash, "up"].join("") + "@localhost",
+    ].join(":");
+    for (const input of [url, Buffer.from(url).toString("base64")]) {
+      const result = classify(input);
+      expect(result.label).toBe("secret-denied");
+      expect(result.rendered).toBe("[redacted]");
+    }
+  }
+}, 5000);
+
+test("an escaped digit after a phone number cannot hide the number", () => {
+  for (const digit of ["\\uff11", "\\u0031", "%31", "%EF%BC%91"]) {
+    const result = classify(fakePhone + digit);
+    expect(result.findings.map(({ rule }) => rule)).toEqual([
+      "pii/PHONE_NUMBER",
+    ]);
+  }
+  expect(classify(`call%20${fakePhone}%20now`).rendered).toContain("now");
+}, 5000);
+
+const invisibleRanges: Array<[string, string]> = [];
+for (let code = 0, previous = -2; code <= 0x10ffff; code++) {
+  const character = String.fromCodePoint(code);
+  if (!/[\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(character)) continue;
+  if (code !== previous + 1)
+    invisibleRanges.push([`U+${code.toString(16)}`, character]);
+  previous = code;
+}
+
+test.each(invisibleRanges)(
+  "%s cannot split a token",
+  (_name, mark) => {
+    const split = fakeGithubToken.replace("Ab3d", `Ab${mark}3d`);
+    const captured: string[] = [];
+    const result = classify(`before ${split} after`, {}, (_rule, value) =>
+      captured.push(value),
+    );
+    expect(result.label).toBe("secret-denied");
+    expect(result.rendered).toBe("before [redacted] after");
+    expect(captured).toContain(fakeGithubToken);
+    for (const wrapped of [
+      Buffer.from(split).toString("base64"),
+      encodeURIComponent(split),
+    ])
+      expect(classify(wrapped).rendered).toBe("[redacted]");
+    expect(classify(split.replace("_", `%5${mark}f`)).rendered).toBe(
+      "[redacted]",
+    );
+  },
+  5000,
+);
+
+const englandFlag =
+  "\u{1f3f4}" +
+  String.fromCodePoint(0xe0067, 0xe0062, 0xe0065, 0xe006e, 0xe0067, 0xe007f);
+const verseMark = "\u06dd\u0661\u0662";
+
+test.each([
+  ["Arabic with a verse mark", `\u0633\u0644\u0627\u0645 ${verseMark}`],
+  ["Arabic with a letter mark", "\u0633\u0644\u0627\u0645\u061c 12"],
+  ["Hebrew", "\u05e9\u05b8\u05c1\u05dc\u05d5\u05b9\u05dd"],
+  ["Hindi", "\u0928\u092e\u0938\u094d\u0924\u0947"],
+  ["Mongolian with a variation selector", "\u182d\u180b\u1820"],
+  ["country and England flags", `\u{1f1ee}\u{1f1f3} ${englandFlag}`],
+])(
+  "%s is shown unchanged",
+  (_name, text) => {
+    const result = classify(text);
+    expect(result.findings).toEqual([]);
+    expect(result.rendered).toBe(text);
+  },
+  5000,
+);
+
+test("joined emoji keep their existing normalized form", () => {
+  const result = classify("\u{1f469}\u200d\u{1f4bb} \u2764\ufe0f");
+  expect(result.findings).toEqual([]);
+  expect(result.rendered).toBe("\u{1f469}\u{1f4bb} \u2764");
+}, 5000);
+
+test("a finding beside flags and verse marks redacts only its own span", () => {
+  const text = (value: string) => `${englandFlag} ${value} ${verseMark}`;
+  const result = classify(text(fakeGithubToken));
+  expect(result.rendered).toBe(text("[redacted]"));
+  const at = englandFlag.length + 1;
+  expect(result.findings.map(({ start, end }) => [start, end])).toEqual([
+    [at, at + fakeGithubToken.length],
+  ]);
+}, 5000);
+
+test("an invisible character beside a token still leaves it a separate word", () => {
+  expect(classify(`word\u3164${fakeGithubToken}`).rendered).toBe(
+    "word\u1160[redacted]",
+  );
+}, 5000);
+
+test("an invisible character cannot split a denylist term", () => {
+  const split = fakeDenylistTerm.replace("P", "\u034fP");
+  for (const [text, term] of [
+    [split, fakeDenylistTerm],
+    [split, split],
+  ] as const)
+    expect(
+      classify(text, { projectDenylist: [term], sink: "public" }).findings,
+    ).toEqual([{ rule: "project-denylist", start: 0, end: split.length }]);
+}, 5000);
+
+test("many denylist matches beside an invisible character are all reported", () => {
+  const text = `${"ab ".repeat(33_333)}\u034f`;
+  const projectDenylist = Array<string>(24).fill("ab");
+  const result = classify(text, { projectDenylist, sink: "public" });
+  expect(result.findings).toHaveLength(33_333);
+}, 5000);

@@ -17,12 +17,19 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { laneRun, runClaude, runCodex } from "../../tools/lane-run.ts";
 import { scriptFixture } from "../script-fixture.ts";
 import { RepositoryFixtures } from "./lane-fixture.ts";
 import { FixtureChildren } from "../fixture-children.ts";
 import { cleanupAttribution } from "./cleanup-attribution.ts";
 import { executablesUnder } from "./fixture-executables.ts";
+import {
+  own,
+  processStartTime,
+  stillOwned,
+  unreadStartTimes,
+} from "./owned-process.ts";
 import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 
 export const script = resolve(import.meta.dirname, "../../tools/lane.ts");
@@ -34,6 +41,9 @@ export const tiers = `    tiers:
       security: ["src/core/trust/**", "src/core/state/**", "src/adapters/store-sqlite/**", "src/adapters/fs/**", "src/adapters/process/**", "templates/delivery/harness/**", ".github/workflows/**", "package.json", "bun.lock", "migrations/**"]
       code: ["src/**", "tools/**", "templates/**", "bin/**", "schemas/**"]
 `;
+export const OWNED_PROCESS = pathToFileURL(
+  resolve(import.meta.dirname, "owned-process.ts"),
+).href;
 export const sections = [
   "Goal",
   "Acceptance test",
@@ -94,20 +104,64 @@ export function laneRunFixtures() {
     }
   }
   async function cleanupEach() {
+    const unread: number[] = [];
+    const failures: unknown[] = [];
+    const uncollected = new Set(roots);
+    const collectUnread = (root: string) => {
+      uncollected.delete(root);
+      try {
+        unread.push(...unreadStartTimes(root, failures));
+      } catch (error) {
+        failures.push(error);
+      }
+    };
+    try {
+      await removeRoots(collectUnread, failures);
+    } catch (error) {
+      failures.push(error);
+    }
+    for (const root of uncollected) collectUnread(root);
+    const left = unread.filter(alive);
+    if (left.length)
+      failures.push(
+        new Error(
+          `Cleanup may have left processes running, because their start time could not be read when they were recorded: PID ${left.join(", ")}`,
+        ),
+      );
+    if (failures.length)
+      throw new AggregateError(failures, failures.map(String).join("; "));
+  }
+  async function removeRoots(
+    beforeRemoval: (root: string) => void,
+    failures: unknown[],
+  ) {
     await children.cleanup(() => {
       const executables: string[] = [];
       for (const root of roots.splice(0)) {
-        const calls = join(root, "issue-calls");
-        if (existsSync(calls))
-          avoidedIssueChildren += readFileSync(calls, "utf8")
-            .trim()
-            .split("\n").length;
-        executables.push(
-          ...executablesUnder(root).map((path) => join(root, path)),
-        );
-        cleanupAttribution(root, () =>
-          rmSync(root, { recursive: true, force: true }),
-        );
+        beforeRemoval(root);
+        try {
+          const calls = join(root, "issue-calls");
+          if (existsSync(calls))
+            avoidedIssueChildren += readFileSync(calls, "utf8")
+              .trim()
+              .split("\n").length;
+        } catch (error) {
+          failures.push(error);
+        }
+        try {
+          executables.push(
+            ...executablesUnder(root).map((path) => join(root, path)),
+          );
+        } catch (error) {
+          failures.push(error);
+        }
+        try {
+          cleanupAttribution(root, () =>
+            rmSync(root, { recursive: true, force: true }),
+          );
+        } catch (error) {
+          failures.push(error);
+        }
       }
       if (executables.length)
         throw new Error(
@@ -210,6 +264,7 @@ export function laneRunFixtures() {
   const prompt=readFileSync(0,'utf8');const count=existsSync(file)?readFileSync(file,'utf8').trim().split('\n').length:0;
   const pending=file+'.'+process.pid+'.tmp';writeFileSync(pending,(existsSync(file)?readFileSync(file,'utf8'):'')+JSON.stringify({args,cwd:process.cwd(),prompt})+'\n');renameSync(pending,file);
   const mode=readFileSync(join(root,'mode'),'utf8');
+  if(mode==='auto-slow'||mode==='auto-hold'){const {own,processStartTime}=await import(${JSON.stringify(OWNED_PROCESS)});own(root,process.pid,processStartTime(process.pid));}
   const pidFile=join(root,'harness-pid'),pidPending=pidFile+'.'+process.pid+'.tmp';
   writeFileSync(pidPending,String(process.pid));
   renameSync(pidPending,pidFile);
@@ -227,6 +282,7 @@ export function laneRunFixtures() {
    const round=prior.filter(a=>a.args[a.args.indexOf('-m')+1]==='tester').length;
    const verdict=role==='tester'?(mode==='auto-missing'?'No verdict.':mode==='auto-fail'||(mode==='auto-chain'&&round===1)?'Verdict: FAIL':'Verdict: PASS'):role==='reviewer'?((mode==='auto-act'||mode==='auto-handoff')?'Verdict: ACT':mode==='auto-review-missing'?'No verdict.':'Verdict: CLEAN'):'Committed.';
    let reply=verdict+'\nFixture reply.';
+   if(mode==='auto-p0'&&role==='reviewer')reply='Verdict: ACT\nP0: restore loses all notes.';
    if(mode==='auto-empty-'+role)reply='';
    if(mode==='auto-handoff'&&role==='tester'&&round>1){
     const review=prior.find(a=>a.args[a.args.indexOf('-m')+1]==='reviewer');
@@ -424,6 +480,8 @@ export function laneRunFixtures() {
         : children.own(
             spawn(process.execPath, [entry, ...args], { ...options, detached }),
           );
+      if (child.pid && child.exitCode === null && child.signalCode === null)
+        own(root, child.pid, processStartTime(child.pid));
       child.stderr.resume();
       return Object.assign(
         new Promise<{ code: number | null; output: Verdict }>((done, fail) => {
@@ -604,7 +662,7 @@ ${["builder", "fixer", "tester", "reviewer"]
       f.run(
         ["auto", "one", ...extra],
         f.caller,
-        extra.includes("--detach") ? script : f.autoScript,
+        extra.includes("--detach") ? detachProbe(f).helper : f.autoScript,
       );
     const roles = () =>
       f.attempts().map((a) => a.args[a.args.indexOf("-m") + 1]);
@@ -726,7 +784,11 @@ ${["builder", "fixer", "tester", "reviewer"]
     });
   }
 
+  function isOwned(pid: number) {
+    return roots.some((root) => stillOwned(root, pid));
+  }
   function killFixture(pid: number, group = false) {
+    if (!isOwned(pid)) return;
     if (process.platform === "win32") {
       childLaunches++;
       spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], {
@@ -781,12 +843,12 @@ ${["builder", "fixer", "tester", "reviewer"]
     expect(attempt.args.join(" ")).toMatch(/model_reasoning_effort[^ ]*high/);
   }
 
-  function detachProbe(f: ReturnType<typeof autoFixture>, handoff = "") {
+  function detachProbe(f: { root: string }, handoff = "") {
     const helper = join(f.root, "detach-probe.ts"),
       pidFile = join(f.root, "detached-pid");
     writeFileSync(
       helper,
-      `import {mock} from 'bun:test';import fs from 'node:fs';const native={...fs};mock.module('node:fs',()=>({...native,renameSync:(from,to)=>{const match=String(to).match(/owner-.*-(\\d+)$/);if(match){native.writeFileSync(${JSON.stringify(pidFile)},match[1]);${handoff}}return native.renameSync(from,to);}}));const {main}=await import(${JSON.stringify(script)});process.exitCode=await main();`,
+      `import {mock} from 'bun:test';import fs from 'node:fs';import {own,processStartTime} from ${JSON.stringify(OWNED_PROCESS)};const native={...fs};mock.module('node:fs',()=>({...native,renameSync:(from,to)=>{const match=String(to).match(/owner-.*-(\\d+)$/);if(match){const pid=Number(match[1]);own(${JSON.stringify(f.root)},pid,processStartTime(pid));native.writeFileSync(${JSON.stringify(pidFile)},match[1]);${handoff}}return native.renameSync(from,to);}}));const {main}=await import(${JSON.stringify(script)});process.exitCode=await main();`,
     );
     return { helper, pid: () => Number(readFileSync(pidFile, "utf8")) };
   }
@@ -917,6 +979,7 @@ ${["builder", "fixer", "tester", "reviewer"]
     confirmProcessExit,
     waitForProcess,
     hasNoLiveProcess,
+    isOwned,
     killFixture,
     unknownRun,
     unknownRows,

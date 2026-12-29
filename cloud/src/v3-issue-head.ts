@@ -185,7 +185,7 @@ function attribution({
         code: "CONTEXT_MISSING",
         message: "leaseGeneration needs the session that holds the claim",
         missing: ["session"],
-        retry: "safe",
+        retry: "never",
       });
     const decision = decideLease(lease, {
       mode: "held",

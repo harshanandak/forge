@@ -73,9 +73,20 @@ test("SIGKILL re-sends stop as soon as the group is gone", async () => {
 
 test("a SIGKILL re-send the OS keeps refusing is reported as not stopped", async () => {
   let kills = 0;
-  const stopped = await endProcessGroup(7, timing, (_pid, signal) => {
-    if (signal === "SIGKILL" && ++kills >= 3) throw errno("EPERM");
-  });
+  let now = 0;
+  const stopped = await endProcessGroup(
+    7,
+    timing,
+    (_pid, signal) => {
+      if (signal === "SIGKILL" && ++kills >= 3) throw errno("EPERM");
+    },
+    undefined,
+    {
+      now: () => now,
+      sleep: (ms) => Promise.resolve((now += ms)),
+    },
+  );
+  expect(kills).toBeGreaterThanOrEqual(3);
   expect(stopped).toBe(false);
 }, 5_000);
 

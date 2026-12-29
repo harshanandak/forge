@@ -258,11 +258,7 @@ export function pluginEnvironment(
 ): Record<string, string> {
   return Object.fromEntries(
     PLUGIN_ENV.flatMap((name) => {
-      const value = envValue(
-        environment as Record<string, string>,
-        name,
-        platform,
-      );
+      const value = envValue(environment, name, platform);
       return value === undefined ? [] : [[name, value]];
     }),
   );

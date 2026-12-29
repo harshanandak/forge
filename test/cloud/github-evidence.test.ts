@@ -23,7 +23,7 @@ const head = "a".repeat(40),
   time = "2026-01-01T00:00:00Z";
 type Row = [string, string, unknown];
 const cases: Row[] = [
-  ..."ok squash behind diverged identical partial extension accessor clock"
+  ..."ok squash behind diverged identical partial extension accessor clock open closed-unmerged read-failure invalid-reply"
     .split(" ")
     .map((v) => [v, "", null] as Row),
   ...Object.entries(
@@ -76,8 +76,11 @@ for (const [name, path, replacement] of cases)
     ) as Record<string, unknown>;
     const actual = name === "squash" ? merge : head,
       target = name === "identical" ? actual : tip;
+    const unmerged = name === "open" || name === "closed-unmerged";
     const first = JSON.parse(
-      `{"number":9,"node_id":"PR_node","head":{"sha":"${head}"},"base":{"repo":{"id":7},"ref":"feature/a"},"state":"closed","merged":true,"merged_at":"${time}","merge_commit_sha":"${actual}"}`,
+      unmerged
+        ? `{"number":9,"node_id":"PR_node","head":{"sha":"${head}"},"base":{"repo":{"id":7},"ref":"feature/a"},"state":"${name === "open" ? "open" : "closed"}","merged":false,"merged_at":null,"merge_commit_sha":${name === "open" ? `"${merge}"` : "null"}}`
+        : `{"number":9,"node_id":"PR_node","head":{"sha":"${head}"},"base":{"repo":{"id":7},"ref":"feature/a"},"state":"closed","merged":true,"merged_at":"${time}","merge_commit_sha":"${actual}"}`,
     ) as Record<string, unknown>;
     const fixture = {
       input,
@@ -137,9 +140,20 @@ for (const [name, path, replacement] of cases)
           : endpoint.includes("/git/ref/")
             ? fixture.branch
             : fixture.comparison;
+        if (name === "invalid-reply" && snapshots === 1)
+          return Promise.resolve(
+            new Response("{invalid", {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }),
+          );
         return Promise.resolve(
           new Response(JSON.stringify(value), {
-            status: name === "partial" && snapshots === 2 ? 503 : 200,
+            status:
+              (name === "read-failure" && snapshots === 1) ||
+              (name === "partial" && snapshots === 2)
+                ? 503
+                : 200,
             headers: { "Content-Type": "application/json" },
           }),
         );
@@ -193,13 +207,36 @@ for (const [name, path, replacement] of cases)
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.code).toBe(
-          ["unknown", "partial", "extension"].includes(name)
-            ? "UNAVAILABLE"
-            : "INPUT_INVALID",
+          unmerged
+            ? "INPUT_CONFLICT"
+            : [
+                  "unknown",
+                  "partial",
+                  "extension",
+                  "read-failure",
+                  "invalid-reply",
+                ].includes(name)
+              ? "UNAVAILABLE"
+              : "INPUT_INVALID",
         );
+        if (unmerged)
+          expect(result.reason).toBe(
+            `Pull request #9 is not merged (${
+              name === "open" ? "it is open" : "it was closed without merging"
+            })`,
+          );
         expect(Object.keys(result).sort()).toEqual(["code", "ok", "reason"]);
       }
-      if (name === "branch-guard") expect(extension).toBe(0);
+      if (
+        [
+          "branch-guard",
+          "open",
+          "closed-unmerged",
+          "read-failure",
+          "invalid-reply",
+        ].includes(name)
+      )
+        expect(extension).toBe(0);
       if (["input", "accessor", "clock"].includes(name)) {
         expect(credentials).toBe(0);
         expect(calls).toEqual([]);

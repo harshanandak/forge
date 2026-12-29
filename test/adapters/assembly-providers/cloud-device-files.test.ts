@@ -7,13 +7,19 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  writeFileSync,
   rmSync,
   statSync,
   symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { createDeviceFiles } from "../../../src/adapters/fs/device-identity.ts";
+import {
+  deviceRootOverride,
+  homeOrDeviceRoot,
+} from "../../../src/adapters/fs/private-location.ts";
 import { windowsPrivateFiles } from "../../../src/adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../../../src/adapters/store-sqlite/private-files.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
@@ -45,7 +51,11 @@ function host() {
 /** A security hook that lets a test decide which private-file checks fail. */
 function hook(fails: (path: string) => boolean) {
   return {
-    directory() {},
+    parent: (path: string, childExists: boolean) =>
+      host()?.parent(path, childExists),
+    directory(path: string, created?: boolean) {
+      host()?.directory(path, created);
+    },
     file(path: string) {
       if (fails(path)) throw new Error(`Private ACL refused: ${path}`);
     },
@@ -65,10 +75,10 @@ function integrity(run: () => unknown): ForgeFailure {
 }
 
 /** Pretend to be another user for the duration of one call. */
-function asAnotherUser<T>(run: () => T): T {
+function asAnotherUser<T>(run: () => T, ownedChecks = 0): T {
   const original = process.getuid;
   Object.defineProperty(process, "getuid", {
-    value: () => (original?.call(process) ?? 0) + 1,
+    value: () => (original?.call(process) ?? 0) + (ownedChecks-- > 0 ? 0 : 1),
     configurable: true,
     writable: true,
   });
@@ -148,12 +158,20 @@ test.skipIf(!posix)(
       files.write(NAME, "a");
       expect(existsSync(s.file)).toBe(true);
       chmodSync(s.file, 0o644);
-      integrity(() => files.read(NAME));
+      permissionRepair(
+        integrity(() => files.read(NAME)),
+        s.home,
+        "cloud",
+      );
       integrity(() => files.write(NAME, "b"));
       expect(readFileSync(s.file, "utf8")).toBe("a");
       chmodSync(s.file, 0o600);
       chmodSync(s.cloud, 0o755);
-      integrity(() => files.read(NAME));
+      permissionRepair(
+        integrity(() => files.read(NAME)),
+        s.home,
+        "cloud",
+      );
       integrity(() => files.write(NAME, "b"));
       chmodSync(s.cloud, 0o700);
       expect(readFileSync(s.file, "utf8")).toBe("a");
@@ -372,11 +390,11 @@ test.skipIf(!posix || process.getuid?.() === 0)(
 );
 
 /** A native Windows layer a test controls: the DACL always matches, only the owner varies. */
-function fakeNative(owner: () => string): PrivateFiles {
+function fakeNative(owner: (path: string) => string): PrivateFiles {
   const sid = "S-1-5-21-1000-1000-1000-1001";
   return {
     sid,
-    owner: () => owner(),
+    owner,
     read: (path) =>
       statSync(path).isDirectory()
         ? `D:P(A;OICI;FA;;;${sid})`
@@ -385,6 +403,7 @@ function fakeNative(owner: () => string): PrivateFiles {
   };
 }
 const MINE = "S-1-5-21-1000-1000-1000-1001";
+const STRANGER = "S-1-5-21-2000-2000-2000-1002";
 
 test("the owner of the directory and of the file is checked even when the DACL matches", () => {
   const s = sandbox();
@@ -437,35 +456,89 @@ test("a directory owned by another account is refused even when its DACL matches
   }
 }, 20_000);
 
-test("without the owner option the guard ignores the owner, as for the account and database files", () => {
+test("without the owner option the guard ignores the owner of the folder and file, but not of the device folder", () => {
   const s = sandbox();
   try {
+    let parentOwner = MINE;
     const files = createDeviceFiles(
       s.home,
-      privateFileGuard(fakeNative(() => "S-1-5-21-2000-2000-2000-1002")),
+      privateFileGuard(
+        fakeNative((path) =>
+          path === join(s.home, ".forge") ? parentOwner : STRANGER,
+        ),
+      ),
       "cloud",
     );
     files.write(NAME, "a");
     expect(files.read(NAME)).toBe("a");
+    parentOwner = STRANGER;
+    integrity(() => files.read(NAME));
   } finally {
     s.close();
   }
 }, 20_000);
 
-test("account files keep their existing behaviour: no owner check and a replace over a broad file", () => {
+test("accounts refuse foreign folders and foreign files on read and replace", () => {
+  const s = sandbox();
+  try {
+    const files = createDeviceFiles(s.home, host());
+    files.write("record", "a");
+    if (posix) {
+      for (const owned of [0, 1]) {
+        integrity(() => asAnotherUser(() => files.read("record"), owned));
+        integrity(() => asAnotherUser(() => files.write("record", "b"), owned));
+      }
+    }
+    expect(files.read("record")).toBe("a");
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("accounts validate existing destinations and preserve private records", () => {
   const s = sandbox();
   try {
     const files = createDeviceFiles(s.home, host());
     files.write("record", "a");
     const path = join(s.home, ".forge", "accounts", "record");
-    if (posix) chmodSync(path, 0o644);
+    if (posix) {
+      chmodSync(path, 0o644);
+      integrity(() => files.write("record", "b"));
+      chmodSync(path, 0o600);
+      expect(files.read("record")).toBe("a");
+    }
+    linkSync(path, join(s.home, "linked"));
+    integrity(() => files.write("record", "b"));
+    rmSync(join(s.home, "linked"));
     files.write("record", "b");
     expect(files.read("record")).toBe("b");
-    if (posix) {
-      expect(statSync(path).mode & 0o777).toBe(0o600);
-      expect(asAnotherUser(() => files.read("record"))).toBe("b");
-    }
-    expect(existsSync(s.cloud)).toBe(false);
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("accounts translate native permission failures without disclosing paths", () => {
+  const s = sandbox();
+  try {
+    createDeviceFiles(s.home, host()).write("record", "a");
+    const files = createDeviceFiles(
+      s.home,
+      hook(() => true),
+    );
+    permissionRepair(
+      integrity(() => files.read("record")),
+      s.home,
+      "accounts",
+    );
+    integrity(() => files.write("record", "b"));
+    const denied = createDeviceFiles(s.home, {
+      parent: () => undefined,
+      directory() {
+        throw new Error(s.home);
+      },
+      file() {},
+    });
+    integrity(() => denied.lock());
   } finally {
     s.close();
   }
@@ -498,3 +571,157 @@ test.skipIf(!windows)(
   },
   30_000,
 );
+
+test.each(["read", "stage"])(
+  "cloud %s refuses a file replaced during its private-file check",
+  (operation) => {
+    const s = sandbox();
+    try {
+      const staging = operation === "stage";
+      if (!staging)
+        createDeviceFiles(
+          s.home,
+          hook(() => false),
+          "cloud",
+        ).write(NAME, "original");
+      const security = hook((path) => {
+        if (staging ? path.endsWith(".new") : path === s.file) {
+          renameSync(path, path + ".old");
+          writeFileSync(path, "replacement", { mode: 0o600 });
+        }
+        return false;
+      });
+      const files = createDeviceFiles(s.home, security, "cloud");
+      integrity(() =>
+        staging ? files.write(NAME, "replacement") : files.read(NAME),
+      );
+    } finally {
+      s.close();
+    }
+  },
+  20_000,
+);
+
+test("a chosen device root is created with its missing parent folders", () => {
+  const s = sandbox();
+  try {
+    const deviceRoot = join(s.home, "missing", "nested", "device");
+    const cloud = createDeviceFiles({ deviceRoot }, host(), "cloud");
+    cloud.write(NAME, "a");
+    expect(cloud.read(NAME)).toBe("a");
+    expect(existsSync(join(deviceRoot, "cloud", NAME))).toBe(true);
+  } finally {
+    s.close();
+  }
+}, 20_000);
+
+test("the device root variable ignores letter case on Windows only", () => {
+  const lower = { forge_device_root: "device" };
+  expect(deviceRootOverride(lower, "win32")).toBe("device");
+  expect(deviceRootOverride(lower, "linux")).toBeUndefined();
+});
+
+test("a relative device root becomes absolute when no home is set", () => {
+  expect(homeOrDeviceRoot({ FORGE_DEVICE_ROOT: "device" })).toBe(
+    resolve("device"),
+  );
+  expect(homeOrDeviceRoot({})).toBeUndefined();
+});
+
+for (const folder of ["accounts", "cloud"] as const)
+  test(`${folder} recover a live PID only when a comparable process start time changed`, () => {
+    const s = sandbox();
+    let started: string | undefined = "linux-starttime-v1:100";
+    const files = createDeviceFiles(s.home, host(), folder, () => started);
+    try {
+      const original = files.lock();
+      expect(() => files.lock()).toThrow(/INPUT_CONFLICT/);
+      started = undefined;
+      expect(() => files.lock()).toThrow(/INPUT_CONFLICT/);
+      started = "linux-starttime-v1:101";
+      const replacement = files.lock();
+      original.release();
+      expect(() => files.lock()).toThrow(/INPUT_CONFLICT/);
+      replacement.release();
+      const legacy = createDeviceFiles(s.home, host(), folder).lock();
+      expect(() => files.lock()).toThrow(/INPUT_CONFLICT/);
+      legacy.release();
+    } finally {
+      s.close();
+    }
+  }, 5_000);
+
+function permissionRepair(failure: ForgeFailure, home: string, folder: string) {
+  expect(JSON.stringify(failure.error)).not.toContain(home);
+  expect(failure.error.retry).toBe("never");
+  expect(failure.error.message).toContain(folder);
+  expect(failure.error.message).toContain("wrong user or are open to others");
+  expect(failure.error.repair).toContain("0700");
+  expect(failure.error.repair).toContain("0600");
+  expect(failure.error.repair).toContain("Windows");
+  expect(failure.error.repair).toContain("current user only");
+}
+
+test("stale audit staging files survive the first append untouched", () => {
+  const s = sandbox();
+  try {
+    const files = createDeviceFiles(s.home, host());
+    files.lock().release();
+    const path = join(s.home, ".forge", "accounts", "audit.jsonl");
+    const stale = [`${path}.new`, `${path}.abc.new`];
+    for (const file of stale) writeFileSync(file, "old");
+    files.appendAudit!("first");
+    expect(files.read("audit.jsonl")).toBe("first\n");
+    for (const file of stale) expect(readFileSync(file, "utf8")).toBe("old");
+  } finally {
+    s.close();
+  }
+});
+
+for (const fragment of ["", '{"id":']) {
+  test(`first audit append recovers after ${fragment ? "a partial write" : "creation"}`, () => {
+    const s = sandbox();
+    try {
+      const files = createDeviceFiles(
+        s.home,
+        hook((path) => {
+          if (fragment) writeFileSync(path, fragment);
+          return true;
+        }),
+      );
+      integrity(() => files.appendAudit!('{"id":1}'));
+      const next = createDeviceFiles(s.home, host());
+      expect(next.read("audit.jsonl")).toBe(fragment);
+      const records: string[] = [];
+      const scan = () => next.scanAudit!((line) => records.push(line));
+      if (!fragment) {
+        scan();
+        expect(records).toEqual([]);
+      }
+      next.appendAudit!('{"id":2}');
+      scan();
+      expect(records).toEqual(['{"id":2}']);
+      expect(next.read("audit.jsonl")).toBe('{"id":2}\n');
+    } finally {
+      s.close();
+    }
+  });
+}
+
+test("a second writer can append between audit creation and the first write", () => {
+  const s = sandbox();
+  try {
+    const other = createDeviceFiles(s.home, host());
+    const files = createDeviceFiles(
+      s.home,
+      hook((path) => {
+        if (basename(path) === "audit.jsonl") other.appendAudit!("winner");
+        return false;
+      }),
+    );
+    files.appendAudit!("second");
+    expect(other.read("audit.jsonl")).toBe("winner\nsecond\n");
+  } finally {
+    s.close();
+  }
+});

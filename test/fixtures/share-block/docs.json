@@ -1,0 +1,24 @@
+{
+  "operations": {
+    "share.put": {
+      "title": "Put",
+      "summary": "Store a project file."
+    },
+    "share.get": {
+      "title": "Get",
+      "summary": "Copy stored bytes to a project file."
+    },
+    "share.offer": {
+      "title": "Offer",
+      "summary": "Offer stored bytes to a device."
+    },
+    "share.withdraw": {
+      "title": "Withdraw",
+      "summary": "Stop offering bytes."
+    },
+    "share.fetch": {
+      "title": "Fetch",
+      "summary": "Fetch bytes from a device."
+    }
+  }
+}

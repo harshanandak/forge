@@ -7,7 +7,9 @@ import {
   type SchemaObject,
 } from "../../src/contract/schema.ts";
 import { SCHEMA_DOCUMENTS } from "../../src/generated/schemas.ts";
+import { runCli } from "../../src/surface/cli.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
+import { fakeCatalog } from "../surface/fixtures/catalog.ts";
 
 setDefaultTimeout(30_000);
 
@@ -214,4 +216,87 @@ test("inputError keeps non-secret primitive received values and redacts strings,
   expect(byPointer.get("/tags")).toBe("[redacted]");
   expect(byPointer.get("/meta")).toBe("[redacted]");
   expect(JSON.stringify(error)).not.toContain("PLACEHOLDER_");
+}, 30_000);
+
+const typeSchema = {
+  $id: "https://test.invalid/type-rule",
+  type: "object",
+  properties: {
+    title: { type: "string" },
+    count: { type: "integer" },
+    nested: { type: "object", properties: { name: { type: "string" } } },
+  },
+};
+const typeProblems = (input: unknown) =>
+  new SchemaRegistry([typeSchema]).validate(typeSchema.$id, input, true);
+
+for (const [name, input, sentence] of [
+  [
+    "object",
+    { title: { a: "PLACEHOLDER_TYPE_VALUE" } },
+    "title must be text; received [redacted]",
+  ],
+  [
+    "array",
+    { title: ["PLACEHOLDER_TYPE_VALUE"] },
+    "title must be text; received [redacted]",
+  ],
+  [
+    "string",
+    { count: "PLACEHOLDER_TYPE_VALUE" },
+    "count must be integer; received [redacted]",
+  ],
+  [
+    "nested field",
+    { nested: { name: { a: "PLACEHOLDER_TYPE_VALUE" } } },
+    "nested.name must be text; received [redacted]",
+  ],
+] as const) {
+  test(`a type rule hides a rejected ${name} from the whole refusal`, () => {
+    const error = inputError("sample.op", typeProblems(input));
+    expect(error.message).toBe(`Invalid input for sample.op:\n${sentence}`);
+    expect(JSON.stringify(error)).not.toContain("PLACEHOLDER_");
+  }, 30_000);
+}
+
+test("a type rule still shows safe primitives", () => {
+  for (const value of [42, true, null])
+    expect(
+      inputError("sample.op", typeProblems({ title: value })).message,
+    ).toContain(`title must be text; received ${String(value)}`);
+}, 30_000);
+
+test("a type rule still shows the value from an author's own file", () => {
+  const error = inputError(
+    "block docs docs.json",
+    typeProblems({ count: "1000" }),
+    undefined,
+    {},
+    [],
+    "docs.json",
+  );
+  expect(error.message).toContain(
+    'docs.json: count must be integer; received "1000"',
+  );
+}, 30_000);
+
+test("CLI JSON, CLI text and catalog.call hide a value rejected by a type rule", async () => {
+  const input = { op: { a: "PLACEHOLDER_SURFACE_VALUE" } };
+  for (const mode of [[], ["--text"]]) {
+    const reply = await runCli(fakeCatalog(), [
+      "catalog.describe",
+      ...mode,
+      "--input",
+      JSON.stringify(input),
+    ]);
+    expect(reply.exitCode).toBe(6);
+    expect(reply.stdout).toContain("op must be text; received [redacted]");
+    expect(reply.stdout).not.toContain("PLACEHOLDER_");
+  }
+  const call = await dispatch(fakeCatalog(), "catalog.call", input, {
+    caller: "agent",
+  });
+  expect(call).toMatchObject({ ok: false, error: { code: "INPUT_INVALID" } });
+  expect(JSON.stringify(call)).toContain("received [redacted]");
+  expect(JSON.stringify(call)).not.toContain("PLACEHOLDER_");
 }, 30_000);

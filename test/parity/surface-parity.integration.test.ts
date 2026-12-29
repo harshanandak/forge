@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { mcpToolName } from "../../src/contract/naming.ts";
-import { MATRIX, NOTE, ONLY, type Step } from "./matrix.ts";
+import { HUMAN_REMOTE, MATRIX, NOTE, ONLY, type Step } from "./matrix.ts";
 import {
   hostedMcp,
   nativeBuilt,
@@ -82,6 +82,13 @@ async function passes(open: () => Promise<Surface>, group: Group) {
       noteId = await check(surface, group, step, noteId);
     if (surface.tools === undefined) return;
     const listed = await surface.tools();
+    for (const verb of HUMAN_REMOTE)
+      expect(
+        [...listed].filter(
+          (name) =>
+            name.endsWith("remote-" + verb) || name.endsWith("remote_" + verb),
+        ),
+      ).toEqual([]);
     const shared = new Set(MATRIX.map((step) => mcpToolName(step.op)!));
     const only = ONLY[group].flatMap((entry) => entry.tools);
     expect([...listed].sort()).toEqual([...shared, ...only].sort());

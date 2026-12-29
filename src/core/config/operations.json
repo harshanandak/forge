@@ -1,5 +1,17 @@
 {
   "operations": {
+    "doctor.run": {
+      "cli": "doctor",
+      "foregroundOnly": true,
+      "input": "schemas/doctor.input.json",
+      "output": "schemas/doctor.output.json",
+      "context": "stateless",
+      "timeoutMs": 20000,
+      "effects": ["external:process", "files:write"],
+      "idempotent": false,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    },
     "config.show": {
       "input": "schemas/show.input.json",
       "output": "schemas/show.output.json",
@@ -45,6 +57,17 @@
       "idempotent": false,
       "callers": ["agent", "human"],
       "stability": "experimental"
+    },
+    "block.remove": {
+      "input": "schemas/block-remove.input.json",
+      "output": "schemas/block-remove.output.json",
+      "args": ["name"],
+      "context": "project",
+      "effects": ["config:write"],
+      "idempotent": false,
+      "callers": ["agent", "human"],
+      "stability": "experimental",
+      "destructive": true
     },
     "laws.check": {
       "input": "schemas/empty.input.json",
@@ -94,6 +117,26 @@
       "callers": ["agent", "human"],
       "stability": "experimental",
       "destructive": true
+    },
+    "project.up": {
+      "cli": "up",
+      "input": "schemas/up.input.json",
+      "output": "schemas/up.output.json",
+      "context": "project",
+      "effects": ["project:write", "skills:write"],
+      "idempotent": true,
+      "foregroundOnly": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "project.status": {
+      "input": "schemas/status.input.json",
+      "output": "schemas/status.output.json",
+      "context": "project",
+      "effects": [],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
     }
   }
 }

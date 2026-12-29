@@ -15,8 +15,10 @@ export interface McpHandlers {
   ): Promise<ResultEnvelope | undefined>;
 }
 
+type ListedTool = Omit<McpTool, "title"> & Partial<Pick<McpTool, "title">>;
+
 export interface McpTransportHandlers extends Omit<McpHandlers, "listTools"> {
-  listTools(): readonly McpTool[] | Promise<readonly McpTool[]>;
+  listTools(): readonly ListedTool[] | Promise<readonly ListedTool[]>;
 }
 
 export interface McpPromptArgument {
@@ -61,6 +63,9 @@ export interface McpTransportPrompts extends Omit<McpPromptProvider, "list"> {
 
 export interface McpServeOptions {
   readonly handlers: McpTransportHandlers;
+  readonly takeConfirmation?: (
+    result: ResultEnvelope,
+  ) => (() => Promise<void>) | undefined;
   readonly instructions?: () => string;
   readonly skills?: SkillResourceProvider;
   readonly contextDocs?: ContextResourceProvider;

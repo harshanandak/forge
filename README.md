@@ -201,7 +201,9 @@ for the hosted pilot, its unified `/mcp` endpoint, and its limits. See the
   project folder, and the device store at `~/.forge` by default
   (`%USERPROFILE%\.forge` on Windows; override with `FORGE_DEVICE_ROOT`). The
   device store holds device identity, sessions, claims, device memory and
-  reports. Do not commit either store. In containers and cloud machines, put
+  reports. Cloud credentials, host pins and the reply cache also live there.
+  If you already set `FORGE_DEVICE_ROOT` to a different directory, log in or
+  connect again under that root. Do not commit either store. In containers and cloud machines, put
   `FORGE_DEVICE_ROOT` on a disk that survives restarts; otherwise each restart
   becomes a new device that cannot renew or release its earlier claims. Leave
   `device-id` out of images and snapshots: clones that share it count as one
@@ -220,6 +222,16 @@ writes under `.forge/`:
 !.forge/project.json
 !.forge/cloud.json
 ```
+
+On `main` (unreleased on main), Forge also keeps the project store out of Git
+by itself. When it creates a project store, including with `forge store reinit`,
+or upgrades an existing one, it adds `/.forge/state.sqlite*` to the repository's
+`info/exclude` file inside `.git`, with the project's folder in front when the
+project is in a subfolder. That file is local to the clone and never committed.
+Forge writes nothing if Git already ignores the store, and never changes the
+index. If Git still does not ignore the store, or already tracks it, the
+result's `warnings` say what to do. Projects created by an older build are
+covered at their next store upgrade; until then, add the rules above yourself.
 
 Skills directories are shared rather than Forge-only. `forge skills sync`
 writes into each enabled adapter's skills directory (`.agents/skills` by
@@ -261,7 +273,7 @@ there would be ignored too.
 - **Undo a throwaway demo:** delete the demo folder. Its project store is
   inside the folder.
 - **Undo a store upgrade:** restore the pre-upgrade project and device store
-  backups, as described under Upgrade and rollback below. Issue and comment
+  backups that Forge saved, as described under Upgrade and rollback below. Issue and comment
   history is a ledger; there is no generic undo command for it.
 
 ### Windows private directory
@@ -284,6 +296,39 @@ The store upgrade in 0.0.11 is one-way. Back up both the project and device
 stores before upgrading. Upgrade every Forge installation on the machine
 together. Older builds can fail with schema or context errors on upgraded
 stores, including writes in other projects that use the shared device store.
+
+On `main` (unreleased on main), a write that has to upgrade an existing store
+first saves a copy of it and names that copy in the result's `warnings`:
+
+| Store   | File                                  | Backup                                                      |
+| ------- | ------------------------------------- | ----------------------------------------------------------- |
+| Device  | `records.sqlite` in the device folder | `records.sqlite.before-<migration>-<id>` beside it          |
+| Trust   | `trust.sqlite` in the device folder   | `trust.sqlite.before-<migration>-<id>` beside it            |
+| Project | `.forge/state.sqlite`                 | `.forge/state-backups/state.sqlite.before-<migration>-<id>` |
+
+A running `forge board serve` writes the notice to its stderr instead. If the
+backup fails, the write is refused and the store stays as it was.
+`.forge/state-backups/` holds a `.gitignore` that keeps its contents out of Git.
+Forge never deletes these backups. Remove them yourself once you no longer need
+to go back.
+
+To go back to a backup:
+
+1. Stop every Forge process, including `forge board serve` and the daemon.
+2. Move the store file and any `-journal`, `-wal` or `-shm` file with the same
+   name beside it to another folder, together. A journal left behind could be
+   applied to the restored store.
+3. Leave every `.before-*` backup where it is.
+4. Copy the backup you chose to the store's own file: for the device and trust
+   stores, `records.sqlite` or `trust.sqlite` in the same folder; for a project,
+   from `.forge/state-backups/` to `.forge/state.sqlite`.
+
+Anything saved after the upgrade is not in the backup. Restoring an old
+`trust.sqlite` also brings back trust that was revoked after the upgrade.
+
+To try another Forge build without touching your own device store, set
+`FORGE_DEVICE_ROOT` to a new, empty private folder outside any Git work tree.
+`FORGE_HOME` does not isolate a run.
 
 Retain migration `003_device_session_identity`. To roll back, restore both
 pre-upgrade backups and run the older build. Existing leases without a device
@@ -332,11 +377,16 @@ fingerprint and count. Repeating the same report increments its count.
 Leave secrets, project names, and file contents out of your report.
 
 Report filing works outside a Forge project. To expose it to an MCP client,
-add `report.create` to `mcp.expose` in the project's Forge configuration.
+add `report.create` to the `expose` list under `mcp` in the project's Forge
+configuration.
 Read-only MCP sessions cannot file reports.
 See the [report guide](src/blocks/report/README.md) for debug setup and `forge report show <fingerprint> --bundle`.
 
 ## MCP
+
+Forge uses the project in its start folder. Outside a project, Forge asks legacy
+MCP clients that support roots for one local directory and otherwise keeps the
+start folder, including with 2026-07-28 clients. Restart Forge to switch projects.
 
 After importing the delivery template, add this section to `.forge/config.yaml`
 to expose the issue and check commands as MCP tools.
@@ -346,8 +396,40 @@ mcp:
   expose: [issue, check]
 ```
 
+Run `forge mcp install --client cursor` to preview `~/.cursor/mcp.json`.
+Close Cursor and repeat with `--apply` to write only `mcpServers.forge`,
+then restart Cursor. The file must be strict JSON with unique keys.
+Save any customized Forge entry before adding `--replace`. To undo,
+remove `mcpServers.forge` or restore the saved entry.
+
+Run `forge mcp install --client t3-code` for manual setup. In T3 Code,
+open Settings > Tools and add a stdio server named `forge` with the shown
+command and arguments. Start a new agent session. To undo, remove the
+server there. Forge never accesses T3 Code settings and refuses both
+`--apply` and `--replace` for this client.
+
 Configure your MCP client to start `forge --mcp` as a stdio server from the
 project folder.
+
+To send a smaller tool list on connect and keep write calls off the generic
+`catalog_call` verb, opt in to the compact profile:
+
+```yaml
+mcp:
+  profile: compact
+```
+
+When installed, admitted and allowed by your `expose`, `budget` and `readOnly`
+settings, compact lists the local discovery tools plus `issue_orient`,
+`issue_preflight`, `issue_comment`, `issue_claim`, `issue_release`,
+`issue_close` and `memory_add` (with your `toolPrefix` if set). Other
+operations are omitted from the tool list. Listed tools carry no output schema;
+`catalog_describe` returns it for any operation it can show. Reads that your settings expose stay
+callable through `catalog_call`; add `expose: [issue]` to reach experimental
+ones such as `issue.show`. Any operation that declares effects is refused there,
+dry runs included, so per-tool approval prompts can tell reads from writes.
+Remove `profile: compact` or set `profile: legacy` and reconnect to restore the
+full tool list.
 
 Forge admits up to eight concurrent tool executions per stdio connection.
 When all slots are occupied, a new execution receives `MCP_BUSY` immediately.
@@ -435,3 +517,21 @@ Forge uses the [MIT License][license].
 [release]: https://github.com/harshanandak/forge/blob/main/docs/release.md
 [security]: https://github.com/harshanandak/forge/blob/main/SECURITY.md
 [work]: https://github.com/harshanandak/forge/blob/main/src/blocks/work/README.md
+
+## TypeScript and local MCP batches
+
+Run `forge catalog --dts > forge.d.ts` to export visible operations as
+`ForgeCatalog`. Use `ForgeCatalog["catalog.describe"]["input"]` for the argument
+type. Runtime validation still applies.
+
+Set `FORGE_MCP_BATCH=1` when starting `forge --mcp` to add `catalog_batch`.
+It is off by default. When enabled, the list omits optional display titles for
+existing tools to stay within the same byte limit. Send one to eight calls, for example
+`{"calls":[{"name":"catalog_list"},{"name":"catalog_describe","arguments":{"op":"catalog.list"}}]}`.
+Only reads are allowed, including through `catalog_call`. Batches cannot nest.
+Use `catalog_describe` with `catalog.batch` for the full output schema.
+Results follow input order. The first failure stops execution and later entries
+say `not_run`. Cancellation or the 60-second deadline stops scheduling and
+signals the active call. A cancelled MCP request can suppress the reply.
+The 256 KiB response budget includes text and structured content. If a result
+would exceed it, Forge reports its completion without its payload and stops.

@@ -285,7 +285,7 @@ const E = {
   prefix: bad("Unknown issue id prefix"),
   ttl24: bad("ttlMs is over 24 hours"),
   ttlToken: bad("ttlMs would exceed the token expiry"),
-  missing: never("NOT_FOUND", "Issue was not found"),
+  missing: never("NOT_FOUND", "Issue forge-9 was not found"),
   gone: (id = "forge-9") => never("NOT_FOUND", `Issue ${id} was not found`),
   noLease: leased("LEASE_NOT_HELD", `${subject} has no lease`, { subject }),
   closed: never("INPUT_CONFLICT", "Closed issues cannot be claimed"),

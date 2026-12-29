@@ -2,7 +2,9 @@ import { ForgeFailure } from "../../../../src/contract/failure.ts";
 import {
   DEFAULT_INVITE_TTL_MS,
   DIRECTORY_SCHEMA,
+  ORG_REFUSALS,
   approverRole,
+  assignFirstOrg,
   isMemberRole,
   listInvites,
   listMembers,
@@ -10,6 +12,8 @@ import {
   memberRole,
   memberRoles,
   mintInvite,
+  projectOrg,
+  projectZone,
   redeemInvite,
   revokeInvite,
   revokeMember,
@@ -134,6 +138,32 @@ export class Directory {
             memberRoles(this.#db(), projects, issuer, subject),
           ),
         });
+      }
+      if (route === "GET /project-zone")
+        return ok(
+          projectZone(this.#db(), url.searchParams.get("project") ?? ""),
+        );
+      if (route === "GET /project-org")
+        return ok(
+          projectOrg(this.#db(), url.searchParams.get("project") ?? ""),
+        );
+      if (route === "POST /project-org") {
+        const { project, expectedGeneration, createSlug, orgId } = input;
+        try {
+          return ok(
+            assignFirstOrg(
+              this.#db(),
+              { project, expectedGeneration, createSlug, orgId },
+              Date.now(),
+            ),
+          );
+        } catch (error) {
+          const refusal =
+            error instanceof ForgeFailure ? error.error : undefined;
+          const status = ORG_REFUSALS[refusal?.code ?? ""];
+          if (refusal === undefined || status === undefined) throw error;
+          return refused(refusal.code, refusal.message, status);
+        }
       }
       if (route === "GET /member") {
         const project = url.searchParams.get("project"),

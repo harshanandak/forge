@@ -29,6 +29,7 @@ interface Adapter {
 interface DetectCall {
   readonly config: { readonly adapters: readonly Adapter[] };
   readonly services: {
+    readonly commandsFor?: (op: string) => readonly string[];
     readonly environment: {
       select(names: readonly string[]): Readonly<Record<string, string>>;
       readonly nodeExecutable?: string;
@@ -187,7 +188,50 @@ async function routeGet({ input, services, signal }: RouteCall) {
       ...observed,
       stdout: ran.stdout,
     });
-  return parsed as RouteResult;
+  const result = parsed as RouteResult;
+  const quota = result.quota as RouteResult | undefined;
+  const rows = (value: unknown): RouteResult[] =>
+    Array.isArray(value)
+      ? value.filter(
+          (row: unknown): row is RouteResult =>
+            row !== null && typeof row === "object" && !Array.isArray(row),
+        )
+      : [];
+  const candidates = rows(quota?.candidates);
+  const targets = [result, ...rows(result.fallbacks)];
+  const missing = targets.filter((target) => {
+    if (typeof target?.model !== "string") return false;
+    const matches = candidates.filter(
+      (row) =>
+        row.model === target.model &&
+        (row.providerInstanceId !== undefined
+          ? row.providerInstanceId === target.providerInstanceId
+          : (row.provider === undefined ||
+              target.provider === undefined ||
+              row.provider === target.provider) &&
+            targets.filter(
+              (item) =>
+                item.model === target.model &&
+                (row.provider === undefined ||
+                  item.provider === undefined ||
+                  item.provider === row.provider),
+            ).length === 1),
+    );
+    return (
+      matches.length !== 1 ||
+      !["normal", "hot", "surplus", "exhausted"].some(
+        (state) => state === matches[0]?.state,
+      )
+    );
+  });
+  return {
+    ...result,
+    chosenWithoutUsage: missing.includes(result),
+    unknownCandidates: missing.map(({ providerInstanceId, model }) => ({
+      providerInstanceId,
+      model,
+    })),
+  };
 }
 
 type AgentCall = DetectCall & {
@@ -288,7 +332,7 @@ printf '{"pr":%s,"kind":"rearm","next":"%s","fails":%s}\\n' "$n" "$since" "$fail
     const memory = adapter.memory?.kind === "hook" ? adapter.memory : undefined;
     if (!guard && !memory)
       return {
-        instruction: `Warning: no done-claim guard for ${adapter.id}, and no command guard; configure memory startup in the underlying harness with forge agent guard <harness>; otherwise run forge memory rules at session start.`,
+        instruction: `Warning: no done-claim guard for ${adapter.id}, and no command guard; configure memory startup in the underlying harness with ${call.services.commandsFor?.("agent.guard")[0] ?? "forge agent guard"} <harness>; otherwise run ${call.services.commandsFor?.("memory.rules")[0] ?? "forge memory rules"} at session start.`,
       };
     if (guard && memory && guard.file !== memory.file)
       fail(
@@ -321,7 +365,7 @@ printf '{"pr":%s,"kind":"rearm","next":"%s","fails":%s}\\n' "$n" "$since" "$fail
     );
     const companion = (rel: string) => {
       const path = `${rootPath}/templates/delivery/${rel}`;
-      const unsupported = path.match(/[$`"'%!]/)?.[0];
+      const unsupported = path.match(/[\\$`"'%!\r\n\0]/)?.[0];
       if (unsupported)
         fail("INPUT_INVALID", `Unsupported path character ${unsupported}`);
       return `node "${path}"`;
@@ -366,12 +410,14 @@ printf '{"pr":%s,"kind":"rearm","next":"%s","fails":%s}\\n' "$n" "$since" "$fail
       }
     }
     if (memory) {
-      const path = `${rootPath}/templates/delivery/harness/memory-start.mjs`;
-      const unsupported = path.match(/[\\$`"'%!\r\n\0]/)?.[0];
-      if (unsupported)
-        fail("INPUT_INVALID", `Unsupported path character ${unsupported}`);
       add(memory.start, {
-        hooks: [{ type: "command", command: `node "${path}"`, timeout: 20 }],
+        hooks: [
+          {
+            type: "command",
+            command: companion("harness/memory-start.mjs"),
+            timeout: 20,
+          },
+        ],
       });
     }
     return {

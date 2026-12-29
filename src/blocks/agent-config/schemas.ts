@@ -1,6 +1,17 @@
+import common from "../../../schemas/common.json" with { type: "json" };
+import config from "../../../schemas/config.json" with { type: "json" };
+import { closed, list } from "../../contract/config-schema.ts";
+import { PACKAGE_NAME } from "../../contract/naming.ts";
 import type { SchemaObject } from "../../contract/schema.ts";
+import { SECRET_PROVIDERS } from "./mcp.ts";
 
-const HARNESSES = "claude codex opencode antigravity pi hermes t3".split(" ");
+export { closed, list };
+
+const EXPERIMENTAL = Object.entries(SECRET_PROVIDERS)
+  .filter(([, provider]) => provider.experimental)
+  .map(([name]) => name);
+export const HARNESSES: string[] =
+  "claude codex opencode antigravity pi hermes t3".split(" ");
 const fileIn = (folder: string): SchemaObject => ({
   type: "string",
   maxLength: 256,
@@ -15,16 +26,28 @@ const FLAGS = {
   enableToolSearch: { type: "boolean" },
 };
 
-export function list(items: SchemaObject, minItems = 0): SchemaObject {
-  return { type: "array", items, minItems, uniqueItems: true };
-}
-
-export function closed(
-  properties: SchemaObject,
-  required: readonly string[] = [],
-): SchemaObject {
-  return { type: "object", additionalProperties: false, required, properties };
-}
+const placements = {
+  type: "object",
+  maxProperties: 512,
+  propertyNames: { pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]*$" },
+  additionalProperties: closed(
+    {
+      zoneOrOrg: NAME,
+      provider: {
+        enum: [
+          "codex",
+          "claude",
+          "opencode",
+          "antigravity",
+          "acpRegistry_devin",
+          "pi",
+        ],
+      },
+      model: { type: "string", minLength: 1 },
+    },
+    ["zoneOrOrg", "provider", "model"],
+  ),
+};
 
 export const MANIFEST_SCHEMA: SchemaObject = closed(
   {
@@ -39,36 +62,30 @@ export const MANIFEST_SCHEMA: SchemaObject = closed(
           forgeMandate: { type: "boolean" },
           instructions: list(fileIn("instructions")),
           routing: fileIn("routing"),
-          routingScope: closed(
-            {
-              user: NAME,
-              zoneOrOrg: NAME,
-              project: NAME,
-              placements: {
-                type: "object",
-                maxProperties: 512,
-                propertyNames: { pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]*$" },
-                additionalProperties: closed(
-                  {
-                    zoneOrOrg: NAME,
-                    provider: {
-                      enum: [
-                        "codex",
-                        "claude",
-                        "opencode",
-                        "antigravity",
-                        "acpRegistry_devin",
-                        "pi",
-                      ],
-                    },
-                    model: { type: "string", minLength: 1 },
+          routingScope: {
+            anyOf: [
+              closed(
+                { user: NAME, zoneOrOrg: NAME, project: NAME, placements },
+                ["user", "zoneOrOrg", "project", "placements"],
+              ),
+              closed(
+                {
+                  user: NAME,
+                  zoneOrOrg: NAME,
+                  projects: {
+                    type: "object",
+                    minProperties: 1,
+                    maxProperties: 512,
+                    propertyNames: NAME,
+                    additionalProperties: closed({ placements }, [
+                      "placements",
+                    ]),
                   },
-                  ["zoneOrOrg", "provider", "model"],
-                ),
-              },
-            },
-            ["user", "zoneOrOrg", "project", "placements"],
-          ),
+                },
+                ["user", "zoneOrOrg", "projects"],
+              ),
+            ],
+          },
           skills: list({
             type: "string",
             pattern: "^skills/(?:\\*|[a-z0-9][a-z0-9-]*)$",
@@ -76,11 +93,16 @@ export const MANIFEST_SCHEMA: SchemaObject = closed(
           mcp: fileIn("mcp"),
           workflows: list(fileIn("workflows")),
           hooks: list(fileIn("hooks")),
+          blocks: {
+            type: "string",
+            maxLength: 256,
+            pattern: "^blocks(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)+\\.json$",
+          },
           delivery: { const: ["fs"] },
           secretBlock: {
             ...closed(
               {
-                provider: { enum: ["doppler", "deadbolt"] },
+                provider: { enum: Object.keys(SECRET_PROVIDERS) },
                 project: NAME,
                 config: {
                   type: "string",
@@ -91,7 +113,7 @@ export const MANIFEST_SCHEMA: SchemaObject = closed(
               },
               ["provider"],
             ),
-            if: { properties: { provider: { const: "deadbolt" } } },
+            if: { properties: { provider: { enum: EXPERIMENTAL } } },
             then: { required: ["experimental"] },
           },
         },
@@ -116,16 +138,30 @@ export const MANIFEST_SCHEMA: SchemaObject = closed(
   ["schemaVersion", "profile"],
 );
 
+const serverHarnesses = list({ enum: HARNESSES }, 1);
+
 export const MCP_SCHEMA: SchemaObject = closed(
   {
     mcpServers: {
       type: "object",
       propertyNames: { pattern: "^[A-Za-z0-9][A-Za-z0-9_-]*$" },
       additionalProperties: {
+        properties: { harnesses: serverHarnesses },
         anyOf: [
           closed(
             {
-              command: { type: "string", minLength: 1 },
+              harnesses: { type: "array" },
+              command: {
+                anyOf: [
+                  { type: "string", minLength: 1 },
+                  {
+                    type: "object",
+                    minProperties: 1,
+                    propertyNames: { enum: ["linux", "darwin", "win32"] },
+                    additionalProperties: { type: "string", pattern: "\\S" },
+                  },
+                ],
+              },
               args: { type: "array", items: { type: "string" } },
               env: TEXTS,
             },
@@ -133,6 +169,7 @@ export const MCP_SCHEMA: SchemaObject = closed(
           ),
           closed(
             {
+              harnesses: { type: "array" },
               url: { type: "string", pattern: "^https?://" },
               headers: TEXTS,
             },
@@ -143,6 +180,31 @@ export const MCP_SCHEMA: SchemaObject = closed(
     },
   },
   ["mcpServers"],
+);
+
+export const BLOCKS_SCHEMA: SchemaObject = closed(
+  {
+    schemaVersion: { const: "forge.agent-config-blocks/1" },
+    blocks: {
+      ...list(
+        closed(
+          {
+            id: common.$defs.BlockId,
+            package: {
+              ...config.$defs.PackageSource.properties.package,
+              pattern: PACKAGE_NAME,
+            },
+            version: common.$defs.SemVer,
+            digest: common.$defs.Digest,
+            effects: list(common.$defs.EffectName),
+          },
+          ["id", "package", "version", "digest", "effects"],
+        ),
+      ),
+      maxItems: 64,
+    },
+  },
+  ["schemaVersion", "blocks"],
 );
 
 export function skillSchema(name: string): SchemaObject {

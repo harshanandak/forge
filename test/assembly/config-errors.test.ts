@@ -182,15 +182,14 @@ for (const [name, config, refused] of [
       }
       expect(readFileSync(file, "utf8")).toBe(text);
       if (name === "newer key") {
-        const localBlock = join(root, "blocks/work");
         cpSync(
-          resolve(import.meta.dirname, "../../src/blocks/work"),
-          localBlock,
+          resolve(import.meta.dirname, "../../examples/hello-block"),
+          join(root, "blocks/hello"),
           { recursive: true },
         );
         const added = await runCli(
           assembly.catalog,
-          ["block", "add", "./blocks/work"],
+          ["block", "add", "./blocks/hello"],
           localCall(assembly),
         );
         expect(added.envelope.ok, JSON.stringify(added.envelope)).toBe(true);

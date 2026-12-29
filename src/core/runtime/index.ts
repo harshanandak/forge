@@ -4,9 +4,11 @@ import {
   TIMEOUT_BOUNDS,
 } from "./deadline.ts";
 import type { ClockPort } from "../../ports/clock.ts";
+import { attends, spendAttendance, type Attendance } from "./attendance.ts";
 import { InvocationServices, type FinalizerState } from "./services.ts";
 import { bindContext } from "../../contract/context.ts";
 import { ForgeFailure, foregroundRequired } from "../../contract/failure.ts";
+import { boundWarnings } from "../../contract/warnings.ts";
 import { inputError, formatConfigProblem } from "../../contract/input-error.ts";
 import {
   parseUntrustedJson,
@@ -20,7 +22,11 @@ import type {
   ParseLimits,
   DocsRecords,
 } from "../../generated/types.ts";
-import { Catalog, type CapturedBlock } from "../catalog/index.ts";
+import { Catalog, codeFile, type CapturedBlock } from "../catalog/index.ts";
+import type { ExternalProgramHost } from "../../ports/external-program.ts";
+import type { ProcessPort } from "../../ports/process.ts";
+import { externalProgram } from "./external.ts";
+import { NewerStoreError } from "../state/migrations.ts";
 import { TrustStore, refuse } from "../trust/index.ts";
 import type { Handle, LifetimeProvider } from "../../ports/lifetime.ts";
 
@@ -35,7 +41,9 @@ export const DEFAULT_RUNTIME_LIMITS: RuntimeLimits = {
   parse: DEFAULT_PARSE_LIMITS,
 };
 
-export type ServiceHandle = Handle<unknown>;
+export type ServiceHandle = Handle<unknown> & {
+  readonly strictFilesVerified?: boolean;
+};
 
 /** The one refusal of a dry run: this profile has no dry-run execution contract. */
 export function refuseDryRun(): never {
@@ -67,7 +75,13 @@ function onlyPendingLockCleanup(error: unknown, depth = 0): boolean {
   );
 }
 
+type CleanupWarning = { readonly code: string; readonly message: string };
+type ServiceCleanup = (
+  succeeded: boolean,
+) => Promise<CleanupWarning | undefined>;
+
 export interface ServiceScope {
+  readonly onCleanup?: (cleanup: ServiceCleanup) => () => void;
   readonly authorizeFinalizer?: (state: FinalizerState, key: string) => void;
   readonly op: string;
   readonly effects: readonly string[];
@@ -100,9 +114,11 @@ export type RunIsolationPort = LifetimeProvider<RunIsolation, void>;
 export interface RuntimeOptions {
   readonly clock?: ClockPort;
   readonly isolation?: RunIsolationPort;
+  readonly external?: ExternalProgramHost;
   readonly limits?: Partial<RuntimeLimits>;
   readonly drainServicePreparation?: boolean;
   readonly redactInput?: boolean;
+  readonly attendance?: Attendance | undefined;
   readonly observeFailure?: (error: unknown) => void;
   /** Constructs clients exposing only scope.effects, never block-wide grants.
    * The embedding owns capability enforcement and partial-open rollback.
@@ -115,7 +131,7 @@ export interface RuntimeOptions {
 }
 
 /** Bounded JSON encoding never calls getters or toJSON. Runs inside the same deadline as the handler. */
-function encodeOutput(value: unknown, limits: RuntimeLimits): string {
+export function encodeOutput(value: unknown, limits: RuntimeLimits): string {
   let bytes = 0;
   let nodes = 0;
   const ancestors = new Set<object>();
@@ -281,7 +297,7 @@ export function failureEnvelope(
   timeout?: () => string | undefined,
 ): ResultEnvelope {
   const failure =
-    error instanceof ForgeFailure
+    error instanceof ForgeFailure || error instanceof NewerStoreError
       ? error.error
       : {
           code: "BLOCK_EXECUTION_FAILED",
@@ -297,6 +313,15 @@ export function failureEnvelope(
     status: INCOMPLETE_CODES.has(failure.code) ? "INCOMPLETE" : "FAIL",
     error: {
       ...failure,
+      ...(request &&
+      !failure.repair &&
+      (failure.code === "BLOCK_EXECUTION_FAILED" ||
+        failure.code === "INPUT_INVALID" ||
+        failure.code === "CONTEXT_MISSING")
+        ? {
+            repair: `Run forge catalog describe ${request.op} to check the input and required context.`,
+          }
+        : {}),
       ...(message === undefined ? {} : { message }),
       retry: started
         ? "reconcile_first"
@@ -371,7 +396,8 @@ export class Runtime {
     accepted?.(request);
     const { block, operation } = this.#catalog.resolve(request.op);
     const declaration = operation.declaration;
-    if (declaration.foregroundOnly) throw new ForgeFailure(foregroundRequired);
+    if (declaration.foregroundOnly && !attends(this.#options.attendance, value))
+      throw new ForgeFailure(foregroundRequired);
     if (!declaration.callers.includes(request.caller))
       refuse("GRANT_REQUIRED", "caller is not permitted");
     if (request.dryRun === true) refuseDryRun();
@@ -405,6 +431,59 @@ export class Runtime {
     return { request, block, operation, config, context: bound.context };
   }
 
+  deadline(
+    operation: Preflight["operation"],
+    clock: ClockPort = this.#options.clock ?? { now: () => Date.now() },
+    expiry: number = Infinity,
+  ): ReturnType<typeof invocationDeadline> & {
+    readonly preparationTimeoutMs: number;
+    message(started?: boolean): string;
+  } {
+    const budget = invocationDeadline(
+      {
+        declared: operation.declaration.timeoutMs,
+        configured:
+          this.#catalog.config.blocks[operation.instance]?.operationTimeouts?.[
+            operation.declaredOp
+          ],
+        host: this.#catalog.config.runtime?.timeoutMs,
+        embedding: this.#limits.timeoutMs,
+      },
+      clock,
+      expiry,
+    );
+    const preparationTimeoutMs = Math.min(
+      this.#catalog.config.runtime?.timeoutMs ?? TIMEOUT_BOUNDS.maximum,
+      this.#limits.timeoutMs ?? TIMEOUT_BOUNDS.maximum,
+    );
+    const message = (handlerDeadlineStarted = true) => {
+      const host = this.#catalog.config.runtime?.timeoutMs;
+      const embedding = this.#limits.timeoutMs;
+      const value = handlerDeadlineStarted
+        ? budget.timeoutMs
+        : preparationTimeoutMs;
+      if (!handlerDeadlineStarted && host !== value && embedding !== value)
+        return formatConfigProblem(
+          `blocks.${operation.instance}.operationTimeouts["${operation.declaredOp}"]`,
+          "Invocation host preparation deadline expired: configured operation and command timeouts add up to more than Node's largest supported timer (2147483647 ms, about 24.8 days)",
+          `lower blocks.${operation.instance}.operationTimeouts["${operation.declaredOp}"] or blocks.${operation.instance}.config.timeoutMs`,
+        );
+      const key =
+        host === value
+          ? "runtime.timeoutMs"
+          : embedding === value
+            ? "RuntimeOptions.limits.timeoutMs"
+            : `blocks.${operation.instance}.operationTimeouts["${operation.declaredOp}"]`;
+      return formatConfigProblem(
+        key,
+        `Invocation ${handlerDeadlineStarted ? "operation" : "host preparation"} deadline expired: ${key} (${value / 1000} s)`,
+        `increase ${key} to more than ${value / 1000} s`,
+        embedding === value ? "embedding host" : ".forge/config.yaml",
+      );
+    };
+    return { ...budget, preparationTimeoutMs, message };
+  }
+
   /** Parsed values from embeddings are trusted objects; outside text uses invokeText. */
   async invoke(
     value: unknown,
@@ -415,6 +494,7 @@ export class Runtime {
     } = {},
   ): Promise<ResultEnvelope> {
     const checking = options.check === true;
+    const cleanups = new Set<ServiceCleanup>();
     let invocation: InvocationServices | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cancel: (() => void) | undefined;
@@ -425,62 +505,48 @@ export class Runtime {
     let timeoutMessage: (() => string) | undefined;
     let result: ResultEnvelope;
     let failure: unknown;
+    let lateCleanupFailed = false;
+    let replyBuilt = false;
+    const recordLateCleanupFailure = (error: unknown): void => {
+      if (!replyBuilt) {
+        lateCleanupFailed = true;
+        return;
+      }
+      try {
+        this.#options.observeFailure?.(error);
+      } catch (observerFailure) {
+        void observerFailure;
+      }
+    };
     const inherited = options.deadline;
     const clock = inherited ?? this.#options.clock ?? { now: () => Date.now() };
     const expiry = inherited?.expiresAt ?? Infinity;
     try {
-      const flight = this.preflight(value, (valid) => (request = valid));
+      let flight: Preflight;
+      try {
+        flight = this.preflight(value, (valid) => (request = valid));
+      } finally {
+        spendAttendance(this.#options.attendance);
+      }
       request = flight.request;
       if (inherited && !Number.isFinite(expiry))
         refuse("INPUT_INVALID", "Invocation deadline must be finite");
       const { block, operation, config } = flight;
       const declaration = operation.declaration;
+      const program = block.manifest.external && this.#options.external;
+      if (block.manifest.external && (checking || !program))
+        refuse(
+          "PROVIDER_MISSING",
+          "this host cannot run blocks that are separate programs",
+        );
       if (
         this.#catalog.bindings(operation.instance).length > 0 &&
         this.#options.services === undefined
       )
         refuse("PROVIDER_MISSING", "bound clients need a service provider");
-      const budget = invocationDeadline(
-        {
-          declared: declaration.timeoutMs,
-          configured:
-            this.#catalog.config.blocks[operation.instance]
-              ?.operationTimeouts?.[operation.declaredOp],
-          host: this.#catalog.config.runtime?.timeoutMs,
-          embedding: this.#limits.timeoutMs,
-        },
-        clock,
-        expiry,
-      );
-      const preparationTimeoutMs = Math.min(
-        this.#catalog.config.runtime?.timeoutMs ?? TIMEOUT_BOUNDS.maximum,
-        this.#limits.timeoutMs ?? TIMEOUT_BOUNDS.maximum,
-      );
-      timeoutMessage = () => {
-        const host = this.#catalog.config.runtime?.timeoutMs;
-        const embedding = this.#limits.timeoutMs;
-        const value = handlerDeadlineStarted
-          ? budget.timeoutMs
-          : preparationTimeoutMs;
-        if (!handlerDeadlineStarted && host !== value && embedding !== value)
-          return formatConfigProblem(
-            `blocks.${operation.instance}.operationTimeouts["${operation.declaredOp}"]`,
-            "Invocation host preparation deadline expired: configured operation and command timeouts add up to more than Node's largest supported timer (2147483647 ms, about 24.8 days)",
-            `lower blocks.${operation.instance}.operationTimeouts["${operation.declaredOp}"] or blocks.${operation.instance}.config.timeoutMs`,
-          );
-        const key =
-          host === value
-            ? "runtime.timeoutMs"
-            : embedding === value
-              ? "RuntimeOptions.limits.timeoutMs"
-              : `blocks.${operation.instance}.operationTimeouts["${operation.declaredOp}"]`;
-        return formatConfigProblem(
-          key,
-          `Invocation ${handlerDeadlineStarted ? "operation" : "host preparation"} deadline expired: ${key} (${value / 1000} s)`,
-          `increase ${key} to more than ${value / 1000} s`,
-          embedding === value ? "embedding host" : ".forge/config.yaml",
-        );
-      };
+      const budget = this.deadline(operation, clock, expiry);
+      const { preparationTimeoutMs } = budget;
+      timeoutMessage = () => budget.message(handlerDeadlineStarted);
       invocation = new InvocationServices(
         Math.min(clock.now() + preparationTimeoutMs, expiry),
         () => {
@@ -527,6 +593,12 @@ export class Runtime {
             operation.instance,
             flight.context,
             Object.freeze({
+              onCleanup: (cleanup: ServiceCleanup) => {
+                cleanups.add(cleanup);
+                return () => {
+                  cleanups.delete(cleanup);
+                };
+              },
               authorizeFinalizer: (state: FinalizerState, key: string) =>
                 scope.authorizeFinalizer(state, key),
               op: request.op,
@@ -543,22 +615,38 @@ export class Runtime {
           ),
         ),
         async (late) => {
-          if (late?.ownership === "owned") await late.close();
+          if (late?.ownership !== "owned") return;
+          try {
+            await late.close();
+          } catch (error) {
+            recordLateCleanupFailure(error);
+          }
         },
         this.#options.drainServicePreparation,
       );
-      await scope.prepare(handle?.value);
+      const guarded = program
+        ? [handle?.value, program.process]
+        : handle?.value;
+      await scope.prepare(guarded, handle?.strictFilesVerified);
       scope.check();
       // Opening clients may yield; trust must still hold immediately before execution.
       this.#checkTrust(block, declaration.effects);
-      if (this.#options.isolation === undefined)
+      const isolation = program
+        ? externalProgram(block, operation.declaredOp, this.#limits, {
+            ...program,
+            process: scope.wrap(program.process) as ProcessPort,
+          })
+        : this.#options.isolation;
+      if (isolation === undefined)
         refuse("PROVIDER_MISSING", "execution needs an isolation provider");
-      const opened = await scope.wait(
-        this.#options.isolation.open(),
-        async (late) => {
-          if (late.ok) await late.handle.close();
-        },
-      );
+      const opened = await scope.wait(isolation.open(), async (late) => {
+        if (!late.ok) return;
+        try {
+          await late.handle.close();
+        } catch (error) {
+          recordLateCleanupFailure(error);
+        }
+      });
       if (!opened.ok) refuse("PROVIDER_MISSING", opened.unavailable.reason);
       let encoded: unknown;
       try {
@@ -581,8 +669,8 @@ export class Runtime {
         encoded = await scope.wait(
           Promise.resolve(
             opened.handle.value.run({
-              source: block.text(block.manifest.entry),
-              filename: block.manifest.entry,
+              source: block.text(codeFile(block.manifest)),
+              filename: codeFile(block.manifest),
               operation: checking
                 ? `${operation.declaredOp}#check`
                 : operation.declaredOp,
@@ -597,7 +685,7 @@ export class Runtime {
               fail: refuse,
               timeoutMs: Math.max(1, Math.floor(scope.remainingMs())),
               deadline: evaluationDeadline,
-              ...(inherited && { remainingMs: () => scope.remainingMs() }),
+              remainingMs: () => scope.remainingMs(),
               signal: scope.controller.signal,
               settled: () => scope.expire(),
             }),
@@ -626,13 +714,23 @@ export class Runtime {
         warnings: [],
       };
     } catch (error) {
-      result = failureEnvelope(request, error, started, () =>
-        timeoutMessage &&
-        invocation !== undefined &&
-        !inherited &&
-        invocation.remainingMs() <= 0
-          ? timeoutMessage()
-          : undefined,
+      const rejectedBeforeService =
+        error instanceof ForgeFailure &&
+        (error.error.code === "INPUT_INVALID" ||
+          error.error.code === "CONTEXT_MISSING") &&
+        error.error.retry === "never" &&
+        invocation?.serviceAccessed === false;
+      result = failureEnvelope(
+        request,
+        error,
+        started && !rejectedBeforeService,
+        () =>
+          timeoutMessage &&
+          invocation !== undefined &&
+          !inherited &&
+          invocation.remainingMs() <= 0
+            ? timeoutMessage()
+            : undefined,
       );
       failure = error;
     }
@@ -646,6 +744,18 @@ export class Runtime {
       failure = error;
       processCleanupFailed = true;
     }
+    const cleanupWarnings = await Promise.all(
+      Array.from(cleanups, async (cleanup) => {
+        try {
+          return await cleanup(result.ok);
+        } catch {
+          return {
+            code: "SERVICE_CLEANUP_FAILED",
+            message: "owned service cleanup failed",
+          };
+        }
+      }),
+    );
     let serviceCleanupFailed = false;
     let lockCleanupPending = false;
     try {
@@ -680,11 +790,12 @@ export class Runtime {
         },
         warnings: [],
       };
+    replyBuilt = true;
     result = {
       ...result,
-      warnings: [
+      warnings: boundWarnings([
         ...result.warnings,
-        ...(lockCleanupPending
+        ...(lockCleanupPending || lateCleanupFailed
           ? [
               {
                 code: "SERVICE_CLEANUP_FAILED",
@@ -692,8 +803,9 @@ export class Runtime {
               },
             ]
           : []),
+        ...cleanupWarnings.filter((warning) => warning !== undefined),
         ...(invocation?.warnings() ?? []),
-      ],
+      ]),
     };
     const processes = result.ok ? undefined : invocation?.diagnostics();
     if (processes && !result.ok) {

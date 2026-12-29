@@ -1,3 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { Writable } from "node:stream";
+import { isDoctorCommand } from "./doctor-command.ts";
+import { delivery } from "./write-delivery.ts";
 import { version } from "../version.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { escapeDisplayText } from "../contract/display-text.ts";
@@ -6,6 +10,14 @@ import { failure, respond } from "../surface/result.ts";
 import { localCall, withLocalCommandAssembly } from "./index.ts";
 import type { Assembly } from "./index.ts";
 import type { SurfaceCatalog } from "../surface/catalog.ts";
+import { isStatusCommand } from "./up-command.ts";
+
+const streamContext = new AsyncLocalStorage<{ suppressed: boolean }>();
+
+export function suppressStreamedEnvelope(): void {
+  const store = streamContext.getStore();
+  if (store !== undefined) store.suppressed = true;
+}
 
 /** Keep host bootstrap and its failures inside the CLI's response boundary. */
 export async function runLocalCommand(
@@ -27,18 +39,20 @@ export async function runLocalCommand(
 export function localCommandOptions(
   assembly: Assembly,
   catalog: SurfaceCatalog = assembly.catalog,
+  capture = true,
+  env?: Readonly<Record<string, string>>,
 ): CommandOptions {
   return {
     catalog,
     version,
-    call: localCall(assembly),
+    call: localCall(assembly, capture, env),
     coreHelpNouns: ["issue", "check", "pr", "memory"],
     rootHelpDescription:
       "Local-first work ledger and deep memory layer for coding agents (claims, check receipts, merge gates, and a self-hostable Vercel Board-compatible backend).",
     mcp: {
       async open(transportOptions) {
         const { assemblyMcp } = await import("./mcp.ts");
-        return assemblyMcp(assembly).open(transportOptions);
+        return assemblyMcp(assembly, true).open(transportOptions);
       },
     },
   };
@@ -50,9 +64,25 @@ export function dispatchLocalCommand(
   catalog: SurfaceCatalog = assembly.catalog,
   onMcpOutputFailure?: (exitCode: number) => void,
 ): Promise<number> {
-  return runCommand(argv, {
-    ...localCommandOptions(assembly, catalog),
-    ...(onMcpOutputFailure === undefined ? {} : { onMcpOutputFailure }),
+  const capture = !isDoctorCommand(argv);
+  const confirmations: (() => Promise<void>)[] = [];
+  return delivery.run(confirmations, () => {
+    const base = {
+      confirmations,
+      ...localCommandOptions(assembly, catalog, capture),
+      ...(onMcpOutputFailure === undefined ? {} : { onMcpOutputFailure }),
+    };
+    if (!isStatusCommand(argv)) return runCommand(argv, base);
+    const store = { suppressed: false };
+    const output = new Writable({
+      write(chunk: Buffer | string, _encoding, done) {
+        if (store.suppressed) done();
+        else process.stdout.write(chunk, done);
+      },
+    });
+    return streamContext.run(store, () =>
+      runCommand(argv, { ...base, output }),
+    );
   });
 }
 

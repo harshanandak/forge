@@ -3,7 +3,7 @@ import { Buffer } from "node:buffer";
 import * as childProcess from "node:child_process";
 import { dirname, join } from "node:path";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { projectTemp } from "../support/project-temp.ts";
 
 const nativeChildProcess = { ...childProcess };
 const nativeExecFileSync = nativeChildProcess.execFileSync;
@@ -59,7 +59,7 @@ function put(root: string, file: string, text: string): void {
   writeFileSync(join(root, file), text);
 }
 function repository(headFiles: Readonly<Record<string, string>>): string {
-  const root = mkdtempSync(join(tmpdir(), "forge-comment-diff-"));
+  const root = mkdtempSync(join(projectTemp(), "forge-comment-diff-"));
   roots.push(root);
   git(root, "init", "-q");
   git(root, "config", "user.name", "Fixture");
@@ -76,7 +76,7 @@ function repository(headFiles: Readonly<Record<string, string>>): string {
   return root;
 }
 function symlinkRepository(): { root: string; head: string } {
-  const root = mkdtempSync(join(tmpdir(), "forge-comment-diff-"));
+  const root = mkdtempSync(join(projectTemp(), "forge-comment-diff-"));
   git(root, "init", "-q");
   git(root, "config", "user.name", "Fixture");
   git(root, "config", "user.email", "fixture@example.invalid");
@@ -415,4 +415,74 @@ test("one path longer than the budget is read in a chunk of its own", () => {
   expect(longPath.length).toBeGreaterThan(8000);
   const chunks = chunk(["src/a.ts", longPath, "src/b.ts"]);
   expect(chunks.find((part) => part.includes(longPath))).toEqual([longPath]);
+}, 30_000);
+
+test("modified files batch git diff instead of spawning one diff per file", () => {
+  const root = mkdtempSync(join(projectTemp(), "forge-comment-diff-batch-"));
+  roots.push(root);
+  git(root, "init", "-q");
+  git(root, "config", "user.name", "Fixture");
+  git(root, "config", "user.email", "fixture@example.invalid");
+  git(root, "config", "commit.gpgsign", "false");
+  put(root, ".gitattributes", "*.ts binary\n");
+  for (let index = 0; index < 20; index++)
+    put(root, `src/mod-${index}.ts`, `export const a${index} = 1;\n`);
+  put(root, "src/with space.ts", "export const sp = 1;\n");
+  put(root, "src/ünicode-😀.ts", "export const u = 1;\n");
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "base");
+  git(root, "branch", "base");
+  for (let index = 0; index < 20; index++)
+    put(
+      root,
+      `src/mod-${index}.ts`,
+      `export const a${index} = 1;\nexport const b${index} = 2;\n`,
+    );
+  put(root, "src/with space.ts", "export const sp = 2;\n");
+  put(root, "src/ünicode-😀.ts", "export const u = 1;\nexport const v = 2;\n");
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "modified");
+  spawns.length = 0;
+  const snapshot = api().commentDiff(root, "base");
+  const diffCalls = spawns.filter(
+    (entry) => Array.isArray(entry) && entry.includes("diff"),
+  );
+  expect(diffCalls).toHaveLength(2);
+  expect(snapshot.files.size).toBe(22);
+  for (let index = 0; index < 20; index++)
+    expect([
+      ...(snapshot.files.get(`src/mod-${index}.ts`)?.added ?? []),
+    ]).toEqual([2]);
+  expect([...(snapshot.files.get("src/with space.ts")?.added ?? [])]).toEqual([
+    1,
+  ]);
+  expect([...(snapshot.files.get("src/ünicode-😀.ts")?.added ?? [])]).toEqual([
+    2,
+  ]);
+}, 30_000);
+
+test("batched diff parser fails closed on malformed headers or missing files", () => {
+  const module = api() as unknown as {
+    readonly parseBatchedModifiedDiff?: (
+      output: string,
+      files: readonly string[],
+    ) => Map<string, Set<number>>;
+  };
+  const parseBatch = module.parseBatchedModifiedDiff;
+  if (typeof parseBatch !== "function")
+    throw new Error("The batched diff parser is unavailable");
+  expect(() =>
+    parseBatch("diff --git a/src/a.ts b/src/b.ts\n", ["src/a.ts"]),
+  ).toThrow();
+  expect(() =>
+    parseBatch("diff --git a/src/a.ts b/src/a.ts\n", ["src/a.ts", "src/b.ts"]),
+  ).toThrow();
+  expect(() =>
+    parseBatch("diff --git a/src/other.ts b/src/other.ts\n", ["src/a.ts"]),
+  ).toThrow();
+  const parsed = parseBatch(
+    "diff --git a/src/a.ts b/src/a.ts\nold mode 100644\nnew mode 100755\n",
+    ["src/a.ts"],
+  );
+  expect([...(parsed.get("src/a.ts") ?? [])]).toEqual([]);
 }, 30_000);

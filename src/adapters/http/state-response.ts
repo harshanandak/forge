@@ -1,3 +1,4 @@
+import type { StateAnswer } from "../../ports/cloud-http.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { canonicalJson } from "../../core/config/pointer.ts";
 import {
@@ -5,9 +6,8 @@ import {
   validateStateEvent,
   validateStateRecord,
 } from "../../generated/validators.ts";
-import type { LeaseConflict } from "../../generated/types.ts";
 import type * as State from "../../ports/state-protocol.ts";
-import { carriesToken, conflictOf } from "./command-refusal.ts";
+import { carriesToken, conflictOf, storageFields } from "./command-refusal.ts";
 
 const statuses: Record<string, number> = {};
 for (const [status, codes] of [
@@ -24,13 +24,6 @@ for (const [status, codes] of [
 ] as const)
   for (const code of codes.split(" ")) statuses[code] = status;
 type Request = State.StateReadRequest | State.StateCommitRequest;
-export type StateAnswer<T> =
-  | { readonly kind: "ok"; readonly result: T }
-  | {
-      readonly kind: "refused";
-      readonly code: string;
-      readonly lease?: LeaseConflict;
-    };
 const object = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const closed = (v: unknown, keys: string): v is Record<string, unknown> =>
@@ -74,6 +67,12 @@ export function decodeState<
     const { code } = checked.value;
     if (!Object.hasOwn(statuses, code) || statuses[code] !== status)
       return bad();
+    if (code === "STORAGE_LIMIT_EXCEEDED")
+      return {
+        kind: "refused",
+        code,
+        ...storageFields(body.error as Record<string, unknown>, token),
+      };
     if (!code.startsWith("LEASE_")) return { kind: "refused", code };
     const lease =
       call.kind === "commit" && call.fence

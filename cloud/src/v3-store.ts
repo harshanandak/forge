@@ -1,3 +1,9 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { dropV3ReadCaches } from "./v3-read-cache.ts";
+import {
+  isPublisherGrant,
+  type TrustedPublisherGrant,
+} from "./v3-publisher.ts";
 import {
   type LaneControlGlobal,
   type LaneControlIssue,
@@ -59,6 +65,7 @@ import type { roster as checkpointRoster } from "./v3-checkpoint.ts";
 import { decodeEvidence } from "./v3-evidence.ts";
 import {
   commentEffect,
+  createdResult,
   linkEffect,
   noteTouch,
   recordNumber,
@@ -219,7 +226,7 @@ export const TAIL_ROWS = 1024;
 const TAIL_BYTES = 16 * MiB;
 const RAW_TAIL_BYTES = MiB;
 const MAX_JSON_DEPTH = 64;
-const RESTORE_LEASES = 16;
+const RESTORE_LEASES = 64;
 const ACTIVATION_BYTES = 2048;
 const ROOT_FORMAT = "forge-cloud-root/4";
 const KINDS = ["directory", "snapshot", "transcript"];
@@ -265,7 +272,7 @@ const schema = {
 const tables = Object.keys(schema);
 const oldCommits = `SELECT 1 FROM (SELECT count(*) AS n, sum(name='mac') AS m FROM pragma_table_info('${COMMITS}')) WHERE n>0 AND m=0`;
 const legacyTables =
-  "SELECT 1 FROM sqlite_schema WHERE type='table' AND (name GLOB 'state_*' OR (name GLOB 'domain_cloud_*' AND name NOT IN ('domain_cloud_login', 'domain_cloud_browser_attempts', 'domain_cloud_invites', 'domain_cloud_members', 'domain_cloud_orgs', 'domain_cloud_org_members', 'domain_cloud_org_projects'))) LIMIT 1";
+  "SELECT 1 FROM sqlite_schema WHERE type='table' AND (name GLOB 'state_*' OR (name GLOB 'domain_cloud_*' AND name NOT IN ('domain_cloud_login', 'domain_cloud_browser_attempts', 'domain_cloud_invites', 'domain_cloud_members', 'domain_cloud_orgs', 'domain_cloud_org_members', 'domain_cloud_org_projects', 'domain_cloud_pragma'))) LIMIT 1";
 export const PROVISIONED = "provisioned";
 export const STAGED = "restore:next";
 
@@ -290,6 +297,7 @@ export const V3_APPROVALS = "cloud_v3_approvals";
 export const V3_APPROVAL_BROWSER = "cloud_v3_approval_browser";
 export const HOSTED_ROUTING_TABLE = "cloud_hosted_routing";
 const priorV3Tables = [
+  "cloud_v3_publisher",
   ...tables,
   V3_TOKENS,
   V3_APPROVALS,
@@ -571,7 +579,7 @@ const failStorage = (message: string, observed: StorageRefusalDetails) =>
   new ForgeFailure({
     code: "STORAGE_LIMIT_EXCEEDED",
     message,
-    retry: "never",
+    retry: observed.dimension === "leases" ? "reconcile_first" : "never",
     observed,
   });
 const unavailable = () => fail("UNAVAILABLE", "Cloud v3 root is unavailable");
@@ -843,6 +851,7 @@ export function releaseV3ImageMemory(image: V3Image): void {
   image.values.clear();
   image.valueCacheBytes = 0;
   for (const collection of COLLECTIONS) image.entries[collection].clear();
+  dropV3ReadCaches(image);
 }
 
 export type VerifiedDirectories =
@@ -1749,14 +1758,8 @@ function extractFrameValue(
     ) {
       const val = frame.events[0].value;
       const number = Number(String(frame.events[0].key).slice(1));
-      const { id: _id, prefix, ...rest } = val as Record<string, unknown>;
-      if (typeof prefix === "string" && isNat(number))
-        result = {
-          ...rest,
-          id: `${prefix}-${number}`,
-          revision: 1,
-          updatedAt: new Date(frame.time).toJSON(),
-        };
+      if (isNat(number))
+        result = createdResult(frame as unknown as Frame, number, val);
     }
     if (result !== undefined)
       return {
@@ -2314,7 +2317,10 @@ export function activateV3(
     if (counted) observedWork.set(imported, counted);
   }
   if (activationResult.live > RESTORE_LEASES)
-    throw fail("RESTORE_TOO_LARGE", "Too many imported leases for activation");
+    throw fail(
+      "RESTORE_TOO_LARGE",
+      `Too many live claims (limit ${RESTORE_LEASES}). Release finished claims on the source project and export again.`,
+    );
   if (validateBucketPages) {
     const usage = { ...imported.usage };
     const bucketUsage = imported.bucketUsage.map((bucket) => ({ ...bucket }));
@@ -2610,6 +2616,26 @@ export function appendV3Frames(
 
 export { append };
 
+interface WritePolicy {
+  localSource: string | undefined;
+  publisher?: TrustedPublisherGrant;
+}
+const policy = new AsyncLocalStorage<WritePolicy>();
+export function withV3WritePolicy<T>(value: WritePolicy, run: () => T): T {
+  return policy.run(value, run);
+}
+export function checkLocalSourceWrite() {
+  const current = policy.getStore();
+  if (
+    current?.localSource &&
+    !isPublisherGrant(current.publisher, current.localSource)
+  )
+    throw fail(
+      "INPUT_CONFLICT",
+      "This project is published from its local Forge store. Make changes there.",
+    );
+}
+
 function append(
   db: SqlDatabase,
   seal: Seal,
@@ -2642,20 +2668,19 @@ function append(
       throw unavailable();
     }
     if (
-      image.entries.control.has("global") &&
-      readV3GlobalControl(db, image).stopAll !== null &&
       batch.some(
         (frame) => !isObject(frame) || frame.operation !== "lease.release",
       )
-    )
-      throw fail("INPUT_CONFLICT", "The project is stopped");
-    if (
-      isV3Held(db, seal) &&
-      batch.some(
-        (frame) => !isObject(frame) || frame.operation !== "lease.release",
+    ) {
+      if (
+        image.entries.control.has("global") &&
+        readV3GlobalControl(db, image).stopAll !== null
       )
-    )
-      throw fail("INPUT_CONFLICT", "The project is held for migration");
+        throw fail("INPUT_CONFLICT", "The project is stopped");
+      if (isV3Held(db, seal))
+        throw fail("INPUT_CONFLICT", "The project is held for migration");
+      checkLocalSourceWrite();
+    }
     if (bodies.some((body) => Buffer.byteLength(body) > PAGE_BYTES))
       throw fail(
         "STORAGE_LIMIT_EXCEEDED",
@@ -3180,6 +3205,12 @@ export function admissionRefusal(
   );
   if (failing === undefined) return undefined;
   const { dimension, total, limit } = failing;
+  const guidance =
+    dimension === "transcript" ||
+    dimension === "snapshot" ||
+    (dimension === "directory" && limit < DIRECTORY_BYTES)
+      ? " Ask the person running the server to check the storage limit."
+      : "";
   const named =
     dimension === "snapshot"
       ? `snapshot ${groupedBytes(total)} of ${groupedBytes(limit)} bytes (${buckets} buckets x ${groupedBytes(bucketFillBytes)} bytes)`
@@ -3187,7 +3218,10 @@ export function admissionRefusal(
         ? `${dimension} ${total} of ${limit}`
         : `${dimension} ${groupedBytes(total)} of ${groupedBytes(limit)} bytes`;
   return {
-    message: `This project's history is full: ${named}. Ordinary writes are refused to keep room to release leases, stop lanes and restore.`,
+    message:
+      dimension === "leases"
+        ? `Too many live claims (limit ${limit}). Release one with forge issue release <id> and retry.`
+        : `This project's history is full: ${named}. Ordinary writes are refused to keep room to release leases, stop lanes and restore.${guidance}`,
     observed: {
       dimension,
       usedBytes: total,
@@ -3320,6 +3354,8 @@ function digestPointerFor(
     collection !== "link"
   )
     return undefined;
+  if (operation === "issue.reopen" && collection === "comment")
+    return undefined;
   if (!("value" in slot)) return undefined;
   if (transcriptPage === undefined) return undefined;
   if (
@@ -3366,7 +3402,7 @@ function digestPointerFor(
 
 function apply(
   image: V3Image,
-  frame: Pick<Frame, "events">,
+  frame: Pick<Frame, "events"> & Partial<Pick<Frame, "operation">>,
   sequence: number,
   writes: readonly SlotWrite[],
   transcriptPage?: number,
@@ -3418,6 +3454,7 @@ function apply(
         slot,
         sequence,
         transcriptPage,
+        frame.operation === "issue.reopen" ? frame.operation : undefined,
       );
       if (entry) {
         if (entry.cache)
@@ -3504,7 +3541,7 @@ export function revokeV3Leases(
   db: SqlDatabase,
   seal: Seal,
   image: V3Image,
-  token: TokenFields,
+  token: TokenFields & { coveredUntil?: number },
   now: number,
 ) {
   return revokeV3LeasesForTokens(db, seal, image, [token], now);
@@ -3514,7 +3551,7 @@ export function revokeV3LeasesForTokens(
   db: SqlDatabase,
   seal: Seal,
   image: V3Image,
-  tokens: readonly TokenFields[],
+  tokens: readonly (TokenFields & { coveredUntil?: number })[],
   now: number,
 ) {
   const family = "lease" as const;
@@ -3538,7 +3575,11 @@ export function revokeV3LeasesForTokens(
       if (!prior || prior.releasedAt !== undefined) continue;
       const held = prior.holder.session;
       const retryUntil = Date.parse(prior.expiresAt);
-      if (held.device !== device || held.id !== session || !(retryUntil > now))
+      if (
+        held.device !== device ||
+        held.id !== session ||
+        !(retryUntil > (token.coveredUntil ?? now))
+      )
         continue;
       const input = { ...prior, rawId, requestId, scope };
       const command = { ...input, route: "release" as const, ttlMs: null };
@@ -3554,7 +3595,11 @@ export function revokeV3LeasesForTokens(
   return released;
 }
 
+export const reopenStepId = (id: string) =>
+  "c2:" + digestBytes("reopen:" + id).slice(7);
+
 type IssueClaim = Pick<LeaseCommand, "subject" | "holder"> & {
+  reopenStep?: string;
   prefix: string;
   ttlMs: number;
 };
@@ -3580,6 +3625,7 @@ export function inboundRenewal(
   },
   now: number,
 ): LeaseRecord | undefined {
+  checkLocalSourceWrite();
   const { subject, holder, generation, ttlMs } = renew;
   const decision = decideLease(current, {
     mode: "held",
@@ -3704,11 +3750,21 @@ export function claimEffect(
     });
   }
   checkTtl(ttlMs, expiresAt, time);
-  const lease = transition(
-    { route: "claim", subject, holder, ttlMs, generation: null },
-    current,
-    time,
-  );
+  const step = claim.reopenStep;
+  const retain =
+    step !== undefined &&
+    current &&
+    holds({ ...current }, time) &&
+    canonicalJson(current.holder) === canonicalJson(holder);
+  if (retain && Date.parse(current.expiresAt) > expiresAt)
+    throw fail("INPUT_INVALID", "Lease exceeds the token expiry");
+  const lease = retain
+    ? current
+    : transition(
+        { route: "claim", subject, holder, ttlMs, generation: null },
+        current,
+        time,
+      );
   checkLeaseRecord(lease);
   const readSet = [{ id, ...record }, ...dependencies].map(
     ({ id, revision }) => ({
@@ -3719,7 +3775,16 @@ export function claimEffect(
   const { generation, expiresAt: expiry } = lease;
   return {
     lease,
-    events: [{ subject, prefix, holder, ttlMs, readSet }],
+    events: [
+      {
+        subject,
+        prefix,
+        holder,
+        ttlMs,
+        readSet,
+        ...(step && { reopenStep: step }),
+      },
+    ],
     result: { id: shownId(id, prefix), generation, expiresAt: expiry },
   };
 }
@@ -3731,6 +3796,11 @@ function verifyClaimFrame(image: V3Image, frame: Frame): Frame {
     return frame;
   }
   const claim = frame.events[0] as IssueClaim;
+  if (claim?.reopenStep !== undefined) {
+    const step = claim.reopenStep;
+    if (step !== reopenStepId(outcome.id) || !image.entries.outcome.has(step))
+      throw unavailable();
+  }
   if (image.entries.witness.has(outcome.id)) throw unavailable();
   try {
     const { lease, events, result } = claimEffect(
@@ -3989,6 +4059,7 @@ export function leaseV3(
             prior.outcome.result ?? prior.lease,
             read,
             now,
+            expiresAt,
           ),
         };
       }

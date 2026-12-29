@@ -4,10 +4,13 @@ import {
   postToolUse,
   stopHook,
 } from "./orientation.ts";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { secretShape } from "../../blocks/agent-config/secrets.ts";
+import { homedir, tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
 import {
+  createPrivateRunDirectory,
+  removePrivateTreeNow,
   attempt,
   errorCode,
   nodeFallbackFiles,
@@ -24,6 +27,7 @@ import { nodeProjectFiles } from "../../adapters/fs/project-files.ts";
 import { MANIFEST_SCHEMA } from "../../blocks/agent-config/schemas.ts";
 import {
   compileBundle,
+  MANIFEST_PATH,
   type AgentConfigManifest,
 } from "../../blocks/agent-config/index.ts";
 import {
@@ -39,22 +43,31 @@ import {
 import {
   APPLIED_SCHEMA_VERSION,
   buildApplyJournal,
+  FORMER_ROUTING_POLICY_PATH,
   isRemovableStandalonePath,
   parseAppliedState,
   parseApplyJournal,
   planApply,
   planKeyStates,
   planTargetPaths,
+  ROUTING_POLICY_PATH,
   type AppliedStateRecord,
   type LinkedClaudeSkills,
 } from "../../blocks/agent-config/plan.ts";
 import {
+  poolKeyFor,
   parseQuotaSnapshot,
-  type PaceSize,
   type SnapshotParse,
-} from "../../blocks/agent-config/quota-pace.ts";
+} from "../../blocks/routing/quota-pace.ts";
 import type { ConfigProblem } from "../../blocks/agent-config/secrets.ts";
-import { resolveRouteChain } from "../../blocks/agent-config/resolve-route.ts";
+import { selectRoutingScope } from "../../blocks/routing/routing-scope.ts";
+import type { RoutingPolicy } from "../../blocks/routing/routing-policy.ts";
+import {
+  eligibleChain,
+  matches,
+  resolveRouteChain,
+  type VerifiedScope,
+} from "../../blocks/routing/resolve-route.ts";
 import { PIN_PATH, parseSource } from "../../blocks/agent-config/source.ts";
 import {
   normalizePublicKeyPem,
@@ -70,9 +83,13 @@ import { digestBytes } from "../../core/config/pointer.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type { ForegroundHandler } from "../first-party.ts";
 import {
+  refuseFilteredPaths,
   assertNoConfigFilters,
   assertNoUnrelatedStagedPaths,
+  fetchUpstream,
+  syncStatus,
   gitRunner,
+  readGit,
   commitSha,
   completedHead,
   headUnavailable,
@@ -89,6 +106,7 @@ import {
   type Expected,
   type Settle,
 } from "./git-sync.ts";
+import type { OpenBlockTrust } from "./listed-blocks.ts";
 import { auditHarnessMemory } from "./migrate.ts";
 import {
   createApplyBackup,
@@ -117,8 +135,15 @@ const CONFIGURATION = {
     "skills",
     "workflows",
   ],
-  files: ["agent-config.yaml", PIN_PATH],
+  files: [MANIFEST_PATH, PIN_PATH],
 };
+const configurationFor = (...manifests: readonly AgentConfigManifest[]) => ({
+  folders: CONFIGURATION.folders,
+  files: [
+    ...CONFIGURATION.files,
+    ...new Set(manifests.flatMap(({ profile }) => profile.blocks ?? [])),
+  ],
+});
 const INSTALLED_BYTES = 1_048_576;
 const SHOWN_PROBLEMS = 50;
 const MAX_TRUST_REVISION = 1_000_000_000;
@@ -154,12 +179,20 @@ function installedState({ path, owns, content }: RenderedFile): string {
 }
 
 function loadAndRender(root: string) {
-  const files = readNamedFiles(root, CONFIGURATION);
+  const named = readNamedFiles(root, { folders: [], files: [MANIFEST_PATH] });
+  const manifest = parseSource(
+    MANIFEST_PATH,
+    new TextDecoder().decode(named.get(MANIFEST_PATH)),
+    MANIFEST_SCHEMA,
+    yamlConfigCodec,
+  );
+  const parsed = manifest.ok ? [manifest.value as AgentConfigManifest] : [];
+  const files = readNamedFiles(root, configurationFor(...parsed));
   const compiled = compileBundle(files, yamlConfigCodec);
   if (!compiled.ok) return invalid(compiled.problems);
   const { bundle } = compiled;
   const instructions = renderInstructions(bundle);
-  const mcp = renderMcp(bundle);
+  const mcp = renderMcp(bundle, process.platform);
   if (!instructions.ok || !mcp.ok)
     return invalid(
       [instructions, mcp].flatMap((each) => (each.ok ? [] : each.problems)),
@@ -182,40 +215,65 @@ async function requireApproval(
     );
 }
 
-function check(root: string, deviceRoot: string): object {
+async function check(
+  root: string,
+  deviceRoot: string,
+  _args: object,
+  _approve: AttendedApproval,
+  _signal: AbortSignal | undefined,
+  openBlockTrust: OpenBlockTrust | undefined,
+) {
   const { files, bundle, instructions, mcp } = loadAndRender(root);
+  const { listedBlocks } = await import("./listed-blocks.ts");
+  const listed = await listedBlocks(bundle.listedBlocks, openBlockTrust);
+  const trust = readDeviceTrust(deviceRoot);
+  const applied = readAppliedState(deviceRoot);
+  const pinBytes = files.get(PIN_PATH);
   const state = verifyBundleTrust({
-    trust: readDeviceTrust(deviceRoot),
+    trust,
     profile: bundle.manifest.profile.name,
     bundleDigest: bundle.bundleDigest,
-    pinBytes: files.get(PIN_PATH),
-    appliedRevision: readAppliedState(deviceRoot)?.revision,
+    pinBytes,
+    appliedRevision: applied?.revision,
   });
   return {
-    profile: bundle.manifest.profile.name,
-    digest: bundle.bundleDigest,
-    files: instructions.files.map((file) => ({
-      agent: file.harness,
-      path: file.path,
-      owns: file.owns,
-      state: installedState(file),
-    })),
-    servers: mcp.rendered.map(({ harness, path, servers }) => ({
-      agent: harness,
-      path,
-      names: Object.keys(servers),
-    })),
-    skills: bundle.skills.map(({ name }) => name),
-    variables: mcp.variables,
-    unsupported: mcp.unsupported,
-    trust: state.ok
-      ? { state: "trusted", source: state.source, revision: state.revision }
-      : { state: state.code.toLowerCase(), message: state.message },
+    report: {
+      sync: await syncStatus(
+        root,
+        applied?.bundleDigest === bundle.bundleDigest,
+        _signal,
+      ),
+      profile: bundle.manifest.profile.name,
+      digest: bundle.bundleDigest,
+      files: instructions.files.map((file) => ({
+        agent: file.harness,
+        path: file.path,
+        owns: file.owns,
+        state: installedState(file),
+      })),
+      servers: mcp.rendered.map(({ harness, path, servers }) => ({
+        agent: harness,
+        path,
+        names: Object.keys(servers),
+      })),
+      skills: bundle.skills.map(({ name }) => name),
+      variables: mcp.variables,
+      unsupported: mcp.unsupported,
+      ...(mcp.excluded ? { excluded: mcp.excluded } : {}),
+      blocks: listed.states,
+      trust: state.ok
+        ? { state: "trusted", source: state.source, revision: state.revision }
+        : { state: state.code.toLowerCase(), message: state.message },
+    },
+    configured:
+      trust !== undefined || applied !== undefined || pinBytes !== undefined,
   };
 }
 
-function quotaSnapshot(home: string): SnapshotParse {
-  const override = process.env.FORGE_QUOTA_SNAPSHOT;
+function quotaSnapshot(
+  home: string,
+  override: string | undefined,
+): SnapshotParse {
   const path =
     override === undefined ? join(home, QUOTA_SNAPSHOT_PATH) : override;
   const read = attempt(() =>
@@ -235,22 +293,52 @@ function quotaSnapshot(home: string): SnapshotParse {
   }
 }
 
-function trustedRoute(
+type CheckedRouting = {
+  policy: Extract<RoutingPolicy, { available: true }>;
+  scope: VerifiedScope;
+};
+
+export function routingSource(
   root: string,
   deviceRoot: string,
-  role: string,
-  request: {
-    readonly size?: PaceSize;
-    readonly explicit?: readonly string[];
-  },
+  env: Readonly<Record<string, string>>,
+): ReturnType<typeof readSource> {
+  return readSource(root, deviceRoot, basename(root), env);
+}
+
+function readSource(
+  root: string,
+  deviceRoot: string,
+  project: unknown,
+  env?: Readonly<Record<string, string>>,
+):
+  | "untrusted"
+  | "invalid-project"
+  | (CheckedRouting & {
+      quota: SnapshotParse["snapshot"];
+      warning: SnapshotParse["warning"];
+    }) {
+  try {
+    return trustedSource(root, deviceRoot, project, env) ?? "untrusted";
+  } catch {
+    refuse("INPUT_CONFLICT", "Cannot verify the applied routing policy.");
+  }
+}
+
+function trustedSource(
+  root: string,
+  deviceRoot: string,
+  project: unknown,
+  env?: Readonly<Record<string, string>>,
 ) {
-  const path = ".agent-state/routing-policy.json";
   const applied = readAppliedState(deviceRoot);
-  const configuredHome =
-    process.platform === "win32" ? process.env.USERPROFILE : process.env.HOME;
-  if (!configuredHome || !applied?.files[path]) return;
-  const home = homedir();
-  if (!home) return;
+  const path = applied?.files[ROUTING_POLICY_PATH]
+    ? ROUTING_POLICY_PATH
+    : FORMER_ROUTING_POLICY_PATH;
+  const environment = env ?? process.env;
+  const home =
+    process.platform === "win32" ? environment.USERPROFILE : environment.HOME;
+  if (!home || !applied?.files[path]) return;
   const { files, bundle } = loadAndRender(root);
   const { profile } = bundle.manifest;
   const scope = profile.routingScope;
@@ -269,7 +357,7 @@ function trustedRoute(
   });
   if (!verified.ok || verified.revision !== applied.revision) return;
   const digest = digestBytes(
-    nodeProjectFiles(home).read(path, INSTALLED_BYTES),
+    nodeProjectFiles(home, { strict: true }).read(path, INSTALLED_BYTES),
   );
   if (
     digest !== applied.files[path] ||
@@ -290,31 +378,79 @@ function trustedRoute(
   );
   const policy = bundle.routingPolicy;
   if (!policy.available) return;
-  const deniedTargets = Object.keys(policy.targets).filter((id) =>
-    denied.has(policy.targets[id]!.provider.toLowerCase()),
+  const selected = selectRoutingScope(scope, project);
+  if (!selected) return "invalid-project" as const;
+  const source = restrictRouting(policy, selected, denied);
+  if (!source) return;
+  const { snapshot: quota, warning } = quotaSnapshot(
+    home,
+    environment.FORGE_QUOTA_SNAPSHOT,
   );
-  const snapshot = quotaSnapshot(home);
+  if (!env) return { ...source, policy, quota, warning };
+  const keys = new Set(
+    quota &&
+      Object.values(source.policy.targets).map((target) =>
+        poolKeyFor(target, quota),
+      ),
+  );
   return {
-    warning: snapshot.warning,
-    result: resolveRouteChain(
-      policy,
-      {
-        ...scope,
-        restrictions: { user: {}, zoneOrOrg: { deniedTargets }, project: {} },
-      },
-      role,
-      Date.now(),
-      {
-        ...(snapshot.snapshot === undefined
-          ? {}
-          : { quota: snapshot.snapshot }),
-        ...(request.size === undefined ? {} : { size: request.size }),
-        ...(request.explicit === undefined
-          ? {}
-          : { explicit: request.explicit }),
-      },
-    ),
+    ...source,
+    quota: quota && {
+      ...quota,
+      pools: Object.fromEntries(
+        Object.entries(quota.pools).filter(([id]) => keys.has(id)),
+      ),
+    },
+    warning: warning && "quota snapshot ignored",
   };
+}
+
+export function restrictRouting(
+  policy: Extract<RoutingPolicy, { available: true }>,
+  selected: NonNullable<ReturnType<typeof selectRoutingScope>>,
+  denied: ReadonlySet<string>,
+): CheckedRouting | undefined {
+  if (
+    Object.values(policy.targets).some((target) =>
+      denied.has(target.provider.toLowerCase()),
+    )
+  )
+    return;
+  const scope = {
+    ...selected,
+    placements: Object.fromEntries(
+      Object.entries(selected.placements).filter(
+        ([, placement]) =>
+          placement.zoneOrOrg === selected.zoneOrOrg &&
+          !denied.has(placement.provider.toLowerCase()),
+      ),
+    ),
+    restrictions: { user: {}, zoneOrOrg: {}, project: {} },
+  };
+  const targets: Record<string, (typeof policy.targets)[string]> = {};
+  function projectRoute(first: string) {
+    const ids = eligibleChain(policy, scope, first);
+    for (const id of ids) {
+      const { fallbacks: _fallbacks, ...target } = policy.targets[id]!;
+      targets[id] = target;
+    }
+    return { target: ids[0] ?? "", ...(ids.length > 1 ? { chain: ids } : {}) };
+  }
+  const roles = Object.fromEntries(
+    Object.entries(policy.roles)
+      .filter(([, role]) => matches(scope, role.scope))
+      .map(([name, role]) => [name, { ...role, ...projectRoute(role.target) }]),
+  );
+  const temporary = policy.temporary
+    .filter(
+      (entry) =>
+        Object.hasOwn(roles, entry.role) && matches(scope, entry.scope),
+    )
+    .map(({ reason: _reason, ...entry }) => ({
+      ...entry,
+      ...projectRoute(entry.target),
+    }));
+  return { policy: { available: true, roles, temporary, targets }, scope };
 }
 
 function route(
@@ -329,17 +465,32 @@ function route(
   const explicit = Array.isArray(args.explicit)
     ? args.explicit.filter((id): id is string => typeof id === "string")
     : undefined;
-  let found: ReturnType<typeof trustedRoute>;
-  try {
-    found = trustedRoute(root, deviceRoot, String(args.role), {
-      ...(size === undefined ? {} : { size }),
-      ...(explicit === undefined ? {} : { explicit }),
-    });
-  } catch {
-    refuse("INPUT_CONFLICT", "Cannot verify the applied routing policy.");
-  }
-  if (found?.result.ok) {
-    const { result, warning } = found;
+  const found = readSource(
+    root,
+    deviceRoot,
+    Object.hasOwn(args, "project") ? args.project : undefined,
+  );
+  if (found === "invalid-project")
+    refuse(
+      "INPUT_INVALID",
+      "Pass --project with the exact name of a project in the trusted routing scope.",
+    );
+  const result =
+    found === "untrusted"
+      ? undefined
+      : resolveRouteChain(
+          found.policy,
+          found.scope,
+          String(args.role),
+          Date.now(),
+          {
+            ...(found.quota === undefined ? {} : { quota: found.quota }),
+            ...(size === undefined ? {} : { size }),
+            ...(explicit === undefined ? {} : { explicit }),
+          },
+        );
+  if (result?.ok) {
+    const warning = found === "untrusted" ? undefined : found.warning;
     return {
       primary: result.primary,
       fallbacks: result.fallbacks,
@@ -349,7 +500,6 @@ function route(
       },
     };
   }
-  const result = found?.result;
   if (result?.ok === false && result.code === "UNKNOWN_ROLE")
     refuse("INPUT_INVALID", "Unknown routing role.");
   if (result?.ok === false && result.code === "QUOTA_EXHAUSTED")
@@ -426,7 +576,7 @@ async function trust(
   args: Record<string, unknown>,
   approve: AttendedApproval,
 ): Promise<object> {
-  const { bundle } = loadAndRender(root);
+  const { bundle, files } = loadAndRender(root);
   const profile = bundle.manifest.profile.name;
   const digest = bundle.bundleDigest;
   const existing = readDeviceTrust(deviceRoot);
@@ -444,9 +594,29 @@ async function trust(
       "Device applied state belongs to a different profile.",
     );
   const floorRevision = Math.max(existing.revision, applied?.revision ?? 0);
+  function signedRevision(
+    record: NonNullable<typeof existing>,
+    pinBytes: Uint8Array | undefined,
+    floor: number,
+  ) {
+    if (!record.publicKey) return undefined;
+    const verified = verifyBundleTrust({
+      trust: record,
+      profile,
+      bundleDigest: digest,
+      pinBytes,
+      appliedRevision: floor,
+    });
+    if (!verified.ok) refuse(trustErrorCode(verified.code), verified.message);
+    if (args.revision !== undefined && args.revision !== verified.revision)
+      refuse("INPUT_CONFLICT", "Use the revision signed in bundle.pin.json.");
+    return verified.revision;
+  }
+  const signed = signedRevision(existing, files.get(PIN_PATH), floorRevision);
   const revision =
-    typeof args.revision === "number" ? args.revision : floorRevision + 1;
-  if (revision <= floorRevision)
+    signed ??
+    (typeof args.revision === "number" ? args.revision : floorRevision + 1);
+  if (signed === undefined && revision <= floorRevision)
     refuse(
       "INPUT_CONFLICT",
       "Trust revision must exceed the current trusted and applied revision.",
@@ -472,14 +642,17 @@ async function trust(
       !current ||
       current.profile !== profile ||
       (currentApplied && currentApplied.profile !== profile) ||
-      revision <= currentFloor ||
+      current.publicKey !== existing.publicKey ||
+      (signed === undefined && revision <= currentFloor) ||
       revision > MAX_TRUST_REVISION
     )
       refuse("INPUT_CONFLICT", "Device trust changed during approval.");
-    const latest = loadAndRender(root).bundle;
+    const { bundle: latest, files: latestFiles } = loadAndRender(root);
     if (
       latest.manifest.profile.name !== profile ||
-      latest.bundleDigest !== digest
+      latest.bundleDigest !== digest ||
+      signedRevision(current, latestFiles.get(PIN_PATH), currentFloor) !==
+        signed
     )
       refuse(
         "INPUT_CONFLICT",
@@ -636,7 +809,8 @@ async function apply(
   deviceRoot: string,
   args: Record<string, unknown>,
   approve: AttendedApproval,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  openBlockTrust: OpenBlockTrust | undefined,
 ): Promise<object> {
   return withAgentConfigLock(deviceRoot, async () => {
     const nonInteractive = args.nonInteractive === true;
@@ -670,7 +844,8 @@ async function apply(
         trust,
         profile,
         bundleDigest: bundle.bundleDigest,
-        pinBytes: nonInteractive ? undefined : files.get(PIN_PATH),
+        pinBytes:
+          nonInteractive && !trust?.publicKey ? undefined : files.get(PIN_PATH),
         appliedRevision: applied?.revision,
       });
       if (!verified.ok) {
@@ -727,6 +902,8 @@ async function apply(
       envPresent,
       profile,
     } = prepared;
+    const { listedBlocks } = await import("./listed-blocks.ts");
+    const listed = await listedBlocks(bundle.listedBlocks, openBlockTrust);
     const home = homedir();
     const skillNames = claudeSkillNamesFromPaths([
       ...bundle.skills.map(({ name }) => `.claude/skills/${name}/`),
@@ -886,7 +1063,7 @@ async function apply(
       changedSections: plan.changedSections,
       written: changedWrites.map(({ path }) => path),
       ...(writtenBackupId !== undefined ? { backupId: writtenBackupId } : {}),
-      notices: plan.notices,
+      notices: [...plan.notices, ...listed.notices],
     };
   });
 }
@@ -938,7 +1115,7 @@ function migrate(
   _root: string,
   _deviceRoot: string,
   args: Record<string, unknown>,
-): object {
+) {
   if (args.dryRun !== false) {
     const harnesses = Array.isArray(args.harnesses)
       ? args.harnesses.filter(
@@ -988,12 +1165,293 @@ function requireBoundProfile(profile: string, deviceRoot: string): void {
     refuse("INPUT_CONFLICT", "This device is bound to a different profile.");
 }
 
-async function pull(
-  root: string,
-  deviceRoot: string,
-  signal?: AbortSignal,
-): Promise<object> {
-  const profile = loadAndRender(root).bundle.manifest.profile.name;
+async function completeSync(
+  operation: "pull" | "push",
+  result: object,
+  accept: (commit: string) => Promise<void>,
+  commit: string,
+) {
+  try {
+    await accept(commit);
+    return { result, warnings: [] };
+  } catch {
+    return {
+      result,
+      warnings: [
+        {
+          code: "UNAVAILABLE",
+          message: `Setup ${operation} succeeded, but Forge could not save the accepted upstream commit ${commit} locally. Run ${operation === "push" ? "forge setup push --message retry" : "forge setup pull"} again to update the record.`,
+        },
+      ],
+    };
+  }
+}
+
+function visible(value: unknown) {
+  return JSON.stringify(value, (_key, item: unknown) =>
+    item instanceof Uint8Array
+      ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(item)
+      : item,
+  ).replace(
+    /[^ -~]/g,
+    (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
+  );
+}
+
+async function previewTree(root: string, device: string, signal?: AbortSignal) {
+  const options = ["--no-replace-objects", "-c", "core.hooksPath=/dev/null"];
+  const git = await readGit(root, 55000, options, signal);
+  const read = async (...args: string[]) => {
+    const result = await git.run(args[0]!, args);
+    mustSucceed(args[0]!, result);
+    if (result.truncated || result.stdout.includes("\uFFFD"))
+      refuse(
+        "LIMIT_EXCEEDED",
+        "Cannot display safely. Inspect git diff HEAD @{upstream}.",
+      );
+    return result.stdout;
+  };
+  const conflict = (message: string) => refuse("INPUT_CONFLICT", message);
+  const before = await commitSha(git);
+  if (!(await read("branch", "--show-current")).trim())
+    conflict("Detached HEAD. Switch to a tracking branch with git switch.");
+  const location = async (flag: string) =>
+    (await read("rev-parse", flag)).replace(/\r?\n$/, "");
+  const prefix = await location("--show-prefix");
+  options.push("-C", await location("--show-toplevel"));
+  const tree = async (sha: string) => {
+    const rows = (await read("ls-tree", "-rzl", sha))
+      .split("\0")
+      .filter(Boolean);
+    return new Map(
+      rows.map((row) => {
+        const tab = row.indexOf("\t"),
+          path = row.slice(tab + 1);
+        if (secretShape(path))
+          conflict("Remove secret from file name [redacted].");
+        if (
+          !/^[\w./ -]+$/.test(path) ||
+          path.split("/").some((p) => /[. ]$/.test(p) || /^\.git$/i.test(p))
+        )
+          refuse("INPUT_INVALID", "Rename unsafe Git paths before preview.");
+        const [mode, , id, size] = row.slice(0, tab).split(/ +/);
+        if (!/^100(644|755)$/.test(mode!))
+          conflict(`Remove link or submodule ${visible(path)}.`);
+        return [path, { mode, id: id!, size: Number(size) }];
+      }),
+    );
+  };
+  const local = await tree(before);
+  await assertNoConfigFilters(git, ["."], "pulling");
+  const clean = async (...args: string[]) => {
+    const r = await git.run(args[0]!, args);
+    return r.exitCode === 0 && !r.timedOut;
+  };
+  const diff = ["--no-ext-diff", "--no-textconv", "--ignore-cr-at-eol"];
+  if (
+    !(await clean("diff", "--quiet", ...diff)) ||
+    !(await clean("diff", "--quiet", ...diff, "--cached")) ||
+    (await read("ls-files", "--others", "--exclude-standard", "-z"))
+  )
+    conflict("Commit or stash local changes before preview.");
+  const { target } = await fetchUpstream(git, root, device, "preview");
+  if (!target) refuse("UNAVAILABLE", "Missing upstream commit.");
+  if (!(await clean("merge-base", "--is-ancestor", before, target)))
+    conflict(
+      "Split or rewound history. Inspect git log --all and reconcile with the owner.",
+    );
+  const incoming = await tree(target);
+  const paths = [...new Set([...local.keys(), ...incoming.keys()])];
+  await refuseFilteredPaths(git, paths, "pulling", target);
+  await refuseFilteredPaths(git, paths, "pulling");
+  const files = new Map<string, string>();
+  for (const [path, { id, size }] of incoming) {
+    if (!path.startsWith(prefix)) continue;
+    if (size > 65536)
+      refuse(
+        "LIMIT_EXCEEDED",
+        `Oversized ${visible(path)}. Inspect git diff ${before} ${target}.`,
+      );
+    const text = await read("cat-file", "blob", id);
+    if (
+      Buffer.byteLength(text) !== size ||
+      text.includes("\0") ||
+      text
+        .split("\n")
+        .some((line) => secretShape(line, !path.endsWith("bundle.pin.json")))
+    )
+      refuse(
+        "INPUT_INVALID",
+        `Remove secret or invalid content in ${visible(path)}.`,
+      );
+    files.set(path.slice(prefix.length), text);
+  }
+  const temp = createPrivateRunDirectory(tmpdir());
+  try {
+    const output = nodeConfigFiles(temp, { strict: true });
+    for (const [path, text] of files)
+      output.write(path, Buffer.from(text), undefined);
+    const rendered = loadAndRender(temp);
+    return { before, target, rendered, prefix, paths, local, incoming };
+  } finally {
+    removePrivateTreeNow(temp);
+  }
+}
+
+async function previewPull(root: string, device: string, signal?: AbortSignal) {
+  const tree = await previewTree(root, device, signal);
+  const { before, target, rendered, prefix, paths } = tree;
+  const { bundle: local, files: checkout } = loadAndRender(root);
+  const sources = (bundle: typeof local) => {
+    const selected = new Set([MANIFEST_PATH]);
+    if (bundle.manifest.profile.blocks)
+      selected.add(bundle.manifest.profile.blocks);
+    for (const file of [
+      ...bundle.routing,
+      ...bundle.instructions,
+      ...bundle.skills.flatMap((skill) => skill.files),
+      ...bundle.externalSkills,
+      ...bundle.mcp,
+      ...bundle.workflows,
+      ...bundle.hooks,
+      ...bundle.secrets,
+    ])
+      selected.add(file.path);
+    return selected;
+  };
+  const ignored = [...sources(local)]
+    .filter((path) => checkout.has(path) && !tree.local.has(prefix + path))
+    .slice(0, 5);
+  if (ignored.length) {
+    const names = ignored.map((path) =>
+      secretShape(path) ? "[redacted]" : prefix + path,
+    );
+    refuse(
+      "INPUT_CONFLICT",
+      `Track ignored sources or move them out of the checkout: ${visible(names)}`,
+    );
+  }
+  const { bundle, instructions, mcp, files } = rendered;
+  const profile = bundle.manifest.profile.name;
+  requireBoundProfile(profile, device);
+  const previous = readAppliedState(device);
+  if (
+    local.manifest.profile.name !== profile ||
+    (previous && previous.profile !== profile)
+  )
+    refuse(
+      "INPUT_CONFLICT",
+      "Restore the original profile or initialize a separate device.",
+    );
+  const trust = readDeviceTrust(device);
+  const digest = bundle.bundleDigest;
+  if (trust?.publicKey) {
+    const verified = verifyBundleTrust({
+      trust,
+      profile,
+      bundleDigest: digest,
+      pinBytes: files.get(PIN_PATH),
+      appliedRevision: previous?.revision,
+    });
+    if (!verified.ok) refuse(trustErrorCode(verified.code), verified.message);
+  }
+  const envPresent = environmentPresent();
+  const missing = missingHttpVariables(mcp.rendered, mcp.variables, envPresent);
+  if (missing.length) refuseMissingHttpVariables(missing);
+  const home = homedir();
+  const linkedClaudeSkills = detectLinkedClaudeSkills(
+    home,
+    claudeSkillNamesFromPaths([
+      ...bundle.skills.map(({ name }) => `.claude/skills/${name}/`),
+      ...Object.keys(previous?.files ?? {}),
+    ]),
+  );
+  const existing = new Map<string, Uint8Array | "unreadable">();
+  const targets = nodeConfigFiles(home, { strict: true });
+  for (const path of planTargetPaths(
+    bundle,
+    instructions.files,
+    mcp.rendered,
+    previous,
+    linkedClaudeSkills,
+  )) {
+    try {
+      const bytes = targets.read(path, INSTALLED_BYTES);
+      if (bytes) existing.set(path, bytes);
+    } catch {
+      existing.set(path, "unreadable");
+    }
+  }
+  const plan = planApply({
+    bundle,
+    instructions: instructions.files,
+    mcp: mcp.rendered,
+    requiredVariables: mcp.variables,
+    envPresent,
+    existing,
+    previous,
+    codec: yamlConfigCodec,
+    linkedClaudeSkills,
+  });
+  if (!plan.ok)
+    refuse(
+      "INPUT_CONFLICT",
+      "Resolve local target edits and configuration conflicts before retrying.",
+      { observed: { refusals: plan.refusals } },
+    );
+  if (plan.writes.some((write) => write.content.byteLength > INSTALLED_BYTES))
+    refuse(
+      "LIMIT_EXCEEDED",
+      `Target too large. Inspect git diff ${before} ${target}.`,
+    );
+  const preview: string[] = [];
+  if (previous?.bundleDigest !== local.bundleDigest)
+    preview.push(
+      `Device digest ${previous?.bundleDigest ?? "none"}. Comparing checkout with upstream in full.`,
+    );
+  const covered = sources(bundle);
+  const snapshot = (value: typeof bundle) =>
+    Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, visible(item)]),
+    );
+  const old = snapshot(local),
+    next = snapshot(bundle);
+  for (const key of new Set([...Object.keys(old), ...Object.keys(next)])) {
+    if (old[key] !== next[key] || previous?.bundleDigest !== local.bundleDigest)
+      preview.push(
+        `${key} checkout ${old[key] ?? "absent"} upstream ${next[key] ?? "absent"}`,
+      );
+  }
+  for (const path of paths) {
+    const from = tree.local.get(path),
+      to = tree.incoming.get(path);
+    if (from?.id === to?.id && from?.mode === to?.mode) continue;
+    if (from && to && from.mode !== to.mode)
+      preview.push(`mode ${visible(path)} ${from.mode} -> ${to.mode}`);
+    if (!path.startsWith(prefix) || !covered.has(path.slice(prefix.length)))
+      preview.push("not covered by trust: " + visible(path));
+  }
+  for (const write of plan.writes)
+    if (write.changed) preview.push("target " + visible(write.path));
+  if (Buffer.byteLength(JSON.stringify(preview)) > 48000)
+    refuse(
+      "LIMIT_EXCEEDED",
+      `Preview too large. Inspect git diff ${before} ${target}.`,
+    );
+  const result = {
+    before,
+    after: before,
+    changed: false,
+    commit: target,
+    digest,
+    preview,
+  };
+  return { result, warnings: [] };
+}
+
+async function pull(root: string, deviceRoot: string, signal?: AbortSignal) {
+  const { manifest: local } = loadAndRender(root).bundle;
+  const profile = local.profile.name;
   requireBoundProfile(profile, deviceRoot);
   const git = gitRunner(root, 55_000, signal);
   const probe = probeGit(root);
@@ -1007,24 +1465,8 @@ async function pull(
       "INPUT_CONFLICT",
       "Configuration repository has uncommitted changes; commit or stash them before pulling.",
     );
-  const upstreamStep = "rev-parse @{upstream}";
-  const upstream = await git.run(upstreamStep, [
-    "rev-parse",
-    "--abbrev-ref",
-    "--symbolic-full-name",
-    "@{upstream}",
-  ]);
-  if (upstream.timedOut || upstream.exitCode !== 0)
-    refuse(
-      "INPUT_CONFLICT",
-      "Configuration repository has no upstream branch configured.",
-      {
-        repair:
-          "Set one with `git branch --set-upstream-to <branch>` in the configuration repository.",
-      },
-    );
-  mustSucceed("fetch", await git.run("fetch", ["fetch"]));
-  const target = await commitSha(git, "@{upstream}");
+  const { target, accept } = await fetchUpstream(git, root, deviceRoot);
+  if (!target) refuse("UNAVAILABLE", "Missing upstream commit.");
   const show = "show upstream manifest";
   const manifest = await git.run(show, [
     "show",
@@ -1039,14 +1481,15 @@ async function pull(
     yamlConfigCodec,
   );
   if (!parsed.ok) return invalid(parsed.problems);
-  if ((parsed.value as AgentConfigManifest).profile.name !== profile)
+  const incoming = parsed.value as AgentConfigManifest;
+  if (incoming.profile.name !== profile)
     refuse(
       "INPUT_CONFLICT",
       "Upstream configuration belongs to a different profile.",
     );
   await assertNoConfigFilters(
     git,
-    [...CONFIGURATION.folders, ...CONFIGURATION.files],
+    Object.values(configurationFor(local, incoming)).flat(),
     "pulling",
     target,
   );
@@ -1068,7 +1511,12 @@ async function pull(
     );
   const after = await completedHead(probe, settle);
   if (signal?.aborted) throw await interruptedHead(probe, settle);
-  return { before, after, changed: before !== after };
+  return completeSync(
+    "pull",
+    { before, after, changed: before !== after },
+    accept,
+    target,
+  );
 }
 
 async function push(
@@ -1077,8 +1525,9 @@ async function push(
   args: Record<string, unknown>,
   approve: AttendedApproval,
   signal?: AbortSignal,
-): Promise<object> {
-  const profile = loadAndRender(root).bundle.manifest.profile.name;
+) {
+  const { manifest } = loadAndRender(root).bundle;
+  const profile = manifest.profile.name;
   requireBoundProfile(profile, deviceRoot);
   const message = typeof args.message === "string" ? args.message.trim() : "";
   if (message.length === 0 || [...message].length > 200)
@@ -1087,13 +1536,14 @@ async function push(
       "message is required and must be at most 200 characters.",
     );
   const git = gitRunner(root, 110_000, signal);
-  const candidates = [...CONFIGURATION.folders, ...CONFIGURATION.files];
+  const candidates = Object.values(configurationFor(manifest)).flat();
   await assertNoUnrelatedStagedPaths(git, candidates);
   await requireApproval(
     approve,
     `Push agent-config profile "${profile}" to its git upstream with commit message "${message}".`,
     "forge setup push",
   );
+  const upstream = await fetchUpstream(git, root, deviceRoot, "push");
   const paths = await stagePaths(git, root, candidates);
   if (paths.length === 0)
     refuse("INPUT_INVALID", "No configuration paths exist to stage.");
@@ -1102,8 +1552,11 @@ async function push(
   try {
     if (!(await worktreeMatchesIndex(git, paths)))
       refuse("INPUT_CONFLICT", "configuration changed during push; retry");
-    const snapshot = loadAndRender(root).bundle.manifest.profile.name;
-    if (snapshot !== profile)
+    const snapshot = loadAndRender(root).bundle.manifest.profile;
+    if (
+      snapshot.name !== profile ||
+      snapshot.blocks !== manifest.profile.blocks
+    )
       refuse("INPUT_CONFLICT", "configuration changed during push; retry");
     if (!(await worktreeMatchesIndex(git, paths)))
       refuse("INPUT_CONFLICT", "configuration changed during push; retry");
@@ -1149,7 +1602,7 @@ async function push(
   const pushed = await runMutation(git, probe, {
     ...settle,
     step: "push",
-    args: ["push"],
+    args: ["push", "--", upstream.remote, commit + ":" + upstream.branch],
     signal,
     delivery: {
       unstarted: { pushed: false },
@@ -1160,24 +1613,43 @@ async function push(
     throw new ForgeFailure({
       code: "UNAVAILABLE",
       message: committed
-        ? "git push failed after the local commit was created; run `forge setup push` again to upload it."
+        ? "git push failed after the local commit was created; run `forge setup push --message retry` again to upload it."
         : "git push failed.",
       observed: { commit, committed, pushed: false },
       retry: "never",
     });
-  return { commit, committed, pushed: true };
+  return completeSync(
+    "push",
+    { commit, committed, pushed: true },
+    upstream.accept,
+    commit,
+  );
 }
 
-type Execute = (
+type Execute<T extends object> = (
   root: string,
   deviceRoot: string,
   args: Record<string, unknown>,
   approve: AttendedApproval,
-  signal?: AbortSignal,
-) => Promise<object> | object;
+  signal: AbortSignal | undefined,
+  openBlockTrust: OpenBlockTrust | undefined,
+) => Promise<T> | T;
 
 const handler =
-  (execute: Execute): ForegroundHandler =>
+  <T extends object>(
+    execute: Execute<T>,
+    outcome?: (value: T) =>
+      | {
+          status: "FAIL" | "INCOMPLETE";
+          code: string;
+          message: string;
+        }
+      | undefined,
+    unwrap?: (value: T) => {
+      result: object;
+      warnings: { code: string; message: string }[];
+    },
+  ): ForegroundHandler =>
   async ({ op, input, context, dryRun }, target, paths, signal) => {
     const bound = bindContext(target.declaration, context);
     if (!bound.ok) throw new ForgeFailure(bound.error);
@@ -1193,14 +1665,28 @@ const handler =
     signal?.throwIfAborted();
     const approve =
       paths.attendedApproval ?? (() => Promise.resolve(undefined));
-    const result = await execute(
+    const value = await execute(
       paths.root,
       paths.deviceRoot,
       input as Record<string, unknown>,
       approve,
       signal,
+      paths.openBlockTrust,
     );
-    return { ok: true, op, status: "OK", result, warnings: [] };
+    const { result, warnings } = unwrap
+      ? unwrap(value)
+      : { result: value, warnings: [] };
+    const problem = outcome?.(value);
+    if (problem)
+      return {
+        ok: false,
+        op,
+        status: problem.status,
+        result,
+        warnings: [],
+        error: { code: problem.code, message: problem.message, retry: "never" },
+      };
+    return { ok: true, op, status: "OK", result, warnings };
   };
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
@@ -1211,24 +1697,55 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
     "hook.pre-tool-use",
     handler((root, device, input) => preToolUse(root, device, input)),
   ],
-  ["setup.check", handler((root, deviceRoot) => check(root, deviceRoot))],
+  [
+    "setup.check",
+    handler(
+      check,
+      ({ report, configured }) =>
+        report.files.some((file) => file.state === "unreadable") ||
+        (configured &&
+          (report.trust.state !== "trusted" ||
+            report.files.some((file) => file.state === "missing")))
+          ? {
+              status: "FAIL",
+              code: "SETUP_CHECK_FAILED",
+              message:
+                "Inspect result.trust and result.files. Verify the bundle and restore missing or unreadable files.",
+            }
+          : undefined,
+      ({ report }) => ({ result: report, warnings: [] }),
+    ),
+  ],
   ["setup.route", handler(route)],
   ["setup.init", handler(init)],
   ["setup.trust", handler(trust)],
-  [
-    "setup.apply",
-    handler((root, deviceRoot, args, approve, signal) =>
-      apply(root, deviceRoot, args, approve, signal),
-    ),
-  ],
+  ["setup.apply", handler(apply)],
   [
     "setup.pull",
-    handler((root, deviceRoot, _args, _approve, signal) =>
-      pull(root, deviceRoot, signal),
+    handler(
+      (root, deviceRoot, args, _approve, signal) =>
+        args.preview
+          ? previewPull(root, deviceRoot, signal)
+          : pull(root, deviceRoot, signal),
+      undefined,
+      (value) => value,
     ),
   ],
-  ["setup.push", handler(push)],
+  ["setup.push", handler(push, undefined, (value) => value)],
   ["setup.rollback", handler(rollback)],
-  ["setup.migrate", handler(migrate)],
+  [
+    "setup.migrate",
+    handler(migrate, (audit) =>
+      audit.truncated ||
+      audit.sources.some((source) => source.state === "incomplete")
+        ? {
+            status: "INCOMPLETE",
+            code: "MIGRATION_SCAN_INCOMPLETE",
+            message:
+              "The memory scan was incomplete. Inspect result.sources and result.truncated before importing.",
+          }
+        : undefined,
+    ),
+  ],
   ["setup.backup-delete", handler(backupDelete)],
 ]);

@@ -4,9 +4,20 @@
 // ADMIN_TOKEN secret, before the project's object is touched; the others are checked by the object.
 export { Project } from "./project.ts";
 import { writeAgentAudit } from "./agent-audit.ts";
-import { STATUS, validateUpgrade } from "./project.ts";
+import {
+  ADMIN_ROUTES,
+  ORG_BIND_ROUTE,
+  STATUS,
+  validateUpgrade,
+} from "./project.ts";
 import { storageResponse } from "./storage-failure.ts";
-import { bearer, same, sha256, wellFormed } from "./tokens.ts";
+import {
+  carriesPublisher,
+  bearer,
+  same,
+  sha256,
+  wellFormed,
+} from "./tokens.ts";
 import type { Access, AuthComposition } from "./auth/compose.ts";
 import { configUnavailable, isOAuthRoute } from "./auth/compose.ts";
 import {
@@ -46,32 +57,21 @@ interface Env extends LoginEnv {
 
 const PATH = new RegExp(`^/p/(${PROJECT_NAME})/([a-z]+)(?:/([a-z]+))?$`);
 const LEASE_ROUTES = new Set(["claim", "renew", "release", "holder", "sync"]);
+const PUBLISHER_METHODS: ReadonlyMap<string, string> = new Map([
+  ["inventory", "GET"],
+  ["apply", "POST"],
+]);
 const NOT_ADMITTED: [string, string, number] = [
   "AUTH_FORBIDDEN",
   "Commands are for a device token on the admitted project",
   403,
 ];
 const MEMBER_ADMIN_ROUTES = new Set([
+  "publisher",
   "invites",
   "members",
   "invites/revoke",
   "members/revoke",
-]);
-const ADMIN_ROUTES = new Set([
-  "devices",
-  "revoke",
-  "status",
-  "dump",
-  "export",
-  "restore",
-  "restore/verify",
-  "upgrade",
-  "invites",
-  "members",
-  "invites/revoke",
-  "members/revoke",
-  "provision",
-  "hold",
 ]);
 
 export function isAdminRoute(route: string): boolean {
@@ -220,6 +220,49 @@ const legacyWorker = {
       env: Readonly<Record<string, unknown>>,
     ) => ClerkMcpPort | undefined,
   ): Promise<Response> {
+    const publishing = PATH.exec(new URL(request.url).pathname);
+    const method = PUBLISHER_METHODS.get(publishing?.[2] ?? "");
+    if (publishing && method && !publishing[3]) {
+      const held = ingressFormatRefusal(request, env);
+      if (held) return held;
+      if (request.method !== method)
+        return unauthorized(request, "UNKNOWN_COMMAND", "Unknown route", 404);
+      const project = publishing[1]!;
+      if (
+        !isAdmitted(env, project) ||
+        request.headers.has("X-Forge-Owner") ||
+        request.headers.has("X-Forge-Owner-Expires")
+      )
+        return refuseUnadmitted(request);
+      const token = bearer(request);
+      if (!token)
+        return unauthorized(
+          request,
+          "AUTH_REQUIRED",
+          "A bearer token is required",
+        );
+      if (!token.startsWith("fpt_") || token === env.ADMIN_TOKEN)
+        return unauthorized(
+          request,
+          "AUTH_FORBIDDEN",
+          "Publisher login required",
+          403,
+        );
+      try {
+        return await env.PROJECTS.get(env.PROJECTS.idFromName(project)).fetch(
+          stripAgentHeaders(request),
+        );
+      } catch (error) {
+        return storageResponse(error, false, "safe", STATUS)!;
+      }
+    }
+    if (carriesPublisher(request))
+      return unauthorized(
+        request,
+        "AUTH_FORBIDDEN",
+        "Publisher token refused",
+        403,
+      );
     request = stripAgentHeaders(request);
     if (
       request.headers.has(MINT_HEADER) ||
@@ -382,7 +425,11 @@ const legacyWorker = {
       }
     }
     const lease = LEASE_ROUTES.has(routeName);
-    if ((pilot || !isAdminRoute(routeName)) && !isAdmitted(env, project))
+    if (
+      routeName !== "publisher" &&
+      (pilot || !isAdminRoute(routeName)) &&
+      !isAdmitted(env, project)
+    )
       return refuseUnadmitted(request);
     const presented = bearer(request);
     if (presented === undefined)
@@ -421,6 +468,7 @@ const legacyWorker = {
         );
       }
       if (
+        routeName !== ORG_BIND_ROUTE &&
         wellFormed(presented) &&
         (await isForeignToken(env, presented, project))
       )
@@ -495,8 +543,26 @@ export function createWorker(
   ) => ClerkMcpPort | undefined,
 ) {
   return {
-    fetch: (request: Request, env: Env) =>
-      legacyWorker.fetch(request, env, auth, forward, pilot, clerkMcp),
+    fetch: async (request: Request, env: Env) => {
+      const result = await legacyWorker.fetch(
+        request,
+        env,
+        auth,
+        forward,
+        pilot,
+        clerkMcp,
+      );
+      if (
+        ["publisher", "inventory", "apply"].includes(
+          routeOf(new URL(request.url).pathname),
+        )
+      ) {
+        const response = new Response(result.body, result);
+        response.headers.set("Cache-Control", "no-store");
+        return response;
+      }
+      return result;
+    },
   };
 }
 export default createWorker(undefined, undefined, true);

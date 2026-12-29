@@ -14,8 +14,17 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { blockCapture } from "../../../src/assembly/capture.ts";
+import { openCloudFiles } from "../../../src/assembly/cloud-profile.ts";
 import { firstPartyBlocks } from "../../../src/assembly/first-party.ts";
-import { createAssembly, type Assembly } from "../../../src/assembly/index.ts";
+import {
+  createAssembly,
+  type Assembly,
+  type AssemblyOptions,
+} from "../../../src/assembly/index.ts";
+import {
+  hostChangeCode,
+  signingKeyFingerprint,
+} from "../../../src/assembly/login-enrollment.ts";
 import { runCli } from "../../../src/surface/cli.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import type {
@@ -30,6 +39,7 @@ import {
   ORIGIN,
   PROJECT,
   PROJECT_ID,
+  readEmptyProject,
   SECRET,
   startBody,
   pending,
@@ -80,6 +90,7 @@ async function openCloud(
     renames?: readonly string[];
     healthCheck?: (origin: string, signal: AbortSignal) => Promise<boolean>;
     readTokenFile?: (path: string) => string;
+    terminal?: AssemblyOptions["terminal"];
   } = {},
 ): Promise<Open> {
   const work = mkdtempSync(join(tmpdir(), "forge-cloud-block-"));
@@ -130,6 +141,7 @@ async function openCloud(
   const assembly = await createAssembly({
     root,
     deviceRoot,
+    ...(options.terminal === undefined ? {} : { terminal: options.terminal }),
     providers: {
       env: {
         HOME: home,
@@ -216,14 +228,14 @@ test("cloud.login is declared by the block for a person only, so it is in the ca
   ]);
   expect(entry?.declaration.idempotent).toBe(false);
   expect(entry?.docs.title.length).toBeGreaterThan(0);
-  // The input schema names the two fields and does not constrain the top-level type, so every input
-  // reaches the service, which gives the one fixed refusal; the shared validator would echo a value.
   expect(Object.keys(entry?.inputSchema.properties ?? {})).toEqual([
     "origin",
     "project",
     "bindSession",
+    "acceptHostChange",
   ]);
-  expect(entry?.inputSchema.type).toBeUndefined();
+  expect(entry?.inputSchema.type).toBe("object");
+  expect(entry?.inputSchema.additionalProperties).toBe(false);
   expect(entry?.outputSchema?.type).toBe("object");
   const tools = createMcpHandlers(open.assembly.catalog, { budget: 100 })
     .listTools()
@@ -260,6 +272,73 @@ test("a person's login runs through the catalog: code printed, credential saved,
   expect(text).not.toContain("fct_");
   expect(text).not.toContain(SECRET);
 }, 60_000);
+
+test("a changed host key asks for the typed code on the assembly's own terminal", async () => {
+  const pins = {
+    old: Buffer.alloc(32, 1).toString("base64url"),
+    next: Buffer.alloc(32, 2).toString("base64url"),
+  };
+  const scope = {
+    projectId: "incarnation",
+    zoneId: "org",
+    assignmentGeneration: 1,
+    kid: "first",
+    signingPublicKey: pins.next,
+  };
+  const asked: string[] = [];
+  open = await openCloud([() => json(startBody({ scope }))], {
+    terminal: {
+      tty: () => ({ stdin: true, stderr: true }),
+      confirm: () => Promise.resolve(false),
+      code: (ask) => {
+        asked.push(ask);
+        return Promise.resolve("0000-0000");
+      },
+    },
+  });
+  const pinFile = join(open.home, ".forge", "cloud", "host-pins.json");
+  const saved = JSON.stringify({
+    schema: 1,
+    hosts: { [ORIGIN]: pins.old },
+    projects: {},
+  });
+  openCloudFiles(open.home).write("host-pins.json", saved);
+  const tty = [process.stdin, process.stderr].map((stream) => {
+    const before = Object.getOwnPropertyDescriptor(stream, "isTTY");
+    Object.defineProperty(stream, "isTTY", {
+      configurable: true,
+      value: false,
+    });
+    return () => {
+      if (before) Object.defineProperty(stream, "isTTY", before);
+      else Reflect.deleteProperty(stream, "isTTY");
+    };
+  });
+  try {
+    const envelope = await call(open, {
+      ...INPUT,
+      acceptHostChange: hostChangeCode({
+        ...INPUT,
+        oldKeyFingerprint: signingKeyFingerprint(pins.old),
+        newKeyFingerprint: signingKeyFingerprint(pins.next),
+        newProjectId: scope.projectId,
+        newZoneId: scope.zoneId,
+        newGeneration: scope.assignmentGeneration,
+      }),
+    });
+    expect(envelope).toMatchObject({
+      ok: false,
+      error: { code: "APPROVAL_REQUIRED" },
+    });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain(signingKeyFingerprint(pins.old));
+    expect(asked[0]).toContain(signingKeyFingerprint(pins.next));
+    expect(open.net.calls).toHaveLength(1);
+    expect(readFileSync(pinFile, "utf8")).toBe(saved);
+  } finally {
+    for (const restore of tty) restore();
+  }
+}, 30_000);
 
 test("cloud.logout is declared for a person only, runs through the catalog and unbinds the checkout", async () => {
   open = await openCloud(login);
@@ -338,7 +417,7 @@ test("an input that carries a token is refused as invalid and the value is never
 }, 60_000);
 
 test("cloud.remote-connect is declared for a person only, runs through the CLI with the token from a file, and never prints it", async () => {
-  open = await openCloud([], {
+  open = await openCloud([() => readEmptyProject("", {} as never)], {
     healthCheck: () => Promise.resolve(true),
     readTokenFile: () => tokenFor(),
   });
@@ -383,7 +462,7 @@ test("cloud.remote-connect is declared for a person only, runs through the CLI w
   expect(
     existsSync(join(open.home, ".forge", "cloud", "credentials.json")),
   ).toBe(true);
-  expect(existsSync(join(open.root, ".forge", "cloud.json"))).toBe(true);
+  expect(existsSync(join(open.root, ".forge", "local.json"))).toBe(true);
   const status = await runCli(open.assembly.catalog, ["remote", "status"], {
     caller: "human",
     context: open.ambient,
@@ -391,7 +470,7 @@ test("cloud.remote-connect is declared for a person only, runs through the CLI w
   expect(status.exitCode).toBe(0);
   expect(JSON.parse(status.stdout)).toMatchObject({
     ok: true,
-    result: { status: "connected", origin: "http://192.168.1.10:8787" },
+    result: { status: "configured", origin: "http://192.168.1.10:8787" },
   });
   const gone = await runCli(open.assembly.catalog, ["remote", "disconnect"], {
     caller: "human",
@@ -402,7 +481,7 @@ test("cloud.remote-connect is declared for a person only, runs through the CLI w
     ok: true,
     result: { status: "disconnected", tunnelStopped: false },
   });
-  expect(existsSync(join(open.root, ".forge", "cloud.json"))).toBe(false);
+  expect(existsSync(join(open.root, ".forge", "local.json"))).toBe(false);
 }, 60_000);
 
 for (const noun of ["first", "second"]) {

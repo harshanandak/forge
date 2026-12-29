@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { resolve } from "node:path";
 import type { SqlDatabase } from "../ports/store.ts";
 import { fail } from "./errors.ts";
 import { isServeProjectName } from "./project-name.ts";
@@ -24,16 +25,50 @@ const isConstraintError = (error: unknown): boolean => {
   );
 };
 
+const comparablePath = (path: string): string =>
+  process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
+
 export interface ProjectRecord {
   readonly projectId: string;
   readonly path: string;
   readonly createdAt: number;
 }
 
+const SUPPORTED_READER_VERSION = 2;
+
+export function requireCompatibleReader(db: SqlDatabase): void {
+  if (
+    !db.get(
+      "SELECT 1 FROM sqlite_schema WHERE name='serve_meta' COLLATE NOCASE",
+    )
+  )
+    return;
+  const row = db.get(
+    "SELECT value, length(CAST(value AS BLOB)) AS bytes FROM serve_meta WHERE key='min_reader_version'",
+  );
+  if (!row) return;
+  const value = row.value;
+  if (
+    typeof value !== "string" ||
+    !/^[1-9][0-9]*$/.test(value) ||
+    Number(row.bytes) !== value.length
+  )
+    throw fail(
+      "UNAVAILABLE",
+      "The minimum reader version in this data folder is not valid.",
+    );
+  if (Number(value) > SUPPORTED_READER_VERSION)
+    throw fail(
+      "UNAVAILABLE",
+      "This Serve data directory requires a newer Forge. Upgrade Forge before opening it.",
+    );
+}
+
 export class Registry {
   readonly #db: SqlDatabase;
 
   constructor(db: SqlDatabase) {
+    requireCompatibleReader(db);
     this.#db = db;
     db.exec(
       "CREATE TABLE IF NOT EXISTS serve_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -93,6 +128,15 @@ export class Registry {
       throw fail("INPUT_CONFLICT", "Project is already registered");
     try {
       this.#db.transaction(() => {
+        const wanted = comparablePath(path);
+        if (
+          this.projects().some(
+            (other) =>
+              other.projectId !== projectId &&
+              comparablePath(other.path) === wanted,
+          )
+        )
+          throw fail("INPUT_CONFLICT", "Path is already registered");
         this.#db.run(
           "INSERT INTO serve_projects (project_id, path, created_at) VALUES (?, ?, ?)",
           [projectId, path, now],
@@ -136,12 +180,17 @@ export class Registry {
       }));
   }
 
-  sealFor(projectId: string): string {
+  existingSeal(projectId: string): string | undefined {
     const row = this.#db.get(
       "SELECT seal FROM serve_seals WHERE project_id=?",
       [projectId],
     );
-    if (row !== undefined) return String(row.seal);
+    return row === undefined ? undefined : String(row.seal);
+  }
+
+  sealFor(projectId: string): string {
+    const existing = this.existingSeal(projectId);
+    if (existing !== undefined) return existing;
     const seal = randomBytes(32).toString("base64url");
     this.#db.run("INSERT INTO serve_seals (project_id, seal) VALUES (?, ?)", [
       projectId,

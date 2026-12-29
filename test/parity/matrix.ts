@@ -83,7 +83,13 @@ export const MATRIX: readonly Step[] = [
     name: "show an unknown issue",
     op: "issue.show",
     input: { id: "a-99" },
-    expect: { code: "NOT_FOUND" },
+    expect: { code: "NOT_FOUND", message: "Issue a-99 was not found" },
+  },
+  {
+    name: "comment on an unknown issue",
+    op: "issue.comment",
+    input: { id: "A-99", body: "missing" },
+    expect: { code: "NOT_FOUND", message: "Issue A-99 was not found" },
   },
   {
     name: "create without a title",
@@ -483,6 +489,15 @@ export const MATRIX: readonly Step[] = [
   },
 ];
 
+export const HUMAN_REMOTE = [
+  "restore",
+  "dump",
+  "status",
+  "provision",
+  "revoke",
+  "hold",
+];
+
 export const ONLY: Readonly<
   Record<Group, readonly { reason: string; tools: readonly string[] }[]>
 > = {
@@ -544,6 +559,9 @@ export const ONLY: Readonly<
         "decision_supersede",
         "memory_accept",
         "memory_attach",
+        "memory_blame",
+        "memory_diff",
+        "memory_projects",
         "memory_export",
         "memory_forget",
         "memory_move",
@@ -556,9 +574,14 @@ export const ONLY: Readonly<
       ],
     },
     {
+      reason: "Writes a starter block into the local project folder",
+      tools: ["block_new"],
+    },
+    {
       reason: "Reports about this installation",
       tools: ["report_create"],
     },
+    { reason: "Reads local project files", tools: ["project_status"] },
     {
       reason: "Discovers and installs blocks and skills in this checkout",
       tools: [

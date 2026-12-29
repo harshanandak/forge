@@ -66,6 +66,7 @@ const gateConfig: CheckConfig = {
 function gateFixture(options: {
   reviewed: string;
   compare?: string;
+  strict?: boolean;
   findings?: Findings;
   // Extra state lines the reviewer's comments carry (for conflict cases).
   more?: string[];
@@ -112,6 +113,8 @@ function gateFixture(options: {
             headRefOid: head,
             headRefName: "feat/x",
             baseRefOid: base,
+            baseRefName: "release/x",
+            mergeable: "MERGEABLE",
             state: "OPEN",
             mergeStateStatus: "CLEAN",
             url,
@@ -145,6 +148,13 @@ function gateFixture(options: {
               },
             },
           ]);
+        else if (
+          args[1] ===
+          "repos/example/repo/branches/release%2Fx/protection/required_status_checks"
+        )
+          stdout = JSON.stringify({ strict: options.strict ?? true });
+        else if (args[1] === "repos/example/repo/rules/branches/release%2Fx")
+          stdout = "[[]]";
         else if (args[1]?.includes("/compare/")) {
           if (args.includes("--slurp") && args.includes("--jq"))
             throw new Error("gh api rejects --slurp with --jq");
@@ -221,7 +231,18 @@ test("no review comment, or a review that is not completed, is refused", async (
   expect(none.reasons.map((row) => row.code)).toContain("HEAD_REVIEW_MISSING");
 });
 
-test("a branch that does not contain current main is refused", async () => {
+test("clean non-strict branches may merge without the current base tip", async () => {
+  for (const compare of ["diverged", "behind"]) {
+    const result = await gateFixture({
+      reviewed: head,
+      compare,
+      strict: false,
+    }).gate();
+    expect(result.verdict).toBe("PASS");
+  }
+});
+
+test("strict branches require the current base tip", async () => {
   for (const compare of ["diverged", "behind"]) {
     const result = await gateFixture({ reviewed: head, compare }).gate();
     expect(result.verdict).toBe("REFUSED");

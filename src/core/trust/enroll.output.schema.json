@@ -1,0 +1,18 @@
+{
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "project",
+    "namespace",
+    "blockId",
+    "approvedAt"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "forge.state-enrollment/1" },
+    "project": { "type": "string" },
+    "namespace": { "type": "string" },
+    "blockId": { "type": "string" },
+    "approvedAt": { "type": "string" }
+  },
+  "additionalProperties": false
+}

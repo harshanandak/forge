@@ -40,10 +40,27 @@ function displayMessage<T extends { readonly message: string }>(value: T): T {
 }
 
 export function displayEnvelope(envelope: ResultEnvelope): ResultEnvelope {
+  const warnings = envelope.warnings.map(displayMessage);
+  if (envelope.ok) return { ...envelope, warnings };
+  const { repair, message, hint } = envelope.error;
+  const guided =
+    repair?.trim() ||
+    /\bforge (?:--help|[a-z][\w-]* [a-z][\w-]*)\b/.test(message) ||
+    (typeof hint === "object" && hint.command);
+  const next =
+    envelope.error.retry === "safe"
+      ? "Run the same forge command again."
+      : undefined;
   return {
     ...envelope,
-    ...(!envelope.ok ? { error: displayMessage(envelope.error) } : {}),
-    warnings: envelope.warnings.map(displayMessage),
+    error: {
+      ...displayMessage(envelope.error),
+      ...(guided || next === undefined ? {} : { repair: next }),
+      disposition: {
+        retry: envelope.error.retry === "safe" ? "safe" : "unsafe",
+      },
+    },
+    warnings,
   };
 }
 
@@ -109,6 +126,7 @@ export function renderText(value: unknown, depth = 0): string {
 export interface SurfaceResponse {
   readonly envelope: ResultEnvelope;
   readonly stdout: string;
+  readonly stderr?: string;
   readonly exitCode: number;
 }
 

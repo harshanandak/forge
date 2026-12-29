@@ -1,3 +1,4 @@
+import { STAMPED_GUARD_COST } from "./format-guard-reads.ts";
 import { requestConflict } from "../../cloud/src/lease-command.ts";
 import { prepareReceipt } from "../../cloud/src/command-write.ts";
 import { parseCommand } from "../../cloud/src/issue-commands.ts";
@@ -218,7 +219,7 @@ async function prefix(f: Fixture, previous: number, head: number) {
     fixedRows: reads - 2 * (coveredHead - previous),
     bytes: f.reads.bytes - bytes,
   });
-  expect(reads).toBeLessThanOrEqual(68);
+  expect(reads).toBeLessThanOrEqual(68 + STAMPED_GUARD_COST.rows);
   expect(f.reads.bytes - bytes).toBeLessThanOrEqual(4 * MiB);
   return coveredHead;
 }
@@ -330,6 +331,7 @@ test(
         "cloud_v3_commits",
         "cloud_v3_pages",
         "cloud_v3_root",
+        "domain_cloud_pragma",
       ]);
       const dump = await f.send("dump");
       expect(dump.status).toBe(409);
@@ -1721,7 +1723,6 @@ test(
       }).replace('"ttlMs":100000000000000000000', '"ttlMs":1e20');
       const subject = "!".repeat(8192 - Buffer.byteLength(minimal));
       const body = Buffer.from(minimal.replace('""', JSON.stringify(subject)));
-      body[body.indexOf("!")] = 0xff;
       expect(body.byteLength).toBe(8192);
       const project = new Project(f.context, f.env);
       const response = await project.fetch(
@@ -1742,6 +1743,97 @@ test(
       f.restart();
       expect((await checkpoint(f)).status).toBe(200);
       expect(commits(f)).toEqual([]);
+    }),
+  timeout,
+);
+
+test(
+  "Project.admitLeaseRequest preserves the U+FFFD length adjustment for replayed refusals",
+  () => {
+    const minimal = JSON.stringify({
+      subject: "",
+      holder,
+      requestId: "a",
+      ttlMs: HOUR,
+    });
+    const filler = 8192 - Buffer.byteLength(minimal);
+    const withinSubject = `\ufffd${"!".repeat(filler - 1)}`;
+    const within = minimal.replace('""', JSON.stringify(withinSubject));
+    expect(Buffer.byteLength(within)).toBe(8194);
+    const admitted = Project.admitLeaseRequest(
+      "claim",
+      within,
+      "owner-a",
+      null,
+      undefined,
+      E1 + HOUR,
+      T0,
+    );
+    expect(admitted.subject).toBe(withinSubject);
+    const overSubject = `\ufffd${"!".repeat(filler)}`;
+    const over = minimal.replace('""', JSON.stringify(overSubject));
+    expect(Buffer.byteLength(over)).toBe(8195);
+    let caught: unknown;
+    try {
+      Project.admitLeaseRequest(
+        "claim",
+        over,
+        "owner-a",
+        null,
+        undefined,
+        E1 + HOUR,
+        T0,
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ForgeFailure);
+    expect((caught as ForgeFailure).error).toEqual({
+      code: "INPUT_INVALID",
+      message: "body is over 8192 bytes",
+      retry: "never",
+    });
+  },
+  timeout,
+);
+
+test(
+  "v3 probe claim refuses the 8192-byte request with a raw 0xff byte and records no commit",
+  () =>
+    withFixture(async (f) => {
+      const minimal = JSON.stringify({
+        subject: "",
+        holder,
+        requestId: "a",
+        ttlMs: 1e20,
+      }).replace('"ttlMs":100000000000000000000', '"ttlMs":1e20');
+      const subject = "!".repeat(8192 - Buffer.byteLength(minimal));
+      const body = Buffer.from(minimal.replace('""', JSON.stringify(subject)));
+      body[body.indexOf("!")] = 0xff;
+      expect(body.byteLength).toBe(8192);
+      const effects = f.observeEffects();
+      const project = new Project(f.context, f.env);
+      const response = await project.fetch(
+        new Request(`https://fixture.example/p/a/${probe}/claim`, {
+          method: "POST",
+          body: new Blob([new Uint8Array(body)]),
+          headers: {
+            "X-Forge-Owner": "owner-a",
+            "X-Forge-Owner-Expires": String(E1 + HOUR),
+          },
+        }),
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        ok: false,
+        error: {
+          code: "INPUT_INVALID",
+          message: "body must be valid UTF-8",
+          retry: "never",
+        },
+      });
+      expect(commits(f)).toEqual([]);
+      expect(effects()).toEqual(noWrites);
     }),
   timeout,
 );
@@ -2287,7 +2379,7 @@ for (const [fault, tamper] of [
           restoreRefusal,
         ]);
         expect(tableNames(target)).not.toContain("cloud_v3_restore");
-        expect(tableNames(target)).toEqual(tables);
+        expect(tableNames(target)).toEqual([...tables, "domain_cloud_pragma"]);
         expect(target.snapshot().kv).toEqual(kv);
       }),
     timeout,
@@ -2308,7 +2400,7 @@ test(
       expect(tableNames(target)).not.toContain("cloud_v3_restore");
       await unprovisioned(target);
       expect(tableNames(target)).not.toContain("cloud_v3_pages");
-      expect(tableNames(target)).toEqual(tables);
+      expect(tableNames(target)).toEqual([...tables, "domain_cloud_pragma"]);
       expect(target.snapshot().kv).toEqual(kv);
       expect(kv).toEqual([]);
     }),
@@ -2432,7 +2524,7 @@ test.each(["before commit", "after commit"] as const)(
         expect(restoreExit(retry)).toBe(1);
       }
       expect(tableNames(target)).not.toContain("cloud_v3_restore");
-      expect(tableNames(target)).toEqual(tables);
+      expect(tableNames(target)).toEqual([...tables, "domain_cloud_pragma"]);
       expect(target.snapshot().kv).toEqual(staged.kv);
       expect(effects().alarmWrites).toBe(0);
     }),
@@ -2459,6 +2551,7 @@ test(
         "cloud_v3_commits",
         "cloud_v3_pages",
         "cloud_v3_root",
+        "domain_cloud_pragma",
       ]);
       expect(commits(target)).toEqual([]);
       expect(pages(target)).toEqual([
@@ -2547,7 +2640,11 @@ test(
   "v3 restore keeps staging if the transaction replaces the verification refusal",
   () =>
     withPortable(async (target, data) => {
-      const tables = [...tableNames(target), "cloud_v3_restore"];
+      const tables = [
+        ...tableNames(target),
+        "cloud_v3_restore",
+        "domain_cloud_pragma",
+      ];
       data.recordFloor = 2;
       const upload = await stageRestore(target, data);
       const staged = target.snapshot();
@@ -2798,7 +2895,10 @@ for (const fault of [
       if (fault === "snapshot error" || fault === "receipt metadata") {
         editProjection(data, "outcome", entry!.key, (body) =>
           fault === "snapshot error"
-            ? body.replace("Issue was not found", "Issue was not FOUND")
+            ? body.replace(
+                "Issue forge-9 was not found",
+                "Issue forge-9 was not FOUND",
+              )
             : body.replace(`"retryUntil":${E1}`, `"retryUntil":${E1 + 1}`),
         );
       } else if (fault === "refusal digest") {
@@ -3446,6 +3546,7 @@ test(
         "cloud_v3_pages",
         "cloud_v3_restore",
         "cloud_v3_root",
+        "domain_cloud_pragma",
       ]);
       expect([...target.values]).toEqual([]);
       expect(
@@ -3700,10 +3801,10 @@ for (const damage of ["missing", "altered", "extra", "mac"] as const) {
 }
 
 test(
-  "v3 restore refuses to activate more than sixteen imported leases",
+  "v3 restore refuses to activate more than 64 imported leases",
   () =>
     withPortable(async (target, { head }, source) => {
-      const extra = 18;
+      const extra = 66;
       await withFixture(async (donor) => {
         for (let i = 0; i < extra - 1; i++) {
           if (i === 1) setSystemTime(T0 + 2);

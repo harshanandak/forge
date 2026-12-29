@@ -1,17 +1,31 @@
-﻿import { existsSync, readFileSync, realpathSync } from "node:fs";
+﻿import { existsSync, globSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { nodeFileCapture } from "../adapters/node-runtime/capture.ts";
 import { ForgeFailure } from "../contract/failure.ts";
+import { PACKAGE_NAME, reservedPublisherRefusal } from "../contract/naming.ts";
 import {
   captureBlock,
+  captureInstalledBlock,
   capturePackedBlock,
   type CaptureLimits,
   type CapturedBlock,
   type FileCapturePort,
   type PackedBlock,
 } from "../core/catalog/index.ts";
-import type { BlockSource } from "../generated/types.ts";
+import type {
+  BlockManifest,
+  BlockSource,
+  ForgeError,
+} from "../generated/types.ts";
 import { refuse } from "../core/trust/index.ts";
 import { fileURLToPath } from "node:url";
 import { firstPartyBlocks } from "./first-party.ts";
@@ -24,8 +38,8 @@ const shown = (s: string) =>
 
 /** The plan's authoring filename is mapped at capture, before any code is loaded. */
 export const blockCapture: FileCapturePort = {
-  open(root, shipped) {
-    const handle = nodeFileCapture.open(root, shipped);
+  open(root, shipped, shownAs) {
+    const handle = nodeFileCapture.open(root, shipped, shownAs);
     const manifestPath = existsSync(join(root, "forge.block.json"))
       ? "forge.block.json"
       : "block.json";
@@ -43,6 +57,36 @@ export const blockCapture: FileCapturePort = {
     };
   },
 };
+
+export function projectCapture(project: string): FileCapturePort {
+  return {
+    open(folder, shipped) {
+      const inside = [project, realpathSync(project)]
+        .map((root) => relative(root, folder))
+        .find((path) => !isAbsolute(path) && !/^\.\.(?:[\\/]|$)/.test(path));
+      return blockCapture.open(
+        folder,
+        shipped,
+        inside === undefined ? basename(folder) : inside || ".",
+      );
+    },
+  };
+}
+
+export function shippedOperationDeclarations(): [
+  string,
+  BlockManifest["operations"][string],
+][] {
+  const root = new URL("../blocks/", import.meta.url);
+  return globSync("*/forge.block.json", { cwd: fileURLToPath(root) }).flatMap(
+    (path) => {
+      const manifest = JSON.parse(
+        readFileSync(new URL(path, root), "utf8"),
+      ) as BlockManifest;
+      return Object.entries(manifest.operations);
+    },
+  );
+}
 
 export function readCheckedDigests(file: URL): ReadonlySet<string> {
   try {
@@ -164,6 +208,36 @@ export function resolveConfiguredBlock(
   return folder;
 }
 
+export function captureOutsideBlock(
+  root: string,
+  source: BlockSource,
+  folder: string = resolveConfiguredBlock(root, source),
+): CapturedBlock {
+  const captured = captureInstalledBlock(folder, projectCapture(root));
+  const error = reservedPublisherRefusal(captured.manifest.id, source);
+  if (error) throw new ForgeFailure(error);
+  return captured;
+}
+
+export function refusedDigest(
+  root: string,
+  unavailable: readonly {
+    readonly source: BlockSource;
+    readonly error: ForgeError;
+  }[],
+  digest: string,
+): ForgeError | undefined {
+  return unavailable.find(({ source, error }) => {
+    if (error.code !== "NAME_RESERVED") return false;
+    try {
+      const folder = resolveConfiguredBlock(root, source);
+      return captureInstalledBlock(folder, blockCapture).digest === digest;
+    } catch {
+      return false;
+    }
+  })?.error;
+}
+
 export function blockSourceMissing(root: string, source: BlockSource): boolean {
   try {
     return !existsSync(resolveConfiguredBlock(root, source));
@@ -174,8 +248,8 @@ export function blockSourceMissing(root: string, source: BlockSource): boolean {
   }
 }
 
-export const isPackageName = (name: string): boolean =>
-  /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i.test(name);
+const packageName = new RegExp(PACKAGE_NAME);
+export const isPackageName = (name: string): boolean => packageName.test(name);
 
 export function resolveBlock(root: string, source: BlockSource): string {
   if ("path" in source) return resolve(root, source.path);

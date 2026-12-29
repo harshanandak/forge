@@ -111,7 +111,11 @@ export function listIssues(
   mode?: ListMode,
 ): { items: TrackerItem[]; truncated: boolean } {
   configured(prefix);
-  if (schemas().validate("#", input).length > 0)
+  const unsupportedCursor = (input as { after?: unknown } | null)?.after;
+  if (
+    schemas().validate("#", input).length > 0 ||
+    unsupportedCursor !== undefined
+  )
     throw fail("INPUT_INVALID", "Invalid issue list input");
   const { limit = 1000, label = [], labels = [], ...by } = input as Input;
   const parent =

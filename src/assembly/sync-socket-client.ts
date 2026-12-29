@@ -33,6 +33,10 @@ export interface SyncSocketSubscription {
   readonly hello?: () => SyncSocketHello | undefined;
   readonly onChanged: (change: SyncSocketChange) => void;
   readonly onResync?: () => void;
+  readonly onLive?: (
+    live: boolean,
+    retry?: { state: "retrying"; delayMs: number },
+  ) => void;
   readonly reselect: () => void | Promise<void>;
   readonly onStop: (stop: SyncSocketStop) => void;
 }
@@ -79,6 +83,9 @@ interface Attempt {
   skipped: Set<Subscriber>;
   replyDone: boolean;
   seen: (SyncSocketHello & { changed: boolean }) | undefined;
+  live: boolean;
+  awaitingPong: boolean;
+  ping: SyncSocketTimer | undefined;
 }
 interface Entry {
   readonly url: string;
@@ -87,6 +94,9 @@ interface Entry {
   timer: SyncSocketTimer | undefined;
   restoring: boolean;
   failures: number;
+  accepted: string | undefined;
+  retries: number;
+  deadline: SyncSocketTimer | undefined;
   terminal: SyncSocketStop | undefined;
   ack: SyncSocketHello | undefined;
 }
@@ -98,7 +108,10 @@ interface Backoff {
   readonly random: () => number;
 }
 
+const INVALID_RETRIES = 3;
+const INVALID_WINDOW_MS = 30_000;
 const FRAME_BYTES = 4096;
+const PING_INTERVAL_MS = 10_000;
 const hostTimers: SyncSocketTimers = {
   set(callback, delayMs) {
     const timer = setTimeout(callback, delayMs);
@@ -262,6 +275,11 @@ export function createSyncSocketHub(
     entry.timer?.cancel();
     entry.timer = undefined;
   };
+  const clearRefusal = (entry: Entry) => {
+    entry.deadline?.cancel();
+    entry.deadline = undefined;
+    entry.retries = 0;
+  };
   const closeSocket = (socket: SyncSocket | undefined) => {
     try {
       socket?.close();
@@ -284,26 +302,41 @@ export function createSyncSocketHub(
     entry.terminal = outcome;
     entry.restoring = false;
     cancelTimer(entry);
+    clearRefusal(entry);
     const attempt = entry.attempt;
     entry.attempt = undefined;
     if (attempt !== undefined && !attempt.closed) closeSocket(attempt.socket);
     for (const subscriber of [...entry.subscribers])
       if (!subscriber.disposed) emitStop(subscriber, outcome);
   };
-  const schedule = (entry: Entry) => {
+  const schedule = (entry: Entry, refused = false) => {
     if (entry.terminal !== undefined || entry.subscribers.size === 0) return;
     cancelTimer(entry);
     entry.failures = Math.min(entry.failures + 1, 1024);
     try {
-      const timer = timers.set(
-        () => {
-          if (entry.timer !== timer) return;
-          entry.timer = undefined;
-          connect(entry);
-        },
-        backoffDelay(entry.failures, backoffOptions),
-      );
+      const delayMs = backoffDelay(entry.failures, backoffOptions);
+      const timer = timers.set(() => {
+        if (entry.timer !== timer) return;
+        entry.timer = undefined;
+        connect(entry);
+      }, delayMs);
       entry.timer = timer;
+      if (!refused) return;
+      if (!entry.deadline) {
+        const deadline = timers.set(() => {
+          if (entry.deadline === deadline)
+            stop(entry, { kind: "relogin", cause: "refused" });
+        }, INVALID_WINDOW_MS);
+        entry.deadline = deadline;
+      }
+      for (const subscriber of [...entry.subscribers]) {
+        if (subscriber.disposed) continue;
+        try {
+          subscriber.input.onLive?.(false, { state: "retrying", delayMs });
+        } catch {
+          continue;
+        }
+      }
     } catch {
       stop(entry, { kind: "client-bug", cause: "timer" });
     }
@@ -356,6 +389,22 @@ export function createSyncSocketHub(
       return false;
     }
   };
+  const setLive = (entry: Entry, attempt: Attempt, live: boolean) => {
+    if (attempt.live === live) return;
+    attempt.live = live;
+    for (const subscriber of [...entry.subscribers]) {
+      if (subscriber.disposed) continue;
+      try {
+        subscriber.input.onLive?.(live);
+      } catch {
+        continue;
+      }
+    }
+  };
+  const cancelPing = (attempt: Attempt) => {
+    attempt.ping?.cancel();
+    attempt.ping = undefined;
+  };
   const closeAttempt = (
     entry: Entry,
     attempt: Attempt,
@@ -363,7 +412,22 @@ export function createSyncSocketHub(
   ) => {
     if (!current(entry, attempt) || attempt.closed) return;
     attempt.closed = true;
+    cancelPing(attempt);
+    setLive(entry, attempt, false);
     finishAttempt(entry, attempt);
+    if (
+      !attempt.open &&
+      entry.accepted !== undefined &&
+      close.code !== 4401 &&
+      close.code !== 4403 &&
+      close.refusal?.status === 401 &&
+      close.refusal.code === "AUTH_INVALID" &&
+      entry.retries < INVALID_RETRIES
+    ) {
+      entry.retries++;
+      schedule(entry, true);
+      return;
+    }
     const outcome = closeOutcome(close);
     if (outcome === "restored") {
       entry.ack = undefined;
@@ -378,6 +442,45 @@ export function createSyncSocketHub(
     if (!current(entry, attempt)) return;
     closeAttempt(entry, attempt, { code: 1006, reason: "" });
     closeSocket(attempt.socket);
+  };
+  const schedulePing = (entry: Entry, attempt: Attempt) => {
+    try {
+      attempt.ping = timers.set(() => {
+        if (!current(entry, attempt) || attempt.closed) return;
+        if (attempt.awaitingPong) {
+          reconnect(entry, attempt);
+          return;
+        }
+        attempt.awaitingPong = true;
+        try {
+          attempt.socket?.send("ping");
+        } catch {
+          reconnect(entry, attempt);
+          return;
+        }
+        schedulePing(entry, attempt);
+      }, PING_INTERVAL_MS);
+    } catch {
+      reconnect(entry, attempt);
+    }
+  };
+  const deliver = (
+    entry: Entry,
+    attempt: Attempt,
+    send: (input: SyncSocketSubscription) => void,
+  ): boolean => {
+    let failed = false;
+    for (const subscriber of [...entry.subscribers]) {
+      if (subscriber.disposed) continue;
+      try {
+        send(subscriber.input);
+      } catch {
+        failed = true;
+      }
+    }
+    if (!current(entry, attempt)) return false;
+    if (failed) reconnect(entry, attempt);
+    return !failed;
   };
   const sendHello = (entry: Entry, attempt: Attempt) => {
     if (attempt.socket === undefined) return;
@@ -412,44 +515,40 @@ export function createSyncSocketHub(
   };
   const emitFrame = (entry: Entry, attempt: Attempt, data: unknown) => {
     if (!current(entry, attempt) || attempt.closed || !attempt.open) return;
+    attempt.awaitingPong = false;
+    if (data === "pong") return;
+    const unapplied = () => {
+      if (attempt.live) deliver(entry, attempt, (input) => input.onResync?.());
+    };
     const inbound = syncInboundFrame(data);
-    if (inbound === undefined) return;
+    if (inbound === undefined) return unapplied();
     const { epoch, head } =
       inbound.kind === "changed" ? inbound.change : inbound;
     const ack = entry.ack;
-    if (!ack || (inbound.reply && attempt.replyDone)) return;
+    if (!ack || (inbound.reply && attempt.replyDone)) return unapplied();
     const previous =
       inbound.reply || (ack.epoch && !attempt.replyDone)
         ? undefined
         : attempt.seen;
     const floor = previous ?? ack;
     if (inbound.kind === "changed") {
-      if (floor.epoch && (floor.epoch !== epoch || head <= floor.head)) return;
+      if (floor.epoch && (floor.epoch !== epoch || head <= floor.head))
+        return unapplied();
     } else if (floor.epoch === epoch) {
       if (
         head < floor.head ||
         (head === floor.head && !inbound.reply && !previous?.changed)
       )
-        return;
+        return unapplied();
     }
-    if (inbound.kind !== "ok") {
-      let failed = false;
-      for (const subscriber of [...entry.subscribers]) {
-        if (subscriber.disposed) continue;
-        try {
-          if (inbound.kind === "changed")
-            subscriber.input.onChanged(inbound.change);
-          else subscriber.input.onResync?.();
-        } catch {
-          failed = true;
-        }
-      }
-      if (!current(entry, attempt)) return;
-      if (failed) {
-        reconnect(entry, attempt);
-        return;
-      }
-    }
+    if (
+      inbound.kind !== "ok" &&
+      !deliver(entry, attempt, (input) => {
+        if (inbound.kind === "changed") input.onChanged(inbound.change);
+        else input.onResync?.();
+      })
+    )
+      return;
     if (inbound.reply) {
       if (!inbound.last) return;
       attempt.replyDone = true;
@@ -458,6 +557,13 @@ export function createSyncSocketHub(
       attempt.seen = { epoch, head, changed: inbound.kind === "changed" };
     }
     if (attempt.replyDone) entry.ack = { epoch, head };
+    if (
+      inbound.reply &&
+      [...entry.subscribers].some(({ input }) => input.onLive !== undefined)
+    ) {
+      setLive(entry, attempt, true);
+      schedulePing(entry, attempt);
+    }
   };
   const connect = (entry: Entry) => {
     if (
@@ -476,6 +582,9 @@ export function createSyncSocketHub(
       skipped: new Set(),
       replyDone: false,
       seen: undefined,
+      live: false,
+      awaitingPong: false,
+      ping: undefined,
     };
     entry.attempt = attempt;
     void connectAttempt(entry, attempt);
@@ -528,6 +637,10 @@ export function createSyncSocketHub(
         return;
       }
       bearer = credential;
+      if (entry.accepted !== bearer) {
+        entry.accepted = undefined;
+        clearRefusal(entry);
+      }
     } catch {
       if (!current(entry, attempt)) return;
       finishAttempt(entry, attempt);
@@ -544,6 +657,8 @@ export function createSyncSocketHub(
           open: () => {
             if (!current(entry, attempt) || attempt.closed) return;
             attempt.open = true;
+            entry.accepted = bearer;
+            clearRefusal(entry);
             try {
               const now = clock.now();
               attempt.openedAt = Number.isFinite(now) ? now : undefined;
@@ -579,10 +694,14 @@ export function createSyncSocketHub(
 
   const shutdown = (entry: Entry) => {
     cancelTimer(entry);
+    clearRefusal(entry);
     const attempt = entry.attempt;
     entry.attempt = undefined;
     entry.restoring = false;
-    if (attempt !== undefined) closeSocket(attempt.socket);
+    if (attempt !== undefined) {
+      cancelPing(attempt);
+      closeSocket(attempt.socket);
+    }
   };
 
   return {
@@ -598,6 +717,9 @@ export function createSyncSocketHub(
           timer: undefined,
           restoring: false,
           failures: 0,
+          accepted: undefined,
+          retries: 0,
+          deadline: undefined,
           terminal: undefined,
           ack: undefined,
         };

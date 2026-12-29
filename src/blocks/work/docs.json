@@ -2,7 +2,7 @@
   "operations": {
     "lane.release": {
       "title": "Release lane",
-      "summary": "Release a hand-closed lane; with attempt, release an attempt without a live lease, including a missing worktree. Refuse dirty or ignored work and pending closes. Keep the branch. Normal lanes require a closed issue without a receipt or live lease.",
+      "summary": "Release a finished lane or a merged worktree. An unregistered worktree needs --worktree <path> --pr <number>, a clean tree and its HEAD merged into main. For registered lanes, keep the branch and require a closed issue without a receipt or an unleased attempt. Refuse live leases and pending closes.",
       "examples": [
         {
           "input": {
@@ -108,7 +108,7 @@
     },
     "lane.record": {
       "title": "Record lane action",
-      "summary": "Record a fact Forge cannot read itself: an action result, a merge-gate verdict, the owner's verbatim reply, the request id of a gated step, or the owner channel.",
+      "summary": "Record a fact Forge cannot read itself. Supply an action result, a merge-gate verdict, the owner's verbatim reply, the request id of a gated step, or the owner channel.",
       "examples": [
         {
           "input": {
@@ -173,7 +173,7 @@
     },
     "lane.freeze": {
       "title": "Freeze",
-      "summary": "Freeze the local tracker store: later issue and attempt writes are refused naming the freeze. Reads still work. Repeating it keeps the first time.",
+      "summary": "Freeze the local tracker store. Later issue and attempt writes are refused naming the freeze. Reads still work. Repeating it keeps the first time.",
       "description": "Run it at the tracker switch so no session keeps writing to the old authority. Undo it with lane unfreeze."
     },
     "lane.unfreeze": {
@@ -182,7 +182,7 @@
     },
     "lane.status": {
       "title": "Lane status",
-      "summary": "Show every lane's step, PR, stop flag and budgets, pending closes with lane-relative worktree and journal-matching resume hint, autopilot switch and load. hold names why a new lane would not start now: lane cap, low free memory or high CPU.",
+      "summary": "Show every lane and why a new one would not start. Lists each lane's step, PR, stop flag and budgets, pending closes with lane-relative worktree and journal-matching resume hint, autopilot switch and load. hold names why a new lane would not start now: lane cap, low free memory or high CPU.",
       "examples": [
         {
           "input": {}
@@ -225,7 +225,7 @@
     },
     "issue.orient": {
       "title": "Orient",
-      "summary": "One Markdown pack: title, status, kind, labels, dependsOn, typed links, live claim; locally also linked Context Docs (secret-denied excluded). Read-only. Cloud /mcp serves issue_orient capped at 4 KB with issue text marked untrusted, listing omitted sections with cursors.",
+      "summary": "Read issue facts, claim and links as Markdown. Local reads add linked Context Docs and refuse since. MCP issue_orient marks text untrusted and caps packets at 4 KB. Pass since={} for hashes, then pass hashes as since to skip unchanged sections. Use cursor separately for omissions.",
       "examples": [
         {
           "input": {
@@ -236,18 +236,18 @@
     },
     "issue.why": {
       "title": "Why",
-      "summary": "Trace a file line to its commit, squash PR, the issues its message names or that link the PR, and adopted decisions naming them. Read-only, local git only, no network; missing links are explicit statuses. Commit and issue text is marked untrusted; output capped at 4 KB.",
+      "summary": "Trace a file line to its issues and decisions. Follows its commit, squash PR, the issues its message names or that link the PR, and adopted decisions naming them. Read-only: local git, no network; missing links are explicit statuses. Commit and issue text is marked untrusted; output capped at 4 KB.",
       "examples": [{ "input": { "target": "src/index.ts:42" } }]
     },
     "issue.preflight": {
       "title": "Preflight",
-      "summary": "Deterministic read-only packet for the bound project: decisions, notes, priorities, doc drift, snapshot_rev.",
+      "summary": "Read the bound project's planning packet. Deterministic and read-only: decisions, notes, priorities, doc drift, snapshot_rev.",
       "examples": [{ "input": {} }]
     },
     "issue.list": {
       "title": "List",
-      "summary": "AND filters; ready=open+deps closed+unheld; blocked=open+missing/open dep; stale=open+expired unreleased lease. createdSince: inclusive full RFC 3339 timestamp, before limit; truncated: more matches.",
-      "description": "AND filters: ready=open+deps closed+no live lease, stored order (labelOrder ranking applies to issue.ready only; ordering parity is not part of this phase); blocked=open with missing/open dep; stale=open with expired unreleased lease; labels/label=all-of; parent=id/none; kind. createdSince: inclusive full RFC 3339 timestamp, before limit; truncated: more matches."
+      "summary": "List issues that match every filter. ready=open+deps closed+unheld; blocked=open+missing/open dep; stale=open+expired unreleased lease. createdSince: inclusive full RFC 3339 timestamp, before limit; truncated: more matches; local: next as after.",
+      "description": "AND filters: ready=open+deps closed+no live lease, stored order (labelOrder applies to issue.ready only); blocked=open with missing/open dep; stale=open with expired unreleased lease; labels/label=all-of; parent=id/none; kind. createdSince: inclusive full RFC 3339 timestamp, before limit; truncated: more matches; local: next as after."
     },
     "issue.update": {
       "title": "Update",
@@ -289,7 +289,7 @@
     },
     "issue.renew": {
       "title": "Renew",
-      "summary": "Renew live generation/reacquire expired; ttlSeconds overrides claimTtlSeconds (3600s default).",
+      "summary": "Extend this session's live claim; claim again once expired. ttlSeconds overrides claimTtlSeconds (3600s default).",
       "examples": [
         {
           "input": {
@@ -301,7 +301,7 @@
     },
     "issue.release": {
       "title": "Release",
-      "summary": "This session's lease; leaseGeneration refuses a claim you have since lost.",
+      "summary": "Give up your claim on an issue. This session's lease; leaseGeneration refuses a claim you have since lost.",
       "examples": [
         {
           "input": {
@@ -312,7 +312,7 @@
     },
     "issue.close": {
       "title": "Close",
-      "summary": "Held lease; cloud verifies pr, local verifies receipt, or written withoutReceipt reason.",
+      "summary": "Close an issue you have claimed. Held lease; cloud verifies pr, local verifies receipt, or written withoutReceipt reason.",
       "description": "On a cloud-bound project, use --pr <number> to verify and close in one command. pr excludes receipt and withoutReceipt, and is INPUT_INVALID on an unbound project. Local receipt close retains PR_UNLINKED and PR_NOT_FOUND repair instructions; cloud refuses local receipt IDs. Pass leaseGeneration to refuse with LEASE_STALE when the claim has moved on; without it the current lease is used.",
       "examples": [
         {
@@ -446,7 +446,7 @@
     },
     "issue.tree": {
       "title": "Tree",
-      "summary": "Open epics/root: child counts, open descendants (depth 3), parent anomalies; limit/truncated.",
+      "summary": "Show the tree of open epics or one root issue. Has child counts, open descendants (depth 3), parent anomalies; limit/truncated.",
       "description": "Open epics/root id: open/closed child counts, open descendants to depth 3, parent anomalies. limit: nodes/ids; truncated includes deeper children."
     },
     "issue.lint": {

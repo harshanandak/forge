@@ -1,3 +1,4 @@
+import { storeTimeout, recordContention } from "./caller.ts";
 import { dirname } from "node:path";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { classifyFilesystem } from "../../core/state/fs-class.ts";
@@ -16,7 +17,7 @@ export interface AuthorityLock {
 }
 
 interface Hooks {
-  readonly scope?: "device-trust";
+  readonly scope?: "device-trust" | "device-records";
   readonly busyTimeout?: number;
   readonly step?: (
     name: "create" | "pin" | "begin" | "rollback" | "close" | "unpin",
@@ -39,6 +40,9 @@ interface Shared {
 const paths = new Map<string, string>();
 const locks = new Map<string, Shared>();
 const deviceTrustLock = "trust.sqlite.lock";
+const recordsLock = "records.sqlite.lock";
+const recordsBusy =
+  "Another Forge process is creating the device record store; try again.";
 const deviceTrustBusy =
   "Another Forge process is writing to the device trust store; try again.";
 let noWait = 0;
@@ -80,14 +84,16 @@ function unsafeLock(scope: string, name: string) {
 
 export async function openDeviceTrustReadGuard(
   root: string,
+  name: typeof deviceTrustLock | typeof recordsLock = deviceTrustLock,
 ): Promise<() => StoreGuardExit> {
   const connect = await loadBinding();
-  const unsafe = () => unsafeLock("device trust", deviceTrustLock);
+  const unsafe = () =>
+    unsafeLock(name === recordsLock ? "device records" : "device trust", name);
   return () => {
     try {
       let file: ReturnType<typeof authorityFile>;
       try {
-        file = authorityFile(root, deviceTrustLock);
+        file = authorityFile(root, name);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return () => {};
         throw error;
@@ -120,7 +126,7 @@ export async function openDeviceTrustReadGuard(
             {},
             matches,
             unsafe,
-            deviceTrustBusy,
+            name === recordsLock ? recordsBusy : deviceTrustBusy,
             "BEGIN; PRAGMA schema_version",
           )
         )
@@ -143,17 +149,28 @@ export async function openAuthorityLock(
   root: string,
   hooks: Hooks = {},
 ): Promise<AuthorityLock> {
-  const deviceTrust = hooks.scope === "device-trust";
-  const scope = deviceTrust ? "device trust" : "project";
-  const name = deviceTrust ? deviceTrustLock : ".forge/authority.lock";
+  const device = hooks.scope !== undefined;
+  const records = hooks.scope === "device-records";
+  const scope = records
+    ? "device records"
+    : device
+      ? "device trust"
+      : "project";
+  const name = records
+    ? recordsLock
+    : device
+      ? deviceTrustLock
+      : ".forge/authority.lock";
   const unsafe = () => unsafeLock(scope, name);
   const poisoned = () =>
     refusal(
       `The ${scope} write-authority lock could not be released. Restart Forge.`,
     );
-  const contention = deviceTrust
-    ? deviceTrustBusy
-    : "Another Forge process is changing this project's write authority; try again.";
+  const contention = records
+    ? recordsBusy
+    : device
+      ? deviceTrustBusy
+      : "Another Forge process is changing this project's write authority; try again.";
   const connect = await loadBinding();
   try {
     const file = authorityFile(root, name);
@@ -208,7 +225,7 @@ export async function openAuthorityLock(
         if (!retainedPin) hooks.step?.("pin");
         verify();
         db = connect(path, false);
-        if (!deviceTrust) db.exec("PRAGMA journal_mode=MEMORY");
+        if (!device) db.exec("PRAGMA journal_mode=MEMORY");
         verify();
         return (shared.db = db);
       } catch (error) {
@@ -253,7 +270,7 @@ export async function openAuthorityLock(
                 matches,
                 unsafe,
                 contention,
-                deviceTrust ? "BEGIN EXCLUSIVE" : "BEGIN IMMEDIATE",
+                device ? "BEGIN EXCLUSIVE" : "BEGIN IMMEDIATE",
               )
             ) {
               if (matches()) break;
@@ -317,10 +334,13 @@ function begin(
   statement: string,
 ): boolean {
   try {
-    db.exec(`PRAGMA busy_timeout=${noWait ? 0 : (hooks.busyTimeout ?? 5000)}`);
+    db.exec(
+      `PRAGMA busy_timeout=${noWait ? 0 : storeTimeout(hooks.busyTimeout)}`,
+    );
     db.exec(statement);
     return true;
   } catch (cause) {
+    recordContention(cause);
     const error = cause as {
       code?: string;
       errcode?: number;

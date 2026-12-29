@@ -16,6 +16,7 @@ import type {
 import {
   validateRelativePath,
   validateTemplateDocument,
+  validateTemplateRef,
 } from "../../generated/validators.ts";
 import {
   type ConfigEnvironment,
@@ -45,7 +46,7 @@ import {
   setIn,
 } from "./pointer.ts";
 import type { Enforcer } from "./laws.ts";
-import { expandShortForm } from "./short.ts";
+import { absoluteUses, expandShortForm } from "./short.ts";
 import { CONFIG_FILE, commit, readProject } from "./store.ts";
 
 /** Templates the installation can see: shipped ones, the user's own and community packages. */
@@ -115,6 +116,8 @@ export interface TemplateApi {
 }
 
 const TEMPLATE_FILE = /\.(?:json|ya?ml)$/;
+const isTemplateFile = (reference: string) =>
+  TEMPLATE_FILE.test(reference) && !validateTemplateRef(reference).ok;
 
 function refuse(message: string, repair?: string): ForgeFailure {
   return new ForgeFailure({
@@ -207,15 +210,21 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
   };
 
   const load = (reference: string): TemplateDocument => {
-    if (TEMPLATE_FILE.test(reference)) {
+    if (isTemplateFile(reference)) {
       const path = reference.replace(/^\.\//, "");
       if (!validateRelativePath(path).ok) {
         throw refuse(`${reference} is not a project-relative path`);
       }
       const bytes = readProjectFile(env.files, path, MAX_TEMPLATE_FILE_BYTES);
       if (bytes === undefined) throw refuse(`no template file at ${path}`);
+      let text: string;
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+        throw refuse(`${path} is not valid UTF-8`);
+      }
       const decoded = env.codec.decode(
-        new TextDecoder().decode(bytes),
+        text,
         env.limits ?? DEFAULT_PARSE_LIMITS,
       );
       if (!decoded.ok)
@@ -223,9 +232,14 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
           ...decoded.error,
           message: `${path}: ${decoded.error.message}`,
         });
-      const checked = validateTemplateDocument(
-        expandTemplate(decoded.value, env),
-      );
+      const expanded = expandTemplate(decoded.value, env);
+      const config = isObject(expanded) ? expanded.config : undefined;
+      const use = isObject(config) ? absoluteUses(config)[0] : undefined;
+      if (use !== undefined)
+        throw refuse(
+          `${path} is not a forge.template/1 document: /config${use.pointer} ${use.message}`,
+        );
+      const checked = validateTemplateDocument(expanded);
       if (!checked.ok) {
         const [first] = checked.problems;
         throw refuse(
@@ -442,7 +456,7 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
             {
               template: ref,
               digest: digestValue(template),
-              ...(TEMPLATE_FILE.test(input.template)
+              ...(isTemplateFile(input.template)
                 ? { source: input.template.replace(/^\.\//, "") }
                 : {}),
               importedAt: new Date(env.clock.now()).toISOString(),

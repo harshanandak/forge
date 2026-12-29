@@ -1,6 +1,10 @@
+import {
+  homeOrDeviceRoot,
+  privateLocation,
+} from "../adapters/fs/private-location.ts";
 import { fullyAbsolute, resolveOutside } from "./resolve-outside.ts";
 import { hostNodeExecutable } from "../adapters/process/resolve.ts";
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative } from "node:path";
 import { cpus, freemem } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -38,7 +42,11 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { inputError } from "../contract/input-error.ts";
 import { type JsonSchema, validateWithSchema } from "../contract/schema.ts";
 import { interfaceSatisfies } from "../contract/version.ts";
-import { verifyReceipt } from "../blocks/check/receipt.ts";
+import {
+  newestBlockingReceipt,
+  verifyReceipt,
+  type ReceiptSummary,
+} from "../blocks/check/receipt.ts";
 import type { StateClient } from "../ports/state.ts";
 import { yamlConfigCodec } from "../adapters/config-yaml/index.ts";
 import { DEFAULT_PARSE_LIMITS } from "../contract/untrusted.ts";
@@ -65,9 +73,12 @@ export interface FileSnapshotInput {
   readonly maxOutputBytes: number;
 }
 export interface FilesService extends CloneFilesService {
-  snapshot(
-    input: FileSnapshotInput,
-  ): Promise<{ head: string; filesDigest: string; dirtyPaths?: string[] }>;
+  snapshot(input: FileSnapshotInput): Promise<{
+    head: string;
+    filesDigest: string;
+    dirtyPaths?: string[];
+    trackedFiles?: Record<string, string>;
+  }>;
 }
 export interface EnvironmentService {
   readonly nodeExecutable: string | undefined;
@@ -86,56 +97,105 @@ export interface CryptoService {
   sha256(text: string): string;
   randomUUID(): string;
 }
+export type ReceiptEvidence = {
+  readonly id: string;
+  readonly status: string;
+  readonly subject: string;
+  readonly reason?: string;
+  readonly checked: readonly {
+    readonly name: string;
+    readonly status: string;
+  }[];
+};
 export interface ReceiptsService {
-  get(id: string):
-    | {
-        readonly id: string;
-        readonly status: string;
-        readonly subject: string;
-        readonly reason?: string;
-        readonly checked: readonly {
-          readonly name: string;
-          readonly status: string;
-        }[];
-      }
-    | undefined;
+  get(id: string): ReceiptEvidence | undefined;
+  supersededBy(id: string): ReceiptEvidence | undefined;
 }
 /** Exposes verified evidence, never the backing namespace or its write methods. */
 export function createReceiptsService(
   scope: ServiceScope,
-  state: Pick<StateClient, "get">,
+  state: Pick<StateClient, "get" | "list">,
 ): ReceiptsService {
+  const verify = (id: string, value: unknown): ReceiptSummary => {
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      !("inputsDigest" in value) ||
+      typeof value.inputsDigest !== "string" ||
+      !verifyReceipt(value, value.inputsDigest) ||
+      value.id !== id
+    )
+      refuse("RECEIPT_INVALID", "Receipt integrity failed");
+    const rows: readonly { name?: unknown; status?: unknown }[] = Array.isArray(
+      value.checked,
+    )
+      ? value.checked
+      : [];
+    return {
+      id: value.id,
+      status: value.status,
+      subject: value.subject,
+      checkedAt: value.checkedAt,
+      ...(typeof value.reason === "string" &&
+      value.reason.startsWith("TRACKED_INPUTS_DIRTY:")
+        ? { reason: value.reason }
+        : {}),
+      checked: rows.flatMap((row) =>
+        typeof row?.name === "string" && typeof row.status === "string"
+          ? [{ name: row.name, status: row.status }]
+          : [],
+      ),
+    };
+  };
+  const read = (id: string): ReceiptSummary | undefined => {
+    const value = state.get(`runs/${id}`)?.value;
+    return value === undefined ? undefined : verify(id, value);
+  };
+  const evidence = (receipt: ReceiptSummary): ReceiptEvidence =>
+    Object.freeze({
+      id: receipt.id,
+      status: receipt.status,
+      subject: receipt.subject,
+      ...(receipt.reason?.startsWith("TRACKED_INPUTS_DIRTY:")
+        ? { reason: receipt.reason }
+        : {}),
+      checked: Object.freeze(
+        receipt.checked.map((row) => Object.freeze({ ...row })),
+      ),
+    });
   return Object.freeze({
     get(id: string) {
       active(scope);
-      const value = state.get(`runs/${id}`)?.value;
-      if (value === undefined) return undefined;
-      if (
-        typeof value !== "object" ||
-        value === null ||
-        !("inputsDigest" in value) ||
-        typeof value.inputsDigest !== "string" ||
-        !verifyReceipt(value, value.inputsDigest) ||
-        value.id !== id
-      )
-        refuse("RECEIPT_INVALID", "Receipt integrity failed");
-      const rows: readonly { name?: unknown; status?: unknown }[] =
-        Array.isArray(value.checked) ? value.checked : [];
-      return Object.freeze({
-        id: value.id,
-        status: value.status,
-        subject: value.subject,
-        ...(value.reason.startsWith("TRACKED_INPUTS_DIRTY:")
-          ? { reason: value.reason }
-          : {}),
-        checked: Object.freeze(
-          rows.flatMap((row) =>
-            typeof row?.name === "string" && typeof row.status === "string"
-              ? [Object.freeze({ name: row.name, status: row.status })]
-              : [],
-          ),
-        ),
+      const receipt = read(id);
+      return receipt === undefined ? undefined : evidence(receipt);
+    },
+    supersededBy(id: string) {
+      active(scope);
+      const presented = read(id);
+      if (presented === undefined) return undefined;
+      const targetSubject = presented.subject.toLowerCase();
+      const candidates = state.list("runs/").flatMap((record) => {
+        const value = record.value;
+        if (typeof value !== "object" || value === null) return [];
+        const row = value as Record<string, unknown>;
+        if (
+          typeof row.id !== "string" ||
+          typeof row.subject !== "string" ||
+          row.subject.toLowerCase() !== targetSubject ||
+          typeof row.inputsDigest !== "string" ||
+          record.key !== `runs/${row.id}` ||
+          typeof row.checkedAt !== "string" ||
+          !Number.isFinite(Date.parse(row.checkedAt))
+        )
+          return [];
+        try {
+          return [verify(row.id, value)];
+        } catch {
+          return [];
+        }
       });
+      const blocker = newestBlockingReceipt(presented, candidates);
+      return blocker === undefined ? undefined : evidence(blocker);
     },
   });
 }
@@ -152,6 +212,8 @@ export interface ProviderOptions {
     Pick<
       CloudLoginDeps,
       | "fetch"
+      | "terminal"
+      | "readCode"
       | "now"
       | "wait"
       | "progress"
@@ -175,6 +237,11 @@ export interface ProviderOptions {
 }
 export interface AssemblyProviders {
   readonly processPort: ProcessPort;
+  routingSource?(scope: ServiceScope): {
+    read(): Promise<
+      ReturnType<typeof import("./agent-config/commands.ts").routingSource>
+    >;
+  };
   deviceFiles?(scope: ServiceScope): DeviceFiles;
   cloudLogin?(scope: ServiceScope): CloudLogin;
   process(scope: ServiceScope): ProcessService;
@@ -236,7 +303,9 @@ export const SNAPSHOT_TIMEOUT_MS: number =
   2 * (SNAPSHOT_HEAD_MS + processCleanupBudgetMs());
 /** An operation wrapping one snapshot also needs time to return its result. */
 export const SNAPSHOT_OPERATION_TIMEOUT_MS: number = SNAPSHOT_TIMEOUT_MS + 1000;
+export const DEVICE_PROJECT_STATE = "forge.device-project-state@1.0.0";
 export const ASSEMBLY_PROVIDES: readonly string[] = [
+  "forge.routing-source@1.0.0",
   "forge.device-files@1.0.0",
   "forge.cloud-login@1.0.0",
   "forge.state@1.0.0",
@@ -248,7 +317,10 @@ export const ASSEMBLY_PROVIDES: readonly string[] = [
   "forge.runner-output@1.0.0",
   "forge.project-state@1.0.0",
   "forge.project-state@2.0.0",
+  DEVICE_PROJECT_STATE,
   "forge.receipts@1.0.0",
+  "forge.memory-search@1.0.0",
+  "forge.artifact-store@1.0.0",
 ];
 export function assemblyProvides(required: string): boolean {
   return ASSEMBLY_PROVIDES.some((provided) =>
@@ -516,6 +588,7 @@ export function projectAuthorityRoots(
       code: "CONTEXT_MISSING",
       message:
         "Cannot verify the checkout that owns this project's shared state.",
+      missing: ["project"],
       retry: "never",
       repair:
         "Check the Git worktree metadata and reopen Forge from the checkout.",
@@ -629,6 +702,7 @@ export function createAssemblyProviders(
   suppliedProcess?: ProcessPort,
 ): AssemblyProviders {
   const env = hostEnv(options);
+  const cloudHome = homeOrDeviceRoot(env);
   const port =
     suppliedProcess ??
     options.processPort ??
@@ -637,8 +711,29 @@ export function createAssemblyProviders(
     });
   const providers: InternalProviders = {
     processPort: port,
+    routingSource(scope) {
+      return {
+        async read() {
+          active(scope);
+          if (!scope.effects.includes("files:read"))
+            refuse("EFFECT_UNDECLARED", "Routing input requires files:read");
+          if (
+            !options.deviceRoot ||
+            !statSync(options.deviceRoot, {
+              throwIfNoEntry: false,
+            })?.isDirectory()
+          )
+            refuse("UNAVAILABLE", "Routing input requires a device directory");
+          const { routingSource } = await import("./agent-config/commands.ts");
+          active(scope);
+          const source = routingSource(root, options.deviceRoot, env);
+          active(scope);
+          return source;
+        },
+      };
+    },
     deviceFiles(scope) {
-      const home = env.HOME ?? env.USERPROFILE;
+      const home = privateLocation(env);
       if (!home)
         refuse("UNAVAILABLE", "Private device files require a home directory");
       let security: ReturnType<typeof privateFileGuard> | undefined;
@@ -646,6 +741,10 @@ export function createAssemblyProviders(
         home,
         process.platform === "win32"
           ? {
+              parent(path, childExists) {
+                security ??= privateFileGuard(windowsPrivateFiles());
+                return security.parent(path, childExists);
+              },
               directory(path, created) {
                 security ??= privateFileGuard(windowsPrivateFiles());
                 security.directory(path, created);
@@ -656,6 +755,8 @@ export function createAssemblyProviders(
               },
             }
           : undefined,
+        "accounts",
+        processStartTime,
       );
       const requireEffect = (effect: string) => {
         active(scope);
@@ -698,6 +799,31 @@ export function createAssemblyProviders(
       };
     },
     cloudLogin(scope) {
+      const adminClient = (write = false) => {
+        active(scope);
+        for (const effect of [
+          "files:read",
+          "external:network",
+          ...(write ? ["files:write"] : []),
+        ])
+          if (!scope.effects.includes(effect))
+            refuse(
+              "EFFECT_UNDECLARED",
+              `Remote administration requires ${effect}`,
+            );
+        return loadCloudLogin().then(({ createCloudLogin }) => {
+          active(scope);
+          return createCloudLogin({
+            root,
+            home: cloudHome,
+            deviceRoot: options.deviceRoot ?? root,
+            env,
+            readTokenFile: (path) => readFileSync(path, "utf8"),
+            signal: scope.signal,
+            ...options.cloudLogin,
+          });
+        });
+      };
       return {
         login(input) {
           active(scope);
@@ -719,7 +845,7 @@ export function createAssemblyProviders(
             active(scope);
             return createCloudLogin({
               root: checkout,
-              home: env.HOME ?? env.USERPROFILE,
+              home: cloudHome,
               deviceRoot,
               env,
               ...(scope.effects.includes("external:process")
@@ -741,7 +867,7 @@ export function createAssemblyProviders(
             active(scope);
             return createCloudLogin({
               root: projectManifestRoot(root),
-              home: env.HOME ?? env.USERPROFILE,
+              home: cloudHome,
               deviceRoot,
               env,
               signal: scope.signal,
@@ -771,7 +897,7 @@ export function createAssemblyProviders(
             active(scope);
             return createCloudLogin({
               root: checkout,
-              home: env.HOME ?? env.USERPROFILE,
+              home: cloudHome,
               deviceRoot,
               env,
               process: port,
@@ -781,6 +907,14 @@ export function createAssemblyProviders(
               ...options.cloudLogin,
             }).remoteConnect(input);
           });
+        },
+        remoteAdmin(route, input) {
+          return adminClient(route === "devices" || route === "dump").then(
+            (client) => client.remoteAdmin(route, input),
+          );
+        },
+        remoteHold(input) {
+          return adminClient().then((client) => client.remoteHold(input));
         },
         remoteMigrate(input) {
           active(scope);
@@ -804,7 +938,7 @@ export function createAssemblyProviders(
             active(scope);
             return createCloudLogin({
               root: checkout,
-              home: env.HOME ?? env.USERPROFILE,
+              home: cloudHome,
               deviceRoot,
               env,
               process: port,
@@ -824,7 +958,7 @@ export function createAssemblyProviders(
             active(scope);
             return createCloudLogin({
               root: projectManifestRoot(root),
-              home: env.HOME ?? env.USERPROFILE,
+              home: cloudHome,
               deviceRoot,
               env,
               signal: scope.signal,
@@ -846,7 +980,7 @@ export function createAssemblyProviders(
             active(scope);
             return createCloudLogin({
               root: projectManifestRoot(root),
-              home: env.HOME ?? env.USERPROFILE,
+              home: cloudHome,
               deviceRoot,
               env,
               signal: scope.signal,
@@ -1031,6 +1165,7 @@ export function createAssemblyProviders(
             write: denied,
             remove: denied,
             inspect: denied,
+            canonicalDirectory: denied,
             lane: denied,
             laneDiscard: denied,
             laneSweep: denied,
@@ -1195,7 +1330,7 @@ export function createAssemblyProviders(
           ? {}
           : { maxBytes: options.maxFileBytes }),
       };
-      const { createCloneFilesLease, digestCloneFiles } =
+      const { createCloneFilesLease, digestCloneFiles, trackedFileIdentities } =
         await loadCloneFiles();
       const lease = createCloneFilesLease(fileOptions);
       const value: FilesService = {
@@ -1286,15 +1421,21 @@ export function createAssemblyProviders(
             return isHead ? result.stdout.trim() : result.stdout;
           };
           const before = await readGit();
-          if (
-            input.tracked &&
-            (await readGit(["ls-files", "-v", "-z"]))
-              .split("\0")
-              .some((entry) => /^[a-zS]/.test(entry))
-          )
+          const tracked = input.tracked
+            ? (await readGit(["ls-files", "-v", "-z"]))
+                .split("\0")
+                .filter(Boolean)
+            : undefined;
+          if (tracked?.some((entry) => /^[a-zS]/.test(entry)))
             refuse(
               "INPUT_CONFLICT",
               "Clear assume-unchanged or skip-worktree flags before checking committed inputs",
+            );
+          const trackedFiles =
+            tracked &&
+            trackedFileIdentities(
+              { ...fileOptions, deadline },
+              tracked.map((entry) => entry.slice(2)),
             );
           const dirtyPaths = input.tracked
             ? (
@@ -1325,6 +1466,7 @@ export function createAssemblyProviders(
             head: after,
             filesDigest,
             ...(dirtyPaths && { dirtyPaths }),
+            ...(trackedFiles && { trackedFiles }),
           };
         },
       };

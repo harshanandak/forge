@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { GUARD_MARKER_READ, GUARD_TABLE_PROBE } from "./format-guard-reads.ts";
 import {
   afterEach,
   beforeEach,
@@ -35,6 +36,7 @@ import { canonicalJson } from "../../src/core/config/pointer.ts";
 import type { ForgeError, LeaseRecord } from "../../src/generated/types.ts";
 import { exitCode } from "../../src/surface/result.ts";
 import {
+  checkpointArmed,
   guardFixture,
   newKey,
   noWrites,
@@ -241,15 +243,17 @@ function relax(f: Fixture) {
     );
 }
 
-test(
-  "a v3 device token creates an issue through the ordinary command route as its own principal",
-  async () => {
+test.each([false, true])(
+  "a v3 device token creates an issue as its own principal with an earlier alarm: %s",
+  async (earlier) => {
     const f = guardFixture(env);
+    if (earlier) f.alarms.push(Date.now() + 1);
     using _db = f.db;
     await provision(f);
     const token = await issue(f);
     const rows = tokenRows(f);
     const before = frames(f).length;
+    const armed = checkpointArmed(f);
     const effects = f.observeEffects();
     const reply = await post(f, create, token);
     const { error } = reply.body as { error?: { code: string } };
@@ -266,7 +270,11 @@ test(
       commitRows: frames(f).length - before,
       sqlWriteAttempts,
       alarmWrites,
-    }).toEqual({ commitRows: 1, sqlWriteAttempts: 1, alarmWrites: 1 });
+    }).toEqual({
+      commitRows: 1,
+      sqlWriteAttempts: 1,
+      alarmWrites: armed ? 0 : 1,
+    });
     expect(tokenRows(f)).toBe(rows);
     const principal = ["token", token.id, "laptop"] as const;
     expect(frames(f).at(-1)).toMatchObject({
@@ -768,12 +776,17 @@ row(
     const key = String(f.env.V3_SEAL_KEY);
     const id = f.context.id;
     const seen = statements(f);
+    const guardProbe = [
+      GUARD_TABLE_PROBE,
+      GUARD_MARKER_READ,
+      ROOT_OR_STAGE_PROBE,
+    ];
     Reflect.deleteProperty(f.env, "V3_SEAL_KEY");
     await refuses(f, () => post(f, create, t), 503, "UNAVAILABLE");
-    expect(seen).toEqual([ROOT_OR_STAGE_PROBE]);
+    expect(seen).toEqual(guardProbe);
     Reflect.set(f.env, "V3_SEAL_KEY", "short");
     await refuses(f, () => post(f, create, t), 503, "UNAVAILABLE");
-    expect(seen).toEqual([ROOT_OR_STAGE_PROBE, ROOT_OR_STAGE_PROBE]);
+    expect(seen).toEqual([...guardProbe, ...guardProbe]);
     for (const bad of [undefined, "short"]) {
       if (bad === undefined) Reflect.deleteProperty(f.env, "V3_SEAL_KEY");
       else Reflect.set(f.env, "V3_SEAL_KEY", bad);
@@ -787,7 +800,10 @@ row(
     expect(
       seen
         .filter((statement) => statement !== ROOT_OR_STAGE_PROBE)
-        .every((statement) => statement === TABLE_PROBE),
+        .every(
+          (statement) =>
+            statement === TABLE_PROBE || statement === GUARD_MARKER_READ,
+        ),
     ).toBe(true);
     Reflect.set(f.context, "id", id);
     f.restart();
@@ -819,7 +835,11 @@ for (const state of ["warm", "cold"]) {
         warnings: [],
       });
       expect(effects()).toEqual(noWrites);
-      expect(seen).toEqual([ROOT_OR_STAGE_PROBE]);
+      expect(seen).toEqual([
+        GUARD_TABLE_PROBE,
+        GUARD_MARKER_READ,
+        ROOT_OR_STAGE_PROBE,
+      ]);
     },
   );
 }
@@ -1277,6 +1297,25 @@ row(
     expect(heldLease(f)).toEqual(held);
     expect(tokenRow(f, sibling)).toEqual(row);
     answers(await post(f, update, sibling), 200);
+  },
+);
+
+row("a shorter-lived sibling releases the longer lease", async (f, t) => {
+  await claimedIssue(f, t);
+  await issue(f, "laptop", "fixture", { ttlMs: 30_000 });
+  released(await revoke(f, t), [firstSubject]);
+});
+
+row(
+  "a sibling with exactly the same expiry avoids opening the image",
+  async (f, t) => {
+    await claimedIssue(f, t);
+    const sibling = await issue(f);
+    expect(tokenRow(f, sibling).expires_at).toBe(tokenRow(f, t).expires_at);
+    f.restart();
+    const { reply, seen } = await traceStatements(f, () => revoke(f, t));
+    kept(reply);
+    expectNoImageRead(withoutRearm(seen));
   },
 );
 

@@ -41,12 +41,16 @@ afterEach(() => {
 test("every operation is a valid declaration under a core noun, and read-only ones declare no effects", () => {
   const names = Object.keys(fragment.operations).sort();
   expect(names).toEqual([
+    "block.remove",
     "config.apply",
     "config.detect",
     "config.explain",
     "config.preview",
     "config.show",
+    "doctor.run",
     "laws.check",
+    "project.status",
+    "project.up",
     "template.import",
     "template.list",
     "template.remove",
@@ -55,20 +59,20 @@ test("every operation is a valid declaration under a core noun, and read-only on
   for (const [name, declaration] of Object.entries(fragment.operations)) {
     expect(validateOperationDeclaration(declaration).ok).toBe(true);
     expect(CORE_NOUNS).toContain(parseOperationName(name)?.noun ?? "");
-    const reads = /\.(show|explain|detect|preview|list|compare|check)$/.test(
-      name,
-    );
+    const reads =
+      /\.(show|explain|detect|preview|list|compare|check|status)$/.test(name);
     expect(declaration.effects.length === 0).toBe(reads);
     expect(registry.lookup(`${BASE}${declaration.input}`)).toBeDefined();
     expect(registry.lookup(`${BASE}${declaration.output}`)).toBeDefined();
   }
-});
+}, 30_000);
 
 test("each handler's real input and output match its declared schemas", () => {
   const p = makeProject({ detections: npmDetections });
   open.push(p);
   const handlers = createConfigOperations(p.env);
-  expect(Object.keys(handlers).sort()).toEqual(
+  const assemblyOperations = ["doctor.run", "project.status", "project.up"];
+  expect([...Object.keys(handlers), ...assemblyOperations].sort()).toEqual(
     Object.keys(fragment.operations).sort(),
   );
 
@@ -106,6 +110,12 @@ test("each handler's real input and output match its declared schemas", () => {
     patch: [{ op: "set", path: "check.commands.test", value: "pnpm test" }],
   });
   call("config.preview", { patch: [{ op: "set", path: "/nope", value: 1 }] });
+  call("config.apply", {
+    patch: [{ op: "set", path: "/blocks/x/source", value: { path: "./x" } }],
+    expectRevision: revision,
+  });
+  call("block.remove", { name: "x", dryRun: true });
+  revision = call("block.remove", { name: "x" }).revision as string;
   revision = call("config.apply", {
     patch: [{ op: "set", path: "check.commands.test", value: "pnpm test" }],
     expectRevision: revision,
@@ -129,4 +139,4 @@ test("each handler's real input and output match its declared schemas", () => {
     template: "forge/starter",
     expectRevision: revision,
   });
-});
+}, 30_000);

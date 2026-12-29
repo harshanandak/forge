@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { gitExecutable } from "../git-executable.ts";
 import type { DependencyTree } from "./affected-dependencies.ts";
 import { changeScopeCases } from "./change-scope-cases.ts";
+import { packedScope } from "./packed-scope.ts";
 import { subsystemScope } from "./subsystem-scope.ts";
 import { isSharedCiInput, windowsRisk } from "./windows-risk.ts";
 
@@ -552,23 +553,57 @@ function selfTest(): void {
 }
 
 export function classifyChange(
-  { EVENT, BASE_SHA, HEAD_SHA, COMMENT_GUARD_PATHS }: NodeJS.ProcessEnv,
+  {
+    EVENT,
+    SCHEDULED_RUN,
+    VERIFIED_BEFORE,
+    BASE_SHA,
+    HEAD_SHA,
+    COMMENT_GUARD_PATHS,
+  }: NodeJS.ProcessEnv,
   readPaths: (base: string, head: string) => readonly string[] | null,
 ) {
-  if (EVENT === "push" || EVENT === "schedule")
+  if (
+    EVENT === "schedule" &&
+    (SCHEDULED_RUN === "mac" || SCHEDULED_RUN === "packages")
+  )
+    return {
+      scope: "none",
+      windows: false,
+      comment_guard: false,
+      ...subsystemScope(null),
+      native: false,
+      native_packages: SCHEDULED_RUN === "packages",
+      packed: false,
+    };
+  const guardPaths =
+    COMMENT_GUARD_PATHS?.trim().split(/\s+/).filter(Boolean) ?? [];
+  if (EVENT === "push" || EVENT === "workflow_dispatch") {
+    const paths =
+      EVENT === "push" &&
+      BASE_SHA &&
+      sha.test(BASE_SHA) &&
+      !/^0+$/.test(BASE_SHA) &&
+      VERIFIED_BEFORE === BASE_SHA &&
+      HEAD_SHA &&
+      sha.test(HEAD_SHA) &&
+      guardPaths.length
+        ? readPaths(BASE_SHA, HEAD_SHA)
+        : null;
     return {
       scope: "full",
       windows: true,
-      comment_guard: true,
+      comment_guard:
+        paths === null || windowsRisk(paths, guardPaths).comment_guard,
       ...subsystemScope(null),
       native: true,
       native_packages: true,
+      packed: true,
     };
+  }
   if (EVENT !== "pull_request" && EVENT !== "merge_group")
     throw new Error("Changes requires a supported CI event");
 
-  const guardPaths =
-    COMMENT_GUARD_PATHS?.trim().split(/\s+/).filter(Boolean) ?? [];
   if (
     !BASE_SHA ||
     !sha.test(BASE_SHA) ||
@@ -592,6 +627,7 @@ export function classifyChange(
       ...subsystems,
       native: true,
       native_packages: true,
+      packed: true,
     };
   return {
     scope: EVENT === "pull_request" ? scopeOf(paths) : "full",
@@ -599,6 +635,7 @@ export function classifyChange(
     ...subsystems,
     native: nativeScope(paths),
     native_packages: nativePackageScope(paths),
+    packed: packedScope(paths),
   };
 }
 
@@ -644,6 +681,11 @@ if (import.meta.main) {
     const result = classifyChange(process.env, (base, head) => {
       try {
         requireTestedCheckout(tested, cwd);
+        if (process.env.EVENT === "push") {
+          if (head !== tested) return null;
+          git(["merge-base", "--is-ancestor", base, head], cwd);
+          return gitPaths(diffOutput(base, head, cwd));
+        }
         const diff = testedChanges(base, head, tested, cwd, process.env.EVENT);
         if (typeof diff !== "string") return diff.paths;
         console.warn(`::warning::Changes using full verification (${diff})`);

@@ -1,7 +1,7 @@
 name: Rerun never-acquired CI jobs
 on:
   workflow_run:
-    workflows: ["CI"]
+    workflows: ["CI", "Nightly Mac run", "Package builds"]
     types: [completed]
 concurrency:
   group: ci-rerun-unacquired-${{ github.event.workflow_run.id }}

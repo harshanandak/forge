@@ -1,8 +1,4 @@
-import { isAbsolute, sep } from "node:path";
-import { createPrivateExclusive } from "../../adapters/fs/durable-io.ts";
-import { windowsPrivateFiles } from "../../adapters/process/windows-acl.ts";
-import { privateFileGuard } from "../../adapters/store-sqlite/private-files.ts";
-import { prepareWindowsDevicePath } from "../../adapters/store-sqlite/windows-device-path.ts";
+import { writeToken } from "../private-token.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { validateWithSchema } from "../../contract/schema.ts";
 import { bindContext } from "../../contract/context.ts";
@@ -13,34 +9,6 @@ import { readProjectManifest } from "../project-manifest.ts";
 import { LocalState } from "../state.ts";
 import type { ForegroundHandler } from "../first-party.ts";
 import { boardTokens } from "./auth.ts";
-
-function writeToken(root: string, out: string, bytes: Uint8Array) {
-  const path = isAbsolute(out) ? out : root + sep + out;
-  if (out.split(process.platform === "win32" ? /[\\/]/ : "/").includes(".."))
-    refuse("INPUT_INVALID", "Board token paths cannot contain '..'.");
-  if (process.platform !== "win32") return createPrivateExclusive(path, bytes);
-  if (!/^[a-z]:[\\/][^:]*$/i.test(path))
-    refuse("INPUT_INVALID", "The Board token path must be on a local drive.");
-  const security = privateFileGuard(windowsPrivateFiles(), {
-    requireOwner: true,
-    protectDirectories: false,
-  });
-  return createPrivateExclusive(path, bytes, {
-    holdPrivateParent(parent) {
-      const held = prepareWindowsDevicePath(parent, security, true);
-      try {
-        if (held.missing) refuse("INPUT_INVALID", "Output dir missing.");
-        security.directory(held.root);
-        return { path: held.root, close: () => held.close() };
-      } catch (error) {
-        held.close();
-        throw error;
-      }
-    },
-    secureDirectory: (path) => security.directory(path, true),
-    verifyFile: (path) => security.file(path),
-  });
-}
 
 const handler =
   (
@@ -74,9 +42,13 @@ const handler =
     const project = localProject();
     if (!project) refuse("CONTEXT_MISSING", "Initialize the Board project.");
     const write = target.declaration.effects.length > 0;
-    const device = LocalState.deviceRecords(deviceRoot, true);
-    const state = await device.acquire(write, signal);
     const warnings: Warning[] = [];
+    const device = LocalState.deviceRecords(
+      deviceRoot,
+      true,
+      paths.noteUpgrade,
+    );
+    const state = await device.acquire(write, signal);
     try {
       signal?.throwIfAborted();
       if (localProject() !== project)

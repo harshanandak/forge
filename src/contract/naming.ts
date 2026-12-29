@@ -2,7 +2,7 @@
 // surface: `.` in a Forge name, `_` on MCP, a space on the CLI, `/` after the publisher, `:` before
 // an event's local name, `@` before a version, `#` before the verb in a permission key. Segments
 // never contain `.` or `_`, so every mapping is bijective.
-import type { ForgeError } from "../generated/types.ts";
+import type { BlockSource, ForgeError } from "../generated/types.ts";
 import {
   validateBlockId,
   validateMcpToolName,
@@ -10,7 +10,11 @@ import {
   validateOperationName,
   validatePropertyName,
   validatePublisher,
+  validateVerb,
 } from "../generated/validators.ts";
+
+export const PACKAGE_NAME: string =
+  "^(?:@[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*$";
 
 /** Nouns core owns. */
 export const CORE_NOUNS: readonly string[] = [
@@ -20,6 +24,7 @@ export const CORE_NOUNS: readonly string[] = [
   "doctor",
   "host",
   "laws",
+  "project",
   "skills",
   "state",
   "store",
@@ -91,10 +96,31 @@ export function parseBlockId(id: string): ParsedBlockId | undefined {
   return { publisher: id.slice(0, slash), name: id.slice(slash + 1) };
 }
 
-/** `forge`, `forge.*` and any publisher whose second label is `forge` are reserved for first-party blocks. */
-export function isReservedPublisher(publisher: string): boolean {
+function skipsNounRules(publisher: string): boolean {
   const labels = publisher.split(".");
   return labels[0] === "forge" || labels[1] === "forge";
+}
+
+export function isReservedPublisher(publisher: string): boolean {
+  return skipsNounRules(publisher) || publisher.endsWith(".forge");
+}
+
+export function reservedPublisherRefusal(
+  blockId: string,
+  source: BlockSource,
+): ForgeError | undefined {
+  if (
+    !isReservedPublisher(blockId.split("/")[0]!) ||
+    ("builtin" in source && source.builtin === blockId)
+  )
+    return undefined;
+  return {
+    code: "NAME_RESERVED",
+    message: `the block id "${blockId}" uses a publisher reserved for Forge's shipped blocks; choose your own publisher`,
+    retry: "never",
+    repair:
+      "change the publisher in the block's id, or use the shipped block as a builtin source",
+  };
 }
 
 const MCP_NAME_LIMIT = 4096;
@@ -147,7 +173,7 @@ export function cliWords(
     !validateNoun(noun).ok ||
     op.length > 43 ||
     (verb !== undefined && !validateOperationName(`${noun}.${verb}`).ok) ||
-    rest.some((word) => !validateOperationName(`a.${word}`).ok)
+    rest.some((word) => !validateVerb(word).ok)
   )
     return undefined;
   return verb === undefined ? [noun] : [noun, verb, ...rest];
@@ -157,6 +183,13 @@ export function cliWords(
 export function flagName(property: string): string | undefined {
   if (!validatePropertyName(property).ok) return undefined;
   return property.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+}
+
+const PARSER_FLAGS = ["text", "json", "dry-run", "help", "input"];
+
+export function inputFlag(property: string): string | undefined {
+  const flag = flagName(property);
+  return flag === undefined || PARSER_FLAGS.includes(flag) ? undefined : flag;
 }
 
 /** The input property a CLI flag maps back to: `pre-release` maps to `preRelease`. */
@@ -205,7 +238,7 @@ export function nounRefusal(
       retry: "never",
     };
   }
-  if (isReservedPublisher(publisher)) return undefined;
+  if (skipsNounRules(publisher)) return undefined;
   const reserved = new Set([
     ...CORE_NOUNS,
     ...SURFACE_NOUNS,

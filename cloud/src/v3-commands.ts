@@ -1,4 +1,12 @@
-import { checkedCloudRefusalReason } from "../../src/blocks/work/cloud-refusal.ts";
+import { stampFormat } from "./format-guard.ts";
+import { checkedDepInput } from "./issue-dep.ts";
+import { readLaneControl } from "../../src/blocks/work/lane-control.ts";
+import ControlInput from "../../src/blocks/work/schemas/lane-control.input.json" with { type: "json" };
+import {
+  checkedCloudRefusalReason,
+  laneRefusalMessages,
+  REOPEN_DISABLED,
+} from "../../src/blocks/work/cloud-refusal.ts";
 import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { parseUntrustedJson } from "../../src/contract/untrusted.ts";
@@ -21,6 +29,7 @@ import {
 } from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import LinkInput from "../../src/blocks/work/schemas/link.json" with { type: "json" };
+import workConfig from "../../src/blocks/work/schemas/config.json" with { type: "json" };
 import { validateWithSchema } from "../../src/contract/schema.ts";
 import { prepareReceipt } from "./command-write.ts";
 import * as api from "./issue-commands.ts";
@@ -33,6 +42,7 @@ import {
   QUALIFIED,
   shownId,
   UNKNOWN_PREFIX,
+  gone,
   storedId,
   validateCloseInput,
 } from "./issue-read.ts";
@@ -40,6 +50,7 @@ import { expiredReplay, RETENTION_MS } from "./issue-receipts.ts";
 import { receiptScope, type ReceiptPrincipal } from "./issue-request-id.ts";
 import { checkedUpdateInput, fence } from "./issue-update.ts";
 import { checkFileDeclarationBudget } from "./issue-write.ts";
+import { checkReplayExpiry } from "./lease-ttl.ts";
 import { NAMESPACE, requestConflict } from "./lease-command.ts";
 import { requireLeaseGeneration } from "./mcp-lease.ts";
 import { readMergePolicyEntry } from "./merge-policy.ts";
@@ -78,6 +89,12 @@ import {
   validateNoteInput,
   type NoteValue,
 } from "./v3-memory.ts";
+import {
+  checkSharedNote,
+  NOTE_CHECK_INVALID,
+  refuseUnrecorded,
+  splitNoteCheck,
+} from "./v3-memory-check.ts";
 import {
   listV3Decisions,
   listV3Notes,
@@ -126,9 +143,12 @@ import {
   type Links,
   shownLinks,
   closeEffect,
+  closeHistory,
+  reopenEffect,
   commentEffect,
   commentGeneration,
   linkEffect,
+  depEffect,
   updateEffect,
 } from "./v3-record-transitions.ts";
 import {
@@ -157,6 +177,7 @@ import {
   releaseDecision,
   RENEW_INVALID,
   renewDecision,
+  linkDecision,
   updateDecision,
 } from "./v3-refusals.ts";
 import type { Seal } from "./v3-seal.ts";
@@ -180,6 +201,7 @@ type Host = api.CommandHost &
     evidence?: EvidencePorts &
       Readonly<{ repository: Repository; verifierVersion?: string }>;
     closeProof?: CloseProof;
+    labelOrderHeader?: string | undefined;
     fillHeldLease?: true;
     mcp?: true;
     readOnly?: boolean;
@@ -309,7 +331,7 @@ const commands: Readonly<Record<string, Command>> = {
       }
       const number = id.slice(5);
       if (image.load("record", `r${number}`) === undefined)
-        throw store.fail("NOT_FOUND", "Issue was not found");
+        throw gone(input.id);
       const key = headSlotKey(number);
       const stored = image.load("issuehead", key);
       if (stored !== undefined && !headSlotValid(key, stored))
@@ -345,9 +367,13 @@ const commands: Readonly<Record<string, Command>> = {
       const { input } = state.call;
       if (isObject(input) && input.level === "device")
         throw store.fail("INPUT_INVALID", MEMORY_DEVICE_LEVEL);
-      const fields = validateNoteInput(input, state.now);
+      const { note, requested, check } = splitNoteCheck(input);
+      const fields = validateNoteInput(note, state.now);
+      if (requested && (fields === undefined || check === undefined))
+        throw refuseUnrecorded(NOTE_CHECK_INVALID);
       if (fields === undefined)
         throw store.fail("INPUT_INVALID", MEMORY_ADD_INVALID);
+      checkSharedNote(state.db, state.image, fields, check);
       const effect = noteEffect({
         ...fields,
         number: memoryFloor(state, "notes") + 1,
@@ -411,10 +437,7 @@ const commands: Readonly<Record<string, Command>> = {
       }
       const number = id.slice(5);
       if (image.load("record", `r${number}`) === undefined)
-        throw new CommandRefusal(
-          store.fail("NOT_FOUND", "Issue was not found").error,
-          basis,
-        );
+        throw new CommandRefusal(gone(given).error, basis);
       const storedFloor = image.load("comment", `c${number}`) as
         { floor?: unknown } | undefined;
       const floor =
@@ -618,7 +641,14 @@ const commands: Readonly<Record<string, Command>> = {
     },
     replay(state) {
       const { id } = state.call.input as { id: string };
-      updateLease(state, `work-${id.replace(/^.*-/, "")}`, true);
+      const number = id.replace(/^.*-/, "");
+      updateLease(state, `work-${number}`, true);
+      const current = state.image.load("record", "r" + number);
+      if (isObject(current) && current.status === "open")
+        throw store.fail(
+          "REVISION_CONFLICT",
+          "Issue was reopened after this close",
+        );
     },
   },
 
@@ -659,7 +689,9 @@ const commands: Readonly<Record<string, Command>> = {
       const { image, call, principal, prefix, now, expiresAt } = state;
       store.countWork(image, "decisions.typed");
       const { requestId, input, context } = call;
-      const checked = validateClaimInput(input);
+      const { reopen, ...plain } = isObject(input) ? input : {};
+      const checked = validateClaimInput(reopen === undefined ? input : plain);
+      const step = store.reopenStepId(state.outcomeId);
       if (!checked.ok) throw store.fail("INPUT_INVALID", CLAIM_INVALID);
       const { id: given, ttlSeconds = DEFAULT_TTL_SECONDS } = checked.value;
       storedId(given, prefix, () => true);
@@ -695,7 +727,15 @@ const commands: Readonly<Record<string, Command>> = {
         now,
         expiresAt,
         witnessed,
-        store.claimEffect,
+        reopen !== undefined
+          ? (source, claim, time, until) =>
+              store.claimEffect(
+                source,
+                { ...claim, reopenStep: step },
+                time,
+                until,
+              )
+          : store.claimEffect,
       );
       if ("refusal" in decided)
         throw decided.recorded
@@ -714,8 +754,16 @@ const commands: Readonly<Record<string, Command>> = {
         },
       };
     },
-    replay({ image, call, now }, result) {
+    replay({ image, call, now, expiresAt: tokenExpiry }, result) {
       const { id, generation } = result as LeaseGrant;
+      if (isObject(call.input) && "reopen" in call.input) {
+        const current = image.load("record", "r" + id.replace(/^.*-/, ""));
+        if (!isObject(current) || current.status !== "open")
+          throw store.fail(
+            "REVISION_CONFLICT",
+            "The reopened issue has changed",
+          );
+      }
       const subject = `issue:work-${id.replace(/^.*-/, "")}`;
       const lease = image.load("lease", subject) as store.Frame["lease"];
       const decision = decideLease(lease, {
@@ -731,6 +779,7 @@ const commands: Readonly<Record<string, Command>> = {
           code: "LEASE_STALE",
           message: `Request no longer matches the current lease on ${subject}`,
         });
+      checkReplayExpiry(lease!.expiresAt, tokenExpiry);
     },
   },
   "issue.renew": {
@@ -783,7 +832,7 @@ const commands: Readonly<Record<string, Command>> = {
         };
       return decided.effect;
     },
-    replay({ image, call, now }, result) {
+    replay({ image, call, now, expiresAt: tokenExpiry }, result) {
       const { id, expiresAt } = result as LeaseGrant;
       const stored = `work-${id.replace(/^.*-/, "")}`;
       const held = fence(call.context, stored, "issue.renew");
@@ -796,7 +845,10 @@ const commands: Readonly<Record<string, Command>> = {
         mode: "held",
         nowMs: now,
       });
-      if (decision.ok && lease?.expiresAt === expiresAt) return;
+      if (decision.ok && lease) {
+        checkReplayExpiry(lease.expiresAt, tokenExpiry);
+        if (lease.expiresAt === expiresAt) return;
+      }
       throw new ForgeFailure({
         code: "LEASE_STALE",
         message: `Request no longer matches the current lease on ${subject}`,
@@ -836,6 +888,49 @@ const commands: Readonly<Record<string, Command>> = {
           ? new CommandRefusal(decided.refusal, basis)
           : new ForgeFailure(decided.refusal);
       return decided.effect;
+    },
+  },
+  "issue.dep": {
+    refusalCodes: [],
+    write(state) {
+      const { image, call, prefix, now } = state;
+      store.countWork(image, "decisions.typed");
+      const {
+        id: given,
+        target,
+        action,
+        expectRevision,
+      } = checkedDepInput(call.input);
+      const basis = { stage: "state", id: given, prefix } as const;
+      const exists = linkDecision(image, basis);
+      if ("refusal" in exists) throw new CommandRefusal(exists.refusal, basis);
+      const id = storedId(given, prefix, minted(image));
+      const patch = { target: storedId(target, prefix, minted(image)), action };
+      const { holder, generation } = fence(call.context, id, call.op);
+      const decided = updateDecision(
+        image,
+        { ...basis, expectRevision, holder, generation },
+        now,
+      );
+      if ("refusal" in decided) throw new ForgeFailure(decided.refusal);
+      const { key, current, lease } = decided;
+      try {
+        return depEffect(
+          { key, prefix, expectRevision, patch },
+          current,
+          now,
+          lease,
+          image.load,
+        );
+      } catch (error) {
+        if (error instanceof ForgeFailure)
+          throw new CommandRefusal(error.error, basis, false);
+        throw error;
+      }
+    },
+    replay(state) {
+      const { id } = checkedDepInput(state.call.input);
+      updateLease(state, `work-${id.replace(/^.*-/, "")}`, true);
     },
   },
   "issue.update": {
@@ -890,9 +985,32 @@ const reads: Readonly<
       now: number,
       prefix: string,
       project: string,
+      order?: readonly string[],
     ) => unknown
   >
 > = {
+  "lane.control": (db, image, input, _now, prefix) => {
+    if (validateWithSchema(ControlInput, input).length > 0)
+      throw store.fail(
+        "INPUT_INVALID",
+        "Expected a canonical issue id or all lanes",
+      );
+    const { id: given } = input as { id?: string };
+    let id = given;
+    if (given !== undefined && !/^work-[1-9][0-9]*$/.test(given)) {
+      configured(prefix);
+      id = storedId(given, prefix, minted(image));
+    }
+    const result = readLaneControl(
+      store.readV3GlobalControl(db, image),
+      id === undefined
+        ? undefined
+        : store.readV3Value(db, image, "control", `issue:${id}`),
+      id === undefined ? {} : { id },
+    );
+    if (!result.ok) throw new ForgeFailure(result.error);
+    return result.result;
+  },
   "issue.show": showV3Issue,
   "issue.orient": orientMcpV3Issue,
   "issue.comments": commentsV3,
@@ -1048,6 +1166,84 @@ function filledHeldLease(
       });
 }
 
+function reopenForClaim(state: Call, seal: Seal, fingerprint: string) {
+  const { db, image, call, principal, now, expiresAt, prefix, outcomeId } =
+    state;
+  const input = call.input;
+  if (!isObject(input) || typeof input.reopen !== "string")
+    throw store.fail("INPUT_INVALID", CLAIM_INVALID);
+  const { reopen, ...plain } = input;
+  const checked = validateClaimInput(plain);
+  const reason = reopen.trim();
+  if (!checked.ok || !reason || [...reason].length > 65536)
+    throw store.fail("INPUT_INVALID", CLAIM_INVALID);
+  const { id: given } = checked.value;
+  const id = storedId(given, prefix, minted(image)),
+    key = "r" + id.slice(5);
+  const holder = holderOf(call.context);
+  const current = image.load("record", key);
+  const slot = image.entries.record.get(key);
+  if (!isObject(current) || !slot?.revision) throw gone(given);
+  const step = store.reopenStepId(outcomeId);
+  const prior = store.readV3Value(db, image, "outcome", step);
+  if (prior) {
+    if (prior.outcome.fingerprint !== fingerprint) throw requestConflict();
+    if (current.status !== "open")
+      throw store.fail("REVISION_CONFLICT", "The reopened issue has changed");
+  } else {
+    if (image.entries.witness.has(outcomeId))
+      throw store.fail("LEASE_STALE", "The claim receipt expired");
+    if (current.status !== "closed" || !slot.updatedAt)
+      throw store.fail("INPUT_CONFLICT", "Only closed issues can be reopened");
+    const event = {
+      key,
+      prefix,
+      expectRevision: slot.revision,
+      lastChangedAt: slot.updatedAt,
+      ...closeHistory(
+        current,
+        store.readV3Value(db, image, "lease", "issue:" + id)?.holder,
+      ),
+      reason,
+      actor: holder.actor,
+    };
+    const { events, changes, result } = reopenEffect(
+      event,
+      current,
+      now,
+      image.load,
+    );
+    const view = {
+      ...image,
+      load: (collection: Parameters<store.V3Image["load"]>[0], name: string) =>
+        collection === "record" && name === key
+          ? changes[0]!.value.value
+          : image.load(collection, name),
+    };
+    commands["issue.claim"]!.write({ ...state, image: view });
+    const outcome = {
+      id: step,
+      fingerprint,
+      scope: { family: "command", ...receiptScope(principal) },
+      status: "ok",
+      result,
+      retryUntil: expiresAt,
+    };
+    store.append(
+      db,
+      seal,
+      image,
+      [{ operation: "issue.reopen", time: now, events, changes, outcome }],
+      (tx, live, incarnation) => {
+        if (call.snapshotRev !== undefined)
+          assertSnapshotRev(tx, live, incarnation, call.snapshotRev);
+        stampFormat(tx, 4);
+      },
+    );
+    store.publishV3(image);
+  }
+}
+
 export function commandV3(
   db: SqlDatabase,
   seal: Seal,
@@ -1092,7 +1288,22 @@ export function commandV3(
         "INPUT_INVALID",
         "snapshot_rev is only supported on write commands",
       );
-    const value = read(db, image, input, now, prefix, host.project);
+    let order: string[] | undefined;
+    if (op === "issue.ready" && host.labelOrderHeader !== undefined) {
+      const header = host.labelOrderHeader;
+      try {
+        if (new TextEncoder().encode(header).length <= 4096)
+          order = JSON.parse(decodeURIComponent(header)) as string[];
+      } catch {
+        throw store.fail("INPUT_INVALID", "Invalid label order");
+      }
+      if (
+        !order ||
+        validateWithSchema(workConfig.properties.labelOrder, order).length
+      )
+        throw store.fail("INPUT_INVALID", "Invalid label order");
+    }
+    const value = read(db, image, input, now, prefix, host.project, order);
     if (op !== "issue.links" || call.includeDeliveryPolicy !== true)
       return respond(value);
     const base = settled(value) as Record<string, unknown>;
@@ -1131,24 +1342,47 @@ export function commandV3(
     );
   if (host.readOnly === true)
     throw store.fail("AUTH_FORBIDDEN", "Viewer role is read-only");
+  if (op === "lane.stop" || op === "lane.dispatch" || op === "lane.resume") {
+    const reason = `${op}_unsupported` as const;
+    throw new ForgeFailure(
+      {
+        code: "INPUT_INVALID",
+        message: laneRefusalMessages[reason],
+        retry: "never",
+      },
+      reason,
+    );
+  }
   const command = Object.hasOwn(commands, op) ? commands[op] : undefined;
   if (!command) throw store.fail("UNKNOWN_COMMAND", "No such v3 command");
   if (carriesToken(requestId))
     throw store.fail("INPUT_INVALID", "requestId must not carry a credential");
   configured(prefix);
-  const { requestId: id, fingerprint } = prepareReceipt(
+  const {
+    requestId: id,
+    fingerprint,
+    intent,
+  } = prepareReceipt(
     "command",
     principal,
     requestId,
     receiptPayload(call, host),
   );
+  const reopening =
+    op === "issue.claim" && isObject(input) && "reopen" in input;
+  if (reopening && host.approvalConfig?.FORGE_HOME_REOPEN !== "1")
+    throw new ForgeFailure(
+      { code: "INPUT_INVALID", message: REOPEN_DISABLED, retry: "never" },
+      "claim.reopen_disabled",
+    );
   const state = { ...host, db, image, call, outcomeId: id };
   const prior = store.readV3Value(db, image, "outcome", id);
   if (prior && (host.mcp === true || now < prior.outcome.retryUntil)) {
     const { result, retryUntil, status } = prior.outcome;
     if (now >= Math.min(retryUntil, prior.time + RETENTION_MS))
-      expiredReplay(status !== "ok");
-    if (prior.outcome.fingerprint !== fingerprint) throw requestConflict();
+      expiredReplay(status !== "ok", intent);
+    if (prior.outcome.fingerprint !== fingerprint)
+      throw requestConflict(intent);
     if (status !== "ok") throw replyFailure(settled(result as ForgeError));
     if (isPromoteResult(result) || isResumedResult(result))
       throw requestConflict();
@@ -1156,6 +1390,11 @@ export function commandV3(
       command.replay?.(state, result);
     return respond(result);
   }
+  if (requestId === "resume" || requestId === "promotion")
+    throw store.fail("INPUT_INVALID", "requestId is reserved");
+  if (call.replayOnly) expiredReplay(false, intent);
+  if (reopening) reopenForClaim(state, seal, fingerprint);
+  if (op === "issue.close") checkCloseCancellation(host);
   let effect: Effect;
   let refusal: CommandRefusal | undefined;
   try {
@@ -1171,6 +1410,10 @@ export function commandV3(
         ? error
         : new CommandRefusal(error.error, { stage: "input" });
     effect = { events: [], result: error.error };
+  }
+  if (call.dryRun) {
+    if (refusal) throw replyFailure(refusal.error);
+    return respond(effect.result);
   }
   const { result, inbound, ...changes } = effect;
   if (inbound !== undefined) return respond(result);
@@ -1196,14 +1439,20 @@ export function commandV3(
         ...(refusal && { basis: refusal.basis }),
       },
     ],
-    call.snapshotRev !== undefined
-      ? (txDb, txImage, incarnation) =>
-          assertSnapshotRev(txDb, txImage, incarnation, call.snapshotRev!)
-      : undefined,
+    (txDb, txImage, incarnation) => {
+      if (call.snapshotRev !== undefined)
+        assertSnapshotRev(txDb, txImage, incarnation, call.snapshotRev);
+      if (op === "issue.dep" && !refusal) stampFormat(txDb, 3);
+    },
   );
   store.publishV3(image);
   if (refusal) throw replyFailure(settled(refusal.error));
   return respond(result);
+}
+
+function checkCloseCancellation(host: Host) {
+  if (host.evidence?.signal.aborted)
+    throw store.fail("UNAVAILABLE", "Issue close was cancelled before commit.");
 }
 
 export async function prepareCloseProof(
@@ -1277,24 +1526,30 @@ export async function prepareCloseProof(
     return undefined;
   }
   const link = newestDelivery(image, id);
-  if (
-    link !== undefined &&
-    (!ports.repository.owner || !ports.repository.repo)
-  ) {
-    const p0 = await ports.mergePolicy();
+  const binding = ports.mergePolicyBinding();
+  const p0 = await ports.mergePolicy();
+  if (!p0.ok || !ports.repository.owner || !ports.repository.repo)
     throw store.fail(
       p0.ok ? "UNAVAILABLE" : p0.code,
       p0.ok ? "Server merge policy is missing or invalid" : p0.reason,
     );
-  }
   if (!deliveryMatches(link, ports.repository, fields.pr)) return undefined;
-  const proof = await prepareMergeProof({
-    id,
-    pr: fields.pr,
-    link,
-    repository: ports.repository,
-    ports,
-  });
-  const p1 = await ports.mergePolicy();
-  return { proof, p1, repository: ports.repository };
+  try {
+    const proof = await prepareMergeProof({
+      id,
+      pr: fields.pr,
+      link,
+      repository: ports.repository,
+      ports: {
+        ...ports,
+        mergePolicy: () => Promise.resolve(p0),
+        mergePolicyBinding: () => binding,
+      },
+    });
+    const p1 = await ports.mergePolicy();
+    return { proof, p1, repository: ports.repository };
+  } catch (error) {
+    checkCloseCancellation(host);
+    throw error;
+  }
 }

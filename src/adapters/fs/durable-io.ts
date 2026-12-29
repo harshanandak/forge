@@ -1,5 +1,6 @@
 import {
   type BigIntStats,
+  type Dir,
   chmodSync,
   closeSync,
   constants,
@@ -11,16 +12,20 @@ import {
   mkdtempSync,
   linkSync,
   openSync,
+  opendirSync,
   readFileSync,
+  readlinkSync,
   readSync,
   readdirSync,
   renameSync,
   rmdirSync,
+  rmSync,
   statfsSync,
   unlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { lstat, readdir, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { ForgeFailure } from "../../contract/failure.ts";
@@ -84,9 +89,22 @@ export function replaceDurable(from: string, to: string): void {
   if (dirname(from) !== dirname(to)) syncParentDirectory(from);
 }
 
-export function publishExclusive(from: string, to: string): void {
+export function publishExclusive(
+  from: string,
+  to: string,
+  onSyncFailure?: () => void,
+): void {
   linkSync(from, to);
-  syncParentDirectory(to);
+  try {
+    syncParentDirectory(to);
+  } catch (error) {
+    if (!onSyncFailure) throw error;
+    onSyncFailure();
+  }
+}
+
+export function publishExclusiveVisible(from: string, to: string): void {
+  publishExclusive(from, to, () => undefined);
 }
 
 export function removePrivateDirectory(path: string): void {
@@ -129,6 +147,7 @@ export function writePrivateTextAtomic(
   text: string,
   write: DurableWriteFn = (target, chunk, offset, length) =>
     writeSync(target, chunk, offset, length),
+  publication: "replace" | "exclusive" = "replace",
 ): void {
   const temporary = `${path}.${randomUUID()}.tmp`;
   const fd = createPrivateFile(temporary, false);
@@ -139,7 +158,10 @@ export function writePrivateTextAtomic(
     } finally {
       closeSync(fd);
     }
-    replaceDurable(temporary, path);
+    if (publication === "exclusive") {
+      publishExclusive(temporary, path);
+      removeDurable(temporary);
+    } else replaceDurable(temporary, path);
   } catch (error) {
     try {
       unlinkSync(temporary);
@@ -177,7 +199,7 @@ const linuxFilesystem = {
   tmpfs: 0x01021994,
 };
 const localPosixAclFilesystems = new Set(Object.values(linuxFilesystem));
-const inspect = (path: string): BigIntStats | undefined =>
+export const inspect = (path: string): BigIntStats | undefined =>
   lstatSync(path, { bigint: true, throwIfNoEntry: false });
 interface NamespaceIo {
   rename: typeof renameSync;
@@ -664,6 +686,8 @@ export function readPrivateText(
   limit: number,
   held?: BigIntStats,
   onOpened?: (opened: BigIntStats) => void,
+  strictUtf8 = false,
+  allowReplaced = false,
 ): string {
   const posix = process.platform !== "win32";
   const uid = process.geteuid?.();
@@ -682,7 +706,7 @@ export function readPrivateText(
     const opened = fstatSync(fd, { bigint: true });
     if (
       !opened.isFile() ||
-      opened.nlink !== 1n ||
+      (opened.nlink !== 1n && !(allowReplaced && opened.nlink === 0n)) ||
       opened.size > BigInt(limit) ||
       (posix &&
         (uid === undefined ||
@@ -705,6 +729,15 @@ export function readPrivateText(
       if (count <= 0) break;
       filled += count;
     }
+    if (allowReplaced) {
+      const settled = fstatSync(fd, { bigint: true });
+      if (settled.mtimeNs !== opened.mtimeNs || settled.size !== opened.size)
+        throw privateFileRefused();
+    }
+    if (strictUtf8)
+      return new TextDecoder("utf-8", { fatal: true }).decode(
+        buffer.subarray(0, filled),
+      );
     return buffer.toString("utf8", 0, filled);
   } finally {
     closeSync(fd);
@@ -781,4 +814,186 @@ export function removeSameEntry(path: string, held: BigIntStats): boolean {
   if (!sameEntry(inspect(path), held)) return false;
   unlinkSync(path);
   return true;
+}
+
+export const linuxLocalFilesystems: ReadonlySet<number> =
+  localPosixAclFilesystems;
+
+export const linuxDeviceFs = {
+  supported: (): boolean =>
+    [
+      constants.O_DIRECTORY,
+      constants.O_NOFOLLOW,
+      constants.O_NONBLOCK,
+      constants.O_NOCTTY,
+    ].every((flag) => !!flag),
+  openDir: (path: string): number =>
+    openSync(
+      path,
+      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+    ),
+  openChild: (path: string): number =>
+    openSync(
+      path,
+      constants.O_RDONLY |
+        constants.O_NOFOLLOW |
+        constants.O_NONBLOCK |
+        constants.O_NOCTTY,
+    ),
+  close: (fd: number): void => closeSync(fd),
+  fstat: (fd: number): BigIntStats => fstatSync(fd, { bigint: true }),
+  readChunk: (fd: number, buffer: Buffer, length: number): number =>
+    readSync(fd, buffer, 0, length, null),
+  opendir: (path: string): Dir => opendirSync(path),
+  readlink: (path: string): string => readlinkSync(path),
+  readUtf8: (path: string): string => readFileSync(path, "utf8"),
+  statfsType: (path: string): number => statfsSync(path).type >>> 0,
+};
+
+export function sharedOrForeign(
+  path: string,
+  kind: "file" | "folder",
+): boolean {
+  if (!process.geteuid) return false;
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  if (!entry) return false;
+  return (
+    !(kind === "file" ? entry.isFile() : entry.isDirectory()) ||
+    entry.uid !== process.geteuid() ||
+    (entry.mode & 0o077) !== 0
+  );
+}
+
+export function privateNames(root: string): string[] {
+  return readdirSync(root);
+}
+
+export function readSameBytes(path: string, info: BigIntStats): Uint8Array {
+  const fd = openSync(
+    path,
+    constants.O_RDONLY |
+      (constants.O_NOFOLLOW ?? 0) |
+      (constants.O_NONBLOCK ?? 0),
+  );
+  try {
+    const current = fstatSync(fd, { bigint: true });
+    if (!sameFile(info, current) || info.size !== current.size)
+      throw conflict();
+    const bytes = new Uint8Array(Number(info.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const n = readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (!n) throw conflict();
+      offset += n;
+    }
+    if (fstatSync(fd, { bigint: true }).size !== info.size) throw conflict();
+    return bytes;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export async function stagePrivateBytes<T>(
+  path: string,
+  write: (fd: number, held: BigIntStats) => Promise<T>,
+): Promise<T> {
+  const fd = createPrivateFile(path, false);
+  let failed = false;
+  try {
+    const result = await write(fd, fstatSync(fd, { bigint: true }));
+    fsyncSync(fd);
+    return result;
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    finishUpload(failed, () => closeSync(fd));
+  }
+}
+
+export function finishUpload(failed: boolean, cleanup: () => void): void {
+  try {
+    cleanup();
+  } catch (error) {
+    if (!failed) throw error;
+  }
+}
+
+export function createPrivateRunDirectory(root: string): string {
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  return mkdtempSync(join(root, "run-"));
+}
+
+export function removePrivateTreeNow(path: string): void {
+  rmSync(path, { recursive: true, force: true });
+}
+
+export function removePrivateTree(path: string): Promise<void> {
+  return rm(path, { recursive: true, force: true });
+}
+
+interface FolderEntry {
+  name: string;
+  kind: "file" | "folder" | "link" | "other";
+  size?: number;
+  modifiedMs?: number;
+}
+type EntryKind = Pick<
+  import("node:fs").Stats,
+  "isFile" | "isDirectory" | "isSymbolicLink"
+>;
+export function folderEntryKind(
+  entry: EntryKind,
+  info?: EntryKind,
+): FolderEntry["kind"] {
+  const item = info ?? entry;
+  return item.isSymbolicLink()
+    ? "link"
+    : item.isDirectory()
+      ? "folder"
+      : item.isFile()
+        ? "file"
+        : "other";
+}
+export async function folderPage(
+  folder: string,
+  after: string,
+  limit: number,
+): Promise<{ entries: FolderEntry[]; cursor?: string }> {
+  let kinds: Promise<import("node:fs").Dirent[]> | undefined;
+  const found = (await readdir(folder, { encoding: "buffer" }))
+    .map((raw) => {
+      const name = raw.toString();
+      if (Buffer.from(name).equals(raw)) return { name, valid: true };
+      const escaped = raw
+        .toString("latin1")
+        .replace(
+          /[^\x20-\x5b\x5d-\x7e]/g,
+          (c) => "\\x" + c.charCodeAt(0).toString(16).padStart(2, "0"),
+        );
+      return { name: escaped + " [invalid UTF-8 / Forge cannot open]" };
+    })
+    .filter(({ name }) => name > after)
+    .sort((a, b) => (a.name < b.name ? -1 : 1));
+  const entries = await Promise.all(
+    found.slice(0, limit).map(async (item): Promise<FolderEntry> => {
+      const { name } = item;
+      if (!item.valid) return { name, kind: "other" };
+      const info = await lstat(join(folder, name)).catch(() => undefined);
+      const entry =
+        info ??
+        (await (kinds ??= readdir(folder, { withFileTypes: true }))).find(
+          (e) => e.name === name,
+        );
+      return {
+        name,
+        kind: entry ? folderEntryKind(entry) : "other",
+        ...(info && { size: info.size, modifiedMs: info.mtimeMs }),
+      };
+    }),
+  );
+  return {
+    entries,
+    ...(found.length > limit && { cursor: found[limit - 1]!.name }),
+  };
 }

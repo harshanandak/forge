@@ -1,13 +1,21 @@
+import { envValue } from "../../contract/env-value.ts";
+import {
+  storeTimeout,
+  recordContention,
+  storeRoot,
+  storeEnvironment,
+  storeTemp,
+} from "./caller.ts";
 import {
   prepareWindowsDevicePath,
   UnsafeDeviceAncestor,
 } from "./windows-device-path.ts";
 import {
+  readdirSync,
   realpathSync,
   lstatSync,
   mkdirSync,
   readFileSync,
-  copyFileSync,
   readSync,
   openSync,
   closeSync,
@@ -20,14 +28,22 @@ import {
   type BigIntStats,
   type Stats,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
-import { randomUUID } from "node:crypto";
-import { withoutAuthorityBusyWait } from "./authority-lock.ts";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  openAuthorityLock,
+  openDeviceTrustReadGuard,
+  withoutAuthorityBusyWait,
+} from "./authority-lock.ts";
 import { inspectRecoveryFile } from "./recovery.ts";
 import { probeFilesystem, type FilesystemProbe } from "./filesystem.ts";
 import {
+  ensureIgnoredDirectory,
+  acquireFile,
+  releaseFile,
+  trackConnection,
   adoptPrivateFile,
+  cleanupInspectLeftovers,
   copyPrivateFile,
   createPrivateFile,
   ensurePrivateDirectory,
@@ -35,13 +51,15 @@ import {
   openStoreFile,
   removeDurable,
   reservePrivateFile,
+  linkDurable,
   renameDurable,
   writePrivateFile,
   securedFileOps,
+  storeFileRevision,
   syncParentDirectory,
   type DirectorySyncPort,
 } from "./file-ops.ts";
-import type { StateImageStore } from "../../core/state/index.ts";
+import type { UpgradeStore } from "../../core/state/index.ts";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type {
   StorePort,
@@ -58,7 +76,7 @@ import {
   STORE_GENERATION_MAX,
   STORE_GENERATION_TABLE,
 } from "../../core/state/generation.ts";
-import type { PrivateFileGuard } from "./private-files.ts";
+import { privateEntry, type PrivateFileGuard } from "./private-files.ts";
 
 interface Binding {
   exec(sql: string): unknown;
@@ -255,7 +273,7 @@ function enforceDeviceMode(
   if (info.uid !== uid) throw new Error(deviceRecordOpenFailure);
   if ((info.mode & 0o7777) === mode) return;
   if (verifyOnly) throw new Error(deviceRecordOpenFailure);
-  const fd = openSync(
+  const fd = acquireFile(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
@@ -271,7 +289,7 @@ function enforceDeviceMode(
     if ((fstatSync(fd).mode & 0o7777) !== mode)
       throw new Error(deviceRecordOpenFailure);
   } finally {
-    closeSync(fd);
+    releaseFile(fd);
   }
 }
 
@@ -321,16 +339,75 @@ function prepareDeviceDirectories(root: string, readOnly: boolean): void {
   }
 }
 
-function deviceRecordPath(
+class InterruptedPublication extends Error {
+  readonly remedy =
+    "Run a command that writes to this device store with write access, then retry";
+}
+
+export function recoverDevicePublication(
+  path: string,
+  write: boolean,
+  security: PrivateFileGuard | undefined,
+  exit: StoreGuardExit,
+): void {
+  const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!file?.isFile() || file.nlink !== 2n || !file.ino) return;
+  const root = dirname(path);
+  if (!privateEntry(root, true)) return;
+  security?.directory(root);
+  const prefix = basename(path) + ".reinit-";
+  for (const name of readdirSync(root)) {
+    if (
+      !name.startsWith(prefix) ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+        name.slice(prefix.length),
+      )
+    )
+      continue;
+    const directory = join(root, name);
+    if (!privateEntry(directory, true)) continue;
+    const release = security?.holdDirectory?.(directory);
+    using _held = { [Symbol.dispose]: () => release?.() };
+    security?.directory(directory);
+    const staged = join(directory, "state.sqlite");
+    const candidate = lstatSync(staged, {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
+    if (
+      !candidate?.isFile() ||
+      candidate.dev !== file.dev ||
+      candidate.ino !== file.ino ||
+      candidate.nlink !== 2n
+    )
+      continue;
+    if (!write)
+      throw new InterruptedPublication("Device store publication interrupted");
+    exit.verify?.();
+    const current = lstatSync(path, { bigint: true });
+    if (
+      current.dev !== file.dev ||
+      current.ino !== file.ino ||
+      current.nlink !== 2n
+    )
+      return;
+    removeDurable(staged);
+    return;
+  }
+}
+
+async function deviceRecordPath(
   path: string,
   readOnly: boolean,
   strictRead: boolean,
   root = realStorePath(dirname(path)),
   createMissingFile = false,
-): string | undefined {
+  verifySecurity?: () => PrivateFileGuard | undefined,
+  initialize?: (records: string, verify: () => void) => Promise<void>,
+): Promise<string | undefined> {
   prepareDeviceDirectories(root, readOnly);
   const records = join(root, basename(path));
-  const existing = deviceRecordEntry(records);
+  const existing = lstatSync(records, { throwIfNoEntry: false });
   if (readOnly && !existing && !createMissingFile) return;
   if (!lstatSync(root, { throwIfNoEntry: false })) return;
 
@@ -339,6 +416,30 @@ function deviceRecordPath(
   enforceDeviceMode(root, directory, 0o700, strictRead);
   if (lstatSync(join(root, ".git"), { throwIfNoEntry: false }))
     throw new Error(deviceRecordOpenFailure);
+  if (!existing && initialize && (!readOnly || createMissingFile)) {
+    assertStoreFilesystem(records, undefined, root, true);
+    const identity = assertDeviceRecordIdentity(root, undefined);
+    await initialize(records, () => {
+      assertDeviceRecordIdentity(root, undefined, identity);
+      prepareDeviceDirectories(root, true);
+    });
+  }
+  if (
+    initialize &&
+    lstatSync(records, { throwIfNoEntry: false })?.nlink === 2
+  ) {
+    const write = !readOnly || createMissingFile;
+    const authority = write
+      ? await openAuthorityLock(root, { scope: "device-records" })
+      : undefined;
+    using _authority = { [Symbol.dispose]: () => authority?.close() };
+    const exit = authority
+      ? authority.enter(() => prepareDeviceDirectories(root, true))
+      : (await openDeviceTrustReadGuard(root, "records.sqlite.lock"))();
+    using _publication = { [Symbol.dispose]: exit };
+    exit.verify?.();
+    recoverDevicePublication(records, write, verifySecurity?.(), exit);
+  }
   const file = deviceRecordEntry(records);
   if (file) enforceDeviceMode(records, file, 0o600, strictRead);
   if (!readOnly || file || createMissingFile) return records;
@@ -372,6 +473,8 @@ export interface PrivateDeviceRoot {
   close(): void;
 }
 
+export class MissingDeviceRoot extends Error {}
+
 export function holdPrivateDeviceRoot(
   path: string,
   security: PrivateFileGuard | undefined,
@@ -382,7 +485,8 @@ export function holdPrivateDeviceRoot(
     if (!security) throw new Error(deviceRecordOpenFailure);
     const location = prepareWindowsDevicePath(root, security, true);
     try {
-      if (location.missing) throw new Error(deviceRecordOpenFailure);
+      if (location.missing)
+        throw new MissingDeviceRoot(deviceRecordOpenFailure);
       prepareDeviceDirectories(location.root, true);
       security.directory(location.root);
       return location;
@@ -391,8 +495,19 @@ export function holdPrivateDeviceRoot(
       throw error;
     }
   }
-  if (process.geteuid?.() === undefined || realpathSync.native(root) !== root)
+  if (process.geteuid?.() === undefined)
     throw new Error(deviceRecordOpenFailure);
+  try {
+    if (realpathSync.native(root) !== root)
+      throw new Error(deviceRecordOpenFailure);
+  } catch (error) {
+    if (
+      (error as NodeJS.ErrnoException).code === "ENOENT" &&
+      !lstatSync(root, { throwIfNoEntry: false })
+    )
+      throw new MissingDeviceRoot(deviceRecordOpenFailure);
+    throw error;
+  }
   prepareDeviceDirectories(root, true);
   const fd = openSync(
     root,
@@ -414,7 +529,7 @@ export function holdPrivateDeviceRoot(
 export async function openDeviceRecordStore(
   path: string,
   readOnly: boolean,
-  getSecurity: () => PrivateFileGuard | undefined,
+  getSecurity: (verifyOnly?: boolean) => PrivateFileGuard | undefined,
   strictRead = false,
   prepareLocation:
     typeof prepareWindowsDevicePath | undefined = process.platform === "win32"
@@ -423,6 +538,7 @@ export async function openDeviceRecordStore(
   hooks: RestoreHooks = {},
   existingOnly = false,
   busyTimeoutMs?: number,
+  initialize?: (records: string, verify: () => void) => Promise<void>,
 ): Promise<Awaited<ReturnType<StorePort["open"]>> | undefined> {
   const failure = {
     ok: false,
@@ -448,12 +564,14 @@ export async function openDeviceRecordStore(
           return;
         }
       }
-      const records = deviceRecordPath(
+      const records = await deviceRecordPath(
         path,
         noCreate,
         readOnly && strictRead,
         root,
         existingOnly && !readOnly,
+        () => getSecurity(true),
+        initialize,
       );
       if (records === undefined) return;
       security ??= getSecurity();
@@ -464,15 +582,20 @@ export async function openDeviceRecordStore(
       ).open({
         path: records,
         readOnly,
-        existingOnly: readOnly,
+        existingOnly: readOnly || initialize !== undefined,
         ...(busyTimeoutMs === undefined ? {} : { busyTimeoutMs }),
       });
       return result.ok ? result : failure;
     } catch (error) {
-      return error instanceof UnsafeDeviceAncestor
+      return error instanceof UnsafeDeviceAncestor ||
+        error instanceof InterruptedPublication
         ? {
             ...failure,
-            unavailable: { ...failure.unavailable, reason: error.message },
+            unavailable: {
+              ...failure.unavailable,
+              reason: error.message,
+              remedy: error.remedy,
+            },
           }
         : failure;
     }
@@ -496,7 +619,10 @@ export class StoreRestoringError extends Error {
 }
 
 export function applyDurability(raw: Binding, name: string): void {
-  raw.exec("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;");
+  const memory = name === ":memory:";
+  raw.exec(
+    `PRAGMA journal_mode=DELETE; PRAGMA synchronous=${memory ? "FULL" : "EXTRA"};`,
+  );
   if (process.platform === "darwin") raw.exec("PRAGMA fullfsync=ON;");
   const values = ["journal_mode", "synchronous", "fullfsync"].map((pragma) => {
     const statement = raw.prepare(`PRAGMA ${pragma}`);
@@ -508,8 +634,8 @@ export function applyDurability(raw: Binding, name: string): void {
   });
   const journal = String(values[0]).toLowerCase();
   if (
-    journal !== (name === ":memory:" ? "memory" : "delete") ||
-    Number(values[1]) !== 2 ||
+    journal !== (memory ? "memory" : "delete") ||
+    Number(values[1]) !== (memory ? 2 : 3) ||
     (process.platform === "darwin" && Number(values[2]) !== 1)
   )
     throw new StoreRestoringError(
@@ -564,14 +690,14 @@ function assertSingleLink(
 }
 
 function changeMarker(path: string): number {
-  const fd = openSync(path, "r");
+  const fd = acquireFile(path, "r");
   try {
     const counter = Buffer.alloc(4);
     if (readSync(fd, counter, 0, 4, 24) !== 4)
       throw new Error("Store change counter is unreadable");
     return counter.readUInt32BE();
   } finally {
-    closeSync(fd);
+    releaseFile(fd);
   }
 }
 
@@ -617,7 +743,20 @@ export async function loadBinding(): Promise<
         { readOnly },
       );
   }
-  return connect;
+  return (path, readOnly) =>
+    trackConnection(path, () => connect(path, readOnly));
+}
+
+function assertSameRows(live: SqlDatabase, copy: SqlDatabase): void {
+  const names = "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY 1";
+  const rows = (db: SqlDatabase) =>
+    db.all(names).map(({ name }) => {
+      const table = String(name).replaceAll('"', '""');
+      const count = db.get(`SELECT count(*) AS n FROM "${table}"`);
+      return `${table}:${String(count?.n)}`;
+    });
+  if (rows(live).join() !== rows(copy).join())
+    throw new Error("Store backup does not match the store");
 }
 
 function wrap(raw: Binding): SqlDatabase {
@@ -691,7 +830,7 @@ function wrap(raw: Binding): SqlDatabase {
 const superJournalTrailerMagic = Buffer.from("d9d505f920a163d7", "hex");
 
 function assertStandaloneJournal(path: string): void {
-  const fd = openSync(path, "r");
+  const fd = acquireFile(path, "r");
   try {
     const magic = Buffer.alloc(superJournalTrailerMagic.length);
     const size = fstatSync(fd).size;
@@ -703,28 +842,108 @@ function assertStandaloneJournal(path: string): void {
     )
       throw new Error("Multi-database rollback journals are refused");
   } finally {
-    closeSync(fd);
+    releaseFile(fd);
   }
 }
 
-function inspectionStamp(path: string): string {
+type Inspection = {
+  pinned: number | undefined;
+  head?: () => string;
+  wal?: Buffer;
+  scratch?: Buffer;
+  changes: number;
+};
+
+function walRevision(
+  path: string,
+  file: BigIntStats,
+  inspection: Inspection,
+): string {
+  let fd: number;
+  try {
+    fd = openStoreFile(path, true, undefined, true, false);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      return `changed-${++inspection.changes}`;
+    throw error;
+  }
+  try {
+    const current = fstatSync(fd, { bigint: true });
+    if (
+      !current.isFile() ||
+      current.dev !== file.dev ||
+      current.ino !== file.ino ||
+      current.size !== file.size
+    )
+      return `changed-${++inspection.changes}`;
+    const size = Number(file.size);
+    const hash = size > 8 * 1024 * 1024 ? createHash("sha256") : undefined;
+    const first = !hash && !inspection.wal;
+    const buffer = first
+      ? Buffer.allocUnsafe(size)
+      : (inspection.scratch ??= Buffer.allocUnsafe(256 * 1024));
+    let offset = 0;
+    while (offset < size) {
+      const start = first ? offset : 0;
+      const count = readSync(
+        fd,
+        buffer,
+        start,
+        Math.min(size - offset, buffer.length - start),
+        offset,
+      );
+      if (!count) return `changed-${++inspection.changes}`;
+      if (hash) hash.update(buffer.subarray(0, count));
+      else if (
+        !first &&
+        !buffer
+          .subarray(0, count)
+          .equals(inspection.wal!.subarray(offset, offset + count))
+      )
+        return `changed-${++inspection.changes}`;
+      offset += count;
+    }
+    if (first) inspection.wal = buffer;
+    return hash?.digest("hex") ?? "unchanged";
+  } finally {
+    releaseFile(fd);
+  }
+}
+
+function inspectionStamp(path: string, inspection: Inspection): string {
+  const head =
+    inspection.head?.() ??
+    (inspection.pinned === undefined
+      ? ""
+      : storeFileRevision(inspection.pinned, inspection));
+  if (head === undefined) return `changed-${++inspection.changes}`;
   return ["", "-journal", "-wal"]
     .map((suffix) => {
       const file = lstatSync(path + suffix, {
         bigint: true,
         throwIfNoEntry: false,
       });
-      return file
-        ? [file.dev, file.ino, file.size, file.mtimeNs].join(":")
-        : "missing";
+      if (!file) return "missing";
+      const revision =
+        suffix === ""
+          ? head
+          : suffix === "-wal" && file.isFile() && file.size > 0n
+            ? walRevision(path + suffix, file, inspection)
+            : "";
+      return [file.dev, file.ino, file.size, file.mtimeNs, revision].join(":");
     })
     .join("|");
 }
 
-function inspectionFailure(path: string, before: string, error: unknown) {
+function inspectionFailure(
+  path: string,
+  inspection: Inspection,
+  before: string,
+  error: unknown,
+) {
   if (error instanceof StoreRestoringError) return error;
   try {
-    if (inspectionStamp(path) !== before)
+    if (inspectionStamp(path, inspection) !== before)
       return new StoreRestoringError(
         "Store changed during inspection; reopen required",
         { cause: error },
@@ -740,12 +959,17 @@ function inspectExisting(
   connect: Awaited<ReturnType<typeof loadBinding>>,
   verify: (db: SqlDatabase) => void,
   fs: DirectorySyncPort | undefined,
-  pinned: number,
+  pinned: number | undefined,
   allowCopy = true,
+  inspection: Inspection = {
+    pinned,
+    changes: 0,
+  },
+  copyFile: (from: string, to: string) => void = copyPrivateFile,
 ): string {
-  const before = inspectionStamp(path);
+  const before = inspectionStamp(path, inspection);
   const assertStable = () => {
-    if (inspectionStamp(path) !== before)
+    if (inspectionStamp(path, inspection) !== before)
       throw new StoreRestoringError(
         "Store changed during inspection; reopen required",
       );
@@ -754,7 +978,7 @@ function inspectExisting(
   const inspect = (name: string, readOnly: boolean): void => {
     const db = connect(name, readOnly);
     try {
-      db.exec("PRAGMA busy_timeout=5000");
+      db.exec(`PRAGMA busy_timeout=${storeTimeout()}`);
       verify(wrap(db));
     } finally {
       db.close();
@@ -764,6 +988,7 @@ function inspectExisting(
     try {
       const header = Buffer.alloc(100);
       if (
+        pinned === undefined ||
         readSync(pinned, header, 0, header.length, 0) !== header.length ||
         header[18] !== 1 ||
         header[19] !== 1 ||
@@ -776,7 +1001,7 @@ function inspectExisting(
       return true;
     } catch (error) {
       if (error instanceof ForgeFailure || error instanceof NewerStoreError)
-        throw inspectionFailure(path, before, error);
+        throw inspectionFailure(path, inspection, before, error);
       return false;
     }
   };
@@ -790,30 +1015,116 @@ function inspectExisting(
   let directory: string | undefined;
   let failure: unknown;
   try {
-    directory = makePrivateTempDirectory(join(tmpdir(), ".forge-inspect-"), fs);
+    const tempDir = storeTemp();
+    cleanupInspectLeftovers(tempDir);
+    directory = makePrivateTempDirectory(
+      join(tempDir, `.forge-inspect-${process.pid}-`),
+      fs,
+    );
     const copy = join(directory, "state.sqlite");
-    copyFileSync(path, copy);
+    copyFile(path, copy);
     adoptPrivateFile(copy, fs);
     for (const suffix of sidecars) {
       const entry = lstatSync(path + suffix, { throwIfNoEntry: false });
       if (!entry) continue;
       if (!entry.isFile())
         throw new Error("Store sidecar is not a regular file");
-      copyFileSync(path + suffix, copy + suffix);
+      copyFile(path + suffix, copy + suffix);
       adoptPrivateFile(copy + suffix, fs);
       if (suffix === "-journal") assertStandaloneJournal(copy + suffix);
     }
     assertStable();
     inspect(copy, false);
-    assertStable();
+    if (pinned !== undefined) assertStable();
     return before;
   } catch (error) {
-    failure = inspectionFailure(path, before, error);
+    failure = inspectionFailure(path, inspection, before, error);
     throw failure;
   } finally {
     if (directory)
       removeDurable(directory, { recursive: true, force: true }, fs, failure);
   }
+}
+
+function assertStoreFilesystem(
+  path: string,
+  filesystem?: FilesystemProbe,
+  basePath?: string,
+  deviceRecords = false,
+): void {
+  const env = storeEnvironment();
+  assertFilesystem(
+    {
+      path,
+      platform: process.platform,
+      ...(path === ":memory:"
+        ? {}
+        : probeFilesystem(dirname(path), filesystem, deviceRecords)),
+      cloudRoots: [
+        envValue(env, "OneDrive", process.platform),
+        envValue(env, "OneDriveConsumer", process.platform),
+        envValue(env, "OneDriveCommercial", process.platform),
+        envValue(env, "Dropbox", process.platform),
+      ]
+        .filter((value): value is string => Boolean(value))
+        .map((root) => realStorePath(resolve(basePath ?? storeRoot(), root))),
+    },
+    (message) => {
+      process.stderr.write(
+        deviceRecords
+          ? "Device record store filesystem warning; use a private local device directory\n"
+          : message,
+      );
+    },
+  );
+}
+
+export async function readStoreCopy<T>(
+  file: string,
+  read: (db: SqlDatabase) => T,
+  run: (...paths: readonly string[]) => {
+    readonly status: number | null;
+    readonly stdout: string;
+  },
+  security?: PrivateFileGuard,
+  hooks: Pick<RestoreHooks, "filesystem" | "step"> = {},
+): Promise<T> {
+  const path = realStorePath(resolve(file));
+  assertStoreFilesystem(path, hooks.filesystem);
+  const connect = await loadBinding();
+  if (existsSync(path + ".restore-lock")) throw new StoreRestoringError();
+  const before = lstatSync(path, { bigint: true });
+  assertSingleLink(path, before);
+  const raw = (...paths: string[]): string => {
+    const { status, stdout } = run(...paths);
+    const reply = (status === 0 ? JSON.parse(stdout) : {}) as {
+      head?: string;
+      code?: string;
+    };
+    if (reply.head === undefined)
+      throw Object.assign(new Error("Store file could not be read"), reply);
+    return reply.head;
+  };
+  let result!: T;
+  inspectExisting(
+    path,
+    connect,
+    (db) => {
+      db.exec("PRAGMA query_only=ON; BEGIN");
+      result = read(db);
+    },
+    security && securedFileOps(security),
+    undefined,
+    true,
+    { pinned: undefined, changes: 0, head: () => raw(path) },
+    raw,
+  );
+  if (existsSync(path + ".restore-lock")) throw new StoreRestoringError();
+  hooks.step?.("restore-lock-checked");
+  const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (current?.dev !== before.dev || current.ino !== before.ino)
+    throw new StoreRestoringError();
+  return result;
 }
 
 export function createSqliteStore(
@@ -845,34 +1156,7 @@ export function createSqliteStore(
           deviceRecords || options.path === ":memory:"
             ? options.path
             : realStorePath(resolve(basePath, options.path));
-        assertFilesystem(
-          {
-            path,
-            platform: process.platform,
-            ...(path === ":memory:"
-              ? {}
-              : probeFilesystem(
-                  dirname(path),
-                  hooks.filesystem,
-                  deviceRecords,
-                )),
-            cloudRoots: [
-              process.env.OneDrive,
-              process.env.OneDriveConsumer,
-              process.env.OneDriveCommercial,
-              process.env.Dropbox,
-            ]
-              .filter((value): value is string => Boolean(value))
-              .map((root) => realStorePath(resolve(basePath, root))),
-          },
-          (message) => {
-            process.stderr.write(
-              deviceRecords
-                ? "Device record store filesystem warning; use a private local device directory\n"
-                : message,
-            );
-          },
-        );
+        assertStoreFilesystem(path, hooks.filesystem, basePath, deviceRecords);
         const fencePath = `${path}.restore-lock`;
         const assertUnfenced = (): void => {
           if (path !== ":memory:" && existsSync(fencePath))
@@ -933,6 +1217,7 @@ export function createSqliteStore(
           !options.initializing &&
           verify;
         inspecting = Boolean(needsInspection);
+        const inspection = { pinned, changes: 0 };
         let inspected: string | undefined;
         let revalidated = false;
         const assertInspectionTarget = (baseline = inspected): number => {
@@ -952,7 +1237,10 @@ export function createSqliteStore(
             throw new StoreRestoringError(
               "Store identity changed before opening; reopen required",
             );
-          if (baseline !== undefined && inspectionStamp(path) !== baseline) {
+          if (
+            baseline !== undefined &&
+            inspectionStamp(path, inspection) !== baseline
+          ) {
             const changed = new StoreRestoringError(
               "Store changed after inspection; reopen required",
             );
@@ -965,6 +1253,7 @@ export function createSqliteStore(
                 hooks.fs,
                 pinned,
                 false,
+                inspection,
               );
               revalidated = true;
             } catch (error) {
@@ -985,7 +1274,7 @@ export function createSqliteStore(
         let beforeGuard: string | undefined;
         if (needsInspection && options.guard) {
           assertInspectionTarget();
-          beforeGuard = inspectionStamp(path);
+          beforeGuard = inspectionStamp(path, inspection);
         }
         const enterInspection = () => {
           try {
@@ -993,7 +1282,7 @@ export function createSqliteStore(
           } catch (error) {
             throw beforeGuard === undefined
               ? error
-              : inspectionFailure(path, beforeGuard, error);
+              : inspectionFailure(path, inspection, beforeGuard, error);
           }
         };
         const exit = enterInspection();
@@ -1007,6 +1296,8 @@ export function createSqliteStore(
               verify,
               hooks.fs,
               target,
+              true,
+              inspection,
             );
           exit?.verify?.();
           assertInspectionTarget();
@@ -1047,7 +1338,7 @@ export function createSqliteStore(
           );
         if (needsInspection) assertInspectionTarget();
         if (pinned !== undefined) {
-          closeSync(pinned);
+          releaseFile(pinned);
           pinned = undefined;
         }
         inspecting = false;
@@ -1058,7 +1349,7 @@ export function createSqliteStore(
         )
           throw new Error("Busy timeout must be a non-negative safe integer");
         binding.exec(
-          `PRAGMA busy_timeout=${options.busyTimeoutMs ?? 5000}; PRAGMA foreign_keys=ON;`,
+          `PRAGMA busy_timeout=${storeTimeout(options.busyTimeoutMs)}; PRAGMA foreign_keys=ON;`,
         );
         if (!options.readOnly) applyDurability(binding, path);
         let db = binding;
@@ -1066,11 +1357,11 @@ export function createSqliteStore(
         let ownsFence = false;
         let memoryDirectory: string | undefined;
         const syncFile = (name: string): void => {
-          const fd = openSync(name, "r+");
+          const fd = acquireFile(name, "r+");
           try {
             fsyncSync(fd);
           } finally {
-            closeSync(fd);
+            releaseFile(fd);
           }
         };
         const check = (candidate: SqlDatabase): void => {
@@ -1103,6 +1394,7 @@ export function createSqliteStore(
           }
         };
         const storeError = (error: unknown): unknown => {
+          recordContention(error);
           let changed = false;
           if (identity) {
             try {
@@ -1179,13 +1471,60 @@ export function createSqliteStore(
               exit?.();
             }
           });
-        const value: StateImageStore = {
+        const value: UpgradeStore = {
+          backupUpgrade(label, directory) {
+            assertOpen();
+            if (path === ":memory:")
+              throw new Error("In-memory stores have no backup location");
+            if (directory !== undefined)
+              ensureIgnoredDirectory(directory, hooks.fs);
+            const target = join(directory ?? dirname(path), basename(path));
+            const backup = `${target}.before-${label}-${randomUUID()}`;
+            const staging = makePrivateTempDirectory(
+              `${target}.upgrade-`,
+              hooks.fs,
+            );
+            const staged = join(staging, "backup.sqlite");
+            let failed: unknown;
+            try {
+              const source = connect(path, true);
+              try {
+                source.exec(`VACUUM INTO '${staged.replaceAll("'", "''")}'`);
+              } finally {
+                source.close();
+              }
+              adoptPrivateFile(staged, hooks.fs);
+              const copy = connect(staged, true);
+              try {
+                check(wrap(copy));
+                assertSameRows(value, wrap(copy));
+              } finally {
+                copy.close();
+              }
+              syncFile(staged);
+              linkDurable(staged, backup, hooks.fs);
+            } catch (error) {
+              failed = error;
+              throw error;
+            } finally {
+              removeDurable(
+                staging,
+                { recursive: true, force: true },
+                hooks.fs,
+                failed,
+              );
+            }
+            return {
+              name: basename(backup),
+              discard: () => removeDurable(backup, { force: true }, hooks.fs),
+            };
+          },
           exportImage(inspect) {
             assertOpen();
             if (active || snapshotActive)
               throw new Error("Cannot export during a transaction");
             const directory = makePrivateTempDirectory(
-              join(tmpdir(), ".forge-export-"),
+              join(storeTemp(), ".forge-export-"),
               hooks.fs,
             );
             const destination = join(directory, "snapshot.db");
@@ -1226,7 +1565,7 @@ export function createSqliteStore(
             const memory = path === ":memory:";
             const directory = memory
               ? makePrivateTempDirectory(
-                  join(tmpdir(), ".forge-restore-"),
+                  join(storeTemp(), ".forge-restore-"),
                   hooks.fs,
                 )
               : dirname(path);
@@ -1584,8 +1923,9 @@ export function createSqliteStore(
           },
         };
       } catch (error) {
+        recordContention(error);
         release();
-        if (pinned !== undefined) closeSync(pinned);
+        if (pinned !== undefined) releaseFile(pinned);
         binding?.close();
         if (error instanceof ForgeFailure || error instanceof NewerStoreError)
           throw error;
@@ -1608,6 +1948,6 @@ export function createSqliteStore(
 /** Both runtime and OS access stay at this boundary. */
 export const sqliteStore: StorePort = {
   open(options) {
-    return createSqliteStore(process.cwd()).open(options);
+    return createSqliteStore(storeRoot()).open(options);
   },
 };

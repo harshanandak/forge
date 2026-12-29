@@ -1,11 +1,26 @@
+import {
+  validateListItemsOutput,
+  validateTrackerItem,
+} from "../generated/validators.ts";
+import type { ListItemsOutput, TrackerItem } from "../generated/types.ts";
+import {
+  type PrivateLocation,
+  homeOrDeviceRoot,
+  privateLocation,
+} from "../adapters/fs/private-location.ts";
 // Cloud-served work operations run after request checks and before local state or approval handling.
 // A bound project writes only through the cloud; no local store or device is created.
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
+import { confirmWrite } from "./write-delivery.ts";
+import { pendingWrite } from "./cloud-pending-writes.ts";
+import { isIntentRequest } from "../contract/retry-key.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { BOUND_LANES } from "../blocks/work/bound-lane-ops.ts";
 import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
 import { canonicalJson } from "../core/config/pointer.ts";
 import {
+  DEFAULT_RUNTIME_LIMITS,
+  encodeOutput,
   failureEnvelope,
   refuseDryRun,
   type Runtime,
@@ -21,6 +36,15 @@ import { cloudBinding } from "./cloud-binding.ts";
 import { CloudCommandFailure, resolveCredential } from "./cloud-credential.ts";
 import { cloudCredentialStore } from "./cloud-credential-store.ts";
 import type { CloudLoginDeps } from "./cloud-login.ts";
+import {
+  localNoteWarnings,
+  localReadWarning,
+  MEMORY_BLOCK,
+  memoryCall,
+  memoryRoute,
+  readsProjectNotes,
+  type OpenLocalState,
+} from "./cloud-memory.ts";
 import type { ReplyCacheKey } from "../ports/reply-cache.ts";
 import type { ReplyCacheSession } from "./cloud-replica.ts";
 import type { InvokeOptions } from "../surface/catalog.ts";
@@ -38,17 +62,20 @@ import {
   type CloudReplyRefresherLaunchOptions,
 } from "./cloud-refresher-launch.ts";
 
+export { checkSharedForget, combinedSearch } from "./cloud-memory.ts";
 export { CLOUD_REPLY_FRESH_MS } from "./cloud-reply-reads.ts";
 
 // Only a routed call to a cloud-bound project reaches the network, so a local call never loads these.
 const loadHttp = lazy(() => import("../adapters/http/index.ts"));
 const loadLeaseClient = lazy(() => import("./cloud-state-client.ts"));
+const loadProjectPreflight = lazy(() => import("./project-preflight.ts"));
 const loadReplyCache = lazy(() => import("./cloud-replica.ts"));
 
 const CACHED_READS: ReadonlySet<string> = new Set(CLOUD_REPLY_CACHED_READS);
 const INVALIDATING_WRITES: ReadonlySet<string> = new Set([
   "issue.create",
   "issue.comment",
+  "issue.checkpoint",
   "issue.update",
   "issue.dep",
   "issue.link",
@@ -63,10 +90,13 @@ const INVALIDATING_WRITES: ReadonlySet<string> = new Set([
 ]);
 
 export interface CloudAuthorityDeps {
+  readonly commandsFor?: (op: string) => readonly string[];
+  readonly localFallback?: boolean;
   readonly coordinate?: (
     flight: Preflight,
     project: BoundProject,
   ) => Promise<unknown>;
+  readonly localState?: OpenLocalState;
   readonly root: string;
   readonly stateRoot?: string;
   readonly deviceRoot: string;
@@ -104,7 +134,7 @@ function refresherOptions(
 /** Recheck authority for every writable owner, including an already cached owner. */
 export function refuseUnsupportedProjectWrite(
   root: string,
-  home: string | undefined,
+  home: PrivateLocation | undefined,
   stateRoot?: string,
 ): void {
   if (cloudBinding(root, home, undefined, stateRoot).kind === "bound")
@@ -121,7 +151,7 @@ export function refuseUnsupportedProjectWrite(
 /** Selected lazily, only after device registration proves a store was lost. */
 export function boundMissingStoreRemedy(
   root: string,
-  home: string | undefined,
+  home: PrivateLocation | undefined,
   path: string,
   stateRoot?: string,
 ): string | undefined {
@@ -136,11 +166,16 @@ const CLOUD_SERVED: ReadonlySet<string> = new Set([
   "issue.comments",
   "issue.links",
   "issue.list",
+  "issue.tree",
+  "issue.resume",
+  "issue.lint",
+  "issue.preflight",
   "issue.ready",
   "issue.blocked",
   "issue.stale",
   "issue.create",
   "issue.comment",
+  "issue.checkpoint",
   "issue.update",
   "issue.dep",
   "issue.link",
@@ -162,13 +197,14 @@ const noDispatchBinding = () =>
 type ProjectAuthority = Pick<CloudAuthorityDeps, "root" | "stateRoot" | "env">;
 
 const projectBinding = ({ root, stateRoot, env }: ProjectAuthority) =>
-  cloudBinding(root, env.HOME ?? env.USERPROFILE, undefined, stateRoot);
+  cloudBinding(root, privateLocation(env), undefined, stateRoot);
 
-/** Bound work uses CLOUD_SERVED; other work and store recovery refuse a second writer. Other blocks stay local. */
 export function cloudRoute(
   blockId: string,
   declared: string,
+  input?: unknown,
 ): "local" | "cloud" | "coordinator" | ForgeFailure {
+  if (blockId === MEMORY_BLOCK) return memoryRoute(declared, input);
   if (blockId === "forge/core")
     return declared === "store.reinit" ? notServed(declared) : "local";
   if (blockId !== "forge/work") return "local";
@@ -200,15 +236,13 @@ function unserved(declared: string, input: unknown): ForgeFailure | undefined {
       "INPUT_INVALID",
       `${declared} was not given its input to check before a cloud request.`,
     );
-  const { reopen, reason, receipt } = (input ?? {}) as Record<string, unknown>;
-  const claim =
-    declared === "issue.claim" &&
-    (reopen !== undefined || reason !== undefined);
+  const { reason, receipt } = (input ?? {}) as Record<string, unknown>;
+  const claim = declared === "issue.claim" && reason !== undefined;
   const close = declared === "issue.close" && receipt !== undefined;
   return claim || close
     ? fail(
         "INPUT_INVALID",
-        `${declared} with ${close ? "a receipt" : "reopen or reason"} is not supported in cloud yet.`,
+        `${declared} with ${close ? "a receipt" : "reason"} is not supported in cloud yet.`,
       )
     : undefined;
 }
@@ -253,7 +287,7 @@ export function admitCloud(
   if (blockId === "forge/work") admitPrClose(deps, declared, input);
   if (isDispatch(blockId, declared) && projectBinding(deps).kind === "unbound")
     throw noDispatchBinding();
-  const route = cloudRoute(blockId, declared);
+  const route = cloudRoute(blockId, declared, input);
   const dryRefused = dryRun === true && declared !== "lane.stop";
   const remote = route === "cloud" || route === "coordinator";
   const refusal = remote && !dryRefused ? unserved(declared, input) : undefined;
@@ -264,10 +298,52 @@ export function admitCloud(
   refuseDryRun();
 }
 
+const CONNECTS: ReadonlySet<string> = new Set([
+  "cloud.login",
+  "cloud.remote-connect",
+]);
+
+export async function deviceNoteWarnings(
+  {
+    root,
+    stateRoot,
+    localState,
+    commandsFor,
+    inProject,
+    env,
+  }: Pick<CloudAuthorityDeps, "root" | "stateRoot" | "localState" | "env"> & {
+    readonly inProject: boolean;
+    readonly commandsFor?: (op: string) => readonly string[];
+  },
+  blockId: string,
+  declared: string,
+  input: unknown,
+  result: unknown,
+): Promise<Warning[]> {
+  if (blockId === "forge/cloud")
+    return CONNECTS.has(declared)
+      ? localNoteWarnings(localState, "connect", commandsFor)
+      : [];
+  if (
+    blockId !== MEMORY_BLOCK ||
+    !readsProjectNotes(declared, input, result, inProject)
+  )
+    return [];
+  let connected: boolean;
+  try {
+    connected =
+      cloudBinding(root, privateLocation(env), undefined, stateRoot).kind ===
+      "bound";
+  } catch {
+    connected = true;
+  }
+  return connected ? [localReadWarning(declared, commandsFor)] : [];
+}
+
 /** The cloud's envelope for a bound project's served operation; undefined when the local runtime should run. */
 export async function selectCloud(
   deps: CloudAuthorityDeps,
-  runtime: Pick<Runtime, "preflight">,
+  runtime: Pick<Runtime, "preflight" | "deadline">,
   request: InvocationRequest,
   declaredOp?: string,
   blockId?: string,
@@ -275,7 +351,8 @@ export async function selectCloud(
 ): Promise<ResultEnvelope | undefined> {
   deps.signal?.throwIfAborted();
   if (blockId === "forge/work") admitPrClose(deps, declaredOp, request.input);
-  const home = deps.env.HOME ?? deps.env.USERPROFILE;
+  const location = privateLocation(deps.env);
+  const home = homeOrDeviceRoot(deps.env);
   const binding = () => projectBinding(deps);
   if (isDispatch(blockId, declaredOp) && binding().kind === "unbound")
     throw noDispatchBinding();
@@ -299,10 +376,20 @@ export async function selectCloud(
   }
   const { block, operation } = flight;
   const declared = operation.declaredOp;
-  const route = cloudRoute(block.manifest.id, declared);
+  const route = cloudRoute(block.manifest.id, declared, request.input);
   if (route === "local") return undefined;
   const bound = binding();
-  if (bound.kind === "unbound") return undefined;
+  if (bound.kind === "unbound") {
+    if (
+      blockId === MEMORY_BLOCK &&
+      (declared === "memory.show" || declared === "memory.propose-forget")
+    )
+      throw fail(
+        "UNAVAILABLE",
+        "Connect this project before using source=shared.",
+      );
+    return undefined;
+  }
   deps.scope(flight.context);
   if (route === "coordinator") {
     if (!block.shipped) throw notServed(declared);
@@ -317,13 +404,37 @@ export async function selectCloud(
   }
   if (route !== "cloud") throw route;
   // Only stop may forward a dry run, and its original flag must reach the cloud.
-  if (request.dryRun === true && declared !== "lane.stop")
-    throw fail(
-      "UNAVAILABLE",
-      "This profile has no dry-run execution contract.",
-    );
+  if (request.dryRun === true && declared !== "lane.stop") refuseDryRun();
   const refusal = unserved(declared, request.input);
   if (refusal) throw refusal;
+  const checkpoint = declared === "issue.checkpoint";
+  const resume = declared === "issue.resume";
+  if ((checkpoint || resume) && !block.shipped) throw notServed(declared);
+  if (resume && !(request.input as { id?: string }).id)
+    throw fail("INPUT_INVALID", "Use forge issue resume <id> on the home.");
+  const comment = checkpoint
+    ? (await import("./home-checkpoint.ts")).checkpointComment(request.input)
+    : undefined;
+  const isPreflight = declared === "issue.preflight";
+  if (isPreflight)
+    (await loadProjectPreflight()).requirePreflightProject(
+      (request.input as { project?: string }).project,
+      bound.project,
+      bound.identity,
+    );
+  const isMemory = block.manifest.id === MEMORY_BLOCK;
+  if (isMemory && !block.shipped) throw notServed(declared);
+  const memory = isMemory
+    ? memoryCall(declared, request.input, flight.config, bound)
+    : undefined;
+  if (memory?.emptyDecisionPage)
+    return {
+      ok: true,
+      op: request.op,
+      status: "OK",
+      result: { decisions: [], truncated: false },
+      warnings: [],
+    };
   let device: string | undefined;
   try {
     device =
@@ -335,7 +446,7 @@ export async function selectCloud(
   if (device === undefined)
     throw fail(
       "CONTEXT_MISSING",
-      "A cloud-bound project needs this machine's device identity; run forge auth login or set FORGE_DEVICE_ID.",
+      "A cloud-bound project needs this machine's device identity. Check FORGE_DEVICE_ROOT, run forge auth login or set FORGE_DEVICE_ID.",
     );
   const { origin, project, identity } = bound;
   const named = request.context.device?.id;
@@ -355,6 +466,23 @@ export async function selectCloud(
     handles,
   } = deps.cloud ?? {};
   const clockNow = now ?? Date.now;
+  const labelOrder =
+    declared === "issue.ready"
+      ? (flight.config as { labelOrder?: readonly string[] } | undefined)
+          ?.labelOrder
+      : undefined;
+  const ranked = !!labelOrder?.length;
+  const cacheInput = ranked ? [request.input, labelOrder] : request.input;
+  const orderWarnings =
+    ranked && !(await loadHttp()).readyOrderHeader(labelOrder)
+      ? [
+          {
+            code: "LABEL_ORDER_TOO_LONG",
+            message:
+              "The configured label order is too long, so the server uses its stored order.",
+          },
+        ]
+      : [];
   const cacheable = CACHED_READS.has(declared) && invoked.cacheReplies === true;
   const invalidates = INVALIDATING_WRITES.has(declared);
   const cacheWarnings: Warning[] = [];
@@ -374,7 +502,7 @@ export async function selectCloud(
         ? await (
             await loadReplyCache()
           ).replyCacheSession(
-            home,
+            location,
             { origin, identity, project },
             security,
             cacheable,
@@ -382,9 +510,12 @@ export async function selectCloud(
           )
         : undefined;
     const valid = (value: unknown) =>
-      block.validate(operation.declaration.output, value);
+      block.validate(
+        operation.declaration.output,
+        memory ? memory.answer(value) : value,
+      );
     const credentials = cloudCredentialStore(
-      openCloudFiles(home, security, {}),
+      openCloudFiles(location, security, {}),
       {
         root: deps.root,
         home: home!,
@@ -433,7 +564,7 @@ export async function selectCloud(
       const readAt = clockNow();
       const hit = session.hit(
         declared,
-        canonicalJson(request.input),
+        canonicalJson(cacheInput),
         valid,
         readAt,
       );
@@ -455,44 +586,278 @@ export async function selectCloud(
               code: "CLOUD_REPLY_CACHED",
               message: `Served from the local reply cache with no cloud request; the cloud answer is ${age} ms old.`,
             },
+            ...orderWarnings,
+            ...cacheWarnings.map((warning) => ({
+              ...warning,
+              message:
+                "The local reply cache is unavailable for background refresh, so this answer came from the local cache.",
+            })),
           ],
         };
       }
     }
     deps.signal?.throwIfAborted();
-    const [{ createCloudHttp }, { createCloudLeaseClient }] = await Promise.all(
-      [loadHttp(), loadLeaseClient()],
-    );
-    const client = createCloudLeaseClient({
-      key: { origin, identity, project },
-      credentials,
-      now: clockNow,
-      http: createCloudHttp({ origin, project, ...(fetch ? { fetch } : {}) }),
-      ...(deps.signal === undefined ? {} : { signal: deps.signal }),
+    const [{ createCloudHttp, unknownCloudRetry }, { createCloudLeaseClient }] =
+      await Promise.all([loadHttp(), loadLeaseClient()]);
+    const budget = runtime.deadline(operation);
+    const deadline = AbortSignal.timeout(budget.remaining());
+    const signal = deps.signal
+      ? AbortSignal.any([deps.signal, deadline])
+      : deadline;
+    const http = createCloudHttp({
+      origin,
+      project,
+      ...(fetch ? { fetch } : {}),
+      ...(deps.localFallback ? { timeoutMs: CLOUD_REPLY_FRESH_MS } : {}),
     });
+    const key = { origin, identity, project };
+    const issueWrite =
+      checkpoint || declared === "issue.create" || declared === "issue.comment";
     const { leaseGeneration: _generation, ...withoutGeneration } =
       request.context;
     const invalidations = session === undefined ? -1 : session.invalidations();
     const startedAt = clockNow();
-    const result = await client.command(
-      {
-        requestId: request.requestId,
-        op: declared,
-        input: request.input,
-        ...(request.dryRun === true ? { dryRun: true } : {}),
-        context: {
-          ...(isDispatch(blockId, declared)
-            ? withoutGeneration
-            : request.context),
-          device: { id: device },
+    let result: Record<string, unknown> | undefined;
+    let sent = false;
+    let pending: Awaited<ReturnType<typeof pendingWrite>>;
+    const expired = new Promise<never>((_resolve, reject) => {
+      deadline.throwIfAborted();
+      deadline.addEventListener(
+        "abort",
+        () => reject(deadline.reason as Error),
+        { once: true },
+      );
+    });
+    try {
+      const credential =
+        (issueWrite ||
+          (memory &&
+            (declared === "memory.add" || declared === "decision.propose"))) &&
+        !request.dryRun &&
+        !isIntentRequest(request.requestId)
+          ? await Promise.race([
+              resolveCredential(credentials, key, clockNow()),
+              expired,
+            ])
+          : undefined;
+      signal.throwIfAborted();
+      pending = credential
+        ? await Promise.race([
+            pendingWrite(
+              openCloudFiles(location, security),
+              issueWrite
+                ? [key, declared, request.input, request.context.session?.id]
+                : [key, declared, request.input],
+              request.context,
+              credential,
+              request.requestId,
+              clockNow(),
+              cacheWarnings,
+              signal,
+              issueWrite,
+            ),
+            expired,
+          ])
+        : undefined;
+      if (issueWrite && credential && !pending) {
+        signal.throwIfAborted();
+        budget.remaining();
+        throw new ForgeFailure({
+          code: "UNAVAILABLE",
+          retry: "never",
+          message: `Forge couldn't read or update its recovery record, or the record is full. Nothing was sent. If an earlier attempt may have succeeded, check ${deps.commandsFor?.("issue.list")[0] ?? "forge issue list"} or ${deps.commandsFor?.("issue.comments")[0] ?? "forge issue comments"} --id <id>. A new intent_id in --input runs the command without the recovery record.`,
+        });
+      }
+      const client = createCloudLeaseClient({
+        key: { origin, identity, project },
+        credentials: credential ? { lookup: () => credential } : credentials,
+        now: clockNow,
+        http: {
+          ...http,
+          command: (...args) => {
+            signal.throwIfAborted();
+            budget.remaining();
+            if (!checkpoint || args[1].op === "issue.comment") sent = true;
+            return http.command(...args);
+          },
         },
-      },
-      valid,
-    );
+        signal,
+      });
+      const validate = (schema: string, value: unknown) =>
+        block.validate("schemas/" + schema, value);
+      const read = (
+        op: string,
+        input: Record<string, unknown>,
+        schema: string,
+      ) =>
+        client.command(
+          {
+            op,
+            input,
+            requestId: request.requestId,
+            context: { ...withoutGeneration, device: { id: device } },
+          },
+          (value) => validate(schema, value),
+        );
+      if (checkpoint && !pending?.recovered) {
+        const { requireClaim } = await import("./home-checkpoint.ts");
+        await Promise.race([
+          requireClaim(read, request, device, clockNow),
+          expired,
+        ]);
+      }
+      if (resume) {
+        const { homeResume } = await import("./home-checkpoint.ts");
+        result = await Promise.race([
+          homeResume(
+            read,
+            (request.input as { id: string }).id,
+            validate,
+            clockNow,
+            cacheWarnings,
+          ),
+          expired,
+        ]);
+        if (!valid(result))
+          throw fail("OUTPUT_INVALID", "Invalid issue resume result.");
+      } else if (declared === "issue.tree" || declared === "issue.lint") {
+        if (!block.shipped) throw notServed(declared);
+        const { homeIssues } = await import("./home-issues.ts");
+        result = await Promise.race([
+          homeIssues(
+            declared,
+            request.input,
+            flight.config,
+            async (input) =>
+              (await client.command(
+                {
+                  requestId: request.requestId,
+                  op: "issue.list",
+                  input,
+                  context: { ...request.context, device: { id: device } },
+                },
+                (value) => validateListItemsOutput(value).ok,
+              )) as unknown as ListItemsOutput,
+            async (id) =>
+              (await client.command(
+                {
+                  requestId: request.requestId,
+                  op: "issue.show",
+                  input: { id },
+                  context: { ...request.context, device: { id: device } },
+                },
+                (value) => validateTrackerItem(value).ok,
+              )) as unknown as TrackerItem,
+          ),
+          expired,
+        ]);
+        if (!valid(result))
+          throw fail("OUTPUT_INVALID", "Invalid issue analysis result.");
+        encodeOutput(result, DEFAULT_RUNTIME_LIMITS);
+      } else
+        result = await Promise.race([
+          client.command(
+            {
+              ...(issueWrite && pending?.recovered
+                ? { replayOnly: true as const }
+                : {}),
+              requestId: pending?.requestId ?? request.requestId,
+              op: checkpoint ? "issue.comment" : declared,
+              ...(ranked ? { labelOrder } : {}),
+              input:
+                comment ??
+                (memory ? memory.input : isPreflight ? {} : request.input),
+              ...(request.dryRun === true ? { dryRun: true } : {}),
+              context: {
+                ...(checkpoint || isMemory || isDispatch(blockId, declared)
+                  ? withoutGeneration
+                  : request.context),
+                device: { id: device },
+              },
+            },
+            valid,
+          ),
+          expired,
+        ]);
+      budget.remaining();
+    } catch (error) {
+      if (
+        issueWrite &&
+        pending?.recovered &&
+        error instanceof ForgeFailure &&
+        ["INPUT_CONFLICT", "INPUT_INVALID"].includes(error.error.code)
+      )
+        throw new ForgeFailure({
+          code: "INPUT_CONFLICT",
+          retry: "reconcile_first",
+          message: `The earlier write outcome is unknown. Check ${deps.commandsFor?.("issue.list")[0] ?? "forge issue list"} or ${deps.commandsFor?.("issue.comments")[0] ?? "forge issue comments"} --id <id> before using a new intent_id.`,
+        });
+      if (
+        pending &&
+        !pending.recovered &&
+        (!sent ||
+          (error instanceof ForgeFailure &&
+            [
+              ...(issueWrite
+                ? [
+                    "INPUT_CONFLICT",
+                    "NOT_FOUND",
+                    "QUOTA_EXHAUSTED",
+                    "STORAGE_LIMIT_EXCEEDED",
+                  ]
+                : []),
+              "RATE_LIMITED",
+              "AUTH_REQUIRED",
+              "AUTH_INVALID",
+              "AUTH_EXPIRED",
+              "AUTH_FORBIDDEN",
+              "INPUT_INVALID",
+            ].includes(error.error.code)))
+      )
+        await pending.clear(issueWrite && sent ? undefined : "unconfirmed");
+      if (
+        !(deadline.aborted && signal.reason === deadline.reason) &&
+        !(
+          error instanceof ForgeFailure &&
+          error.error.code === "INVOCATION_TIMEOUT"
+        )
+      )
+        throw error;
+      const retry = sent ? unknownCloudRetry(declared) : "never";
+      const timeout = new ForgeFailure({
+        code: "INVOCATION_TIMEOUT",
+        retry,
+        message:
+          budget.message() +
+          (retry === "reconcile_first"
+            ? " The outcome is unknown. Reconcile before retrying."
+            : ""),
+      });
+      if (memory && (!sent || cacheWarnings.length))
+        return {
+          ...failureEnvelope(
+            request,
+            sent ? memory.failed(timeout) : timeout,
+            retry === "reconcile_first",
+          ),
+          warnings: cacheWarnings,
+        };
+      throw timeout;
+    }
+    cacheWarnings.push(...orderWarnings);
+    const saved = pending;
+    if (saved) await confirmWrite((outcome) => saved.clear(outcome));
+    if (saved?.recovered)
+      cacheWarnings.push({
+        code: "WRITE_RECOVERED",
+        message: !issueWrite
+          ? "Recovered an earlier unconfirmed write."
+          : "Returned the earlier unconfirmed write. No new write was made. For a deliberate second copy, include a new intent_id with the original fields in --input JSON.",
+      });
     if (cacheable && session !== undefined) {
       session.store(
         declared,
-        canonicalJson(request.input),
+        canonicalJson(cacheInput),
         result,
         startedAt,
         clockNow(),
@@ -504,11 +869,40 @@ export async function selectCloud(
       ok: true,
       op: request.op,
       status: "OK",
-      result,
-      warnings: cacheWarnings,
+      result: memory ? memory.answer(result) : result,
+      warnings:
+        memory && !declared.startsWith("decision.")
+          ? declared === "memory.show"
+            ? [
+                {
+                  code: "MEMORY_SHARED",
+                  message:
+                    "This is the shared note. Omit --source shared to read the copy on this device.",
+                },
+                ...(await localNoteWarnings(
+                  deps.localState,
+                  "answer",
+                  deps.commandsFor,
+                )),
+              ]
+            : [
+                ...cacheWarnings,
+                ...(await localNoteWarnings(
+                  deps.localState,
+                  "answer",
+                  deps.commandsFor,
+                )),
+              ]
+          : cacheWarnings,
     };
   } catch (error) {
-    if (!(error instanceof CloudCommandFailure)) throw error;
+    if (memory && cacheWarnings.length)
+      return {
+        ...failureEnvelope(request, memory.failed(error)),
+        warnings: cacheWarnings,
+      };
+    if (!(error instanceof CloudCommandFailure))
+      throw memory ? memory.failed(error) : error;
     return {
       ...failureEnvelope(request, error),
       result: error.result,

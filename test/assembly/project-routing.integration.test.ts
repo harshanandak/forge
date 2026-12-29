@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { runLocalCli } from "../local-cli.ts";
 import { copySeededRoot } from "../seed-copy.ts";
@@ -249,7 +249,7 @@ test("a linked checkout shares A's store while B keeps its own store", async () 
 }, 30_000);
 
 for (const fault of ["config", "store"] as const) {
-  test(`a broken ${fault} refuses with its project root and leaves both other stores untouched`, async () => {
+  test(`a broken ${fault} identifies the affected project and leaves both other stores untouched`, async () => {
     const f = fixture();
     try {
       await seedInProcess(f);
@@ -279,14 +279,24 @@ for (const fault of ["config", "store"] as const) {
           fault === "config"
             ? {
                 code: "INPUT_INVALID",
-                retry: "reconcile_first",
+                retry: "never",
                 reconcileWith: "config.show",
               }
             : { code: "UNAVAILABLE", retry: "never" },
       });
       if (refused.ok)
         throw new Error("Broken project unexpectedly accepted the write");
-      expect(refused.error.message).toContain(realpathSync.native(broken));
+      const project = realpathSync.native(broken);
+      expect(refused.error.message).toContain(
+        `Project ${basename(project)}: ${fault === "config" ? ".forge/config.yaml" : ""}`,
+      );
+      for (const spelling of [
+        project.replaceAll("\\", "/"),
+        project.replaceAll("/", "\\"),
+      ])
+        expect(JSON.stringify(refused.error)).not.toContain(
+          JSON.stringify(spelling).slice(1, -1),
+        );
     } finally {
       removeQuietly(f.sandbox);
     }

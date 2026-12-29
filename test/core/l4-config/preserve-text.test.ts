@@ -88,6 +88,98 @@ test("a package source edit keeps the version and becomes explicit", () => {
   expect(p.read()).not.toContain("use:");
   expect(p.read()).toStartWith("# header\n");
 });
+for (const nl of ["\n", "\r\n"])
+  for (const [name, path, value, before, after] of [
+    [
+      "a shorter reviewer list keeps the surviving reviewer's comment",
+      "check.reviewers",
+      ["kept"],
+      "  check:\n    config:\n      reviewers:\n        - old # primary\n        - kept # backup\n",
+      "  check:\n    config:\n      reviewers:\n        - kept # backup\n",
+    ],
+    [
+      "a new source version keeps the source's comments and quotes",
+      "/blocks/demo/source",
+      { package: "@team/demo", version: "2.0.0" },
+      '  demo:\n    source:\n      package: "@team/demo" # package note\n      version: "1.0.0" # version note\n',
+      '  demo:\n    source:\n      package: "@team/demo" # package note\n      version: "2.0.0" # version note\n',
+    ],
+  ] as const)
+    test(`${name} (${JSON.stringify(nl)})`, () => {
+      const wrap = (body: string) =>
+        `# header\nblocks:\n${body}`.replaceAll("\n", nl);
+      const p = open(wrap(before));
+      const warnings: string[] = [];
+      const config = createConfig({ ...p.env, warn: (m) => warnings.push(m) });
+      config.apply({
+        patch: [{ op: "set", path, value }],
+        expectRevision: config.show().revision,
+      });
+      expect(p.read()).toBe(wrap(after));
+      expect(warnings).toEqual([]);
+    });
+for (const [name, value, before, after] of [
+  [
+    "a value that moves up a same-length list",
+    ["kept", "new"],
+    "- old # primary\n- kept # backup\n",
+    "- kept # backup\n- new\n",
+  ],
+  [
+    "a value that moves down a same-length list",
+    ["new", "kept"],
+    "- kept # backup\n- old # primary\n",
+    "- new\n- kept # backup\n",
+  ],
+  [
+    "swapped list values",
+    ["bob", "alice"],
+    "- 'alice' # primary\n- bob # backup\n",
+    "- bob # backup\n- 'alice' # primary\n",
+  ],
+  [
+    "a map edited in place beside swapped values",
+    [{ name: "x", n: 2 }, "bob", "alice"],
+    "- name: x # note\n  n: 1\n- alice # primary\n- bob # backup\n",
+    "- name: x # note\n  n: 2\n- bob # backup\n- alice # primary\n",
+  ],
+] as const)
+  test(`${name}: each comment stays with its value`, () => {
+    const wrap = (list: string) =>
+      `blocks:\n  check:\n    config:\n      reviewers:\n${list.replace(/^/gm, "        ").trimEnd()}\n`;
+    const p = open(wrap(before));
+    const warnings: string[] = [];
+    const config = createConfig({ ...p.env, warn: (m) => warnings.push(m) });
+    config.apply({
+      patch: [{ op: "set", path: "check.reviewers", value }],
+      expectRevision: config.show().revision,
+    });
+    expect(p.read()).toBe(wrap(after));
+    expect(warnings).toEqual([]);
+  });
+test("a short-form entry named by a list keeps its comment when a sibling changes", () => {
+  const p = open(
+    "blocks:\n  check:\n    commands:\n      ? [ a ]\n      : 'make a' # note\n      lint: old\n",
+  );
+  p.config.apply({
+    patch: [{ op: "set", path: "check.commands.lint", value: "new" }],
+    expectRevision: p.config.show().revision,
+  });
+  expect(p.read()).toContain("'make a' # note\n");
+  expect(p.config.explain({ path: "check.commands.lint" }).value).toBe("new");
+});
+test("a config that uses a YAML alias refuses an edit and is left as it was", () => {
+  const text =
+    "blocks:\n  check:\n    config:\n      base: &x old\n      reviewers:\n        - *x\n        - kept\n";
+  const p = open(text);
+  expect(() =>
+    p.config.apply({
+      patch: [{ op: "set", path: "check.reviewers", value: ["kept"] }],
+      expectRevision: p.config.show().revision,
+    }),
+  ).toThrow();
+  expect(p.read()).toBe(text);
+});
 for (const [text, name, source] of [
   ["blocks: {}\n", "demo", { path: "blocks/demo" }],
   ["blocks:\n  check: # bare\n", "check", { builtin: "forge/check" }],
@@ -153,3 +245,26 @@ for (const writer of ["base", "apply", "remove", "template"] as const) {
     );
   });
 }
+for (const nl of ["\n", "\r\n"])
+  test(`editing a numeric config key keeps its spelling and comments without warning (${JSON.stringify(nl)})`, () => {
+    const before = [
+      "# header",
+      "blocks:",
+      "  check:",
+      "    config:",
+      "      commands:",
+      "        # before",
+      "        1: 'old' # beside",
+      "        keep: 'stay' # outside",
+      "",
+    ].join(nl);
+    const p = open(before);
+    const warnings: string[] = [];
+    const config = createConfig({ ...p.env, warn: (m) => warnings.push(m) });
+    config.apply({
+      patch: [{ op: "set", path: "check.commands.1", value: "new" }],
+      expectRevision: config.show().revision,
+    });
+    expect(p.read()).toBe(before.replace("'old'", "'new'"));
+    expect(warnings).toEqual([]);
+  });

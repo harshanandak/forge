@@ -9,6 +9,11 @@ interface CloudCall {
       remoteConnect(input: unknown): Promise<unknown>;
       remoteStatus(input: unknown): Promise<unknown>;
       remoteDisconnect(input: unknown): Promise<unknown>;
+      remoteAdmin(
+        route: "devices" | "revoke" | "status" | "dump" | "restore",
+        input: unknown,
+      ): Promise<unknown>;
+      remoteHold(input: unknown): Promise<unknown>;
       remoteMigrate(input: unknown): Promise<unknown>;
     };
   };
@@ -20,9 +25,21 @@ module.exports = {
   "cloud.remote-connect": (call: CloudCall) =>
     call.services.cloud.remoteConnect(call.input),
   "cloud.remote-status": (call: CloudCall) =>
-    call.services.cloud.remoteStatus(call.input),
+    Object.keys(call.input ?? {}).length
+      ? call.services.cloud.remoteAdmin("status", call.input)
+      : call.services.cloud.remoteStatus(call.input),
   "cloud.remote-disconnect": (call: CloudCall) =>
     call.services.cloud.remoteDisconnect(call.input),
+  "cloud.remote-restore": (call: CloudCall) =>
+    call.services.cloud.remoteAdmin("restore", call.input),
+  "cloud.remote-dump": (call: CloudCall) =>
+    call.services.cloud.remoteAdmin("dump", call.input),
+  "cloud.remote-provision": (call: CloudCall) =>
+    call.services.cloud.remoteAdmin("devices", call.input),
+  "cloud.remote-revoke": (call: CloudCall) =>
+    call.services.cloud.remoteAdmin("revoke", call.input),
+  "cloud.remote-hold": (call: CloudCall) =>
+    call.services.cloud.remoteHold(call.input),
   "cloud.remote-migrate": (call: CloudCall) =>
     call.services.cloud.remoteMigrate(call.input),
   "cloud.block-register": () =>

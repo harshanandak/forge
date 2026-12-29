@@ -1,7 +1,15 @@
 import type { CryptoService, CatalogServices } from "./services.ts";
-declare const fail: (code: string, message: string) => never;
-function failure(code: string, message: string): never {
-  if (typeof fail === "function") return fail(code, message);
+declare const fail: (
+  code: string,
+  message: string,
+  details?: { repair: string },
+) => never;
+function failure(
+  code: string,
+  message: string,
+  details?: { repair: string },
+): never {
+  if (typeof fail === "function") return fail(code, message, details);
   throw Object.assign(new Error(`${code}: ${message}`), { code });
 }
 function copy<T>(value: T): T {
@@ -210,6 +218,74 @@ function verify(
     return false;
   const { digest: stored, ...body } = value;
   return value.inputsDigest === expected && stored === digest(body, crypto);
+}
+
+type ReceiptSummary = {
+  readonly id: string;
+  readonly status: string;
+  readonly subject: string;
+  readonly checkedAt: string;
+  readonly reason?: string;
+  readonly checked: readonly {
+    readonly name: string;
+    readonly status: string;
+  }[];
+};
+function compareReceipts(a: ReceiptSummary, b: ReceiptSummary): number {
+  return (
+    Date.parse(b.checkedAt) - Date.parse(a.checkedAt) ||
+    Number(b.status !== "PASS") - Number(a.status !== "PASS") ||
+    b.id.localeCompare(a.id)
+  );
+}
+function rejectingReceipt(receipt: ReceiptSummary): boolean {
+  return (
+    receipt.status !== "PASS" ||
+    (receipt.reason?.startsWith("TRACKED_INPUTS_DIRTY:") ?? false)
+  );
+}
+function newestRejectingReceipt(
+  candidates: readonly ReceiptSummary[],
+  checkNames: readonly string[] | null,
+): ReceiptSummary | undefined {
+  const sorted = [...candidates].sort(compareReceipts);
+  if (checkNames === null || checkNames.length === 0) {
+    const newest = sorted[0];
+    return newest !== undefined && rejectingReceipt(newest)
+      ? newest
+      : undefined;
+  }
+  const rejecting = checkNames
+    .map((name) =>
+      sorted.find((receipt) =>
+        receipt.checked.some((check) => check.name === name),
+      ),
+    )
+    .filter(
+      (receipt): receipt is ReceiptSummary =>
+        receipt !== undefined && rejectingReceipt(receipt),
+    )
+    .sort(compareReceipts);
+  return rejecting[0];
+}
+function newestBlockingReceipt(
+  presented: ReceiptSummary,
+  candidates: readonly ReceiptSummary[],
+): ReceiptSummary | undefined {
+  const names = [...new Set(presented.checked.map((check) => check.name))];
+  const sameSubject = candidates.filter(
+    (receipt) =>
+      receipt.subject.toLowerCase() === presented.subject.toLowerCase(),
+  );
+  const blocker = newestRejectingReceipt(
+    sameSubject,
+    names.length ? names : null,
+  );
+  return blocker !== undefined &&
+    blocker.id !== presented.id &&
+    compareReceipts(blocker, presented) < 0
+    ? blocker
+    : undefined;
 }
 
 function blank(
@@ -516,7 +592,9 @@ function createCheck(
         frozenInput.checks,
       );
       validateBudgets(budgetConfig);
-      const before = structuredClone(await services.snapshot());
+      const { trackedFiles, ...before } = structuredClone(
+        await services.snapshot(),
+      );
       active();
       const declarations = names.map((name) => {
         const command = Object.hasOwn(frozenConfig.commands, name)
@@ -696,13 +774,20 @@ function createCheck(
       const changed =
         before.head !== after.head || before.filesDigest !== after.filesDigest;
       const inputs = frozenConfig.inputs.map((path) => path.toLowerCase());
+      const eligiblePath = (path: string) =>
+        path !== ".forge/config.yaml" || inputs.includes(path);
       const dirtyPaths = [
         ...new Set([...(before.dirtyPaths ?? []), ...(after.dirtyPaths ?? [])]),
       ]
-        .filter(
-          (path) => path !== ".forge/config.yaml" || inputs.includes(path),
-        )
+        .filter(eligiblePath)
         .sort();
+      const changedFile = Object.keys(trackedFiles ?? {}).find(
+        (path) =>
+          eligiblePath(path) &&
+          trackedFiles?.[path] !== after.trackedFiles?.[path],
+      );
+      if (changedFile && !dirtyPaths.includes(changedFile))
+        dirtyPaths.unshift(changedFile);
       const status = changed ? "INCOMPLETE" : aggregate(runs);
       let reason = changed
         ? "Project inputs changed while checks ran"
@@ -863,6 +948,8 @@ async function gate(
   const doors: string[] = [];
   const requiredReviews = config.gate?.requiredReviews ?? [];
   const reviews: NonNullable<GateResult["reviews"]>[number][] = [];
+  const github = hostedHead ? undefined : config.gate?.githubReceipts;
+  let runUrl: string | undefined;
   let head = "",
     receipt: string | undefined,
     unresolvedThreads = 0;
@@ -924,8 +1011,9 @@ async function gate(
         String(input.pr),
         ...(hostedHead ? ["--repo", repo] : []),
         "--json",
-        "headRefOid,headRefName,baseRefOid,state,mergeStateStatus,url,changedFiles" +
-          (requiredReviews.length ? ",author" : ""),
+        "headRefOid,headRefName,baseRefOid,state,mergeStateStatus,url,changedFiles,baseRefName,mergeable" +
+          (requiredReviews.length ? ",author" : "") +
+          (github ? ",headRepositoryOwner" : ""),
       ]),
     );
     if (
@@ -947,7 +1035,10 @@ async function gate(
     return value as {
       headRefOid: string;
       headRefName: string;
+      headRepositoryOwner?: unknown;
       baseRefOid: string;
+      baseRefName?: unknown;
+      mergeable?: unknown;
       state: string;
       mergeStateStatus: string;
       url: string;
@@ -1050,33 +1141,26 @@ async function gate(
     });
     const current = verified
       .filter((value) => value.subject === head)
-      .sort(
-        (a, b) =>
-          Date.parse(b.checkedAt) - Date.parse(a.checkedAt) ||
-          Number(b.status !== "PASS") - Number(a.status !== "PASS") ||
-          b.id.localeCompare(a.id),
-      );
+      .sort(compareReceipts);
     const passing = current.filter((value) => value.status === "PASS");
     const receiptChecks = config.gate?.receiptChecks ?? [];
-    const latest = receiptChecks.length
-      ? receiptChecks.map((name) =>
-          current.find((value) =>
-            value.checked.some((check) => check.name === name),
-          ),
-        )
-      : [current[0]];
-    const rejected = latest.find(
-      (value) =>
-        value &&
-        (value.status !== "PASS" ||
-          value.reason.startsWith("TRACKED_INPUTS_DIRTY:")),
+    const rejected = newestRejectingReceipt(
+      github
+        ? current.filter(
+            (item) =>
+              item.status === "FAIL" ||
+              (item.status !== "INCOMPLETE" &&
+                !item.reason.startsWith("TRACKED_INPUTS_DIRTY:")),
+          )
+        : current,
+      receiptChecks.length ? receiptChecks : null,
     );
     if (rejected)
       refuse(
-        rejected.reason.startsWith("TRACKED_INPUTS_DIRTY:")
+        rejected.reason?.startsWith("TRACKED_INPUTS_DIRTY:")
           ? "TRACKED_INPUTS_DIRTY"
           : "RECEIPT_NOT_PASS",
-        rejected.reason,
+        rejected.reason ?? rejected.status,
       );
     const eligible = passing.filter(
       (value) =>
@@ -1088,13 +1172,9 @@ async function gate(
           ),
         ),
     );
-    eligible.sort(
-      (a, b) =>
-        Date.parse(b.checkedAt) - Date.parse(a.checkedAt) ||
-        b.id.localeCompare(a.id),
-    );
+    eligible.sort(compareReceipts);
     receipt = rejected ? undefined : eligible[0]?.id;
-    if (!hostedHead && !receipt && !rejected) {
+    const missingReceipt = () => {
       const code = !candidates.length
         ? "RECEIPT_MISSING"
         : !verified.length
@@ -1108,7 +1188,8 @@ async function gate(
         code,
         "No verified PASS receipt for this head covers all configured receipt checks",
       );
-    }
+    };
+    if (!hostedHead && !github && !receipt && !rejected) missingReceipt();
     const required = hostedHead
       ? ["CI Gate"]
       : (config.gate?.requiredChecks ?? "github-required");
@@ -1338,6 +1419,48 @@ async function gate(
       .filter((line) => line.length > 0)
       .map((line) => JSON.parse(line) as unknown);
     if (!Array.isArray(filePages) || filePages.length === 0) invalid();
+    const allowsStaleBase = async (name: unknown) => {
+      if (
+        typeof name !== "string" ||
+        !/^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(name) ||
+        name.endsWith(".") ||
+        name.includes("..") ||
+        name
+          .split("/")
+          .some(
+            (part) => !part || part.startsWith(".") || part.endsWith(".lock"),
+          )
+      )
+        return false;
+      const branch = encodeURIComponent(name);
+      const path = `repos/${repository[2]}/${repository[3]}`;
+      const host = ["--hostname", repository[1]!];
+      const protection: unknown = JSON.parse(
+        await gh([
+          "api",
+          `${path}/branches/${branch}/protection/required_status_checks`,
+          ...host,
+        ]),
+      );
+      if (!isRecord(protection) || protection.strict !== false) return false;
+      const rules: unknown = JSON.parse(
+        await gh([
+          "api",
+          `${path}/rules/branches/${branch}`,
+          "--paginate",
+          "--slurp",
+          ...host,
+        ]),
+      );
+      return (
+        Array.isArray(rules) &&
+        rules.length === 1 &&
+        Array.isArray(rules[0]) &&
+        rules[0].length === 0
+      );
+    };
+    let nonStrictStatus: string | undefined;
+    let protectedPath = false;
     const filenames = new Set<string>();
     for (const [index, page] of filePages.entries()) {
       if (
@@ -1348,16 +1471,27 @@ async function gate(
         invalid();
       // Compare returns all files on page one, capped at 300; later pages contain commits only.
       if (index > 0) {
-        if (page.files !== undefined) invalid();
+        if (
+          page.files !== undefined ||
+          (nonStrictStatus && page.status !== nonStrictStatus)
+        )
+          invalid();
         continue;
       }
       if (typeof page.status !== "string") invalid();
-      // The compare base is the current tip of the base branch; only "ahead" or "identical" means it is an ancestor of the head.
-      if (page.status !== "ahead" && page.status !== "identical")
-        refuse(
-          "BASE_NOT_UPDATED",
-          `branch does not contain the current base branch tip (compare status: ${page.status})`,
-        );
+      if (page.status !== "ahead" && page.status !== "identical") {
+        const nonStrict =
+          (page.status === "behind" || page.status === "diverged") &&
+          pr.mergeable === "MERGEABLE" &&
+          pr.mergeStateStatus === "CLEAN" &&
+          (await allowsStaleBase(pr.baseRefName));
+        if (nonStrict) nonStrictStatus = page.status;
+        else
+          refuse(
+            "BASE_NOT_UPDATED",
+            `branch does not contain the current base branch tip (compare status: ${page.status})`,
+          );
+      }
       if (!Array.isArray(page.files) || page.files.length > 300) invalid();
       for (const file of page.files) {
         if (
@@ -1391,9 +1525,19 @@ async function gate(
             path.startsWith("/") ||
             path.includes("\\") ||
             [...path].some((char) => char.charCodeAt(0) < 32) ||
-            path.split("/").includes("..")
+            path
+              .split("/")
+              .some(
+                (part) => part === ".." || (github && (!part || part === ".")),
+              )
           )
             invalid();
+          if (
+            /^(?:\.github|tools\/ci|\.forge|tools\/git-executable\.ts)(?:\/|$)/i.test(
+              path,
+            )
+          )
+            protectedPath = true;
           if (
             (config.gate?.doorPaths ?? []).some((glob) =>
               doorMatches(path, glob),
@@ -1405,6 +1549,185 @@ async function gate(
       }
     }
     if (filenames.size !== pr.changedFiles) invalid();
+    if (github && !rejected) {
+      if (protectedPath) {
+        const blocking = newestRejectingReceipt(current, receiptChecks);
+        if (blocking) {
+          receipt = undefined;
+          refuse(
+            blocking.reason?.startsWith("TRACKED_INPUTS_DIRTY:")
+              ? "TRACKED_INPUTS_DIRTY"
+              : "RECEIPT_NOT_PASS",
+            "Protected paths require a clean local PASS for this head",
+          );
+        } else if (!receipt) missingReceipt();
+      } else if (!receipt && !reasons.length) {
+        const fullName = `${repository[2]}/${repository[3]}`;
+        const read = async (path: string, fields?: string): Promise<unknown> =>
+          JSON.parse(
+            await gh([
+              "api",
+              `repos/${fullName}/${path}`,
+              "--hostname",
+              repository[1]!,
+              ...(fields
+                ? [
+                    "--jq",
+                    `if type == "array" then map(${fields}) else null end`,
+                  ]
+                : []),
+            ]),
+          );
+        const owner = githubLogin(pr.headRepositoryOwner);
+        const timestamp = (value: unknown) => {
+          if (
+            typeof value !== "string" ||
+            !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value) ||
+            new Date(value).toISOString() !== value.slice(0, -1) + ".000Z"
+          )
+            invalid();
+          return value;
+        };
+        let created = "",
+          headRepo = "";
+        try {
+          if (
+            !REVIEWER.test(owner) ||
+            typeof pr.baseRefName !== "string" ||
+            !pr.baseRefName.trim()
+          )
+            invalid();
+          const pulls = await read(
+            `pulls?state=all&head=${encodeURIComponent(owner + ":" + pr.headRefName)}&per_page=2`,
+            'if has("closed_at") then {id,number,state,created_at,closed_at,head:{ref:.head.ref,sha:.head.sha,repo:{full_name:.head.repo.full_name}},base:{ref:.base.ref,repo:{full_name:.base.repo.full_name,default_branch:.base.repo.default_branch}}} else null end',
+          );
+          if (!Array.isArray(pulls) || !pulls.length || pulls.length > 2)
+            invalid();
+          if (pulls.length > 1)
+            refuse(
+              "GITHUB_HEAD_SHARED",
+              "Another pull request used this branch. Run the check locally for a PASS.",
+            );
+          else {
+            const pull: unknown = pulls[0];
+            if (
+              !isRecord(pull) ||
+              !integer(pull.id) ||
+              pull.id < 1 ||
+              pull.number !== input.pr ||
+              pull.state !== "open" ||
+              pull.closed_at !== null ||
+              !isRecord(pull.head) ||
+              pull.head.ref !== pr.headRefName ||
+              pull.head.sha !== head ||
+              !isRecord(pull.head.repo) ||
+              typeof pull.head.repo.full_name !== "string" ||
+              !pull.head.repo.full_name.toLowerCase().startsWith(owner + "/") ||
+              !isRecord(pull.base) ||
+              pull.base.ref !== pr.baseRefName ||
+              !isRecord(pull.base.repo) ||
+              pull.base.repo.full_name !== fullName
+            )
+              invalid();
+            if (pull.base.ref !== pull.base.repo.default_branch)
+              refuse(
+                "GITHUB_BASE_CHANGED",
+                "Only the default branch can accept GitHub receipts. A local PASS works for other bases.",
+              );
+            headRepo = pull.head.repo.full_name;
+            created = timestamp(pull.created_at);
+            const seen = new Set<number>();
+            for (let page = 1; page <= 10; page++) {
+              const events = await read(
+                `issues/${input.pr}/events?per_page=100&page=${page}`,
+                "{id,event}",
+              );
+              if (!Array.isArray(events) || events.length > 100) invalid();
+              for (const row of events) {
+                if (
+                  !isRecord(row) ||
+                  !integer(row.id) ||
+                  row.id < 1 ||
+                  seen.has(row.id) ||
+                  typeof row.event !== "string" ||
+                  !row.event.trim()
+                )
+                  invalid();
+                seen.add(row.id);
+                if (/base_ref|base_change|stack/.test(row.event))
+                  refuse(
+                    "GITHUB_BASE_CHANGED",
+                    "A base or stack event requires a local PASS.",
+                  );
+              }
+              if (events.length < 100) break;
+              if (page === 10) invalid();
+            }
+          }
+        } catch {
+          active();
+          if (timedOut) invalid();
+          refuse(
+            "GITHUB_HISTORY_INVALID",
+            "Cannot verify pull request history; a local PASS is required",
+          );
+        }
+        if (!reasons.length) {
+          const jobs = await Promise.all(
+            [...newest.values()].map(async ({ id }, index) => {
+              if (!id) invalid();
+              const job = await read(`actions/jobs/${id}`);
+              if (
+                !isRecord(job) ||
+                job.id !== id ||
+                job.name !== checks[index]?.name ||
+                job.head_sha !== head ||
+                job.conclusion !== "success" ||
+                !integer(job.run_id) ||
+                job.run_id < 1
+              )
+                invalid();
+              const run = await read(`actions/runs/${job.run_id}`);
+              if (
+                !isRecord(run) ||
+                run.id !== job.run_id ||
+                run.head_sha !== head ||
+                run.head_branch !== pr.headRefName ||
+                !isRecord(run.head_repository) ||
+                run.head_repository.full_name !== headRepo ||
+                run.status !== "completed" ||
+                run.path !== github.workflow ||
+                run.event !== "pull_request" ||
+                run.conclusion !== "success" ||
+                !isRecord(run.repository) ||
+                run.repository.full_name !== fullName ||
+                !Array.isArray(run.pull_requests) ||
+                run.pull_requests.length !== 1 ||
+                !isRecord(run.pull_requests[0]) ||
+                run.pull_requests[0].number !== input.pr
+              )
+                invalid();
+              const at = timestamp(run.created_at);
+              if (at < created)
+                refuse(
+                  "GITHUB_HEAD_SHARED",
+                  "This run predates the pull request. A local PASS is required.",
+                );
+              return {
+                id,
+                url: `https://${repository[1]}/${fullName}/actions/runs/${run.id}`,
+              };
+            }),
+          );
+          const job = jobs.sort((a, b) => b.id - a.id)[0];
+          if (!job) invalid();
+          if (!reasons.length) {
+            receipt = `github-actions:check-run:${job.id}:${head}:success`;
+            runUrl = job.url;
+          }
+        }
+      }
+    }
     if (doors.length)
       refuse(
         "DOOR_PATH_TOUCHED",
@@ -1488,18 +1811,31 @@ async function gate(
         );
       }
     }
+    if (nonStrictStatus && !(await allowsStaleBase(pr.baseRefName)))
+      refuse("BASE_NOT_UPDATED", "Base branch policy changed during the gate");
     const after = await view();
-    if (after.headRefOid !== head)
+    if (nonStrictStatus && after.url !== pr.url) invalid();
+    if (
+      after.headRefOid !== head ||
+      (runUrl && after.headRefName !== pr.headRefName)
+    )
       refuse(
         "HEAD_MOVED",
         "Pull request head changed while the gate read evidence",
       );
-    if (after.baseRefOid !== pr.baseRefOid)
+    if (
+      after.baseRefOid !== pr.baseRefOid ||
+      ((nonStrictStatus || runUrl) && after.baseRefName !== pr.baseRefName)
+    )
       refuse(
         "BASE_MOVED",
         "Pull request base changed while the gate read evidence",
       );
-    if (after.state !== "OPEN" || after.mergeStateStatus !== "CLEAN")
+    if (
+      after.state !== "OPEN" ||
+      after.mergeStateStatus !== "CLEAN" ||
+      (nonStrictStatus && after.mergeable !== "MERGEABLE")
+    )
       refuse("PR_NOT_MERGEABLE", "Pull request is no longer OPEN and CLEAN");
   } catch {
     if (timedOut || services.clock.now() >= deadline)
@@ -1519,6 +1855,14 @@ async function gate(
     verdict: reasons.length ? "REFUSED" : "PASS",
     head,
     ...(receipt ? { receipt } : {}),
+    ...(github && receipt
+      ? {
+          receiptKind: runUrl
+            ? ("github-actions" as const)
+            : ("local" as const),
+        }
+      : {}),
+    ...(runUrl ? { runUrl } : {}),
     ...(requiredReviews.length ? { reviews } : {}),
     checks,
     unresolvedThreads,
@@ -1589,6 +1933,8 @@ async function prMerge(args: Call<GateInput>): Promise<MergeResult> {
     head: evidence.head,
     gate: evidence,
     ...(evidence.receipt ? { receipt: evidence.receipt } : {}),
+    ...(evidence.receiptKind ? { receiptKind: evidence.receiptKind } : {}),
+    ...(evidence.runUrl ? { runUrl: evidence.runUrl } : {}),
   };
   const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
   if (
@@ -1885,6 +2231,37 @@ function checksAtHead(pages: unknown[], head: string) {
   return [checks, checks.filter((check) => check.required)] as const;
 }
 
+type Cursor = Record<"r" | "h" | "t" | "v" | "u", string> &
+  Record<"p" | "c", boolean> &
+  Record<"f" | "i", string[]> & { n: number };
+function readCursor(token: string): Cursor {
+  const invalid = (): never =>
+    failure(
+      "INPUT_INVALID",
+      "Invalid pull request state cursor. Run pr.state again without since.",
+    );
+  if (!/^[A-Za-z0-9_-]+$/.test(token)) invalid();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(watchToken(token, true));
+  } catch {
+    invalid();
+  }
+  const strings = (value: unknown): value is string[] =>
+    Array.isArray(value) && value.every((item) => typeof item === "string");
+  if (
+    !isRecord(parsed) ||
+    !(["r", "h", "t", "v", "u"] as const).every(
+      (key) => typeof parsed[key] === "string",
+    ) ||
+    !(["p", "c"] as const).every((key) => typeof parsed[key] === "boolean") ||
+    !(["f", "i"] as const).every((key) => strings(parsed[key])) ||
+    !integer(parsed.n) ||
+    parsed.n < 0
+  )
+    invalid();
+  return parsed as Cursor;
+}
 async function prState(args: Call<PrStateInput>) {
   const { services, input } = args;
   const address =
@@ -1894,6 +2271,8 @@ async function prState(args: Call<PrStateInput>) {
   const number = address?.number ?? input.pr;
   if (number === undefined)
     failure("INPUT_INVALID", "Expected a pull request.");
+  const previous =
+    input.since === undefined ? undefined : readCursor(input.since);
   const routed = address ? ["--repo", `github.com/${address.repository}`] : [];
   const selected = services.environment.select([
     ...args.config.environment,
@@ -1916,7 +2295,11 @@ async function prState(args: Call<PrStateInput>) {
     limit = Infinity,
   ): Promise<T> {
     const executable = services.process.resolve("gh", env);
-    if (executable.kind !== "resolved") throw new Error("gh unavailable");
+    if (executable.kind !== "resolved")
+      failure(
+        "UNAVAILABLE",
+        "GitHub CLI unavailable. Install gh and run gh auth status.",
+      );
     const result = await services.process.run(executable, argv, {
       cwd: services.files.root,
       env,
@@ -1933,8 +2316,30 @@ async function prState(args: Call<PrStateInput>) {
       /^no (?:required )?checks reported on the '[^\r\n]*' branch\r?\n?$/;
     const absent = checks && !result.stdout && empty.test(result.stderr);
     if (absent && result.exitCode === 1) return [] as T;
-    if (!(checks ? [0, 1, 8] : [0]).includes(result.exitCode ?? -1))
-      throw new Error("GitHub read failed");
+    if (!(checks ? [0, 1, 8] : [0]).includes(result.exitCode ?? -1)) {
+      if (
+        !address &&
+        /no (?:git )?remotes? (?:found|configured)/i.test(result.stderr)
+      )
+        failure("INPUT_INVALID", "This project has no Git remote.", {
+          repair: `Run git remote add origin <repository-url> or use forge pr state --url https://github.com/OWNER/REPO/pull/${number}`,
+        });
+      if (
+        !address &&
+        /none of the git remotes|not a git repository/i.test(result.stderr)
+      )
+        failure(
+          "INPUT_INVALID",
+          "GitHub CLI could not identify the repository.",
+          {
+            repair: `Run forge pr state --url https://github.com/OWNER/REPO/pull/${number}`,
+          },
+        );
+      failure(
+        "UNAVAILABLE",
+        "GitHub read failed. Run gh auth status and check the pull request with gh pr view.",
+      );
+    }
     if (argv.includes("--paginate"))
       return result.stdout
         .split("\n")
@@ -1972,14 +2377,11 @@ async function prState(args: Call<PrStateInput>) {
     mismatch();
   const [, , host, owner, repo] = pr.url!.split("/");
   const hash = (v: unknown) => services.crypto.sha256(JSON.stringify(v));
-  type Cursor = Record<"r" | "h" | "t" | "v" | "u", string> &
-    Record<"p" | "c", boolean> &
-    Record<"f" | "i", string[]> & { n: number };
-  const previous = input.since
-    ? (JSON.parse(watchToken(input.since, true)) as Cursor)
-    : undefined;
   if (previous && previous.r !== hash(pr.url))
-    throw new Error("Wrong pull request");
+    failure(
+      "INPUT_INVALID",
+      "Pull request state cursor belongs to another pull request. Run pr.state again without since.",
+    );
   const old = previous?.h === pr.head ? previous : undefined;
   const checkArgs = ["pr", "checks", String(number), "--json", "name,bucket"];
   const paging = ["--hostname", host!, "--paginate", "--jq"];
@@ -2357,6 +2759,7 @@ module.exports = {
   canonical,
   digest,
   verify,
+  newestBlockingReceipt,
   validateBudgets,
   runTimeoutMs,
   finalizationTimeoutMs,

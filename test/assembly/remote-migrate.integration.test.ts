@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -12,10 +14,12 @@ import { Database } from "bun:sqlite";
 import { expect, setSystemTime, test } from "bun:test";
 import { createV3Host, type V3Call } from "../../cloud/src/serve-bridge.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
+import { validateWithSchema } from "../../src/contract/schema.ts";
 import {
   migrateCloudToServe,
   type RemoteMigrationJournalEntry,
 } from "../../src/assembly/remote-migrate.ts";
+import { conflict } from "../../src/assembly/remote-migrate-protocol.ts";
 import { createCloudLogin } from "../../src/assembly/cloud-login.ts";
 import { resolveCredential } from "../../src/assembly/cloud-credential.ts";
 import {
@@ -24,6 +28,7 @@ import {
 } from "../../src/assembly/cloud-profile.ts";
 import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
 import { statusOf } from "../../src/serve/errors.ts";
+import { guardFixture, probe } from "../cloud/v3-project.fixture.ts";
 import { makeDatabase, type TestDatabase } from "../serve/support.ts";
 
 const timeout = 30_000;
@@ -455,6 +460,64 @@ test(
 );
 
 test(
+  "an activated source awaiting promotion is refused before any write",
+  async () => {
+    const rig = await createRig();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const input = migrationInput(rig);
+      const staged = await migrateCloudToServe({
+        ...input,
+        journal: {
+          read: () => undefined,
+          write() {
+            throw new Error("stop before promotion");
+          },
+        },
+      }).catch((error: unknown) => error);
+      expect(staged).toBeInstanceOf(ForgeFailure);
+      expect((staged as ForgeFailure).error.message).toContain(
+        "target is restored but not promoted",
+      );
+      const source = input.target;
+      const target = { ...input.target, origin: "http://next.test" };
+      const writes: string[] = [];
+      const recording = (async (
+        request: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const url = new URL(request instanceof Request ? request.url : request);
+        if (init?.method !== "GET") writes.push(`${init?.method} ${url.href}`);
+        if (url.href === `${target.origin}/p/proj/restore/verify`)
+          return Response.json({
+            ok: true,
+            value: { activated: false, pin: null },
+          });
+        return rig.fetch(request, init);
+      }) as typeof fetch;
+      const failure = await migrateCloudToServe({
+        ...input,
+        checkout: { identity, origin: source.origin, project: source.project },
+        source,
+        target,
+        fetch: recording,
+        exportTimeoutMs: 0,
+      }).catch((error: unknown) => error);
+      expect(writes).toEqual([]);
+      expect(input.journal.read()).toBeUndefined();
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      const { code, repair } = (failure as ForgeFailure).error;
+      expect(code).toBe("INPUT_CONFLICT");
+      expect(repair).toContain("Finish promoting");
+      expect(repair).not.toContain("release");
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
   "a non-empty target is refused before the source is held",
   async () => {
     const rig = await createRig();
@@ -797,6 +860,73 @@ test(
   timeout,
 );
 
+test.each(["forge serve", "Forge Cloud"] as const)(
+  "a client is stopped before it writes to its target when the source on %s is reserved for another move",
+  async (kind) => {
+    const rig = await createRig();
+    const cloud = guardFixture({
+      FORGE_CLOUD_PROJECT: "a",
+      FORGE_CLOUD_ID_PREFIX: "forge",
+    });
+    const holdUrl = "http://source.test/p/proj/hold";
+    const fetcher = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) =>
+      kind === "Forge Cloud" && input === holdUrl
+        ? cloud.fetch(
+            new Request("https://fixture.example/p/a/hold", {
+              method: "POST",
+              body: init?.body as string,
+            }),
+          )
+        : rig.fetch(input, init)) as typeof fetch;
+    const holdRows = () =>
+      ["cloud_v3_hold", "cloud_v3_hold_move"].map((table) =>
+        kind === "Forge Cloud"
+          ? cloud.db.query(`SELECT * FROM ${table}`).all()
+          : rig.source.all(`SELECT * FROM ${table}`),
+      );
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      expect((await cloud.send(probe, {})).status).toBe(200);
+      const move = {
+        id: otherIdentity,
+        origin: "https://reserved.example",
+        project: "moved",
+      };
+      const reserved = await fetcher(holdUrl, {
+        method: "POST",
+        headers: { authorization: `Bearer ${sourceAdmin}` },
+        body: JSON.stringify({ action: "hold", move }),
+      });
+      expect(reserved.status).toBe(200);
+      const before = holdRows();
+      rig.calls.length = 0;
+      const failure = await migrateCloudToServe({
+        ...migrationInput(rig),
+        fetch: fetcher,
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(rig.calls.filter((call) => !call.endsWith("/hold"))).toEqual([
+        "http://target.test/proj/restore/verify",
+        "http://source.test/proj/restore/verify",
+      ]);
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      const { code, message } = (failure as ForgeFailure).error;
+      expect(code).toBe("INPUT_CONFLICT");
+      expect(message).toStartWith("The project is reserved for ");
+      expect(holdRows()).toEqual(before);
+    } finally {
+      cloud.db.close();
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
 test(
   "a lost hold reply includes the source release instruction",
   async () => {
@@ -1105,6 +1235,7 @@ function cliCheckout() {
     deviceRoot,
     journalPath: join(root, ".forge", "remote-migrate.json"),
     bindingPath: join(root, ".forge", "cloud.json"),
+    localBindingPath: join(root, ".forge", "local.json"),
     close: () => rmSync(dir, { recursive: true, force: true }),
   };
 }
@@ -1139,6 +1270,44 @@ const cliInput = {
   targetAdminTokenFile: "target-admin.txt",
 };
 
+test.each([
+  ["dev-1", "dev-1"],
+  [
+    "person@example.com",
+    `device-${createHash("sha256").update("person@example.com").digest("hex")}`,
+  ],
+])(
+  "remote migrate reports device %s only on the hold, in its login form",
+  async (local, wire) => {
+    const rig = await createRig(undefined, cliOrigins);
+    const checkout = cliCheckout();
+    const reported: [string, string, unknown][] = [];
+    const recording = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const device = new Headers(init?.headers).get("x-forge-hold-device");
+      if (device !== null) reported.push([url, device, init?.body]);
+      return rig.fetch(input, init);
+    }) as typeof fetch;
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const handles = memoryHandles();
+      await cliService(checkout, rig, handles, recording, local).remoteMigrate(
+        cliInput,
+      );
+      expect(reported).toEqual([
+        [`${cliOrigins.source}/p/proj/hold`, wire, '{"action":"hold"}'],
+      ]);
+    } finally {
+      await rig.close();
+      checkout.close();
+    }
+  },
+  timeout,
+);
+
 test(
   "remote migrate switches the binding and credential to the serve host after verification",
   async () => {
@@ -1158,6 +1327,7 @@ test(
         device: "dev-1",
         transport: "direct",
       });
+      if (result.status !== "migrated") throw new Error("expected a migration");
       expect(result.tokenId).toMatch(/^[0-9a-f]{16}$/);
       const tokenTtl = Date.parse(result.expiresAt) - Date.now();
       expect(tokenTtl).toBeGreaterThan(604_799_000);
@@ -1167,6 +1337,14 @@ test(
       expect(shown).not.toContain(sourceAdmin);
       expect(shown).not.toContain(targetAdmin);
       expect(JSON.parse(readFileSync(checkout.bindingPath, "utf8"))).toEqual({
+        schema: 1,
+        identity,
+        origin: cliOrigins.source,
+        project: "proj",
+      });
+      expect(
+        JSON.parse(readFileSync(checkout.localBindingPath, "utf8")),
+      ).toEqual({
         schema: 1,
         identity,
         origin: cliOrigins.target,
@@ -1329,7 +1507,9 @@ test(
         project: "other",
         targetProject: "other",
       });
-      expect(JSON.parse(readFileSync(checkout.bindingPath, "utf8"))).toEqual({
+      expect(
+        JSON.parse(readFileSync(checkout.localBindingPath, "utf8")),
+      ).toEqual({
         schema: 1,
         identity,
         origin: cliOrigins.target,
@@ -1395,7 +1575,7 @@ test(
       expect(result.status).toBe("migrated");
       expect(existsSync(checkout.journalPath)).toBe(false);
       expect(
-        JSON.parse(readFileSync(checkout.bindingPath, "utf8")),
+        JSON.parse(readFileSync(checkout.localBindingPath, "utf8")),
       ).toMatchObject({
         origin: cliOrigins.target,
       });
@@ -1442,7 +1622,7 @@ test(
       expect(result.status).toBe("migrated");
       expect(existsSync(checkout.journalPath)).toBe(false);
       expect(
-        JSON.parse(readFileSync(checkout.bindingPath, "utf8")),
+        JSON.parse(readFileSync(checkout.localBindingPath, "utf8")),
       ).toMatchObject({
         origin: cliOrigins.target,
       });
@@ -1484,7 +1664,7 @@ test(
       expect(result.status).toBe("migrated");
       expect(existsSync(checkout.journalPath)).toBe(false);
       expect(
-        JSON.parse(readFileSync(checkout.bindingPath, "utf8")),
+        JSON.parse(readFileSync(checkout.localBindingPath, "utf8")),
       ).toMatchObject({
         origin: cliOrigins.target,
       });
@@ -1766,7 +1946,7 @@ test(
       );
       expect(result.status).toBe("migrated");
       expect(
-        JSON.parse(readFileSync(checkout.bindingPath, "utf8")),
+        JSON.parse(readFileSync(checkout.localBindingPath, "utf8")),
       ).toMatchObject({
         origin: cliOrigins.target,
       });
@@ -1811,7 +1991,7 @@ test(
       expect(result.status).toBe("migrated");
       expect(sabotaged).toBe(true);
       expect(
-        JSON.parse(readFileSync(checkout.bindingPath, "utf8")),
+        JSON.parse(readFileSync(checkout.localBindingPath, "utf8")),
       ).toMatchObject({
         origin: cliOrigins.target,
       });
@@ -1833,6 +2013,352 @@ test(
     expect(text).toContain("local file without secrets");
     expect(text).toContain("removed when migration succeeds");
     expect(text).not.toContain("ignored");
+  },
+  timeout,
+);
+
+const liveCloud = {
+  initialized: true,
+  v3: { coveredHead: 4, activated: false },
+  selected: true,
+};
+const freshCloud = { initialized: false, dump: {} };
+const sha = (digit: string) => `sha256:${digit.repeat(64)}`;
+const previewSchema = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../src/blocks/cloud/schemas/remote-migrate-output.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+) as Json;
+
+function filesUnder(dir: string): Json {
+  const found: Json = {};
+  for (const entry of readdirSync(dir, {
+    recursive: true,
+    withFileTypes: true,
+  })) {
+    const path = join(entry.parentPath, entry.name);
+    found[path] = entry.isFile() ? readFileSync(path, "utf8") : "folder";
+  }
+  return found;
+}
+
+async function previewMove(options: {
+  readonly cloud?: Partial<Record<"source" | "target", Json>>;
+  readonly journal?: Json;
+  readonly input?: Json;
+  readonly occupied?: boolean;
+  readonly respond?: (url: URL) => Response | undefined;
+}) {
+  const rig = await createRig(undefined, cliOrigins);
+  const checkout = cliCheckout();
+  const requests: string[] = [];
+  const recording = (async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    requests.push(`${init?.method ?? "GET"} ${url.origin}${url.pathname}`);
+    const answered = options.respond?.(url);
+    if (answered !== undefined) return answered;
+    const reported =
+      options.cloud?.[url.origin === cliOrigins.source ? "source" : "target"];
+    if (url.pathname === "/p/proj/status" && reported !== undefined)
+      return Response.json({ ok: true, value: reported });
+    return rig.fetch(input, init);
+  }) as typeof fetch;
+  try {
+    if (options.occupied === true)
+      await rig.host.handler(
+        admin(rig.target, targetSeal, "provision", "POST", "{}"),
+      );
+    if (options.journal !== undefined)
+      writeFileSync(checkout.journalPath, JSON.stringify(options.journal));
+    const before = filesUnder(checkout.dir);
+    const outcome: unknown = await cliService(
+      checkout,
+      rig,
+      memoryHandles(),
+      recording,
+    )
+      .remoteMigrate({ ...cliInput, preview: true, ...options.input })
+      .catch((error: unknown) => error);
+    expect(filesUnder(checkout.dir)).toEqual(before);
+    expect(requests.filter((sent) => !sent.startsWith("GET "))).toEqual([]);
+    const shown = JSON.stringify(outcome) + String(outcome);
+    expect(shown).not.toContain(sourceAdmin);
+    expect(shown).not.toContain(targetAdmin);
+    expect(shown).not.toContain(checkout.dir);
+    return { outcome, requests };
+  } finally {
+    await rig.close();
+    checkout.close();
+  }
+}
+
+const journalFor = (target: string) => ({
+  sourceOrigin: cliOrigins.source,
+  sourceProject: "proj",
+  targetOrigin: target,
+  targetProject: "proj",
+  projectIdentity: identity,
+  envelopeDigest: sha("a"),
+  activationDigest: sha("b"),
+});
+
+test(
+  "a cloud to serve preview reads both hosts and changes nothing",
+  async () => {
+    const { outcome, requests } = await previewMove({
+      cloud: { source: liveCloud },
+    });
+    expect(outcome).toMatchObject({
+      status: "preview",
+      projectIdentity: identity,
+      source: {
+        origin: cliOrigins.source,
+        project: "proj",
+        kind: "forge-cloud",
+        state: "in-use",
+        support: { status: "served", restoreVerify: "served", hold: "unknown" },
+      },
+      target: {
+        origin: cliOrigins.target,
+        kind: "unknown",
+        state: "empty",
+        support: { status: "not-served", restoreVerify: "served" },
+      },
+      blockers: [],
+    });
+    expect((outcome as { steps: string[] }).steps[0]).toContain("Hold");
+    expect(validateWithSchema(previewSchema, outcome)).toEqual([]);
+    expect(requests).toHaveLength(4);
+  },
+  timeout,
+);
+
+test(
+  "a serve to cloud preview says the move cannot be carried out yet and names the owner approvals",
+  async () => {
+    const { outcome } = await previewMove({ cloud: { target: freshCloud } });
+    expect(outcome).toMatchObject({
+      source: { kind: "unknown", state: "in-use" },
+      target: { kind: "forge-cloud", state: "empty" },
+      blockers: [
+        "A move to Forge Cloud cannot be carried out yet; it can only be previewed.",
+      ],
+    });
+    expect(
+      JSON.stringify((outcome as { approvals: unknown }).approvals),
+    ).toContain("project owner");
+    expect(validateWithSchema(previewSchema, outcome)).toEqual([]);
+  },
+  timeout,
+);
+
+test(
+  "a preview names why the target cannot take the project",
+  async () => {
+    const used = await previewMove({
+      cloud: { source: liveCloud },
+      occupied: true,
+    });
+    expect(used.outcome).toMatchObject({
+      target: { state: "in-use" },
+      blockers: ["The target already holds a project."],
+    });
+    const older = await previewMove({
+      cloud: { source: liveCloud },
+      respond: (url) =>
+        url.origin === cliOrigins.target
+          ? failureBody(
+              new ForgeFailure({
+                code: "UNKNOWN_COMMAND",
+                message: "No such route",
+                retry: "never",
+              }),
+            )
+          : undefined,
+    });
+    expect(older.outcome).toMatchObject({
+      target: { state: "unknown", support: { restoreVerify: "not-served" } },
+      blockers: [
+        "The target does not serve restore verification, which a move needs.",
+      ],
+    });
+    const legacy = await previewMove({
+      cloud: { target: { initialized: true, dump: {} } },
+    });
+    expect(legacy.outcome).toMatchObject({ target: { state: "in-use" } });
+  },
+  timeout,
+);
+
+test(
+  "a preview says a deselected cloud source cannot be held or exported",
+  async () => {
+    const { selected: _selected, ...unreported } = liveCloud;
+    const refused = (url: URL) =>
+      url.href === `${cliOrigins.source}/p/proj/restore/verify`
+        ? failureBody(conflict("Cloud v3 projects cannot use v2 routes"))
+        : undefined;
+    const deselected = await previewMove({
+      cloud: { source: { ...liveCloud, selected: false } },
+      respond: refused,
+    });
+    expect(deselected.outcome).toMatchObject({
+      source: { state: "in-use", support: { selected: false } },
+      target: { kind: "unknown", state: "empty" },
+      blockers: [
+        "The source is not selected on its Forge Cloud, so it cannot be held or exported.",
+      ],
+    });
+    const selected = await previewMove({ cloud: { source: liveCloud } });
+    expect(selected.outcome).toMatchObject({
+      source: { support: { selected: true } },
+      blockers: [],
+    });
+    const silent = await previewMove({ cloud: { source: unreported } });
+    expect(silent.outcome).toMatchObject({
+      source: { support: { selected: "unknown" } },
+      blockers: [],
+    });
+  },
+  timeout,
+);
+
+test(
+  "a preview offers a cloud source only when its status shows a finished v3 project",
+  async () => {
+    const pin = sha("c");
+    const notServed = new ForgeFailure({
+      code: "UNKNOWN_COMMAND",
+      message: "No such route",
+      retry: "never",
+    });
+    const partial = { ...freshCloud, restore: { staged: 1, next: 1, pin } };
+    const awaiting = { ...liveCloud, v3: { coveredHead: 4, activated: true } };
+    const cases: [string, Json, Json | ForgeFailure | undefined][] = [
+      ["legacy", { initialized: true, dump: {} }, undefined],
+      ["empty", freshCloud, notServed],
+      ["partly restored", partial, { activated: false, pin }],
+      ["awaiting promotion", awaiting, { envelopeDigest: pin }],
+    ];
+    const seen: Json = {};
+    for (const [name, source, verify] of cases) {
+      const { outcome } = await previewMove({
+        cloud: { source },
+        respond: (url) => {
+          if (url.href !== `${cliOrigins.source}/p/proj/restore/verify`)
+            return undefined;
+          if (verify instanceof ForgeFailure) return failureBody(verify);
+          return verify && Response.json({ ok: true, value: verify });
+        },
+      });
+      expect(outcome).toMatchObject({ target: { state: "empty" } });
+      expect(validateWithSchema(previewSchema, outcome)).toEqual([]);
+      seen[name] = (outcome as Json).blockers;
+    }
+    const blocked = ["The source holds no finished project to move."];
+    expect(seen).toEqual({
+      legacy: blocked,
+      empty: blocked,
+      "partly restored": blocked,
+      "awaiting promotion": blocked,
+    });
+  },
+  timeout,
+);
+
+test(
+  "a preview reports an unfinished earlier move and a partly restored target",
+  async () => {
+    const same = await previewMove({
+      cloud: { source: liveCloud },
+      occupied: true,
+      journal: journalFor(cliOrigins.target),
+    });
+    expect(same.outcome).toMatchObject({
+      earlierMove: {
+        relation: "this-move",
+        target: `${cliOrigins.target}/p/proj`,
+      },
+      blockers: [],
+    });
+    const other = await previewMove({
+      cloud: { source: liveCloud },
+      journal: journalFor("http://192.168.30.30:8787"),
+      respond: (url) =>
+        url.href === `${cliOrigins.target}/p/proj/restore/verify`
+          ? Response.json({
+              ok: true,
+              value: { activated: false, pin: sha("c") },
+            })
+          : undefined,
+    });
+    expect(other.outcome).toMatchObject({
+      target: { state: "partly-restored" },
+      earlierMove: { relation: "another-target" },
+      blockers: [
+        "An earlier move to http://192.168.30.30:8787/p/proj may already be live.",
+      ],
+    });
+  },
+  timeout,
+);
+
+test(
+  "a preview fails clearly on an unreachable host, a refused token, a redirect and one shared host",
+  async () => {
+    const cases: [Response | "down", string, string][] = [
+      ["down", "UNAVAILABLE", "could not be reached"],
+      [
+        Response.json(
+          {
+            ok: false,
+            error: {
+              code: "AUTH_INVALID",
+              message: `${targetAdmin} was refused`,
+            },
+          },
+          { status: 401 },
+        ),
+        "AUTH_INVALID",
+        "[token] was refused",
+      ],
+      [
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://elsewhere.test" },
+        }),
+        "INPUT_CONFLICT",
+        "redirected",
+      ],
+    ];
+    for (const [reply, code, message] of cases) {
+      const { outcome } = await previewMove({
+        cloud: { source: liveCloud },
+        respond: (url) => {
+          if (url.origin !== cliOrigins.target) return undefined;
+          if (reply === "down") throw new Error(`down ${targetAdmin}`);
+          return reply;
+        },
+      });
+      expect(outcome).toBeInstanceOf(ForgeFailure);
+      const { error } = outcome as ForgeFailure;
+      expect(error.code).toBe(code);
+      expect(error.message).toContain("target host");
+      expect(error.message).toContain(message);
+    }
+    const shared = await previewMove({ input: { url: cliOrigins.source } });
+    expect((shared.outcome as ForgeFailure).error).toMatchObject({
+      code: "INPUT_CONFLICT",
+      message: "The source and target are the same project on the same host.",
+    });
+    expect(shared.requests).toEqual([]);
   },
   timeout,
 );

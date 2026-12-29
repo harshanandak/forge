@@ -91,14 +91,17 @@ test("the same bytes from anywhere else still need human admission", async () =>
   assert.equal(code(envelope), "ADMISSION_REQUIRED");
 }, 5000);
 
-test("a path block reusing a built-in id is refused until admitted", async () => {
+test("a path block with the same bytes under its own id is refused until admitted", async () => {
   const work = mkdtempSync(join(tmpdir(), "forge-shipped-"));
   try {
     const root = join(work, "project");
     const block = join(root, "blocks", "work");
     mkdirSync(block, { recursive: true });
     for (const [name, text] of Object.entries(files))
-      writeFileSync(join(block, name), text);
+      writeFileSync(
+        join(block, name),
+        name === "block.json" ? text.replace("forge/work", "acme/work") : text,
+      );
     const assembly = await createAssembly({
       root,
       deviceRoot: join(work, "device"),

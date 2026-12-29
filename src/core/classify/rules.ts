@@ -5,6 +5,7 @@ export type RuleOrigin = "gitleaks" | "forge" | "pii";
 export interface DetectorRuleDefinition {
   readonly id: string;
   readonly source: string;
+  readonly embeddedSource?: string;
   readonly secretGroups: readonly number[];
   readonly floor: ClassificationLabel;
   readonly origin: RuleOrigin;
@@ -61,47 +62,69 @@ function piiRule(id: string, source: string): DetectorRuleDefinition {
   };
 }
 
+const JWT_SOURCE =
+  "\\b(eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})\\b";
+
+const URL_PASSWORD_SOURCE =
+  "\\b[A-Za-z][A-Za-z0-9+.-]*://[^\\s/@:]+:[^\\s/@]+@";
+
+const EMBEDDED_START = String.raw`(?<=\w)`;
+
+const GITHUB_PAT = "github_pat_[a-zA-Z0-9]{22}_[a-zA-Z0-9]{59}";
+const GITHUB_TOKEN = "gh[psour]_[A-Za-z0-9]{36,}";
+const PROJECT_KEY = "sk-proj-[A-Za-z0-9_-]{40,}";
+const SLACK_BODY = "[0-9A-Za-z-]{10,48}";
+const STRIPE_BODY = "[0-9A-Za-z]{24,}";
+
+function tokenRule(
+  id: string,
+  source: string,
+  secretGroups: readonly number[],
+  embeddedSource = source.replace("(?i)", "").replaceAll(String.raw`\b`, ""),
+): DetectorRuleDefinition {
+  return {
+    ...gitleaksRule(id, source, secretGroups),
+    embeddedSource,
+  };
+}
+
 export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
-  gitleaksRule("aws-access-key-id", "\\b(AKIA[0-9A-Z]{16})\\b", [1]),
-  gitleaksRule(
-    "github-pat",
-    "\\b(github_pat_[a-zA-Z0-9]{22}_[a-zA-Z0-9]{59})\\b",
-    [1],
-  ),
-  gitleaksRule(
+  tokenRule("aws-access-key-id", "\\b(AKIA[0-9A-Z]{16})\\b", [1]),
+  tokenRule("github-pat", String.raw`\b(${GITHUB_PAT})\b`, [1]),
+  tokenRule(
     "github-token",
     "(?i)\\b(gh[pousr]_[a-zA-Z0-9_~+=-]{36,255})\\b",
     [1],
+    `(${GITHUB_TOKEN})`,
   ),
-  gitleaksRule("google-api-key", "\\b(AIza[0-9A-Za-z\\-_]{35})\\b", [1]),
-  gitleaksRule(
+  tokenRule("google-api-key", "\\b(AIza[0-9A-Za-z\\-_]{35})\\b", [1]),
+  tokenRule(
     "jwt",
-    "\\b(eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})\\b",
+    JWT_SOURCE,
     [1],
+    JWT_SOURCE.replace(String.raw`\b`, EMBEDDED_START),
   ),
-  gitleaksRule(
+  tokenRule(
     "openai-api-key",
     "\\b(sk-(?:proj-)?[A-Za-z0-9\\-_]{20,})\\b",
     [1],
+    EMBEDDED_START + `(${PROJECT_KEY}|sk-[A-Za-z0-9]{48}(?![A-Za-z0-9]))`,
   ),
   gitleaksRule(
     "private-key",
-    "-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?-----END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----",
+    "-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----|$)",
   ),
-  gitleaksRule("slack-token", "\\b(xox[baprs]-[0-9A-Za-z-]{10,48})\\b", [1]),
-  gitleaksRule(
+  tokenRule("slack-token", String.raw`\b(xox[baprs]-${SLACK_BODY})\b`, [1]),
+  tokenRule(
     "stripe-key",
-    "\\b([sr]k_(?:live|test)_[0-9A-Za-z]{24,})\\b",
+    String.raw`\b([sr]k_(?:live|test)_${STRIPE_BODY})\b`,
     [1],
   ),
   gitleaksRule(
     "telegram-bot-token",
     "(?:\\b|(?<=bot))[0-9]{8,10}:[A-Za-z0-9_-]{35}\\b",
   ),
-  gitleaksRule(
-    "url-password",
-    "\\b[A-Za-z][A-Za-z0-9+.-]*://[^\\s/@:]+:[^\\s/@]+@",
-  ),
+  gitleaksRule("url-password", URL_PASSWORD_SOURCE),
   gitleaksRule(
     "generic-credential",
     "(?i)\\b(?:api[_-]?key|apikey|client[_-]?secret|access[_-]?token|private[_-]?key|credential|secret|token|password|passwd)(?:s|[_-]values?)?[\"'']?\\s*[:=]\\s*[\"'']?([^\\s\"'']{8,})[\"'']?",
@@ -109,19 +132,29 @@ export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
   ),
 ];
 
+const NAMED_ASSIGNMENT =
+  "(?:secret[_-]?key|api[_-]?key|access[_-]?token|private[_-]?key|password|passwd|secret|credential|token)(?:s|[_-]values?)?[\"'']?\\s*[:=]";
+
+const NAMED_SOURCE =
+  "(?i)\\b[\\w-]*" +
+  NAMED_ASSIGNMENT +
+  "\\s*(?:[\"'']([^\"'']{2,})[\"'']|([^\\s\"',;]+(?:,[^\\s\"',;]+)*))";
+
 export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
-  forgeRule(
-    "forge/token-prefix",
-    "(?i)\\b(?:fct_|gh[psour]_|github_pat_|sk-|xox[abcprs]-|rk_live_|AKIA|AIza)[A-Za-z0-9_~+=-]{8,}",
-  ),
-  forgeRule(
-    "forge/named-secret",
-    "(?i)\\b[\\w-]*(?:secret[_-]?key|api[_-]?key|access[_-]?token|private[_-]?key|password|passwd|secret|credential|token)(?:s|[_-]values?)?[\"'']?\\s*[:=]\\s*(?:[\"'']([^\"'']{2,})[\"'']|([^\\s\"',;]+(?:,[^\\s\"',;]+)*))",
-    [1, 2],
-  ),
+  {
+    ...forgeRule(
+      "forge/token-prefix",
+      "(?i)\\b(?:fct_|gh[psour]_|github_pat_|sk-|xox[abcprs]-|rk_live_|AKIA|AIza)[A-Za-z0-9_~+=-]{8,}",
+    ),
+    embeddedSource:
+      "fct_[0-9a-f]{16}\\.[A-Za-z0-9_-]{43}|" +
+      EMBEDDED_START +
+      `(?:AIza[0-9A-Za-z_-]{35}|${PROJECT_KEY}|${GITHUB_TOKEN}|${GITHUB_PAT}|xox[abcprs]-[0-9A-Za-z-]{10,}|rk_live_${STRIPE_BODY})`,
+  },
+  forgeRule("forge/named-secret", NAMED_SOURCE, [1, 2]),
   forgeRule(
     "forge/flag-secret",
-    "(?i)(?<![\\w-])--?[\\w-]*(?:secret|token|password|passwd|api[_-]?key|credential|auth|pat)[\\w-]*\\s*(?:[:=]\\s*|\\s+)[\"']?([^\\s\"',;]{2,})",
+    "(?i)(?<![\\w-])-(?=[\\w-]*(?:secret|token|password|passwd|api[_-]?key|credential|auth|pat))[\\w-]*(?:\\s*[:=]\\s*|\\s+)[\"']?([^\\s\"',;]{2,})",
     [1],
   ),
   forgeRule("forge/bearer-token", "(?i)\\bBearer\\s+([^\\s\"',;]{2,})", [1]),
@@ -137,11 +170,33 @@ export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
   ),
 ];
 
+const EMAIL_LOCAL = "[\\p{L}\\p{N}.!#$%&'*+/=?^_`{|}~-]+";
+
+const EMAIL_SOURCE =
+  EMAIL_LOCAL + "@[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)*\\.[A-Za-z]{2,}";
+
+class EmailPattern extends RegExp {
+  private readonly locals = new RegExp(EMAIL_LOCAL, "gu");
+  private readonly address = new RegExp(this.source, this.flags + "y");
+
+  override exec(text: string): RegExpExecArray | null {
+    this.locals.lastIndex = this.global ? this.lastIndex : 0;
+    for (let run = this.locals.exec(text); run; run = this.locals.exec(text)) {
+      if (text[this.locals.lastIndex] !== "@") continue;
+      this.address.lastIndex = run.index;
+      const match = this.address.exec(text);
+      if (match) {
+        if (this.global) this.lastIndex = this.address.lastIndex;
+        return match;
+      }
+    }
+    if (this.global) this.lastIndex = 0;
+    return null;
+  }
+}
+
 export const PII_RULES: readonly DetectorRuleDefinition[] = [
-  piiRule(
-    "pii/EMAIL_ADDRESS",
-    "[\\p{L}\\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)*\\.[A-Za-z]{2,}",
-  ),
+  piiRule("pii/EMAIL_ADDRESS", EMAIL_SOURCE),
   piiRule(
     "pii/PHONE_NUMBER",
     "(?<![\\d+])(?:\\+?\\d{1,3}[\\s.-]?)?(?:\\(\\d{3}\\)|\\d{3})[\\s.-]\\d{3}[\\s.-]\\d{4}(?!\\d)",
@@ -153,6 +208,13 @@ export const DETECTOR_RULES: readonly DetectorRuleDefinition[] = [
   ...FORGE_RULES,
   ...PII_RULES,
 ];
+
+export const SCAN_RULES: readonly DetectorRuleDefinition[] =
+  DETECTOR_RULES.flatMap((rule) =>
+    rule.embeddedSource
+      ? [rule, { ...rule, source: rule.embeddedSource }]
+      : [rule],
+  );
 
 const POSIX_CLASSES: Readonly<Record<string, string>> = {
   alpha: "A-Za-z",
@@ -230,6 +292,67 @@ export function translatePattern(source: string): {
   return { source: rest, flags: [...flags].join("") };
 }
 
+function candidatePattern(
+  marker: string,
+  run?: { char: RegExp; start: RegExp },
+) {
+  return class extends RegExp {
+    private readonly searchFlags = this.flags.replace(/[dg]/g, "");
+    private readonly markers = new RegExp(marker, this.searchFlags + "g");
+    private readonly char = run && new RegExp(run.char, this.searchFlags);
+    private readonly start =
+      run && new RegExp(run.start, this.searchFlags + "y");
+    private readonly anchored = new RegExp(this.source, this.flags + "y");
+
+    override exec(text: string): RegExpExecArray | null {
+      const from = this.global ? this.lastIndex : 0;
+      this.markers.lastIndex = from;
+      for (
+        let hit = this.markers.exec(text);
+        hit;
+        hit = this.markers.exec(text)
+      ) {
+        let left = hit.index;
+        if (this.char && this.start) {
+          while (left > from && this.char.test(text[left - 1]!)) left--;
+          const limit = this.markers.lastIndex - 1;
+          while (left <= limit) {
+            this.start.lastIndex = left;
+            if (this.start.test(text)) break;
+            left++;
+          }
+          if (left > limit) continue;
+        }
+        this.anchored.lastIndex = left;
+        const match = this.anchored.exec(text);
+        if (match) {
+          if (this.global) this.lastIndex = this.anchored.lastIndex;
+          return match;
+        }
+      }
+      if (this.global) this.lastIndex = 0;
+      return null;
+    }
+  };
+}
+
+const nameRun = { char: /[\w-]/, start: /\b/ };
+const patterns = new Map<
+  string,
+  new (source: string, flags: string) => RegExp
+>();
+patterns.set(EMAIL_SOURCE, EmailPattern);
+patterns.set(JWT_SOURCE, candidatePattern(String.raw`\beyJ[\w-]*`));
+patterns.set(
+  JWT_SOURCE.replace(String.raw`\b`, EMBEDDED_START),
+  candidatePattern(EMBEDDED_START + String.raw`eyJ[\w-]*`),
+);
+patterns.set(
+  URL_PASSWORD_SOURCE,
+  candidatePattern("://", { char: /[A-Za-z0-9+.-]/, start: /\b[A-Za-z]/ }),
+);
+patterns.set(NAMED_SOURCE, candidatePattern(NAMED_ASSIGNMENT, nameRun));
+
 export function compileRule(
   definition: DetectorRuleDefinition,
   extraFlags: string = "",
@@ -237,9 +360,12 @@ export function compileRule(
   const translated = translatePattern(definition.source);
   const flags = new Set<string>([...translated.flags]);
   for (const flag of extraFlags) flags.add(flag);
+  const Pattern = flags.has("y")
+    ? RegExp
+    : (patterns.get(definition.source) ?? RegExp);
   return {
     definition,
-    pattern: new RegExp(translated.source, [...flags].join("")),
+    pattern: new Pattern(translated.source, [...flags].join("")),
   };
 }
 

@@ -18,6 +18,7 @@ import {
 import { fingerprint, ok, summary } from "./probes.ts";
 import {
   SENDER_NOW,
+  readSenderState,
   seedSenderDevice,
 } from "./sender/sender-packed.fixture.ts";
 import type { SeedVariant } from "./sender/sender-packed.fixture.ts";
@@ -111,6 +112,26 @@ test("hooks-report-create-launches-once-without-recursion", async () => {
       undefined,
       options,
     );
+  });
+});
+
+test("sender-failure-is-silent-because-its-record-keeps-the-cause-and-a-later-send-retries", async () => {
+  using f = reportFixture();
+  await seed(f, "ready");
+  const failing: HttpPost = {
+    post: () => Promise.resolve({ kind: "retryable" }),
+  };
+  await simulateChild(f.device, failing);
+  expect((await readSenderState(f.device)).sender?.value).toMatchObject({
+    attempts: 1,
+    code: "network_error",
+  });
+  const posts: PostInput[] = [];
+  const later = SENDER_NOW + 2 * 3_600_000;
+  await simulateChild(f.device, ackPost(posts), later);
+  expect(posts).toHaveLength(1);
+  expect((await readSenderState(f.device)).sender?.value).toMatchObject({
+    code: "acknowledged",
   });
 });
 

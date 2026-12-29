@@ -580,12 +580,13 @@ test("RED D5 a null stopAll binding is refused by the shared checker", async () 
 });
 
 decisionCase(
-  "CONTROL D6 a second callback returns the stored decision and writes nothing",
+  "CONTROL D6 a bound replay after token expiry returns the decision without writes",
   async (f, client, browser, approval) => {
     const choice = await honestChoice(client, f, approval, browser, "approve");
     expect(
       (await client.fetch(callbackRequest(choice.state, choice.jar))).status,
     ).toBe(200);
+    setSystemTime(base + HOUR);
     const approvals = approvalRows(f);
     const browsers = browserRows(f);
     const effects = f.observeEffects();
@@ -603,6 +604,26 @@ decisionCase(
 );
 
 decisionCase(
+  "a used browser row cannot replay another request with the same approval id",
+  async (f, client, browser, approval) => {
+    const choice = await honestChoice(client, f, approval, browser, "deny");
+    const send = () => client.fetch(callbackRequest(choice.state, choice.jar));
+    expect((await send()).status).toBe(200);
+    await expectRefused(
+      f,
+      () => client.fetch(callbackRequest(choice.state, "")),
+      401,
+      "AUTH_INVALID",
+    );
+    replaceApproval(f, approvalRows(f)[0]!, {
+      requestedAt: base - 1,
+      expiresAt: base + 599_999,
+    });
+    await expectRefused(f, send, 401, "AUTH_INVALID");
+  },
+);
+
+decisionCase(
   "RED D7 a concurrent decision that already moved the row writes nothing else",
   async (f, client, browser, approval) => {
     const choice = await honestChoice(client, f, approval, browser, "approve");
@@ -612,18 +633,59 @@ decisionCase(
       deciderIssuer: ownerEnv.CLERK_ISSUER,
       deciderSubject: ownerEnv.FORGE_OWNER_SUBJECT,
     });
-    const response = await client.fetch(
-      callbackRequest(choice.state, choice.jar),
+    await expectRefused(
+      f,
+      () => client.fetch(callbackRequest(choice.state, choice.jar)),
+      409,
+      "APPROVAL_REQUIRED",
     );
-    expect(response.status).toBe(200);
-    const html = await response.text();
-    expect(html).toContain("already decided");
-    expect(html).toContain("<code>approved</code>");
+    expect(browser.claims).toHaveLength(0);
+    expect(browser.verifies).toHaveLength(0);
     const rows = approvalRows(f);
     expect(rows).toHaveLength(1);
     expect(rows[0]!.mac).toBe(concurrent.mac);
     expect(rows[0]!.status).toBe("approved");
-    expect(browserRows(f)[0]!.used_at).toBe(base);
+    expect(browserRows(f)[0]!.used_at).toBeNull();
+  },
+);
+
+decisionCase(
+  "expired approvals consume no claim or sign-in",
+  async (f, client, browser, approval) => {
+    const choice = await honestChoice(client, f, approval, browser, "approve");
+    setSystemTime(base + 600_000);
+    await expectRefused(
+      f,
+      () => client.fetch(callbackRequest(choice.state, choice.jar)),
+      409,
+      "APPROVAL_REQUIRED",
+    );
+    expect(browser.claims).toHaveLength(0);
+    expect(browser.verifies).toHaveLength(0);
+  },
+);
+
+decisionCase(
+  "retryable promotion callback storage failures require reconciliation",
+  async (f, client, browser, approval) => {
+    const choice = await honestChoice(client, f, approval, browser, "approve");
+    const query = f.storage.sql.exec.bind(f.storage.sql);
+    f.storage.sql.exec = (statement, ...bindings) => {
+      if (
+        !statement.includes("FROM cloud_v3_approval_browser WHERE state_hash")
+      )
+        return query(statement, ...bindings);
+      throw Object.assign(new Error("storage interrupted"), {
+        retryable: true,
+      });
+    };
+    const response = await client.fetch(
+      callbackRequest(choice.state, choice.jar),
+    );
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: { retry: "reconcile_first" },
+    });
   },
 );
 
@@ -721,6 +783,13 @@ test("RED D9 the worker forwards the promotion routes through the admitted-proje
   expect((other.body as { error: { code: string } }).error.code).toBe(
     "AUTH_FORBIDDEN",
   );
+  const duplicate = await createWorker().fetch(
+    new Request(
+      `${origin}/callback?state=${promoteStatePrefix}${browserValue()}&state=other`,
+    ),
+    bindings,
+  );
+  expect(duplicate.status).toBe(404);
   const forwarded = await call(
     new Request(
       `${origin}/callback?state=${promoteStatePrefix}${browserValue()}`,

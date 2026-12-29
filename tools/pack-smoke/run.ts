@@ -24,6 +24,7 @@ import {
   environmentWithoutBun,
   resolveBun,
 } from "./environment.ts";
+import { installPacked } from "./install.ts";
 import { packInput } from "./input.ts";
 import { probeInstalledBuildIdentity } from "./identity.ts";
 import { gitExecutable } from "../git-executable.ts";
@@ -138,11 +139,7 @@ async function main(): Promise<void> {
       join(consumer, "package.json"),
       JSON.stringify({ name: "consumer", version: "0.0.0", private: true }),
     );
-    npm(
-      ["install", tarball, "--no-audit", "--no-fund", "--prefer-offline"],
-      consumer,
-    );
-    console.log("- installed the tarball with npm");
+    installPacked(tarball, consumer, npm);
 
     const installedDir = join(consumer, "node_modules", "@southbrick", "forge");
     const files = readdirSync(installedDir, {
@@ -151,7 +148,7 @@ async function main(): Promise<void> {
     })
       .filter((file) => !statSync(join(installedDir, file)).isDirectory())
       .map((file) => file.replaceAll("\\", "/"));
-    for (const needed of [
+    const required = [
       "package.json",
       "LICENSE",
       "CREDITS",
@@ -168,14 +165,21 @@ async function main(): Promise<void> {
       "examples/hello-block/input.schema.json",
       "examples/hello-block/output.schema.json",
       "examples/hello-block/docs.json",
+      "examples/hello-block/package.json",
+      "examples/external-hello/forge.block.json",
+      "examples/external-hello/server.mjs",
+      "examples/external-hello/input.schema.json",
+      "examples/external-hello/output.schema.json",
+      "examples/external-hello/docs.json",
       "docs/writing-a-block.md",
-    ])
+    ];
+    for (const needed of required)
       if (!files.includes(needed)) fail(`tarball is missing ${needed}`);
     const stray = files.filter(
       (file) =>
-        !/^(?:dist\/|templates\/|examples\/hello-block\/|docs\/writing-a-block\.md$|package\.json$|LICENSE$|CREDITS$|README\.md$)/.test(
-          file,
-        ),
+        !file.startsWith("dist/") &&
+        !file.startsWith("templates/") &&
+        !required.includes(file),
     );
     if (stray.length > 0)
       fail(`tarball holds files outside the package: ${stray.join(", ")}`);

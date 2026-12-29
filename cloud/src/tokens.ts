@@ -67,6 +67,9 @@ export const wellFormed = (presented: string): boolean => TOKEN.test(presented);
 /** True when the text carries a device token, whole or inside other text: its `fct_` marker, in any case. */
 export const carriesToken = (text: string): boolean => /fct_/i.test(text);
 
+export const carriesPublisher = (request: Request): boolean =>
+  /(?:^|[\s,])fpt_/i.test(request.headers.get("authorization") ?? "");
+
 export function bearer(request: Request): string | undefined {
   return /^Bearer (\S+)$/i.exec(
     request.headers.get("authorization") ?? "",

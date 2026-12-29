@@ -13,7 +13,7 @@ async function refuse(
   text = true,
 ) {
   const message =
-    "Unexpected argument at this position. Use named flags or --input JSON.";
+    "Unexpected argument at position 1. Use named flags or --input JSON.";
   for (const mode of text ? [[], ["--text"]] : [[]]) {
     const catalog = fakeCatalog([entry]);
     const reply = await runCli(catalog, [...mode, ...args]);
@@ -194,3 +194,33 @@ test("CLI rejects excess positionals without exposing any input", async () => {
     expect(catalog.calls).toEqual([]);
   }
 }, 30_000);
+
+test("CLI names the position of a stray argument after an accepted one", async () => {
+  const reply = await runCli(fakeCatalog(), [
+    "sample.echo",
+    "--text",
+    "accepted",
+    "PLACEHOLDER_STRAY_VALUE",
+  ]);
+  expect(reply.exitCode).toBe(6);
+  expect(reply.stdout).toContain("Unexpected argument at position 2.");
+  expect(reply.stdout).not.toContain("PLACEHOLDER_");
+  expect(JSON.stringify(reply.envelope)).not.toContain("PLACEHOLDER_");
+}, 30_000);
+
+for (const flag of ["unknown", "count", "pre-release"]) {
+  test(`CLI refuses --${flag}=value without printing the value`, async () => {
+    for (const mode of [[], ["--text"]]) {
+      const catalog = fakeCatalog();
+      const reply = await runCli(catalog, [
+        "sample.echo",
+        ...mode,
+        `--${flag}=PLACEHOLDER_FLAG_VALUE`,
+      ]);
+      expect(reply.exitCode).toBe(6);
+      expect(reply.stdout).not.toContain("PLACEHOLDER_");
+      expect(JSON.stringify(reply.envelope)).not.toContain("PLACEHOLDER_");
+      expect(catalog.calls).toEqual([]);
+    }
+  }, 30_000);
+}

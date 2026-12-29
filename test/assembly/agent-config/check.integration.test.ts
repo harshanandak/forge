@@ -1,5 +1,7 @@
+import { olderGit } from "./older-git.ts";
 import { expect, test } from "bun:test";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -11,6 +13,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { syncStatus } from "../../../src/assembly/agent-config/git-sync.ts";
+import { writeAppliedState } from "../../../src/assembly/agent-config/trust-store.ts";
+import {
+  APPLIED_SCHEMA_VERSION,
+  CHANGE_SECTIONS,
+} from "../../../src/blocks/agent-config/plan.ts";
+import { PIN_PATH } from "../../../src/blocks/agent-config/source.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
@@ -38,6 +47,7 @@ function fixture() {
   );
   const root = join(work, "config");
   const home = join(work, "home");
+  const deviceRoot = join(work, "device");
   mkdirSync(home);
   const write = (path: string, text: string) => {
     mkdirSync(dirname(path), { recursive: true });
@@ -67,6 +77,7 @@ function fixture() {
   return {
     root,
     home,
+    deviceRoot,
     config,
     write,
     check() {
@@ -80,7 +91,7 @@ function fixture() {
             ...process.env,
             HOME: home,
             USERPROFILE: home,
-            FORGE_DEVICE_ROOT: join(work, "device"),
+            FORGE_DEVICE_ROOT: deviceRoot,
           },
           windowsHide: true,
         },
@@ -96,7 +107,7 @@ function fixture() {
 }
 
 const states = (envelope: ResultEnvelope) => {
-  if (!envelope.ok) throw new Error(envelope.error.message);
+  if (!envelope.result) throw new Error("Missing check result");
   const { files } = envelope.result as {
     files: { path: string; state: string }[];
   };
@@ -109,6 +120,7 @@ test("setup check reports what each agent would get and writes nothing", () => {
   expect(exitCode).toBe(0);
   expect(envelope).toMatchObject({
     ok: true,
+    status: "OK",
     result: {
       profile: "personal",
       digest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) as string,
@@ -121,6 +133,7 @@ test("setup check reports what each agent would get and writes nothing", () => {
       unsupported: ["t3"],
     },
   });
+  expect(envelope.result).not.toHaveProperty("excluded");
   expect(states(envelope)).toEqual({
     ".claude/AGENTS.md": "missing",
     ".claude/CLAUDE.md": "missing",
@@ -211,4 +224,276 @@ test("setup check refuses a link inside the configuration folder", () => {
       message: expect.stringContaining("under skills") as string,
     },
   });
+}, 60_000);
+
+test("setup check refuses a block list behind a link without naming its real folder", () => {
+  using f = fixture();
+  f.config("agent-config.yaml", `${MANIFEST}  blocks: blocks/optional.json\n`);
+  f.write(
+    join(f.home, "real/optional.json"),
+    '{"schemaVersion":"forge.agent-config-blocks/1","blocks":[]}',
+  );
+  symlinkSync(join(f.home, "real"), join(f.root, "blocks"), "junction");
+  const linked = f.check();
+  expect(linked.envelope).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_INVALID" },
+  });
+  rmSync(join(f.root, "blocks"));
+  f.config("blocks", "a file");
+  const blocked = f.check();
+  expect(blocked.envelope.ok).toBe(false);
+  expect(linked.text + blocked.text).not.toContain(dirname(f.root));
+  rmSync(join(f.root, "blocks"));
+  f.config(
+    "blocks/optional.json",
+    '{"schemaVersion":"forge.agent-config-blocks/1","blocks":[]}',
+  );
+  expect(f.check().envelope).toMatchObject({
+    ok: true,
+    result: { blocks: [] },
+  });
+}, 60_000);
+
+test("setup check fails when pin exists without device trust", () => {
+  using f = fixture();
+  f.config(PIN_PATH, "{not-json");
+  expect(f.check()).toMatchObject({
+    exitCode: 1,
+    envelope: {
+      ok: false,
+      status: "FAIL",
+      error: { code: "SETUP_CHECK_FAILED" },
+      result: { trust: { state: "uninitialized" } },
+    },
+  });
+}, 60_000);
+
+test("setup check fails when applied state exists without device trust", () => {
+  using f = fixture();
+  const digest = `sha256:${"a".repeat(64)}`;
+  const sections = Object.fromEntries(
+    CHANGE_SECTIONS.map((name) => [name, digest]),
+  ) as Record<(typeof CHANGE_SECTIONS)[number], string>;
+  writeAppliedState(f.deviceRoot, {
+    schemaVersion: APPLIED_SCHEMA_VERSION,
+    profile: "personal",
+    revision: 1,
+    bundleDigest: digest,
+    sections,
+    files: {},
+    updatedAt: "2026-12-26T00:00:00.000Z",
+  });
+  expect(f.check()).toMatchObject({
+    exitCode: 1,
+    envelope: {
+      ok: false,
+      status: "FAIL",
+      error: { code: "SETUP_CHECK_FAILED" },
+      result: { trust: { state: "uninitialized" } },
+    },
+  });
+}, 60_000);
+
+test("setup check fails when device trust or applied state is corrupt", () => {
+  for (const fileName of [
+    "agent-config-trust.json",
+    "agent-config-applied.json",
+  ]) {
+    using f = fixture();
+    mkdirSync(f.deviceRoot, { recursive: true, mode: 0o700 });
+    chmodSync(f.deviceRoot, 0o700);
+    writeFileSync(join(f.deviceRoot, fileName), "{corrupt", { mode: 0o600 });
+    const res = f.check();
+    expect(res.exitCode).toBe(1);
+    expect(res.envelope).toMatchObject({
+      ok: false,
+      error: { code: "ACCOUNT_INTEGRITY" },
+    });
+  }
+}, 60_000);
+
+test("setup check fails when an instruction file is unreadable even with no device configuration", () => {
+  using f = fixture();
+  mkdirSync(join(f.home, ".claude/AGENTS.md"), { recursive: true });
+  expect(f.check()).toMatchObject({
+    exitCode: 1,
+    envelope: {
+      ok: false,
+      status: "FAIL",
+      error: { code: "SETUP_CHECK_FAILED" },
+      result: {
+        trust: { state: "uninitialized" },
+        files: expect.arrayContaining([
+          expect.objectContaining({
+            path: ".claude/AGENTS.md",
+            state: "unreadable",
+          }),
+        ]) as unknown[],
+      },
+    },
+  });
+}, 60_000);
+
+test("setup check names exclusions and selects commands for this host", () => {
+  using f = fixture();
+  f.config(
+    "mcp/servers.json",
+    JSON.stringify({
+      mcpServers: {
+        docs: { ...SERVERS.mcpServers.docs, harnesses: ["codex"] },
+        local: {
+          command: { [process.platform]: "run" },
+          harnesses: ["hermes"],
+        },
+      },
+    }),
+  );
+  const { exitCode, envelope } = f.check();
+  expect(exitCode).toBe(0);
+  expect(envelope.result).toMatchObject({
+    excluded: ["docs"],
+    variables: [],
+    unsupported: [],
+    servers: [
+      { agent: "hermes", path: ".hermes/config.yaml", names: ["local"] },
+    ],
+  });
+}, 60_000);
+
+test("setup check reports missing host commands without printing alternatives", () => {
+  using f = fixture();
+  const other = process.platform === "linux" ? "darwin" : "linux";
+  f.config(
+    "mcp/servers.json",
+    JSON.stringify({
+      mcpServers: { local: { command: { [other]: "private-command" } } },
+    }),
+  );
+  const { exitCode, text, envelope } = f.check();
+  expect(exitCode).not.toBe(0);
+  expect(envelope).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_INVALID",
+      retry: "never",
+      observed: {
+        problems: [
+          {
+            code: "MCP_COMMAND_MISSING",
+            path: "mcp/servers.json",
+            at: `/mcpServers/local/command/${process.platform}`,
+          },
+        ],
+      },
+    },
+  });
+  expect(text).not.toContain("private-command");
+}, 60_000);
+
+test("older Git reads normal settings but never runs status for a partial clone", async () => {
+  using f = fixture();
+  const git = (...args: string[]) => {
+    expect(
+      Bun.spawnSync(["git", ...args], { cwd: f.root, windowsHide: true })
+        .exitCode,
+    ).toBe(0);
+  };
+  git("init");
+  using old = olderGit();
+  expect(await syncStatus(f.root, true)).toContain("no upstream");
+  git("config", "remote.origin.promisor", "true");
+  old.calls.length = 0;
+  expect(await syncStatus(f.root, true)).toEqual(["unavailable"]);
+  expect(old.calls.some((args) => args.includes("status"))).toBe(false);
+}, 60_000);
+
+test("setup sync status compares only fetched commits and leaves the index untouched", async () => {
+  using f = fixture();
+  const remote = join(f.home, "upstream.git");
+  const clone = join(f.home, "clone");
+  const git = (cwd: string, ...args: string[]) => {
+    const result = Bun.spawnSync(["git", ...args], {
+      cwd,
+      env: {
+        ...process.env,
+        HOME: f.home,
+        USERPROFILE: f.home,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_AUTHOR_NAME: "Fixture",
+        GIT_AUTHOR_EMAIL: "fixture@example.test",
+        GIT_COMMITTER_NAME: "Fixture",
+        GIT_COMMITTER_EMAIL: "fixture@example.test",
+      },
+      windowsHide: true,
+    });
+    expect(result.exitCode).toBe(0);
+  };
+  git(f.root, "init", "-b", "main");
+  git(f.root, "add", ".");
+  git(f.root, "commit", "-m", "initial");
+  expect(await syncStatus(f.root, true)).toEqual(["no upstream"]);
+  git(f.home, "clone", "--bare", f.root, remote);
+  git(f.home, "clone", remote, clone);
+  const index = join(clone, ".git", "index");
+  const before = readFileSync(index);
+  expect(await syncStatus(clone, false)).toEqual(["pulled, not applied"]);
+  expect(await syncStatus(clone, true)).toEqual(["up to date"]);
+  expect(readFileSync(index)).toEqual(before);
+  git(f.root, "commit", "--allow-empty", "-m", "incoming");
+  git(remote, "fetch", "--update-head-ok", f.root, "main:main");
+  expect(await syncStatus(clone, true)).toEqual(["up to date"]);
+  git(clone, "fetch");
+  expect(await syncStatus(clone, true)).toEqual(["behind"]);
+  git(clone, "commit", "--allow-empty", "-m", "local");
+  expect(await syncStatus(clone, true)).toEqual(["split"]);
+  git(clone, "merge", "--no-edit", "origin/main");
+  expect(await syncStatus(clone, true)).toEqual(["ahead"]);
+  f.write(join(clone, "notes"), "local edit");
+  expect(await syncStatus(clone, true)).toEqual(["ahead", "uncommitted"]);
+}, 60_000);
+
+test("setup check compares the compiled folder with the applied digest", () => {
+  using f = fixture();
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", ...args], {
+      cwd: f.root,
+      env: {
+        ...process.env,
+        HOME: f.home,
+        USERPROFILE: f.home,
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+      windowsHide: true,
+    });
+    expect(result.exitCode).toBe(0);
+  };
+  git("init", "-b", "main");
+  git("add", ".");
+  git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.test",
+    "commit",
+    "-m",
+    "initial",
+  );
+  git("branch", "upstream");
+  git("branch", "--set-upstream-to=upstream");
+  const { result } = f.check().envelope;
+  expect(result).toMatchObject({ sync: ["pulled, not applied"] });
+  const { digest } = result as { digest: string };
+  writeAppliedState(f.deviceRoot, {
+    schemaVersion: APPLIED_SCHEMA_VERSION,
+    profile: "personal",
+    revision: 1,
+    bundleDigest: digest,
+    sections: Object.fromEntries(
+      CHANGE_SECTIONS.map((name) => [name, digest]),
+    ) as Record<(typeof CHANGE_SECTIONS)[number], string>,
+    files: {},
+    updatedAt: "2026-12-26T00:00:00.000Z",
+  });
+  expect(f.check().envelope.result).toMatchObject({ sync: ["up to date"] });
 }, 60_000);

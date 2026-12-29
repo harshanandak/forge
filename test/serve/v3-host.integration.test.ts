@@ -11,6 +11,9 @@ import { makeDatabase, makeOpener, type TestDatabase } from "./support.ts";
 const { ForgeFailure } = (await import(
   new URL("../../dist/src/contract/failure.js", import.meta.url).href
 )) as typeof import("../../src/contract/failure.ts");
+const { localDeviceTokenIssuer } = (await import(
+  new URL("../../dist/src/serve/tokens.js", import.meta.url).href
+)) as typeof import("../../src/serve/tokens.ts");
 const { ProjectStore } = (await import(
   new URL("../../dist/src/serve/project-store.js", import.meta.url).href
 )) as typeof import("../../src/serve/project-store.ts");
@@ -31,6 +34,7 @@ const { approverOf } = (await import(
 )) as typeof import("../../cloud/src/tokens.ts");
 
 interface Harness {
+  readonly projects: InstanceType<typeof ProjectStore>;
   readonly url: string;
   readonly adminToken: string;
   readonly tokens: DeviceTokenIssuer;
@@ -69,6 +73,7 @@ async function harness(options?: {
   return {
     url: `http://127.0.0.1:${port}`,
     adminToken,
+    projects,
     tokens: host.tokens,
     handlerCalls: () => calls,
     close: () => server.close(),
@@ -209,6 +214,53 @@ test("a revoke between the two auth checks stops the v3 handler", async () => {
     expect(authorizeCalls).toBe(2);
   } finally {
     await h.close();
+  }
+}, 30_000);
+
+test("local and v3 tokens reveal revocation or expiry only with the right secret", async () => {
+  for (const issuer of [localDeviceTokenIssuer, undefined]) {
+    const h = await harness(issuer ? { tokens: issuer } : {});
+    try {
+      const tokens = issuer ?? h.tokens;
+      const { db, seal } = await h.projects.open("proj");
+      const probe = async (project: string, token: string) => {
+        const response = await post(h.url, `/p/${project}/command`, { token });
+        const headers = new Headers(response.headers);
+        headers.delete("date");
+        return {
+          status: response.status,
+          headers: Object.fromEntries(headers),
+          body: await response.text(),
+        };
+      };
+      const unknown = `fct_${"0".repeat(16)}.${"A".repeat(43)}`;
+      const refusal = await probe("proj", unknown);
+      expect(refusal.status).toBe(401);
+      expect(JSON.parse(refusal.body)).toMatchObject({
+        error: { code: "AUTH_INVALID" },
+      });
+      for (const code of ["AUTH_REVOKED", "AUTH_EXPIRED"]) {
+        const now = Date.now();
+        const issued = await tokens.issue(
+          db,
+          seal,
+          { device: "laptop", session: "s1", ttlMs: 60_000 },
+          code === "AUTH_EXPIRED" ? now - 120_000 : now,
+        );
+        if (code === "AUTH_REVOKED") tokens.revoke(db, seal, issued.id, now);
+        const matched = await probe("proj", issued.token);
+        expect(matched.status).toBe(401);
+        expect(JSON.parse(matched.body)).toMatchObject({ error: { code } });
+        const wrong = issued.token.replace(/\.(.)/, (_, first: string) =>
+          first === "A" ? ".B" : ".A",
+        );
+        expect(await probe("proj", wrong)).toEqual(refusal);
+        expect(await probe("ghost", wrong)).toEqual(refusal);
+        expect(await probe("ghost", issued.token)).toEqual(refusal);
+      }
+    } finally {
+      await h.close();
+    }
   }
 }, 30_000);
 
@@ -1368,6 +1420,13 @@ test("serve hold is admin-only and validates the exact action body", async () =>
       ).status,
     ).toBe(200);
     const device = await adminDevice(h);
+    const show = (token?: string) =>
+      fetch(`${h.url}/p/proj/hold`, {
+        headers: token ? { authorization: `Bearer ${token}` } : {},
+      });
+    expect((await show()).status).toBe(401);
+    expect((await show(device.token)).status).toBe(401);
+    expect((await show(h.adminToken)).status).toBe(200);
     const refusedDevice = await post(h.url, "/p/proj/hold", {
       token: device.token,
       body: { action: "hold" },
@@ -1390,3 +1449,168 @@ test("serve hold is admin-only and validates the exact action body", async () =>
     await h.close();
   }
 }, 30_000);
+
+test("serve accepts a MiB of comment history across checkpoints", async () => {
+  const h = await harness();
+  try {
+    expect(
+      (await post(h.url, "/p/proj/provision", { token: h.adminToken })).status,
+    ).toBe(200);
+    const { token } = await adminDevice(h);
+    const created = await resultOf(
+      await command(h, token, createCall("history-create")),
+    );
+    expect(created.status).toBe(200);
+    const { id } = created.body.result as { id: string };
+    for (let index = 0; index < 64; index++) {
+      const reply = await resultOf(
+        await command(h, token, {
+          ...createCall("history-" + index),
+          op: "issue.comment",
+          input: { id, body: String(index).padEnd(16384, "x") },
+        }),
+      );
+      expect(
+        reply.status,
+        JSON.stringify({ index, error: reply.body.error }),
+      ).toBe(200);
+    }
+  } finally {
+    await h.close();
+  }
+}, 30000);
+
+test("serve recovers from a full history tail on a refused write, never on a read", async () => {
+  const h = await harness();
+  try {
+    expect(
+      (await post(h.url, "/p/proj/provision", { token: h.adminToken })).status,
+    ).toBe(200);
+    const { token } = await adminDevice(h);
+    const created = await resultOf(
+      await command(h, token, createCall("tail-create")),
+    );
+    const { id } = created.body.result as { id: string };
+    const { db } = await h.projects.open("proj");
+    const storage = serveStorageFor(db);
+    const claimed = await post(h.url, "/p/proj/claim", {
+      token,
+      body: {
+        subject: "issue:work-1",
+        holder: {
+          actor: { kind: "agent", id: "agent-1" },
+          session: { id: "s1", device: "laptop" },
+        },
+        ttlMs: 600_000,
+        requestId: "tail-claim",
+      },
+    });
+    expect(claimed.status).toBe(200);
+    let revision = 1;
+    const update = async () => {
+      const reply = await resultOf(
+        await command(h, token, {
+          ...createCall(`tail-${crypto.randomUUID()}`),
+          op: "issue.update",
+          input: {
+            id,
+            expectRevision: revision,
+            body: String(revision).padEnd(16_384, "x"),
+          },
+          context: {
+            actor: { kind: "agent", id: "agent-1" },
+            session: { id: "s1" },
+            leaseGeneration: 1,
+          },
+        }),
+      );
+      if (reply.status === 200) revision++;
+      return reply;
+    };
+    const covered = () =>
+      (
+        JSON.parse(String(db.get("SELECT body FROM cloud_v3_root")?.body)) as {
+          coveredHead: number;
+        }
+      ).coveredHead;
+    await storage.put("v3.maintenance", {
+      checkpoint: { attempts: 1, until: Date.now() + 3_600_000 },
+    });
+    let last = await update();
+    for (let index = 0; last.status === 200 && index < 100; index++)
+      last = await update();
+    expect(last.body.error).toMatchObject({ code: "STORAGE_LIMIT_EXCEEDED" });
+
+    await storage.delete("v3.maintenance");
+    const before = covered();
+    const shown = await command(h, token, {
+      ...createCall("tail-show"),
+      op: "issue.show",
+      input: { id },
+    });
+    expect(shown.status).toBe(200);
+    expect(covered()).toBe(before);
+    expect((await update()).status).not.toBe(200);
+    expect(covered()).not.toBe(before);
+    expect((await update()).status).toBe(200);
+  } finally {
+    await h.close();
+  }
+}, 30_000);
+
+for (const enabled of [true, false])
+  test(`self-hosted reopen with switch enabled=${enabled}`, async () => {
+    const h = await harness({ env: enabled ? { FORGE_HOME_REOPEN: "1" } : {} });
+    try {
+      expect(
+        (
+          await post(h.url, "/p/proj/provision", {
+            token: h.adminToken,
+            body: {},
+          })
+        ).status,
+      ).toBe(200);
+      const { token } = await adminDevice(h);
+      const context = {
+        actor: { kind: "agent", id: "agent-1" },
+        session: { id: "s1" },
+      };
+      const held = { ...context, leaseGeneration: 1 };
+      const id = "proj-1";
+      for (const call of [
+        createCall("create"),
+        {
+          op: "issue.claim",
+          requestId: "claim",
+          input: { id, ttlSeconds: 60 },
+          context,
+        },
+        {
+          op: "issue.close",
+          requestId: "close",
+          input: { id, withoutReceipt: "manual" },
+          context: held,
+        },
+        {
+          op: "issue.release",
+          requestId: "release",
+          input: { id },
+          context: held,
+        },
+      ])
+        expect((await command(h, token, call)).status).toBe(200);
+      const reply = await resultOf(
+        await command(h, token, {
+          op: "issue.claim",
+          requestId: "reopen",
+          input: { id, ttlSeconds: 60, reopen: "mistake" },
+          context,
+        }),
+      );
+      if (enabled)
+        expect(reply.body).toMatchObject({ result: { id, generation: 2 } });
+      else expect(JSON.stringify(reply.body)).toContain("switched off");
+    } finally {
+      await h.close();
+    }
+  }, 30000);

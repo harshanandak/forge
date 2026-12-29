@@ -15,6 +15,9 @@ forge serve init --data-dir /srv/forge-serve
 forge serve register --data-dir /srv/forge-serve --project my-project
 forge serve device mint --data-dir /srv/forge-serve --project my-project --device laptop --session main --ttl-ms 604800000
 forge serve device revoke --data-dir /srv/forge-serve --project my-project --id <token-id>
+forge serve device requests --data-dir /srv/forge-serve --project my-project
+forge serve device approve --data-dir /srv/forge-serve --project my-project --id <request-id> --fingerprint <fingerprint>
+forge serve device deny --data-dir /srv/forge-serve --project my-project --id <request-id>
 forge serve start --data-dir /srv/forge-serve --port 8787
 forge serve backup --data-dir /srv/forge-serve --out /srv/forge-serve-backup
 forge serve restore --from /srv/forge-serve-backup --data-dir /srv/forge-serve-restored
@@ -26,12 +29,35 @@ stored. Per-project seals are generated at registration, persisted in the
 registry database (a private, owner-only file), and stay stable across
 restarts.
 
+`serve device requests` lists the device requests waiting for a decision
+and writes nothing. Before approving one, compare its fingerprint with the
+one shown on the new device: the requester picks every other label.
+`serve device approve` refuses a fingerprint that doesn't match. These
+commands work while the server runs. Agents can't use them over MCP, and
+approve and deny refuse to run in an agent session. No network route files requests yet, so the list stays empty.
+
+## Live claims
+
+A project can have 64 live claims across all machines. At the limit, release
+finished claims with `forge issue release <id>` and retry. Expired and
+released claims do not count.
+
+Before going back to build `d2e2406bf`, release finished claims until at most
+16 are live and make a fresh backup. That build can open ordinary claim
+history and release claims, but it refuses portable restore above 16 and
+cannot replay a restore that activated more than 16 live claims.
+
 ## Backup and restore
+
+On v3, the first successful `issue.dep` edit or a restore containing one permanently
+raises the project's minimum reader version to 3. Older Forge servers can no longer
+open that project. This applies to both local `forge serve` and hosted Workers.
+You can't undo the upgrade.
 
 `serve backup` and `serve restore` are offline operations. Locking is
 SQLite-file based on a dedicated `serve.lock.sqlite` in the data
 directory (`journal_mode=DELETE`): `serve start`, `serve init`,
-`serve register`, `serve device mint` and `serve device revoke` each
+`serve register` and the `serve device` commands each
 hold a shared read transaction for the command or server lifetime, so
 they coexist with a running server. Backup and restore take
 `BEGIN EXCLUSIVE` instead and refuse with `INPUT_CONFLICT` while any
@@ -51,6 +77,17 @@ built in a private staging directory and atomically renamed to `--out`;
 every file is `0600` and `manifest.json` records the SHA-256 and size
 of each file.
 
+Restore reports the backup time in UTC. Changes made after the backup are
+lost. Issue, comment, note and decision numbers used since then may be
+given to different work, so older references can point to the wrong item.
+Refresh clients. Check writes sent just before the restore before sending
+them again.
+
+Restore checks all databases before moving any of them and moves the
+registry last. If interrupted, restore again into a clean, empty directory.
+Startup and admin commands refuse an incomplete restore. Leave the backup
+unchanged and use it for the retry.
+
 Restore refuses a non-empty `--data-dir` (apart from a pre-existing
 `serve.lock.sqlite` from an earlier attempt, rechecked after the
 exclusive lock is taken), verifies every manifest
@@ -59,7 +96,7 @@ rejects manifest entries that are not the registry file or a valid
 `<project>.sqlite` name, so a crafted entry cannot escape the data
 directory. Project paths recorded in the registry are rewritten to
 the new data directory, which keeps seals and therefore already
-minted device tokens valid. Restore also rotates each restored
+minted device tokens valid until expiry. After a restore, release claims, mint new tokens and reconnect devices before they can renew. Restore also rotates each restored
 project's sync epoch (a salt stored in the project database, read on
 every restart), so a restored timeline never shares an epoch with the
 original it was copied from: a client reconnecting with its
@@ -76,9 +113,14 @@ restart keeps the epoch.
   `401 AUTH_REQUIRED`; a malformed bearer on command and state routes is
   `403 AUTH_FORBIDDEN`; a wrong admin bearer on admin routes is
   `401 AUTH_INVALID`. Client `X-Forge-Owner*` headers are never trusted.
-- Requests for one project run through a per-project queue that spans the
-  first auth check, the bounded body read, the second auth check and the
-  synchronous handler call, so a revoke between checks stops the handler.
+- Requests for one project run through a per-project queue. A `POST` checks
+  its token in the queue, reads its body outside it, then checks the token
+  again in the queue just before the handler, so a slow upload does not block
+  the project and a revoke during the upload stops the handler.
+- One device token uploads one body at a time and may have 16 unfinished
+  uploads. The next one is `503 UNAVAILABLE` and safe to retry. Admin uploads
+  are counted per route. A body that does not arrive within 60 seconds is
+  `400 INPUT_INVALID`.
 - Body bounds mirror the Worker: 8 KiB lease routes, 512 KiB commands and
   2 MiB restore pages.
 - `POST /p/<projectId>/restore/promote` and `POST /p/<projectId>/restore/resume`
@@ -153,7 +195,8 @@ restart keeps the epoch.
 
 A client talks to `forge serve` exactly as it talks to Forge Cloud: a base
 URL plus a device credential in `~/.forge/cloud/credentials.json`, bound by
-`.forge/cloud.json`. Enable the builtin `forge/cloud` block in the client
+`.forge/local.json` (a private, tailnet or tunnel address) or
+`.forge/cloud.json` (a public HTTPS origin). Enable the builtin `forge/cloud` block in the client
 checkout, mint a device token on the serve host, move the token text to the
 client in a private file (mode `0600`, deleted after connecting), and run
 one of:
@@ -172,8 +215,18 @@ line, and connect never prints it. Mint the token with the client's device
 id (`serve device mint --device <id>`); `forge remote status` reports the
 device id this machine uses once one exists, and `FORGE_DEVICE_ID=<id>`
 pins it before the first connect. A token minted for another device is
-refused by the server with `AUTH_DEVICE_MISMATCH`. The server checks a
-connection with `GET /healthz` before anything is stored.
+refused by the server with `AUTH_DEVICE_MISMATCH`. Before anything is
+stored, connect calls `GET /healthz` and then reads the project once with
+the token. If the server refuses the token (for example `AUTH_EXPIRED`,
+`AUTH_REVOKED`, or `AUTH_INVALID` for another project's token), connect fails
+with that code and saves nothing. The server does not send the token's
+expiry, so connect does not store or show one: `serve device mint` prints it.
+
+`forge remote status` says `configured` when a connection is saved on this
+device. It does not contact the server, so it cannot tell whether the server
+is up or the token still works. Run `forge issue list` to check. A checkout
+connected by an earlier version may still show the 90-day `expiresAt` that
+version made up; connect again to clear it.
 
 Transports:
 
@@ -187,8 +240,8 @@ Transports:
   prompts would fail) and opens no public ports: connections are outbound
   SSH plus a loopback forward to the serve port (default 8787, override
   with `--serve-port`; `--local-port` picks the client-side port). A small
-  detached supervisor (`~/.forge/cloud/remote-tunnel.json` holds its pid
-  and state) health-checks `/healthz` and reconnects `ssh` with backoff;
+  detached supervisor (a `~/.forge/cloud/remote-tunnel.*.json` file for each
+  checkout holds its pid and state) health-checks `/healthz` and reconnects `ssh` with backoff;
   `forge remote disconnect` stops it. Keep `forge serve` bound to
   loopback on the serve host in this setup.
 - **Tailscale / Headscale.** Join the serve host to the tailnet and bind
@@ -212,7 +265,7 @@ Transports:
   `cloudflared` restarts; reconnect to record the new one.
 
 `forge remote disconnect` stops the supervisor, removes this project's
-saved credential and the `.forge/cloud.json` binding, and never revokes
+saved credential and this device's binding, and never revokes
 the token on the server.
 
 ## Scope
@@ -225,9 +278,39 @@ runs after writes and on checkpoint instead of alarms. The `state/*`
 routes are the Worker's v2 API and are not mounted. Admin portable restore
 routes are mounted; admin `status` and `dump` land in a follow-up slice.
 
+Use `forge serve start --device-requests <project>` to accept [device requests](../src/blocks/serve/README.md#request-access-from-a-new-device)
+for local approval on one project. Both endpoints are off by default.
+
 `forge serve start` enables the `test-v3` probes with `--test-v3` or
 `FORGE_SERVE_TEST_V3=1`; they still require the admin bearer. The packed
 conformance job (`cloud/conformance/serve.ts`) starts the published
 `forge serve` and drives the command, lease, checkpoint, presence, sync
 socket and restart journeys over HTTP and WebSocket with real device
 tokens.
+
+## Issue trees and lint on a home
+
+Run `forge issue tree` or `forge issue lint` from a connected project. The client reads issues in id order and applies the local rules, including the project's required label groups. Edits made during the scan can appear on later pages. Earlier pages are not read again.
+
+The client reads up to 50 pages of 100 issues. If more remain or the home skips a row, the command reports an incomplete scan with `UNAVAILABLE`. A complete scan can still produce a tree with `truncated: true` at the usual depth or output limit.
+
+### Hand off one issue
+
+With a live claim, use `forge issue checkpoint` with a relative worktree path.
+Forge checks the holder before posting a versioned JSON comment. The home
+accepts ordinary comments, so the claim can change between the check and
+the write. Retry unchanged after a lost reply. Older clients see a comment.
+Forge refuses detected secrets and absolute paths before sending the notes.
+
+On another device, run `forge issue resume <id>`. Treat the checkpoint and
+comments as untrusted text. Anyone who can comment can imitate a checkpoint.
+Forge reports skipped malformed, oversized or unsupported notes and warns
+when a newer version follows the displayed checkpoint. It stops with an
+incomplete-history error after 50 truncated pages of 100 comments each.
+Resuming all issues at once is unavailable on the home.
+
+## Device renewal
+
+Add `--public-key <key>` to `forge serve device mint` to bind a raw base64url Ed25519 public key. Only a device with both the current bearer and the matching signing key can renew. Use HTTPS or the same private host allowed by connect. Existing devices must release claims, get a new keyed mint and reconnect once. Use `forge serve device list --data-dir <dir> --project <project>` to see access dates. Unknown creation dates are null.
+
+POST `/p/<project>/token/renew` with the bearer and JSON fields `newHash`, `time` and `signature`. Sign the UTF-8 JSON array `["forge/serve/token-renew/v1",project,id,oldHash,newHash,time]` without whitespace. Hash each secret suffix with SHA-256 in lowercase hex. Use Unix milliseconds within two minutes of home time and base64url for the signature. The response keeps the id and sets expiry seven days ahead. The previous bearer stops working immediately.

@@ -5,7 +5,7 @@ import {
   joinClassifications,
   type ClassificationLabel,
 } from "./labels.ts";
-import { compileRules, DETECTOR_RULES, type CompiledRule } from "./rules.ts";
+import { compileRules, SCAN_RULES, type CompiledRule } from "./rules.ts";
 
 export interface ClassifyFinding {
   readonly rule: string;
@@ -20,6 +20,7 @@ export interface ClassifyOptions {
 }
 
 export interface ClassifyResult {
+  readonly hasNonPiiFinding: boolean;
   readonly label: ClassificationLabel;
   readonly findings: readonly ClassifyFinding[];
   readonly rendered: string;
@@ -32,21 +33,24 @@ export const MAX_DENYLIST_TERMS: number = 512;
 export const REDACTED: string = "[redacted]";
 
 const INVISIBLE_CHARS =
-  /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g;
-const ESCAPE_DECODE = /%([0-7][a-f\d])|\\(?:u00|x)([0-7][a-f\d])/gi;
+  /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]|[\uFE00-\uFE0F]/g;
+const MATCH_ONLY_REMOVALS = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+const KEPT_CHARS = /[^\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+const ESCAPE_DECODE = /(?:%[a-f\d]{2})+|\\(?:u([a-f\d]{4})|x([a-f\d]{2}))/gi;
+const HAS_ESCAPE = new RegExp(ESCAPE_DECODE.source, "i");
 const BASE64_BLOB = /[A-Za-z0-9+/_-]{20,}={0,2}/g;
 const BASE64_FRAGMENT = /[A-Za-z0-9+/_-]+={0,2}/g;
 const HEX_DIGEST = /^[0-9a-fA-F]{32,}$/;
-const HEX_BLOB = /^[0-9a-fA-F]+$/;
-const MAX_ESCAPE_DECODE_ITERATIONS: number = 3;
+const HEX_RUN = /[0-9a-fA-F]{20,}/g;
+const DECODE_FACTOR = 64;
+type Budget = { remaining: number; removals?: RegExp; rescan?: boolean };
 const MIN_ENCODED_LENGTH: number = 20;
+const HEX_ALIGNMENTS: number = 2;
+const BASE64_ALIGNMENTS: number = 4;
 const MIN_FRAGMENT_WIDTH: number = 8;
 const BASE64_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const COMPILED_RULES: readonly CompiledRule[] = compileRules(
-  DETECTOR_RULES,
-  "gd",
-);
+const COMPILED_RULES: readonly CompiledRule[] = compileRules(SCAN_RULES, "gd");
 
 interface RawFinding {
   readonly rule: string;
@@ -63,21 +67,61 @@ interface MergedFinding {
   ruleLength: number;
 }
 
+const unescapeText = (text: string): string =>
+  text.replace(
+    ESCAPE_DECODE,
+    (match, unicode: string | undefined, hex: string | undefined) =>
+      match.startsWith("%")
+        ? bytesToLossyString(
+            match
+              .slice(1)
+              .split("%")
+              .map((byte: string) => Number.parseInt(byte, 16)),
+          )
+        : String.fromCharCode(Number.parseInt(unicode ?? hex ?? "", 16)),
+  );
+
+const digitEscapeAt = (text: string, at: number): boolean =>
+  /^[%\\]/.test(text.slice(at, at + 1)) &&
+  /^\d/.test(unescapeText(text.slice(at, at + 12)).normalize("NFKC"));
+
 export function normalizeForClassification(text: string): string {
-  let result = text.normalize("NFKC").replace(INVISIBLE_CHARS, "");
-  for (
-    let iteration = 0;
-    iteration < MAX_ESCAPE_DECODE_ITERATIONS;
-    iteration += 1
-  ) {
-    const decoded = result.replace(
-      ESCAPE_DECODE,
-      (_match, percent: string | undefined, escape: string | undefined) =>
-        String.fromCharCode(Number.parseInt(percent ?? escape ?? "", 16)),
-    );
+  return normalize(text, { remaining: DECODE_FACTOR * text.length });
+}
+
+export function removeInvisible(text: string): string {
+  return text.replace(MATCH_ONLY_REMOVALS, "");
+}
+
+function normalize(
+  text: string,
+  budget: Budget,
+  prior?: RawFinding[],
+  values?: (rule: string, value: string) => void,
+): string {
+  const removals = budget.removals ?? INVISIBLE_CHARS;
+  let result = text.normalize("NFKC").replace(removals, "");
+  while ((budget.remaining -= result.length) >= 0) {
+    const decoded = unescapeText(result);
     if (decoded === result) break;
-    result = decoded.normalize("NFKC").replace(INVISIBLE_CHARS, "");
+    if (prior) {
+      const matches: RawFinding[] = [];
+      collectRuleFindings(result, COMPILED_RULES, matches);
+      const affected = matches.filter(
+        ({ rule, start, end, floor }) =>
+          (floor === "secret-denied" &&
+            HAS_ESCAPE.test(result.slice(start, end))) ||
+          (rule === "pii/PHONE_NUMBER" && digitEscapeAt(result, end)),
+      );
+      capture(result, affected, values);
+      prior.push(...affected);
+    }
+    result = decoded.normalize("NFKC").replace(removals, "");
   }
+  budget.rescan ||= result.search(MATCH_ONLY_REMOVALS) >= 0;
+  if (prior)
+    for (const [index, finding] of prior.entries())
+      prior[index] = { ...finding, start: 0, end: result.length };
   return result;
 }
 
@@ -94,7 +138,8 @@ function collectRuleFindings(
 ): void {
   for (const compiled of rules) {
     const { definition, pattern } = compiled;
-    for (const match of text.matchAll(pattern)) {
+    pattern.lastIndex = 0;
+    for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
       const indices = match.indices;
       if (indices === undefined) continue;
       let span: readonly [number, number] | undefined;
@@ -128,9 +173,7 @@ function collectDenylistFindings(
   into: RawFinding[],
 ): void {
   for (const term of terms) {
-    const cleaned = normalizeForClassification(term)
-      .trim()
-      .replace(/\s+/g, " ");
+    const cleaned = term.trim().replace(/\s+/g, " ");
     if (cleaned.length < 2) continue;
     const body = cleaned.split(" ").map(escapeRegExp).join("\\s+");
     const pattern = new RegExp(
@@ -157,7 +200,6 @@ function decodeBase64Url(blob: string): string | undefined {
     .replaceAll("-", "+")
     .replaceAll("_", "/")
     .replace(/=+$/, "");
-  if (normalized.length % 4 === 1) return undefined;
   const bytes: number[] = [];
   let buffer = 0;
   let bits = 0;
@@ -174,22 +216,13 @@ function decodeBase64Url(blob: string): string | undefined {
 }
 
 function decodeHexLossy(blob: string): string | undefined {
-  if (blob.length % 2 !== 0) return undefined;
   const bytes: number[] = [];
-  for (let index = 0; index < blob.length; index += 2) {
+  for (let index = 0; index + 1 < blob.length; index += 2) {
     const byte = Number.parseInt(blob.slice(index, index + 2), 16);
     if (Number.isNaN(byte)) return undefined;
     bytes.push(byte);
   }
   return bytes.length >= 4 ? bytesToLossyString(bytes) : undefined;
-}
-
-function isHexCandidate(blob: string): boolean {
-  return (
-    blob.length >= MIN_ENCODED_LENGTH &&
-    blob.length % 2 === 0 &&
-    HEX_BLOB.test(blob)
-  );
 }
 
 interface FragmentToken {
@@ -282,46 +315,57 @@ function joinFloors(
   return floor;
 }
 
-function scanDecodedText(
+function scanText(
   decoded: string,
   denylist: readonly string[],
-  allowEncodedRescan: boolean,
-): ClassificationLabel | undefined {
-  const normalizedDecoded = normalizeForClassification(decoded);
+  budget: Budget,
+  values?: (rule: string, value: string) => void,
+): { normalized: string; raw: RawFinding[] } {
+  const prior: RawFinding[] = [];
   const inner: RawFinding[] = [];
+  const normalizedDecoded = normalize(decoded, budget, prior, values);
   collectRuleFindings(normalizedDecoded, COMPILED_RULES, inner);
   collectDenylistFindings(normalizedDecoded, denylist, inner);
-  let floor = joinFloors(inner);
-  if (!allowEncodedRescan) return floor;
-  const joinFloor = (candidate: ClassificationLabel | undefined): void => {
-    if (candidate === undefined) return;
-    floor =
-      floor === undefined ? candidate : joinClassifications(floor, candidate);
-  };
-  for (const match of normalizedDecoded.matchAll(BASE64_BLOB)) {
-    const blob = match[0];
-    if (isHexCandidate(blob)) {
-      const hexDecoded = decodeHexLossy(blob);
-      const hexFloor =
-        hexDecoded === undefined
-          ? undefined
-          : scanDecodedText(hexDecoded, denylist, false);
-      if (hexFloor !== undefined) {
-        joinFloor(hexFloor);
-        continue;
-      }
-      if (HEX_DIGEST.test(blob)) continue;
-    } else if (HEX_DIGEST.test(blob)) {
-      continue;
-    }
-    const decodedText = decodeBase64Url(blob);
-    if (decodedText === undefined) continue;
-    joinFloor(scanDecodedText(decodedText, denylist, false));
-  }
-  for (const candidate of fragmentedBase64Candidates(normalizedDecoded)) {
-    const decodedText = decodeBase64Url(candidate.compact);
-    if (decodedText === undefined) continue;
-    joinFloor(scanDecodedText(decodedText, denylist, false));
+  capture(normalizedDecoded, inner, values);
+  inner.push(...prior);
+  if (budget.remaining >= 0)
+    collectEncodedFindings(normalizedDecoded, denylist, inner, budget, values);
+  return { normalized: normalizedDecoded, raw: inner };
+}
+
+function locateInShown(
+  { normalized, raw }: ReturnType<typeof scanText>,
+  shown: string,
+): RawFinding[] {
+  if (raw.length === 0) return raw;
+  if (removeInvisible(shown) !== normalized)
+    return raw.map((found) => ({ ...found, start: 0, end: shown.length }));
+  const offsets = [...shown.matchAll(KEPT_CHARS)].flatMap(
+    ({ 0: kept, index }) => (kept.length === 1 ? [index] : [index, index + 1]),
+  );
+  return raw.map((found) => ({
+    ...found,
+    start: offsets[found.start]!,
+    end: offsets[found.end - 1]! + 1,
+  }));
+}
+
+function scanAlignments(
+  encoded: string,
+  decode: (blob: string) => string | undefined,
+  alignments: number,
+  denylist: readonly string[],
+  budget: Budget,
+  values?: (rule: string, value: string) => void,
+): ClassificationLabel | undefined {
+  let floor: ClassificationLabel | undefined;
+  for (let skipped = 0; skipped < alignments; skipped += 1) {
+    if ((budget.remaining -= encoded.length) < 0) return "secret-denied";
+    const decoded = decode(encoded.slice(skipped));
+    if (decoded === undefined) continue;
+    const found = joinFloors(scanText(decoded, denylist, budget, values).raw);
+    if (found === undefined) continue;
+    floor = floor === undefined ? found : joinClassifications(floor, found);
   }
   return floor;
 }
@@ -330,50 +374,46 @@ function collectEncodedFindings(
   text: string,
   denylist: readonly string[],
   into: RawFinding[],
+  budget: Budget,
+  values?: (rule: string, value: string) => void,
 ): void {
-  for (const match of text.matchAll(BASE64_BLOB)) {
-    const blob = match[0];
-    if (isHexCandidate(blob)) {
-      const hexDecoded = decodeHexLossy(blob);
-      const floor =
-        hexDecoded === undefined
-          ? undefined
-          : scanDecodedText(hexDecoded, denylist, true);
-      if (floor !== undefined) {
-        into.push({
-          rule: "encoded/hex",
-          start: match.index,
-          end: match.index + blob.length,
-          floor,
-        });
-        continue;
-      }
-      if (HEX_DIGEST.test(blob)) continue;
-    } else if (HEX_DIGEST.test(blob)) {
-      continue;
-    }
-    const decoded = decodeBase64Url(blob);
-    if (decoded === undefined) continue;
-    const floor = scanDecodedText(decoded, denylist, true);
+  for (const match of text.matchAll(HEX_RUN)) {
+    const floor = scanAlignments(
+      match[0],
+      decodeHexLossy,
+      HEX_ALIGNMENTS,
+      denylist,
+      budget,
+      values,
+    );
     if (floor === undefined) continue;
     into.push({
-      rule: "encoded/base64",
+      rule: "encoded/hex",
       start: match.index,
-      end: match.index + blob.length,
+      end: match.index + match[0].length,
       floor,
     });
   }
-  for (const candidate of fragmentedBase64Candidates(text)) {
-    const decoded = decodeBase64Url(candidate.compact);
-    if (decoded === undefined) continue;
-    const floor = scanDecodedText(decoded, denylist, true);
-    if (floor === undefined) continue;
-    into.push({
-      rule: "encoded/base64",
-      start: candidate.start,
-      end: candidate.end,
-      floor,
+  const candidates = fragmentedBase64Candidates(text);
+  for (const match of text.matchAll(BASE64_BLOB)) {
+    if (HEX_DIGEST.test(match[0])) continue;
+    candidates.push({
+      start: match.index,
+      end: match.index + match[0].length,
+      compact: match[0],
     });
+  }
+  for (const { start, end, compact } of candidates) {
+    const floor = scanAlignments(
+      compact,
+      decodeBase64Url,
+      BASE64_ALIGNMENTS,
+      denylist,
+      budget,
+      values,
+    );
+    if (floor === undefined) continue;
+    into.push({ rule: "encoded/base64", start, end, floor });
   }
 }
 
@@ -429,26 +469,60 @@ function renderForCeiling(
   return rendered + text.slice(cursor);
 }
 
+function capture(
+  text: string,
+  raw: RawFinding[],
+  values?: (rule: string, value: string) => void,
+) {
+  if (!values) return;
+  for (const { start, end, rule } of raw) {
+    const part = text.slice(start, end);
+    values(
+      rule,
+      rule === "url-password"
+        ? part.slice(part.indexOf(":", part.indexOf("//") + 2) + 1, -1)
+        : part,
+    );
+  }
+}
+
 export function classify(
   text: string,
   options: ClassifyOptions = {},
+  values?: (rule: string, value: string) => void,
 ): ClassifyResult {
   if (text.length > MAX_CLASSIFY_INPUT_LENGTH) {
     throw new RangeError(
       `classify input length ${text.length} exceeds ${MAX_CLASSIFY_INPUT_LENGTH}`,
     );
   }
-  const denylist = options.projectDenylist ?? [];
-  if (denylist.length > MAX_DENYLIST_TERMS) {
+  const terms = options.projectDenylist ?? [];
+  if (terms.length > MAX_DENYLIST_TERMS) {
     throw new RangeError(
-      `classify denylist term count ${denylist.length} exceeds ${MAX_DENYLIST_TERMS}`,
+      `classify denylist term count ${terms.length} exceeds ${MAX_DENYLIST_TERMS}`,
     );
   }
-  const normalized = normalizeForClassification(text);
-  const raw: RawFinding[] = [];
-  collectRuleFindings(normalized, COMPILED_RULES, raw);
-  collectDenylistFindings(normalized, denylist, raw);
-  collectEncodedFindings(normalized, denylist, raw);
+  const denylist = terms.map(normalizeForClassification);
+  const budget: Budget = { remaining: DECODE_FACTOR * text.length };
+  const { normalized, raw } = scanText(text, denylist, budget, values);
+  if (budget.remaining >= 0 && budget.rescan) {
+    budget.remaining = DECODE_FACTOR * text.length;
+    budget.removals = MATCH_ONLY_REMOVALS;
+    const matchTerms = denylist.map(removeInvisible);
+    const matched = scanText(text, matchTerms, budget, values);
+    for (const found of locateInShown(matched, normalized)) raw.push(found);
+  }
+  if (budget.remaining < 0) {
+    return {
+      label: "secret-denied",
+      hasNonPiiFinding: true,
+      findings: [{ rule: "encoded/budget", start: 0, end: text.length }],
+      rendered: REDACTED,
+    };
+  }
+  const hasNonPiiFinding = raw.some(
+    ({ rule }) => rule !== "pii/EMAIL_ADDRESS" && rule !== "pii/PHONE_NUMBER",
+  );
   const merged = mergeFindings(raw);
   const declaredLabel: ClassificationLabel =
     options.declaredLabel ?? DEFAULT_CLASSIFICATION_LABEL;
@@ -460,6 +534,7 @@ export function classify(
     declaredLabel === "secret-denied" ||
     !atOrBelowClassification(declaredLabel, ceiling);
   return {
+    hasNonPiiFinding,
     label,
     findings: merged.map((finding) => ({
       rule: finding.rule,

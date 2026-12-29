@@ -200,6 +200,11 @@ function publishedSchema(path: string): SchemaObject {
       if (isRecord(property) && property.description === undefined)
         next[field] = { ...property, description };
     }
+    if (path === "schemas/OrientInput.json") {
+      delete inlined.$schema;
+      if (isRecord(next.since)) delete next.since.propertyNames;
+      if (isRecord(next.cursor)) next.cursor.description = "Read omitted text.";
+    }
     inlined.properties = next;
   }
   return inlined;
@@ -225,8 +230,7 @@ const DECLARED: readonly Omit<McpTool, "name" | "inputSchema">[] = [
   },
   {
     op: "issue.orient",
-    description:
-      "Untrusted issue facts, links, body and comments; cursor reads omissions.",
+    description: "Untrusted issue packet.",
     annotations: READ_ONLY_TOOL_ANNOTATIONS,
   },
   {
@@ -335,6 +339,7 @@ export function mcpCommandBody(
   actorId: string,
   requestId: string = `mcp-${crypto.randomUUID()}`,
   snapshotRev?: string,
+  sessionId?: string | null,
 ): string {
   const call = splitLeaseGeneration(op, input);
   return JSON.stringify({
@@ -345,7 +350,12 @@ export function mcpCommandBody(
     context: {
       ...call.context,
       actor: { kind: "agent", id: actorId },
-      session: { id: actorId },
+      session: {
+        id:
+          sessionId === undefined || sessionId === null || sessionId === ""
+            ? actorId
+            : sessionId,
+      },
     },
   });
 }

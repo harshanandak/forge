@@ -1,18 +1,27 @@
+import {
+  deniedPlacements,
+  type RoutingScope,
+} from "../routing/routing-scope.ts";
 import type { JsonSchema } from "../../contract/schema.ts";
 import { digestBytes, digestValue } from "../../core/config/pointer.ts";
 import type { ConfigCodecPort } from "../../ports/config-codec.ts";
 import {
+  BLOCKS_SCHEMA,
+  HARNESSES,
   MANIFEST_SCHEMA,
   MCP_SCHEMA,
   SECRETS_SCHEMA,
   skillSchema,
 } from "./schemas.ts";
 import { FORGE_MANDATE } from "./mandate.ts";
-import { validateRoutingPolicy, type RoutingPolicy } from "./routing-policy.ts";
+import {
+  validateRoutingPolicy,
+  type RoutingPolicy,
+} from "../routing/routing-policy.ts";
 import { checkReferences, scanText, type ConfigProblem } from "./secrets.ts";
 import { deniedProviderUses, parseSource, readSources } from "./source.ts";
 
-const MANIFEST_PATH = "agent-config.yaml";
+export const MANIFEST_PATH = "agent-config.yaml";
 const EXTERNAL_SKILLS_PATH = "skills/external.json";
 const SECRETS_PATH = "secrets/schema.json";
 const OPTIONAL_ROUTING = ["routing/data-policy.json", "routing/objective.json"];
@@ -37,14 +46,12 @@ export interface AgentConfigManifest {
     readonly forgeMandate?: boolean;
     readonly instructions?: readonly string[];
     readonly routing?: string;
-    readonly routingScope?: Omit<
-      import("./resolve-route.ts").VerifiedScope,
-      "restrictions"
-    >;
+    readonly routingScope?: RoutingScope;
     readonly skills?: readonly string[];
     readonly mcp?: string;
     readonly workflows?: readonly string[];
     readonly hooks?: readonly string[];
+    readonly blocks?: string;
     readonly secretBlock?: {
       readonly provider: "doppler" | "deadbolt";
       readonly project?: string;
@@ -68,16 +75,27 @@ export interface BundleSkill {
   readonly files: readonly BundleFile[];
 }
 
-export type McpServer =
+export type McpServer = { readonly harnesses?: readonly string[] } & (
   | {
-      readonly command: string;
+      readonly command:
+        | string
+        | Readonly<Partial<Record<"linux" | "darwin" | "win32", string>>>;
       readonly args?: readonly string[];
       readonly env?: Readonly<Record<string, string>>;
     }
   | {
       readonly url: string;
       readonly headers?: Readonly<Record<string, string>>;
-    };
+    }
+);
+
+export interface ListedBlock {
+  readonly id: string;
+  readonly package: string;
+  readonly version: string;
+  readonly digest: string;
+  readonly effects: readonly string[];
+}
 
 export interface CompiledSystemBundle {
   readonly manifest: AgentConfigManifest;
@@ -92,6 +110,7 @@ export interface CompiledSystemBundle {
   readonly secrets: readonly BundleFile[];
   readonly mcpServers: Readonly<Record<string, McpServer>>;
   readonly secretVariables: Readonly<Record<string, string>>;
+  readonly listedBlocks: readonly ListedBlock[];
   readonly secretRefs: readonly string[];
   readonly bundleDigest: string;
 }
@@ -114,7 +133,15 @@ export function compileBundle(
   ): unknown => {
     const parsed = parseSource(path, text, schema, codec);
     if (parsed.ok) return parsed.value;
-    problems.push(...parsed.problems);
+    for (const problem of parsed.problems)
+      problems.push(
+        schema === MCP_SCHEMA && /\/harnesses(?:\/\d+)?$/.test(problem.at)
+          ? {
+              ...problem,
+              message: `Choose one or more distinct harnesses from ${HARNESSES.join(", ")}.`,
+            }
+          : problem,
+      );
     return undefined;
   };
 
@@ -122,6 +149,14 @@ export function compileBundle(
   if (decoded === undefined) return { ok: false, problems };
   const manifest = decoded as AgentConfigManifest;
   const { profile } = manifest;
+  if (profile.routingScope && profile.deniedProviders)
+    problems.push(
+      ...deniedPlacements(
+        profile.routingScope,
+        profile.deniedProviders,
+        MANIFEST_PATH,
+      ),
+    );
   const refs = new Set<string>();
   const values = new Map<string, unknown>();
 
@@ -203,7 +238,18 @@ export function compileBundle(
     workflows: take(profile.workflows ?? []),
     hooks: take(profile.hooks ?? []),
     secrets: structured(present(SECRETS_PATH), SECRETS_SCHEMA),
+    ...(profile.blocks && {
+      blocks: structured([profile.blocks], BLOCKS_SCHEMA),
+    }),
   };
+  const { blocks: listedBlocks = [] } = (values.get(profile.blocks ?? "") ??
+    {}) as { blocks?: readonly ListedBlock[] };
+  for (const [index, { id }] of listedBlocks.entries()) {
+    if (listedBlocks.findIndex((block) => block.id === id) === index) continue;
+    const [path, at] = [profile.blocks!, `/blocks/${index}/id`];
+    const message = "This block id is listed more than once.";
+    problems.push({ code: "FILE_INVALID", path, at, message });
+  }
   if (problems.length > 0) return { ok: false, problems };
 
   const routingPolicy = profile.routing
@@ -233,6 +279,7 @@ export function compileBundle(
       routingPolicy,
       mcpServers,
       secretVariables: variables,
+      listedBlocks,
       secretRefs: [...refs].sort(),
       bundleDigest: digestValue({ manifest, sections }),
     },

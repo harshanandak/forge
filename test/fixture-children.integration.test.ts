@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FixtureChildren } from "./fixture-children.ts";
+import { killOwned } from "./tools/owned-process.ts";
 import * as windowsJobs from "../src/adapters/process/windows-job.ts";
 
 test("fixture cleanup waits for its owned child and descendant stream before removal", async () => {
@@ -50,6 +51,12 @@ test("fixture cleanup waits for its owned child and descendant stream before rem
   }
 }, 15_000);
 
+const REPORT_IDENTITY = `import(${JSON.stringify(import.meta.resolve("./tools/owned-process.ts"))}).then(({processStartTime})=>process.stdout.write(JSON.stringify({pid:process.pid,started:processStartTime(process.pid)})));`;
+
+function reportedIdentity(data: unknown) {
+  return JSON.parse(String(data)) as { pid: number; started?: string };
+}
+
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -78,13 +85,14 @@ if (process.platform === "win32") {
         };
       },
     );
-    const descendant = `const fs=require('node:fs'); const fd=fs.openSync('held.txt','w'); const watcher=fs.watch('.',()=>{if(fs.existsSync('release')){watcher.close();fs.closeSync(fd);process.exit(0)}}); process.stdout.write(JSON.stringify({pid:process.pid}));`;
+    const descendant = `const fs=require('node:fs'); const fd=fs.openSync('held.txt','w'); const watcher=fs.watch('.',()=>{if(fs.existsSync('release')){watcher.close();fs.closeSync(fd);process.exit(0)}}); ${REPORT_IDENTITY}`;
     const source = `process.stdin.once('data',()=>{const c=require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(descendant)}],{detached:true,stdio:['ignore',1,2]});c.unref();process.stdin.destroy()});`;
     let child: ReturnType<FixtureChildren["spawn"]> | undefined;
     let closed: Promise<unknown> | undefined;
     let pending: Promise<void> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let descendantPid: number | undefined;
+    let descendantStarted: string | undefined;
     let removed = false;
     try {
       child = owner.spawn(Bun.which("node")!, ["-e", source], {
@@ -96,7 +104,9 @@ if (process.platform === "win32") {
       const ready = once(child.stdout, "data");
       child.stdin.end("start");
       const [data] = (await ready) as unknown[];
-      descendantPid = (JSON.parse(String(data)) as { pid: number }).pid;
+      ({ pid: descendantPid, started: descendantStarted } =
+        reportedIdentity(data));
+      expect(descendantStarted).toBeString();
       await exited;
       expect(alive(descendantPid)).toBe(true);
       expect(child.stdout.closed).toBe(false);
@@ -136,8 +146,7 @@ if (process.platform === "win32") {
       try {
         job?.close();
       } finally {
-        if (descendantPid && alive(descendantPid))
-          process.kill(descendantPid, "SIGKILL");
+        if (descendantPid) killOwned(descendantPid, descendantStarted);
         if (child && child.exitCode === null) child.kill("SIGKILL");
         await closed;
         await pending?.catch(() => {});
@@ -149,7 +158,7 @@ if (process.platform === "win32") {
   test("fixture cleanup ends an orphan holding a file and inherited pipe after its leader exits", async () => {
     const root = mkdtempSync(join(tmpdir(), "forge-orphan-child-"));
     const owner = new FixtureChildren();
-    const descendant = `const fs=require('node:fs'); const fd=fs.openSync('held.txt','w'); const watcher=fs.watch('.',()=>{if(fs.existsSync('release')){watcher.close();fs.closeSync(fd);process.exit(0)}}); process.stdout.write(JSON.stringify({pid:process.pid}));`;
+    const descendant = `const fs=require('node:fs'); const fd=fs.openSync('held.txt','w'); const watcher=fs.watch('.',()=>{if(fs.existsSync('release')){watcher.close();fs.closeSync(fd);process.exit(0)}}); ${REPORT_IDENTITY}`;
     // Gate the fork until ownership is installed, then let the leader exit first.
     const source = `process.stdin.once('data',()=>{const c=require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(descendant)}],{detached:true,stdio:['ignore',1,2]});c.unref();process.stdin.destroy()});`;
     const child = owner.spawn(Bun.which("node")!, ["-e", source], {
@@ -160,12 +169,15 @@ if (process.platform === "win32") {
     const closed = once(child, "close");
     const ready = once(child.stdout, "data");
     let descendantPid: number | undefined;
+    let descendantStarted: string | undefined;
     let pending: Promise<void> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       child.stdin.end("start");
       const [data] = (await ready) as unknown[];
-      descendantPid = (JSON.parse(String(data)) as { pid: number }).pid;
+      ({ pid: descendantPid, started: descendantStarted } =
+        reportedIdentity(data));
+      expect(descendantStarted).toBeString();
       await exited;
       expect(alive(descendantPid)).toBe(true);
       expect(child.stdout.closed).toBe(false);
@@ -186,8 +198,7 @@ if (process.platform === "win32") {
     } finally {
       clearTimeout(timer);
       if (existsSync(root)) writeFileSync(join(root, "release"), "release");
-      if (descendantPid && alive(descendantPid))
-        process.kill(descendantPid, "SIGKILL");
+      if (descendantPid) killOwned(descendantPid, descendantStarted);
       if (child.exitCode === null) child.kill("SIGKILL");
       await closed;
       await pending?.catch(() => {});

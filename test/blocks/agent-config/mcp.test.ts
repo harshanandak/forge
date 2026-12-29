@@ -14,7 +14,12 @@ const VARIABLES = { DOCS_VALUE: DOCS_REF };
 
 function render(
   mcpServers: Record<string, unknown>,
-  { harnesses = ALL, secretBlock = DOPPLER, variables = VARIABLES } = {},
+  {
+    platform = "linux",
+    harnesses = ALL,
+    secretBlock = DOPPLER,
+    variables = VARIABLES,
+  } = {},
 ) {
   const files = {
     "agent-config.yaml": `schemaVersion: forge.agent-config/1
@@ -36,7 +41,7 @@ ${secretBlock && `  secretBlock: ${secretBlock}`}
     yamlConfigCodec,
   );
   if (!result.ok) throw new Error(JSON.stringify(result.problems));
-  return renderMcp(result.bundle);
+  return renderMcp(result.bundle, platform);
 }
 
 function rendered(...args: Parameters<typeof render>) {
@@ -382,3 +387,211 @@ test("no servers means nothing to write", () => {
     variables: [],
   });
 });
+
+for (const [command, secretBlock, flags] of [
+  [
+    "doppler",
+    DOPPLER,
+    [
+      "--project",
+      "agents",
+      "--config",
+      "dev_personal",
+      "--only-secrets",
+      "DOCS_VALUE",
+    ],
+  ],
+  ["deadbolt", DEADBOLT, ["--env", "DOCS_VALUE=deadbolt://personal/docs"]],
+] as const) {
+  const docs = { command: "files", env: { DOCS_VALUE: DOCS_REF } };
+  test(`${command} renders exact stdio entries across harnesses`, () => {
+    const args = ["run", ...flags, "--", "files"];
+    const entry = { command, args };
+    const login = command === "doppler";
+    const result = rendered({ docs }, { secretBlock });
+    expect(
+      JSON.stringify(result.rendered.map(({ servers }) => servers["docs"])),
+    ).toBe(
+      JSON.stringify([
+        { type: "stdio", ...entry },
+        login ? { ...entry, env_vars: ["DOPPLER_TOKEN"] } : entry,
+        { type: "local", command: [command, ...args] },
+        entry,
+        entry,
+        login
+          ? { ...entry, env: { DOPPLER_TOKEN: "${DOPPLER_TOKEN}" } }
+          : entry,
+      ]),
+    );
+    expect(result.unsupported).toEqual(["t3"]);
+  });
+  test(`${command} refuses secret arguments`, () => {
+    expect(
+      refusals({ docs: { ...docs, args: [DOCS_REF] } }, { secretBlock }),
+    ).toEqual([["SECRET_IN_ARGUMENT", "/mcpServers/docs/args/0"]]);
+  });
+  test(`${command} refuses a mismatched reference`, () => {
+    expect(
+      refusals(
+        { docs },
+        { secretBlock, variables: { DOCS_VALUE: "secret://personal/other" } },
+      ),
+    ).toEqual([["SECRET_UNDECLARED", "/mcpServers/docs/env/DOCS_VALUE"]]);
+  });
+}
+test("Deadbolt requires experimental opt-in", () => {
+  expect(() =>
+    render(
+      { docs: { command: "files", env: VARIABLES } },
+      { secretBlock: "{ provider: deadbolt }" },
+    ),
+  ).toThrow(/experimental/);
+});
+
+const commands = { linux: "penguin", win32: "windows.exe", darwin: "mac" };
+const remoteDocs = {
+  url: "https://docs.example",
+  headers: { Authorization: DOCS_REF },
+};
+
+test("legacy empty, T3 only and stdio property order stay unchanged", () => {
+  expect(rendered({})).toEqual({
+    ok: true,
+    rendered: [],
+    unsupported: [],
+    variables: [],
+  });
+  const t3 = { harnesses: "[t3]", secretBlock: "" };
+  expect(rendered({ docs: remoteDocs }, t3)).toEqual({
+    ok: true,
+    rendered: [],
+    unsupported: ["t3"],
+    variables: ["DOCS_VALUE"],
+  });
+  expect(refusals({ local: { command: "run", env: VARIABLES } }, t3)).toEqual([
+    ["SECRET_PROVIDER", "/mcpServers/local"],
+  ]);
+  const local = { env: { MODE: "ro" }, args: ["arg"], command: "run" };
+  expect(JSON.stringify(byHarness({ local }).claude)).toBe(
+    '{"local":{"type":"stdio","env":{"MODE":"ro"},"args":["arg"],"command":"run"}}',
+  );
+}, 30_000);
+
+test("only intersecting pairs render and each OS command enters the shared wrapper", () => {
+  for (const [platform, command] of Object.entries(commands)) {
+    const result = rendered(
+      {
+        local: {
+          command: commands,
+          harnesses: ["claude"],
+          args: ["arg"],
+          env: { ...VARIABLES, MODE: "ro" },
+        },
+        docs: { ...remoteDocs, harnesses: ["pi"] },
+      },
+      { platform },
+    );
+    expect(result.unsupported).toEqual([]);
+    expect(result.rendered.map((x) => x.harness)).toEqual(["claude", "pi"]);
+    expect(result.rendered[0]?.servers).toEqual({
+      local: {
+        type: "stdio",
+        command: "doppler",
+        args: [
+          "run",
+          "--project",
+          "agents",
+          "--config",
+          "dev_personal",
+          "--only-secrets",
+          "DOCS_VALUE",
+          "--",
+          command,
+          "arg",
+        ],
+        env: { MODE: "ro" },
+      },
+    });
+    expect(Object.keys(result.rendered[1]!.servers)).toEqual(["docs"]);
+    expect(
+      byHarness(
+        { local: { args: ["arg"], harnesses: ["pi"], command: commands } },
+        { platform },
+      ).pi,
+    ).toEqual({ local: { args: ["arg"], command } });
+  }
+}, 30_000);
+
+test("excluded and T3-only selections require no mappings, variables or providers", () => {
+  expect(
+    rendered(
+      {
+        docs: { ...remoteDocs, harnesses: ["pi"] },
+        local: {
+          command: { darwin: "mac" },
+          env: VARIABLES,
+          harnesses: ["pi"],
+        },
+        other: { command: { darwin: "mac" }, harnesses: ["t3"] },
+        t3docs: { ...remoteDocs, harnesses: ["t3"] },
+      },
+      { harnesses: "[claude, t3]", secretBlock: "" },
+    ),
+  ).toEqual({
+    ok: true,
+    rendered: [],
+    unsupported: ["t3"],
+    variables: [],
+    excluded: ["docs", "local"],
+  });
+}, 30_000);
+
+test("missing OS command identifies the server and platform without exposing alternatives", () => {
+  const result = render({ local: { command: { darwin: "private-command" } } });
+  expect(result).toMatchObject({
+    ok: false,
+    problems: [
+      {
+        code: "MCP_COMMAND_MISSING",
+        path: "mcp/servers.json",
+        at: "/mcpServers/local/command/linux",
+        message: expect.stringMatching(/local.*linux/) as string,
+      },
+    ],
+  });
+  expect(JSON.stringify(result)).not.toContain("private-command");
+}, 30_000);
+
+test("unselected commands are checked once at their own paths even when excluded", () => {
+  for (const harnesses of [["claude"], ["pi"]]) {
+    expect(
+      refusals(
+        {
+          local: {
+            harnesses,
+            command: { linux: "run", darwin: DOCS_REF, win32: "${BAD}" },
+          },
+        },
+        { harnesses: "[claude]" },
+      ),
+    ).toEqual([
+      ["SECRET_IN_ARGUMENT", "/mcpServers/local/command/darwin"],
+      ["VALUE_EXPANDS", "/mcpServers/local/command/win32"],
+    ]);
+  }
+}, 30_000);
+
+test("command maps and selectors are closed and nonempty", () => {
+  for (const command of [
+    {},
+    { linux: "  " },
+    { linux: "run", other: "run" },
+    { linux: 3 },
+  ])
+    expect(() => render({ local: { command } })).toThrow();
+  for (const harnesses of [[], ["pi", "pi"], ["unknown"]])
+    for (const server of [{ command: "run" }, remoteDocs])
+      expect(() => render({ local: { ...server, harnesses } })).toThrow(
+        "distinct harnesses",
+      );
+}, 30_000);

@@ -15,8 +15,12 @@ import {
 import { SCHEMA_DOCUMENTS } from "../generated/schemas.ts";
 import type { McpExposure } from "../generated/types.ts";
 import type { McpHandlers } from "../ports/mcp-transport.ts";
-import type { SurfaceCatalog } from "./catalog.ts";
-import { dispatch, type CallOptions } from "./dispatch.ts";
+import { formerTarget, warnFormer, type SurfaceCatalog } from "./catalog.ts";
+import {
+  dispatch,
+  type CallOptions,
+  type CatalogCallPolicy,
+} from "./dispatch.ts";
 import { discoveryOperations } from "./discovery.ts";
 import { displayEnvelope } from "./result.ts";
 
@@ -119,9 +123,109 @@ function publishing<T>(
   }
 }
 
+function shareParts(
+  root: SchemaObject,
+  reserved: ReadonlyMap<string, unknown>,
+): SchemaObject {
+  const defs: Record<string, unknown> = { ...(root.$defs as SchemaObject) };
+  let index = 0;
+  let result = root;
+  for (;;) {
+    const groups = new Map<string, Record<string, unknown>[]>();
+    const active = new Set<string>();
+    const done = new Set<string>();
+    let unsafe = false;
+    const visit = (part: unknown, depth = 0): void => {
+      if (!isObject(part)) return;
+      if (depth > 32) {
+        unsafe = true;
+        return;
+      }
+      if (typeof part.$ref === "string") {
+        const name = part.$ref.slice("#/$defs/".length);
+        if (!part.$ref.startsWith("#/$defs/") || active.has(name))
+          unsafe = true;
+        else if (!done.has(name)) {
+          active.add(name);
+          visit(defs[name], depth + 1);
+          active.delete(name);
+          done.add(name);
+        }
+      }
+      const next = (child: unknown) => visit(child, depth + 1);
+      for (const [key, value] of Object.entries(part)) {
+        if (DIRECT_SUBSCHEMAS.has(key)) next(value);
+        else if (COMPOSITIONS.has(key) && Array.isArray(value))
+          value.forEach(next);
+        else if (key !== "$defs" && MAPS.has(key) && isObject(value))
+          Object.values(value).forEach(next);
+      }
+      if (!depth || (part.$ref && Object.keys(part).length === 1)) return;
+      const key = JSON.stringify(part, (_, value: unknown) =>
+        isObject(value)
+          ? Object.fromEntries(
+              Object.keys(value)
+                .sort()
+                .map((k) => [k, value[k]]),
+            )
+          : value,
+      );
+      const entries = groups.get(key);
+      if (entries) entries.push(part);
+      else groups.set(key, [part]);
+    };
+    visit(result);
+    if (unsafe) return result;
+    while (reserved.has(index.toString(36))) index++;
+    const name = (index++).toString(36);
+    const ref = { $ref: `#/$defs/${name}` };
+    const bytes = (s: string) => new TextEncoder().encode(s).length;
+    const cost = bytes(JSON.stringify(ref));
+    const overhead = bytes(
+      result.$defs ? `,"${name}":` : `,"$defs":{"${name}":}`,
+    );
+    const best = [...groups]
+      .filter(([, parts]) => parts.length > 1)
+      .map(([key, parts]) => ({ key, parts, size: bytes(key) }))
+      .filter(
+        ({ size, parts }) => (size - cost) * parts.length > size + overhead,
+      )
+      .sort((a, b) => b.size - a.size || (a.key < b.key ? -1 : 1))[0];
+    if (!best) return result;
+    defs[name] = { ...best.parts[0] };
+    for (const part of best.parts) {
+      for (const key of Object.keys(part)) delete part[key];
+      Object.assign(part, ref);
+    }
+    result = { ...root, $defs: defs };
+  }
+}
+
 function trimmedSchema(schema: SchemaObject, output: boolean): SchemaObject {
-  const trim = (value: unknown): unknown => {
+  const single = new Set<string>();
+  const seen = new Set<string>();
+  const definitions = new Map(Object.entries(schema.$defs ?? {}));
+  let inlining = false;
+  let tooDeep = false;
+  const trim = (value: unknown, depth = 0): unknown => {
     if (!isObject(value)) return value;
+    if (inlining && depth > 32) {
+      tooDeep = true;
+      return value;
+    }
+    const ref = value.$ref;
+    if (typeof ref === "string" && ref.startsWith("#/$defs/")) {
+      const name = ref.slice("#/$defs/".length);
+      if (inlining) {
+        if (single.has(name)) return trim(definitions.get(name), depth + 1);
+      } else {
+        if (seen.has(name)) single.delete(name);
+        else if (Object.keys(value).length === 1 && definitions.has(name))
+          single.add(name);
+        seen.add(name);
+      }
+    }
+    const visit = (child: unknown) => trim(child, depth + 1);
     return Object.fromEntries(
       Object.entries(value)
         .filter(
@@ -130,21 +234,30 @@ function trimmedSchema(schema: SchemaObject, output: boolean): SchemaObject {
         .map(([key, child]) => [
           key,
           DIRECT_SUBSCHEMAS.has(key)
-            ? trim(child)
+            ? visit(child)
             : COMPOSITIONS.has(key) && Array.isArray(child)
-              ? child.map(trim)
+              ? child.map(visit)
               : MAPS.has(key) && isObject(child)
                 ? Object.fromEntries(
-                    Object.entries(child).map(([name, entry]) => [
-                      name,
-                      trim(entry),
-                    ]),
+                    Object.entries(child)
+                      .filter(
+                        ([name]) =>
+                          !inlining || key !== "$defs" || !single.has(name),
+                      )
+                      .map(([name, entry]) => [name, visit(entry)]),
                   )
                 : child,
         ]),
     );
   };
-  return trim(schema) as SchemaObject;
+  const original = trim(schema) as SchemaObject;
+  if (single.size === 0) return shareParts(original, definitions);
+  inlining = true;
+  const compact = trim(schema) as SchemaObject;
+  if (tooDeep) return original;
+  if (single.size !== definitions.size) return shareParts(compact, definitions);
+  const { $defs, ...root } = compact;
+  return shareParts(root, definitions);
 }
 
 function project(
@@ -221,23 +334,51 @@ function enveloped(candidate: McpCandidate): McpCandidate {
   };
 }
 
-function publishable(candidate: McpCandidate): McpCandidate {
+export function publishable(candidate: McpCandidate): McpCandidate {
   return enveloped(published(candidate));
+}
+
+export interface McpHandlerOptions extends Omit<CallOptions, "caller"> {
+  readonly compactOperations?: readonly string[];
 }
 
 /** Core discovery tools are generated alongside the configured operation budget. */
 export function createMcpHandlers(
   catalog: SurfaceCatalog,
   exposure: McpExposure = {},
-  options: Omit<CallOptions, "caller"> = {},
+  options: McpHandlerOptions = {},
 ): McpHandlers {
   if (
     exposure.budget !== undefined &&
     (!Number.isSafeInteger(exposure.budget) || exposure.budget < 0)
   )
     throw new RangeError("MCP budget must be a non-negative safe integer.");
+  if (
+    exposure.profile !== undefined &&
+    exposure.profile !== "legacy" &&
+    exposure.profile !== "compact"
+  )
+    throw new RangeError(
+      `Unknown MCP profile: ${String(exposure.profile)}. Expected "legacy" or "compact".`,
+    );
+  const { compactOperations, ...callOptions } = options;
+  const compact = exposure.profile === "compact";
   const catalogCandidates = catalog.list();
-  const selected = selectMcpTools(catalogCandidates, exposure);
+  const compactSet = new Set(compact ? (compactOperations ?? []) : []);
+  const selectionCandidates = compact
+    ? catalogCandidates.filter(
+        (candidate) =>
+          compactSet.has(candidate.declaredOp ?? candidate.op) &&
+          (candidate.builtin === true ||
+            (exposure.expose !== undefined &&
+              explicitlySelected(candidate.op, exposure.expose))),
+      )
+    : catalogCandidates;
+  const selectionExposure =
+    compact && exposure.expose === undefined
+      ? { ...exposure, expose: selectionCandidates.map(({ op }) => op) }
+      : exposure;
+  const selected = selectMcpTools(selectionCandidates, selectionExposure);
   const byName = new Map(
     selected.tools.map((tool) => [
       tool.name,
@@ -247,6 +388,16 @@ export function createMcpHandlers(
       }),
     ]),
   );
+  const listedNameByOp = new Map<string, string>();
+  for (const entry of discoveryOperations) {
+    const name = mcpToolName(entry.op);
+    if (entry.declaration.callers.includes("agent") && name !== undefined)
+      listedNameByOp.set(entry.op, name);
+  }
+  for (const tool of selected.tools) {
+    const candidate = byName.get(tool.name);
+    if (candidate !== undefined) listedNameByOp.set(candidate.op, tool.name);
+  }
   // Discovery ignores the direct-tool budget. Keep unadmitted names callable so
   // the runtime can return ADMISSION_REQUIRED; visible() still hides their metadata.
   const reachable = new Set(
@@ -255,9 +406,38 @@ export function createMcpHandlers(
       { ...exposure, budget: 0 },
     ).overflow,
   );
+  if (compact) {
+    for (const op of [...listedNameByOp.keys(), ...selected.overflow])
+      reachable.add(op);
+  }
   const exposed = catalogCandidates.filter((candidate) =>
     reachable.has(candidate.op),
   );
+  const catalogCallPolicy: CatalogCallPolicy | undefined = compact
+    ? {
+        refuseWrite: (target) => {
+          const toolName = listedNameByOp.get(target.op);
+          return {
+            code: "UNAVAILABLE",
+            message: `Operation ${target.op} declares effects and cannot run through catalog.call under the compact MCP profile.`,
+            retry: "never",
+            repair:
+              toolName !== undefined
+                ? `Call the typed tool ${toolName} directly.`
+                : `Set mcp.profile to legacy in .forge/config.yaml and reconnect to call ${target.op}.`,
+          };
+        },
+        callHint: (entry) => {
+          if (entry.op.startsWith("catalog.")) return entry.op;
+          if (entry.declaration.effects.length === 0)
+            return `catalog.call { op: "${entry.op}" }`;
+          return (
+            listedNameByOp.get(entry.op) ??
+            "set mcp.profile to legacy and reconnect"
+          );
+        },
+      }
+    : undefined;
   const diagnose = (op: string) =>
     !exposure.readOnly && explicitlySelected(op, exposure.expose ?? [])
       ? catalog.diagnose?.(op)
@@ -265,7 +445,9 @@ export function createMcpHandlers(
   const restricted: SurfaceCatalog = {
     list: () => exposed,
     isForegroundOnly(op) {
-      const entry = catalogCandidates.find((candidate) => candidate.op === op);
+      const entry =
+        catalogCandidates.find((candidate) => candidate.op === op) ??
+        formerTarget(catalogCandidates, op);
       return entry
         ? entry.declaration.foregroundOnly === true
         : catalog.isForegroundOnly?.(op) === true;
@@ -279,16 +461,24 @@ export function createMcpHandlers(
           admit: (blockId, op, dryRun, input) =>
             catalog.admit!(blockId, op, dryRun, input),
         }),
+    ...(catalog.disabledBlockHint === undefined
+      ? {}
+      : { disabledBlockHint: (noun) => catalog.disabledBlockHint!(noun) }),
+    ...(catalog.declaresOperation === undefined
+      ? {}
+      : { declaresOperation: (op) => catalog.declaresOperation!(op) }),
   };
   const listed = (candidate: McpCandidate, prefix?: string) => {
     const tool = projectMcpTool(publishable(candidate), prefix);
     if (tool === undefined) return [];
+    const { outputSchema, ...withoutOutput } = tool;
+    const omitOutput = compact || candidate.op === "catalog.batch";
     const trimmed = {
-      ...tool,
+      ...(omitOutput ? withoutOutput : tool),
       inputSchema: trimmedSchema(tool.inputSchema, false),
-      ...(tool.outputSchema === undefined
+      ...(outputSchema === undefined || omitOutput
         ? {}
-        : { outputSchema: trimmedSchema(tool.outputSchema, true) }),
+        : { outputSchema: trimmedSchema(outputSchema, true) }),
     };
     checkProjection(trimmed.name, "input", trimmed.inputSchema);
     if (trimmed.outputSchema !== undefined)
@@ -296,11 +486,12 @@ export function createMcpHandlers(
     return [trimmed];
   };
   const coreTools = discoveryOperations.flatMap((entry) => {
-    if (!exposure.readOnly || entry.declaration.effects.length === 0)
-      return [entry];
-    return entry.op === "catalog.call"
-      ? [{ ...entry, declaration: { ...entry.declaration, effects: [] } }]
-      : [];
+    if (entry.op === "catalog.batch" && !options.batch) return [];
+    if (entry.op === "catalog.call" && (exposure.readOnly || compact))
+      return [{ ...entry, declaration: { ...entry.declaration, effects: [] } }];
+    return exposure.readOnly && entry.declaration.effects.length > 0
+      ? []
+      : [entry];
   });
   return {
     listTools: () => [
@@ -310,10 +501,16 @@ export function createMcpHandlers(
           ? []
           : listed(candidate, exposure.toolPrefix);
       }),
-      ...coreTools.flatMap((entry) => listed(entry)),
+      ...coreTools
+        .filter((entry) => entry.op !== "catalog.batch")
+        .flatMap((entry) => listed(entry)),
+      ...coreTools
+        .filter((entry) => entry.op === "catalog.batch")
+        .flatMap((entry) => listed(entry)),
     ],
     callTool: async (name, args, signal) => {
-      const call = signal === undefined ? options : { ...options, signal };
+      const call =
+        signal === undefined ? callOptions : { ...callOptions, signal };
       const core = coreTools.find(
         (entry) =>
           entry.declaration.callers.includes("agent") &&
@@ -327,10 +524,15 @@ export function createMcpHandlers(
           ...(exposure.readOnly === undefined
             ? {}
             : { readOnly: exposure.readOnly }),
+          ...(catalogCallPolicy === undefined ? {} : { catalogCallPolicy }),
         });
       }
-      const candidate = byName.get(name);
       const op = operationFromMcpToolName(name, exposure.toolPrefix);
+      const former = formerTarget(catalogCandidates, op);
+      const candidate = byName.get(
+        former ? (mcpToolName(former.op, exposure.toolPrefix) ?? "") : name,
+      );
+      if (!candidate && former) return undefined;
       if (!candidate && op !== undefined) {
         const error = diagnose(op);
         if (error)
@@ -344,14 +546,17 @@ export function createMcpHandlers(
       }
       return candidate === undefined
         ? undefined
-        : dispatch(catalog, candidate.op, args, {
-            ...call,
-            caller: "agent",
-            cacheReplies: true,
-            ...(exposure.readOnly === undefined
-              ? {}
-              : { readOnly: exposure.readOnly }),
-          });
+        : warnFormer(
+            await dispatch(catalog, candidate.op, args, {
+              ...call,
+              caller: "agent",
+              cacheReplies: true,
+              ...(exposure.readOnly === undefined
+                ? {}
+                : { readOnly: exposure.readOnly }),
+            }),
+            former,
+          );
     },
   };
 }

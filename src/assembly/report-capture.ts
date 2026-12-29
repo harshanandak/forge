@@ -23,6 +23,7 @@ const sha256Hex = (text: string): string =>
 export interface ReportCapture {
   capture(failure: ReportFailure, harness: "cli" | "mcp"): void;
   ingest(harness?: "cli" | "mcp"): Promise<void>;
+  drain(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -32,7 +33,7 @@ export function createReportCapture(options: {
   readonly scopeRoot: string | undefined;
   readonly home: string | undefined;
 }): ReportCapture {
-  const state = LocalState.deviceRecords(options.deviceRoot);
+  const state = LocalState.deviceRecords(options.deviceRoot, false, "skip");
   let queue: Promise<void> = Promise.resolve();
   let ingestPromise: Promise<void> | undefined;
   let closed = false;
@@ -164,6 +165,9 @@ export function createReportCapture(options: {
         queue = ingestPromise;
       }
       return ingestPromise;
+    },
+    drain() {
+      return queue;
     },
     async close() {
       closed = true;

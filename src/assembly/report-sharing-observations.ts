@@ -430,7 +430,7 @@ export async function countSharedOpUsage(
     } finally {
       await reader.close();
     }
-    const writer = LocalState.deviceRecords(deviceRoot);
+    const writer = LocalState.deviceRecords(deviceRoot, false, "skip");
     try {
       const lease = await writer.acquire(true, signal);
       try {

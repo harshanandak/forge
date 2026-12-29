@@ -2,6 +2,7 @@ import type { McpCandidate } from "../../contract/mcp.ts";
 import { bindContext } from "../../contract/context.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { inputError } from "../../contract/input-error.ts";
+import { reservedPublisherRefusal } from "../../contract/naming.ts";
 import { SchemaRegistry } from "../../contract/schema.ts";
 import { discoveryOperations } from "../../generated/core-discovery.ts";
 import {
@@ -14,7 +15,7 @@ import type {
 } from "../../generated/types.ts";
 import {
   Catalog,
-  captureBlock,
+  captureInstalledBlock,
   type CapturedBlock,
   type FileCapturePort,
 } from "../catalog/index.ts";
@@ -104,8 +105,10 @@ export class BlockCatalog {
     return catalog.list().map((op) => {
       const { block, operation } = catalog.resolve(op);
       const entry = catalog.describe(op);
+      const rename = catalog.config.blocks[operation.instance]?.rename;
       return {
         ...entry,
+        ...(rename && operation.declaration.formerly ? { rename } : {}),
         declaredOp: operation.declaredOp,
         admitted: this.#admitted(block),
         docs: this.#docs(block)[operation.declaredOp]!,
@@ -157,7 +160,10 @@ export class BlockCatalog {
         if (candidates.length === 0)
           refuse("NOT_FOUND", "no captured candidate has this digest");
         for (const candidate of candidates) {
-          if (captureBlock(candidate.root, this.#capture).digest !== digest)
+          if (
+            captureInstalledBlock(candidate.root, this.#capture).digest !==
+            digest
+          )
             refuse(
               "INPUT_CONFLICT",
               "candidate bytes changed since capture; add again before admission",
@@ -178,7 +184,11 @@ export class BlockCatalog {
         };
       }
       const root = input.path!;
-      const block = captureBlock(root, this.#capture);
+      const block = captureInstalledBlock(root, this.#capture);
+      const reserved = reservedPublisherRefusal(block.manifest.id, {
+        path: root,
+      });
+      if (reserved) throw new ForgeFailure(reserved);
       this.#docs(block);
       const candidates = new Map(this.#candidates);
       const blockName = block.manifest.id.split("/").at(-1)!;

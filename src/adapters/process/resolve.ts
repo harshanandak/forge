@@ -10,6 +10,7 @@ import {
 import { lstat, open } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { homedir, tmpdir } from "node:os";
 import { windowsProcessStartTime } from "./windows-job.ts";
 import type { Unavailable } from "../../generated/types.ts";
@@ -239,6 +240,35 @@ function searchExecutable(
 }
 
 const gitPaths = new WeakMap<FileProbe, Map<Platform, ResolvedExecutable>>();
+const callerResolution = new AsyncLocalStorage<{
+  home: string;
+  temp: string;
+  systemRoot: string | undefined;
+  contention: { busy: boolean };
+  paths: typeof gitPaths;
+}>();
+export const resolutionTemp = (): string =>
+  callerResolution.getStore()?.temp ?? tmpdir();
+export function resolutionSystemRoot(): string | undefined {
+  const caller = callerResolution.getStore();
+  return caller ? caller.systemRoot : process.env.SystemRoot;
+}
+export function recordProcessLimit(): void {
+  const caller = callerResolution.getStore();
+  if (caller) caller.contention.busy = true;
+}
+export function withCallerResolution<T>(
+  contention: { busy: boolean },
+  home: string,
+  temp: string,
+  systemRoot: string | undefined,
+  run: () => T,
+): T {
+  return callerResolution.run(
+    { contention, home, temp, systemRoot, paths: new WeakMap() },
+    run,
+  );
+}
 
 /** Filesystem-only admission, including lexical ancestors of links pointing outside a checkout. */
 export function outsideRepository(
@@ -248,8 +278,10 @@ export function outsideRepository(
   probe: FileProbe = realFileProbe,
 ): boolean {
   const path = pathFor(platform);
+  const caller = callerResolution.getStore();
+  const home = caller ? caller.home : homedir();
   const temporary = [
-    tmpdir(),
+    resolutionTemp(),
     ...["TEMP", "TMP", "TMPDIR"].map((name) => envValue(env, name, platform)),
   ]
     .filter((value): value is string => !!value)
@@ -263,7 +295,7 @@ export function outsideRepository(
     if (probe.hasEntry(path.join(at, ".git"))) return false;
     if (
       probe.hasEntry(path.join(at, ".forge")) &&
-      (path.relative(probe.realpath(homedir()), probe.realpath(at)) !== "" ||
+      (path.relative(probe.realpath(home), probe.realpath(at)) !== "" ||
         ["config.yaml", "project.json"].some((marker) =>
           probe.hasEntry(path.join(at, ".forge", marker)),
         ))
@@ -285,14 +317,14 @@ export function resolveExecutable(
   const name = path.basename(executable);
   if (!(windows ? /^git(?:\.(?:exe|com|cmd|bat))?$/i : /^git$/).test(name))
     return searchExecutable(executable, env, platform, probe);
-  const cached = gitPaths.get(probe)?.get(platform);
+  const paths = callerResolution.getStore()?.paths ?? gitPaths;
+  const cached = paths.get(probe)?.get(platform);
   if (cached) return cached;
   const result = resolveOutsideRepository(executable, env, platform, probe);
   if (result.kind === "resolved") {
-    const cache =
-      gitPaths.get(probe) ?? new Map<Platform, ResolvedExecutable>();
+    const cache = paths.get(probe) ?? new Map<Platform, ResolvedExecutable>();
     cache.set(platform, result);
-    gitPaths.set(probe, cache);
+    paths.set(probe, cache);
   }
   return result;
 }

@@ -17,11 +17,22 @@ export interface V3Call {
   readonly method: string;
   readonly search: string;
   readonly presented: string | undefined;
+  readonly accept?: string;
+}
+
+export interface ServeCommandRateLimitOptions {
+  readonly windowMs?: number;
+  readonly writeTokenLimit?: number;
+  readonly writeProjectLimit?: number;
+  readonly tokenLimit?: number;
+  readonly projectLimit?: number;
+  readonly maxTrackedTokens?: number;
 }
 
 export interface V3HostOptions {
   readonly prefix?: string;
   readonly env?: unknown;
+  readonly commandRateLimit?: ServeCommandRateLimitOptions;
 }
 
 export interface SyncPush {
@@ -35,6 +46,7 @@ export interface SyncPush {
 export interface SyncRevoke {
   readonly project: string | undefined;
   readonly db: SqlDatabase;
+  readonly replaced?: boolean;
   readonly tokenIds: readonly string[];
 }
 
@@ -109,6 +121,56 @@ export interface ServeStorage {
   put(key: string, value: JsonValue | undefined): Promise<void>;
   delete(key: string): Promise<unknown>;
 }
+
+export interface DeviceRequest {
+  readonly id: string;
+  readonly device: string;
+  readonly fingerprint: string;
+  readonly name: string;
+  readonly requester: string;
+  readonly session: string;
+  readonly agent: string | null;
+  readonly harness: string | null;
+  readonly ttlMs: number;
+  readonly project: string;
+  readonly expiresAt: number;
+}
+
+export declare function handleDeviceRequest(
+  db: SqlDatabase,
+  seal: string,
+  project: string,
+  action: "request" | "redeem",
+  input: unknown,
+  now: number,
+): Promise<
+  { id: string; expiresAt: number; fingerprint: string } | { token: string }
+>;
+
+export declare function listDevices(
+  db: SqlDatabase,
+  seal: string,
+): readonly object[];
+export declare function pendingDevices(
+  db: SqlDatabase,
+  seal: string,
+  now: number,
+): DeviceRequest[];
+
+export declare function approveDevice(
+  db: SqlDatabase,
+  seal: string,
+  id: string,
+  fingerprint: string,
+  now: number,
+): DeviceRequest;
+
+export declare function denyDevice(
+  db: SqlDatabase,
+  seal: string,
+  id: string,
+  now: number,
+): DeviceRequest;
 
 export declare function createV3Host(options?: V3HostOptions): V3Host;
 

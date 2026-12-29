@@ -18,11 +18,13 @@ import { realFileProbe } from "../../src/adapters/process/resolve.ts";
 import { spawnSync } from "node:child_process";
 import { gitExecutable } from "../../tools/git-executable.ts";
 import { gitFixtureDirectory } from "../fixtures/git-resolution.ts";
+import { removeFixtureRoot } from "../blocks/report/fixture-cleanup.ts";
 import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
 import { reopenGitScope } from "../../src/assembly/saved-git-scope.ts";
-import type { CloudFetch } from "../../src/adapters/http/index.ts";
+import type { CloudFetch } from "../../src/ports/cloud-http.ts";
 import type {
   CredentialEntry,
+  IssuedCredential,
   CloudBinding,
 } from "../../src/assembly/cloud-profile.ts";
 
@@ -327,6 +329,7 @@ export interface Sandbox {
   readonly deviceRoot: string;
   readonly credentials: string;
   readonly binding: string;
+  readonly localBinding: string;
   close(): void;
 }
 /** A checkout (with a project identity unless told otherwise), a home folder and a device folder. */
@@ -349,7 +352,8 @@ export function sandbox(options: { manifest?: boolean } = {}): Sandbox {
     deviceRoot,
     credentials: join(home, ".forge", "cloud", "credentials.json"),
     binding: join(root, ".forge", "cloud.json"),
-    close: () => rmSync(dir, { recursive: true, force: true }),
+    localBinding: join(root, ".forge", "local.json"),
+    close: () => removeFixtureRoot(dir),
   };
 }
 
@@ -391,7 +395,7 @@ export function credentialJson(
 export function entry(
   now: number,
   change: Partial<CredentialEntry> = {},
-): CredentialEntry {
+): CredentialEntry & IssuedCredential {
   return {
     origin: ORIGIN,
     identity: PROJECT_ID,
@@ -423,6 +427,17 @@ export const json = (
     status,
     headers: { "content-type": "application/json", ...headers },
   });
+export const readEmptyProject: CloudFetch = () =>
+  Promise.resolve(
+    json({
+      ok: true,
+      op: "issue.list",
+      status: "OK",
+      result: { items: [], truncated: false },
+      warnings: [],
+    }),
+  );
+
 export const startBody = (change: Record<string, unknown> = {}) => ({
   ok: true,
   device_code: DEVICE_CODE,

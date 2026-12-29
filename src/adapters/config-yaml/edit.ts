@@ -1,4 +1,5 @@
-import { isMap, isNode, isScalar, parseDocument } from "./yaml.ts";
+import { isMap, isNode, isScalar, isSeq, parseDocument } from "./yaml.ts";
+import { canonicalJson, isObject } from "../../core/config/pointer.ts";
 import type { ConfigTextEdit } from "../../ports/config-codec.ts";
 
 /** Protected lines must survive in order, including repeated lines and their endings. */
@@ -25,7 +26,9 @@ export function editText(
 ): { text: string; formattingLost: boolean } {
   if (edits.length === 0) return { text: original, formattingLost: false };
   const input = original.replace(/\r\n|\r/g, "\n");
-  const doc = parseDocument(input);
+  const doc = parseDocument(input, { logLevel: "error" });
+  const refuseAliases = { maxAliasCount: 0 };
+  doc.toJS(refuseAliases);
   const allowed = new Set<number>();
   const lineStarts = [0];
   for (let i = 0; i < input.length; i++)
@@ -40,14 +43,51 @@ export function editText(
     }
     return low;
   };
+  const keyName = (key: unknown): string => {
+    if (isScalar(key)) {
+      if (key.value === null) return "";
+      if (
+        typeof key.value === "string" ||
+        typeof key.value === "number" ||
+        typeof key.value === "boolean"
+      )
+        return String(key.value);
+    }
+    const alone = Object.assign(doc.createNode({}), {
+      items: [doc.createPair(key, null)],
+    });
+    return Object.keys(alone.toJS(doc) as object).join();
+  };
+  const resolvePath = (path: readonly (string | number)[]): unknown[] => {
+    const resolved: unknown[] = [];
+    let cur: unknown = doc.contents;
+    for (const segment of path) {
+      if (isMap(cur)) {
+        const matches = cur.items.filter(
+          (p) => keyName(p.key) === String(segment),
+        );
+        const pair = matches.length === 1 ? matches[0] : undefined;
+        resolved.push(pair ? pair.key : segment);
+        cur = pair ? pair.value : cur.get(segment, true);
+      } else {
+        resolved.push(segment);
+        cur = isSeq(cur) ? cur.get(segment, true) : undefined;
+      }
+    }
+    return resolved;
+  };
   // Capture ranges before mutation; deleting a pair includes its key and inline comment.
   for (const edit of edits) {
-    const path = edit.from ?? edit.path;
+    const path = resolvePath(edit.from ?? edit.path);
     const node = doc.getIn(path, true);
     const parent = doc.getIn(path.slice(0, -1), true);
-    const pair = isMap(parent)
-      ? parent.items.find((p) => isScalar(p.key) && p.key.value === path.at(-1))
-      : undefined;
+    const key = path.at(-1);
+    const pair =
+      isMap(parent) && path.length > 0
+        ? parent.items.find(
+            (p) => p.key === key || (isScalar(p.key) && p.key.value === key),
+          )
+        : undefined;
     const start = isNode(pair?.key)
       ? pair.key.range?.[0]
       : isNode(node)
@@ -67,31 +107,60 @@ export function editText(
       for (let n = line(start); n <= last; n++) allowed.add(n);
     }
   }
+  const jsonOf = (n: unknown) => canonicalJson(isNode(n) ? n.toJS(doc) : n);
+  const reuse = (previous: unknown, value: unknown): unknown => {
+    if (!isNode(previous)) return doc.createNode(value);
+    if (jsonOf(previous) === canonicalJson(value)) return previous;
+    if ("items" in previous && previous.items.length > 0) {
+      if (isMap(previous) && isObject(value)) {
+        const added = new Map(Object.entries(value));
+        previous.items = previous.items.filter((pair) => {
+          const key = keyName(pair.key);
+          if (!added.has(key)) return false;
+          pair.value = reuse(pair.value, added.get(key));
+          return added.delete(key);
+        });
+        for (const [k, v] of added) previous.items.push(doc.createPair(k, v));
+        return previous;
+      }
+      if (!isMap(previous) && Array.isArray(value)) {
+        const items = previous.items;
+        const unused: (string | undefined)[] = items.map(jsonOf);
+        let next = 0;
+        previous.items = value.map((item: unknown) => {
+          const wanted = canonicalJson(item);
+          const ahead = unused.indexOf(wanted, next);
+          const at = ahead < 0 ? unused.indexOf(wanted) : ahead;
+          if (at < 0) return doc.createNode(item);
+          unused[at] = undefined;
+          next = at + 1;
+          return items[at];
+        });
+        return previous;
+      }
+    }
+    const node = doc.createNode(value);
+    if (previous.comment !== undefined) node.comment = previous.comment;
+    if (previous.commentBefore !== undefined)
+      node.commentBefore = previous.commentBefore;
+    if (previous.spaceBefore !== undefined)
+      node.spaceBefore = previous.spaceBefore;
+    if (isScalar(previous) && isScalar(node) && previous.type !== undefined)
+      node.type = previous.type;
+    return node;
+  };
   for (const edit of edits) {
-    const previous = doc.getIn(edit.from ?? edit.path, true);
-    if (edit.from) doc.deleteIn(edit.from);
+    const from = edit.from ? resolvePath(edit.from) : undefined;
+    const previous = doc.getIn(from ?? resolvePath(edit.path), true);
+    if (from) doc.deleteIn(from);
     if (!Object.hasOwn(edit, "value")) {
-      doc.deleteIn(edit.path);
+      doc.deleteIn(resolvePath(edit.path));
       continue;
     }
-    const node =
-      edit.from &&
-      isNode(previous) &&
-      JSON.stringify(previous.toJSON()) === JSON.stringify(edit.value)
-        ? previous
-        : doc.createNode(edit.value);
-    if (isNode(previous)) {
-      if (previous.comment !== undefined) node.comment = previous.comment;
-      if (previous.commentBefore !== undefined)
-        node.commentBefore = previous.commentBefore;
-      if (previous.spaceBefore !== undefined)
-        node.spaceBefore = previous.spaceBefore;
-      if (isScalar(previous) && isScalar(node) && previous.type !== undefined)
-        node.type = previous.type;
-    }
+    const node = reuse(previous, edit.value);
     // A bare `check:` is a scalar null, so replace scalar ancestors before setIn.
     for (let n = 1; n < edit.path.length; n++) {
-      const path = edit.path.slice(0, n),
+      const path = resolvePath(edit.path.slice(0, n)),
         old = doc.getIn(path, true);
       if (isScalar(old)) {
         const map = doc.createNode({});
@@ -99,7 +168,7 @@ export function editText(
         doc.setIn(path, map);
       }
     }
-    doc.setIn(edit.path, node);
+    doc.setIn(resolvePath(edit.path), node);
   }
   const indent = /^ +(?![ #])/m.exec(input)?.[0].length ?? 2;
   let text = doc.toString({ indent, lineWidth: 0, collectionStyle: "any" });

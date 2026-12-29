@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
+import { cap } from "./v3-capacity-boundary.fixture.ts";
 import { signRow } from "../../cloud/src/v3-seal.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import { guardFixture, newKey, noWrites, probe } from "./v3-project.fixture.ts";
@@ -527,7 +528,7 @@ test(
           "SELECT name FROM sqlite_schema WHERE name GLOB 'state_*' OR name GLOB 'domain_cloud_*'",
         )
         .all(),
-    ).toEqual([]);
+    ).toEqual([{ name: "domain_cloud_pragma" }]);
   },
   timeout,
 );
@@ -795,33 +796,13 @@ test(
   async () => {
     const b = await open("v3");
     using _db = b.f.db;
-    for (let index = 1; index <= 16; index++)
-      expect(
-        (
-          await b.raw(
-            "claim",
-            {
-              subject: `issue:cap-${index}`,
-              holder: holderFor(),
-              requestId: `cap-${index}`,
-              ttlMs: leaseMs,
-            },
-            b.token,
-          )
-        ).status,
-      ).toBe(200);
+    const claim = (index: number) =>
+      b.claim(`issue:cap-${index}`, b.token, { requestId: `cap-${index}` });
+    for (let index = 1; index <= cap.leases; index++)
+      expect((await claim(index)).status).toBe(200);
     const frames = commitCount(b.f);
     const effects = b.f.observeEffects();
-    const refused = await b.raw(
-      "claim",
-      {
-        subject: "issue:cap-17",
-        holder: holderFor(),
-        requestId: "cap-17",
-        ttlMs: leaseMs,
-      },
-      b.token,
-    );
+    const refused = await claim(cap.leases + 1);
     expect([refused.status, codeOf(refused)]).toEqual([
       503,
       "STORAGE_LIMIT_EXCEEDED",
@@ -830,21 +811,14 @@ test(
     expect(commitCount(b.f)).toBe(frames);
     expect((await b.holder("issue:cap-1")).status).toBe(200);
     b.restart();
-    const again = await b.raw(
-      "claim",
-      {
-        subject: "issue:cap-17",
-        holder: holderFor(),
-        requestId: "cap-17",
-        ttlMs: leaseMs,
-      },
-      b.token,
-    );
+    const again = await claim(cap.leases + 1);
     expect([again.status, codeOf(again)]).toEqual([
       503,
       "STORAGE_LIMIT_EXCEEDED",
     ]);
+    expect(commitCount(b.f)).toBe(frames);
     expect((await b.release("issue:cap-1", 1)).status).toBe(200);
+    expect((await claim(cap.leases + 1)).status).toBe(200);
     expect((await b.holder("issue:cap-1")).body).toMatchObject({
       ok: true,
       value: { subject: "issue:cap-1", generation: 1 },
@@ -1050,3 +1024,84 @@ test(
   },
   timeout,
 );
+
+for (const kind of ["v2", "v3"] as const) {
+  test(
+    `${kind} revoke keeps only leases covered through expiry`,
+    async () => {
+      const b = await open(kind);
+      using _db = b.f.db;
+      await issue(b.f, "laptop", "fixture", leaseMs);
+      expect((await b.claim("issue:equal")).status).toBe(200);
+      expect(
+        (await b.claim("issue:long", b.token, { ttlMs: leaseMs + 1 })).status,
+      ).toBe(200);
+      expect((await b.f.send("revoke", { id: b.token.id })).body).toMatchObject(
+        { value: { released: ["issue:long"] } },
+      );
+    },
+    timeout,
+  );
+
+  for (const typed of [false, true])
+    test(
+      `${kind} replay respects token expiry after sibling renewal (typed ${typed})`,
+      async () => {
+        const b = await open(kind);
+        using _db = b.f.db;
+        const short = await issue(b.f, "laptop", "fixture", leaseMs);
+        const subject = "issue:work-1";
+        if (typed)
+          expect(
+            (
+              await b.raw("command", {
+                op: "issue.create",
+                requestId: "create",
+                input: { title: "Fixture" },
+                context: { actor },
+              })
+            ).status,
+          ).toBe(200);
+        const claim = () =>
+          typed
+            ? b.raw(
+                "command",
+                {
+                  op: "issue.claim",
+                  requestId: "claim",
+                  input: { id: "forge-1", ttlSeconds: 20 },
+                  context: { actor, session: { id: "fixture" } },
+                },
+                short,
+              )
+            : b.claim(subject, short, { ttlMs: 20_000 });
+        expect((await claim()).status).toBe(200);
+        const renew = () =>
+          typed
+            ? b.raw(
+                "command",
+                {
+                  op: "issue.renew",
+                  requestId: "renew-short",
+                  input: { id: "forge-1", ttlSeconds: 60 },
+                  context: {
+                    actor,
+                    session: { id: "fixture" },
+                    leaseGeneration: 1,
+                  },
+                },
+                short,
+              )
+            : b.renew(subject, 1, short, { requestId: "short-renew" });
+        expect((await renew()).status).toBe(200);
+        expect((await claim()).status).toBe(200);
+        expect((await renew()).status).toBe(200);
+        expect(
+          (await b.renew(subject, 1, b.token, { ttlMs: 3 * leaseMs })).status,
+        ).toBe(200);
+        expect(codeOf(await claim())).toBe("INPUT_INVALID");
+        expect(codeOf(await renew())).toBe("INPUT_INVALID");
+      },
+      timeout,
+    );
+}

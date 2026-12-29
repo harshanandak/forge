@@ -283,6 +283,7 @@ export async function cloudRig(
       throw new Error("the loopback server has no port");
     const origin = `https://127.0.0.1:${address.port}`;
     const root = realpathSync(s.root);
+    const bindingName = identity === undefined ? "cloud.json" : "local.json";
 
     writeFileSync(
       join(s.root, ".forge", "config.yaml"),
@@ -305,7 +306,7 @@ export async function cloudRig(
         s.binding,
         `${JSON.stringify(fx.bindingFor({ origin }))}\n`,
       );
-      await credentialStore(openCloudFiles(s.home)).save(
+      await credentialStore(openCloudFiles({ deviceRoot: s.deviceRoot })).save(
         fx.entry(Date.now(), { origin }),
       );
     }
@@ -420,15 +421,13 @@ export async function cloudRig(
         // The local store is .forge/state.sqlite, its journal files and its re-init folders: none may exist.
         expect(readdirSync(join(s.root, ".forge")).sort()).toEqual([
           ...(authorityIdentity ? ["authority.lock"] : []),
-          "cloud.json",
-          "config.yaml",
-          "project.json",
+          ...["config.yaml", "project.json", bindingName].sort(),
         ]);
         for (const canary of canaries)
           expect(out.stdout + out.stderr).not.toContain(canary);
         const leaked = filesUnder(s.dir).filter(
           (path) =>
-            path !== s.credentials &&
+            path !== join(s.deviceRoot, "cloud", "credentials.json") &&
             canaries.some((canary) =>
               readFileSync(path, "utf8").includes(canary),
             ),
@@ -436,7 +435,10 @@ export async function cloudRig(
         expect(leaked).toEqual([]);
       },
       profile: () =>
-        [s.binding, s.credentials].map((path) =>
+        [
+          join(s.root, ".forge", bindingName),
+          join(s.deviceRoot, "cloud", "credentials.json"),
+        ].map((path) =>
           existsSync(path)
             ? createHash("sha256").update(readFileSync(path)).digest("hex")
             : null,

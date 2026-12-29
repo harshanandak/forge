@@ -58,8 +58,8 @@ export const firstSliceMutations: readonly FirstSliceMutation[] = [
   },
   {
     file: "src/assembly/index.js",
-    from: "readyBindings(active, name);",
-    to: "void 0;",
+    from: "if (required.optional && provider === undefined)",
+    to: "if (required.optional)",
     mode: "implicit-bindings",
     fixture: "review-two",
     evidence: "unsupported implicit bindings must not be advertised",
@@ -82,8 +82,8 @@ export const firstSliceMutations: readonly FirstSliceMutation[] = [
   },
   {
     file: "src/assembly/state-namespace.js",
-    from: "return `~copy/report/${hex}`;",
-    to: "return id;",
+    from: "return id;",
+    to: 'return "forge/report";',
     mode: "report-namespace",
     fixture: "review-two",
     evidence: "packed report probe exposed legacy report sentinel",
@@ -138,10 +138,10 @@ export const firstSliceMutations: readonly FirstSliceMutation[] = [
   },
   {
     file: "src/assembly/command.js",
-    from: "...localCommandOptions(assembly, catalog),",
-    to: "...localCommandOptions(assembly, { list: () => [], invoke: catalog.invoke }),",
+    from: "...localCommandOptions(assembly, catalog, capture),",
+    to: "...localCommandOptions(assembly, { list: () => [], invoke: catalog.invoke }, capture),",
     mode: "all",
-    evidence: "Unknown operation: config.show",
+    evidence: "Unknown command",
   },
   {
     file: "src/assembly/state-client.js",

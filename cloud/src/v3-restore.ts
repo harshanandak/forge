@@ -1,3 +1,4 @@
+import { stampFormat } from "./format-guard.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   canonicalJson,
@@ -31,6 +32,8 @@ import {
 import {
   authenticateManifest,
   isVerifiedManifest,
+  signRestoreGroup,
+  verifyRestoreGroup,
   type Manifest,
   type Seal,
   type VerifiedManifest,
@@ -351,7 +354,13 @@ export function verifyV3Portable(
         yield body!;
       }
     };
+    let minReader = 2;
     const inspectTranscript = (_body: string, frames: readonly unknown[]) => {
+      for (const frame of frames) {
+        if (!isObject(frame)) continue;
+        if (frame.operation === "issue.reopen") minReader = 4;
+        if (frame.operation === "issue.dep") minReader = Math.max(3, minReader);
+      }
       const member = transcriptMembers[transcripts.length]!;
       transcripts.push({
         id: member.id,
@@ -409,7 +418,7 @@ export function verifyV3Portable(
       manifest.tombstoneDigest === undefined ||
         tombstoneDigestOf(image) === manifest.tombstoneDigest,
     );
-    return { stats, image, transcripts };
+    return { stats, image, transcripts, minReader };
   } catch (error) {
     let out = error;
     if (
@@ -507,42 +516,88 @@ export function readPortableObject(
   check(OBJECT_KEY.test(r2Key));
   check(bytes.length <= maxBytes);
   check(digestBytes(bytes) === `sha256:${r2Key.slice(-64)}`);
-  let text: string;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    check(false);
+  const bom =
+    bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+  const raw = Buffer.from(
+    bytes.buffer,
+    bytes.byteOffset + bom,
+    bytes.byteLength - bom,
+  );
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  function decodeRange(start: number, end: number): string {
+    try {
+      return decoder.decode(raw.subarray(start, end));
+    } catch {
+      check(false);
+    }
   }
-  const input = parse(text!);
-  check(isObject(input) && Object.keys(input).length === 3);
-  const { manifest: manifestValue, pin, pages: pageValues } = input;
-  check(typeof pin === "string" && Array.isArray(pageValues));
+  const prefix = '{"manifest":';
+  const middle = ',"pages":[';
+  const suffix = '],"pin":';
+  const split = raw.lastIndexOf(middle);
+  const end = raw.lastIndexOf(suffix);
+  check(split > prefix.length && end > split);
+  const manifestValue = parse(decodeRange(prefix.length, split));
+  const pin = parse(decodeRange(end + suffix.length, raw.length - 1));
+  check(typeof pin === "string");
   const manifest = manifestOf(seal, manifestValue, pin);
   check(
     isObject(manifestValue) &&
       r2Key === objectKeyOf(seal, manifestValue.format, bytes),
   );
-  check(pageValues.length === manifest.members.length);
+  let offset = split + middle.length;
+  check(
+    decodeRange(0, offset) === prefix + canonicalJson(manifestValue) + middle,
+  );
+  check(decodeRange(end, raw.length) === suffix + JSON.stringify(pin) + "}");
   const pages = new Map<string, string>();
-  const entries: PortablePage[] = [];
-  for (const [index, value] of pageValues.entries()) {
-    check(
-      isObject(value) &&
-        Object.keys(value).length === 2 &&
-        typeof value.id === "string" &&
-        typeof value.body === "string",
-    );
-    const member = manifest.members[index]!;
-    check(value.id === member.id && matches(value.body, member));
-    entries.push({ id: value.id, body: value.body });
-    pages.set(value.id, value.body);
+  const quote = 0x22;
+  const backslash = 0x5c;
+  const scratch = new Uint8Array(
+    manifest.members.reduce((max, member) => Math.max(max, member.bytes), 0),
+  );
+  for (const member of manifest.members) {
+    const opening = pages.size === 0 ? '{"body":"' : ',{"body":"';
+    const start = offset + opening.length;
+    check(decodeRange(offset, start) === opening);
+    const marker = raw.indexOf('","id":', start);
+    check(marker >= start && marker < end);
+    const closing = '","id":' + JSON.stringify(member.id) + "}";
+    offset = marker + closing.length;
+    check(offset <= end && decodeRange(marker, offset) === closing);
+    let count = 0;
+    let escaped = false;
+    for (let at = start; at < marker; at++) {
+      let byte = raw[at]!;
+      check(byte >= 0x20 && byte !== quote);
+      if (byte === backslash) {
+        at++;
+        check(at < marker);
+        byte = raw[at]!;
+        if (byte !== quote && byte !== backslash) {
+          escaped = true;
+          break;
+        }
+      }
+      scratch[count++] = byte;
+    }
+    let body: unknown;
+    if (escaped) {
+      const token = decodeRange(start - 1, marker + 1);
+      body = parse(token);
+      check(JSON.stringify(body) === token);
+    } else {
+      check(count === member.bytes);
+      try {
+        body = decoder.decode(scratch.subarray(0, count));
+      } catch {
+        check(false);
+      }
+    }
+    check(matches(body, member));
+    pages.set(member.id, body);
   }
-  let offset = 0;
-  for (const piece of portablePieces(manifestValue, entries, pin)) {
-    check(text!.startsWith(piece, offset));
-    offset += piece.length;
-  }
-  check(offset === text!.length);
+  check(offset === end);
   check(pages.size === manifest.members.length);
   return {
     r2Key,
@@ -576,7 +631,7 @@ export function restoreV3Object(
     rejectOldCommits(db);
     check(!hasV3Restore(db), "RESTORE_TARGET_NOT_EMPTY");
     check(!hasPriorV3RestoreState(db), "RESTORE_TARGET_NOT_EMPTY");
-    const { stats, image, transcripts } = verifyV3Portable(
+    const { stats, image, transcripts, minReader } = verifyV3Portable(
       db,
       seal,
       portable.manifest,
@@ -595,6 +650,7 @@ export function restoreV3Object(
       transcripts,
       transcriptPages,
     );
+    if (minReader > 2) stampFormat(db, minReader);
     if (portable.manifest.projectIdentity !== undefined)
       bindProjectIdentity(db, seal, project, portable.manifest.projectIdentity);
     const sql = watch(db);
@@ -665,6 +721,119 @@ export function restoreV3Object(
   });
 }
 
+const GROUP_SIZE = 64;
+const GROUP_PURPOSE = "forge/v3/restore-group/1";
+const GROUP_BYTES = 32 * 1024;
+const isGroupAnchor = (page: number) =>
+  page === 1 || (page > 0 && page % GROUP_SIZE === 0);
+
+function sealRestoreGroup(
+  seal: Seal,
+  project: string,
+  pin: unknown,
+  page: number,
+  manifest: VerifiedManifest,
+) {
+  check(typeof pin === "string");
+  const group = Math.floor(page / GROUP_SIZE);
+  const start = group ? group * GROUP_SIZE : 1;
+  const payload = {
+    purpose: GROUP_PURPOSE,
+    project,
+    pin,
+    group,
+    total: manifest.members.length,
+    members: manifest.members
+      .slice(start, (group + 1) * GROUP_SIZE)
+      .map(({ id, bytes, hash }, i) => ({ page: start + i, id, bytes, hash })),
+  };
+  return canonicalJson({
+    ...payload,
+    mac: signRestoreGroup(seal, canonicalJson(payload)),
+  });
+}
+
+function fastRestoreMember(
+  db: SqlDatabase,
+  seal: Seal,
+  project: string,
+  page: number,
+  id: string,
+  pin: string | null,
+) {
+  const idMatch = /^(directory|snapshot|transcript):(0|[1-9][0-9]*)$/.exec(id);
+  check(idMatch !== null && page < ROSTER_PAGES);
+  const [kind, ord] = [idMatch[1], Number(idMatch[2])];
+  let b = kind === "snapshot" ? page - ord : 0;
+  if (kind === "directory" && ord === page && page < DIRECTORY_PAGES)
+    b = DIRECTORY_PAGES;
+  if (kind === "transcript" && (page - ord) % 2 === 0) b = (page - ord) / 2;
+  check(b >= 1 && b <= DIRECTORY_PAGES && (b & (b - 1)) === 0);
+  check(kind !== "snapshot" || ord < b);
+  const group = Math.floor(page / GROUP_SIZE);
+  const start = group ? group * GROUP_SIZE : 1;
+  const at = (i: number) =>
+    i < b
+      ? `directory:${i}`
+      : i < 2 * b
+        ? `snapshot:${i - b}`
+        : `transcript:${i - 2 * b}`;
+  const [prevId, anchorId] = [at(page - 1), at(start)];
+  const rows = db.all(
+    `SELECT id, CASE WHEN id=? THEN manifest END AS manifest, CASE WHEN id='directory:0' THEN pin END AS pin FROM ${STAGE} WHERE id IN (?, ?, ?, 'directory:0')`,
+    [anchorId, id, prevId, anchorId],
+  );
+  const byId = (k: string) => rows.find((r) => r.id === k);
+  if (byId(id) !== undefined) return undefined;
+  const stagePin = byId("directory:0")?.pin;
+  const anchor = byId(anchorId);
+  check(
+    typeof stagePin === "string" &&
+      byId(prevId) !== undefined &&
+      anchor !== undefined &&
+      (pin === null || pin === stagePin),
+  );
+  const raw = anchor.manifest;
+  if (raw === null) return undefined;
+  check(
+    typeof raw === "string" &&
+      Buffer.byteLength(raw) <= GROUP_BYTES &&
+      withinRestoreBudget(raw),
+  );
+  const value = parse(raw);
+  check(isObject(value) && Object.keys(value).length === 7);
+  const { mac, ...payload } = value;
+  const { total, members } = payload;
+  check(
+    typeof mac === "string" &&
+      payload.purpose === GROUP_PURPOSE &&
+      payload.project === project &&
+      payload.pin === stagePin &&
+      payload.group === group &&
+      isNat(total) &&
+      total >= MIN_MEMBERS &&
+      total <= ROSTER_PAGES &&
+      Array.isArray(members) &&
+      members.length > 0 &&
+      members.length === Math.min(total, (group + 1) * GROUP_SIZE) - start &&
+      verifyRestoreGroup(seal, canonicalJson(payload), mac),
+  );
+  if (page === total - 1) return undefined;
+  const m: unknown = members[page - start];
+  check(
+    page >= start &&
+      page < total &&
+      isObject(m) &&
+      Object.keys(m).length === 4 &&
+      m.page === page &&
+      m.id === id &&
+      isNat(m.bytes) &&
+      m.bytes <= PAGE_BYTES &&
+      isDigest(m.hash),
+  );
+  return { id: m.id, bytes: m.bytes, hash: m.hash };
+}
+
 export function restoreV3Page(
   db: SqlDatabase,
   seal: Seal,
@@ -696,7 +865,23 @@ export function restoreV3Page(
       "RESTORE_TARGET_NOT_EMPTY",
     );
     const table = restored ? PAGES : STAGE;
-    const staged = hasV3Restore(db)
+    const hasStage = hasV3Restore(db);
+    if (!restored && hasStage && page > 1 && !isGroupAnchor(page)) {
+      const member = fastRestoreMember(db, seal, project, page, id, pin);
+      if (member !== undefined) {
+        check(matches(body, member));
+        db.run(`INSERT INTO ${STAGE} VALUES (?, ?, ?, ?, ?, ?)`, [
+          id,
+          sealBody(db, "page", id, body),
+          request,
+          null,
+          pin,
+          0,
+        ]);
+        return { page, verified: false };
+      }
+    }
+    const staged = hasStage
       ? db.all(`SELECT id, request, manifest, pin, verified FROM ${STAGE}`)
       : [];
     const first = staged.find((row) => row.id === "directory:0");
@@ -715,7 +900,7 @@ export function restoreV3Page(
         if (manifest.projectIdentity !== undefined)
           bindProjectIdentity(db, seal, project, manifest.projectIdentity);
         const reader = tablePageReader(db, table);
-        const { stats, image, transcripts } = verify(
+        const { stats, image, transcripts, minReader } = verify(
           db,
           seal,
           manifest,
@@ -724,6 +909,7 @@ export function restoreV3Page(
           restored ? undefined : (error) => (eligible = error),
         );
         if (!restored) {
+          if (minReader > 2) stampFormat(db, minReader);
           if (manifest.transcripts.length > transcriptPages)
             throw (eligible = fail(
               "STORAGE_LIMIT_EXCEEDED",
@@ -817,11 +1003,15 @@ export function restoreV3Page(
       db.exec(
         `CREATE TABLE ${STAGE} (id TEXT PRIMARY KEY, body TEXT NOT NULL, request TEXT NOT NULL, manifest TEXT, pin TEXT, verified INTEGER NOT NULL) WITHOUT ROWID`,
       );
+    const anchorRecord =
+      !verified && isGroupAnchor(page) && page + 1 < manifest.members.length - 1
+        ? sealRestoreGroup(seal, project, first?.pin, page, manifest)
+        : null;
     db.run(`INSERT INTO ${STAGE} VALUES (?, ?, ?, ?, ?, ?)`, [
       id,
       sealBody(db, "page", id, body),
       request,
-      page === 0 ? canonicalJson(input.manifest) : null,
+      page === 0 ? canonicalJson(input.manifest) : anchorRecord,
       pin,
       Number(verified),
     ]);

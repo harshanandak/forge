@@ -53,7 +53,7 @@ async function openSenderWriter(
   deviceRoot: string,
   signal: AbortSignal,
 ): Promise<{ state: LocalState; owner: StateOwner } | undefined> {
-  const state = LocalState.deviceRecords(deviceRoot);
+  const state = LocalState.deviceRecords(deviceRoot, false, "skip");
   const owner = await state.open(true, signal, true);
   if (!owner) {
     await state.close().catch(() => undefined);

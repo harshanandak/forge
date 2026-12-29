@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAssembly, localCall } from "../../src/assembly/index.ts";
 import { blockCapture } from "../../src/assembly/capture.ts";
@@ -649,6 +649,19 @@ test("memory-only projects keep host operations and unknown names on main's path
   }
 });
 
+test("a configured prefix skips origin on issue create", async () => {
+  const project = await fixture(true, "configured");
+  try {
+    project.resetTrace();
+    expect(
+      await project.call(["issue", "create", "--title", "First"]),
+    ).toMatchObject({ id: "configured-1" });
+    expect(project.originQueries(), project.diagnostics()).toBe(0);
+  } finally {
+    await project.close();
+  }
+}, 30000);
+
 test("enabled work derives a fresh origin prefix on each issue create", async () => {
   const project = await fixture(true);
   try {
@@ -824,7 +837,9 @@ test("a project store that cannot open refuses without writing another project's
         error: { code: "UNAVAILABLE" },
       });
       if (result.ok) throw new Error("Blocked project unexpectedly wrote");
-      expect(result.error.message).toContain(`Project ${blocked.root}:`);
+      expect(result.error.message).toContain(
+        `Project ${basename(blocked.root)}: `,
+      );
       expect(readFileSync(path)).toEqual(before);
       expect(done(await other.invoke("issue.list"))).toMatchObject({
         items: [{ id: "forge-1", title: "Other project's issue" }],

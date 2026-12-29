@@ -11,12 +11,12 @@ import {
 import {
   QUOTA_SNAPSHOT_SCHEMA_VERSION,
   type QuotaSnapshot,
-} from "../../src/blocks/agent-config/quota-pace.ts";
+} from "../../src/blocks/routing/quota-pace.ts";
 import {
   resolveRouteChain,
   type VerifiedScope,
-} from "../../src/blocks/agent-config/resolve-route.ts";
-import { validateRoutingPolicy } from "../../src/blocks/agent-config/routing-policy.ts";
+} from "../../src/blocks/routing/resolve-route.ts";
+import { validateRoutingPolicy } from "../../src/blocks/routing/routing-policy.ts";
 
 setDefaultTimeout(5000);
 

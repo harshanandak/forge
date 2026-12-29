@@ -4,11 +4,11 @@ import { below, SECRET_REF, type ConfigProblem } from "./secrets.ts";
 const PLACEHOLDER = /^!|\$\{|\{(?:env|file):/;
 
 type Entry = Readonly<Record<string, unknown>>;
-type Stdio = Extract<McpServer, { readonly command: string }>;
+type Local = Extract<McpServer, { readonly command: unknown }>;
+type Stdio = Omit<Local, "command" | "harnesses"> & {
+  readonly command: string;
+};
 type Http = Extract<McpServer, { readonly url: string }>;
-
-const LOGIN_VARIABLE = "DOPPLER_TOKEN";
-const usesDoppler = ({ command }: Stdio): boolean => command === "doppler";
 
 interface SecretHeader {
   readonly name: string;
@@ -31,49 +31,51 @@ interface SecretEnvironment {
   readonly reference: string;
 }
 
-interface SecretServer {
-  readonly command: string;
-  readonly args: readonly string[];
-  readonly plain: Readonly<Record<string, string>>;
-  readonly secrets: readonly SecretEnvironment[];
+interface Provider {
+  readonly login?: string;
+  readonly experimental?: true;
+  readonly flags: (
+    block: SecretBlock,
+    secrets: readonly SecretEnvironment[],
+  ) => string[] | undefined;
 }
 
-type SecretWrapper = (
-  block: SecretBlock,
-  server: SecretServer,
-) => Stdio | undefined;
-
-const PROVIDER_REQUIREMENTS =
-  "Set secretBlock to doppler with a project and config, or deadbolt with experimental true, to start this server.";
-
-const SECRET_PROVIDERS: Readonly<
-  Record<SecretBlock["provider"], SecretWrapper>
+export const SECRET_PROVIDERS: Readonly<
+  Record<SecretBlock["provider"], Provider>
 > = {
-  doppler: ({ project, config }, { command, args, plain, secrets }) => {
-    if (!project || !config) return undefined;
-    const scope = ["--project", project, "--config", config];
-    const only = ["--only-secrets", secrets.map(({ name }) => name).join(",")];
-    return {
-      command: "doppler",
-      args: ["run", ...scope, ...only, "--", command, ...args],
-      env: plain,
-    };
+  doppler: {
+    login: "DOPPLER_TOKEN",
+    flags: ({ project, config }, secrets) =>
+      project && config
+        ? [
+            "--project",
+            project,
+            "--config",
+            config,
+            "--only-secrets",
+            secrets.map(({ name }) => name).join(","),
+          ]
+        : undefined,
   },
-  deadbolt: (_block, { command, args, plain, secrets }) => ({
-    command: "deadbolt",
-    args: [
-      "run",
-      ...secrets.flatMap(({ name, reference }) => [
+  deadbolt: {
+    experimental: true,
+    flags: (_, secrets) =>
+      secrets.flatMap(({ name, reference }) => [
         "--env",
         `${name}=${reference.replace(/^secret:\/\//, "deadbolt://")}`,
       ]),
-      "--",
-      command,
-      ...args,
-    ],
-    env: plain,
-  }),
+  },
 };
+
+function loginVariables({ command }: Stdio): string[] {
+  const login = Object.entries(SECRET_PROVIDERS).find(
+    ([name]) => name === command,
+  )?.[1].login;
+  return login ? [login] : [];
+}
+
+const PROVIDER_REQUIREMENTS =
+  "Set secretBlock to doppler with a project and config, or deadbolt with experimental true, to start this server.";
 
 interface Target {
   readonly path: string;
@@ -128,7 +130,7 @@ const TARGETS: Readonly<Record<string, Target>> = {
     key: ["mcp_servers"],
     stdio: (server) => ({
       ...server,
-      env_vars: usesDoppler(server) ? [LOGIN_VARIABLE] : [],
+      env_vars: loginVariables(server),
     }),
     http: codexHttp,
   },
@@ -167,9 +169,9 @@ const TARGETS: Readonly<Record<string, Target>> = {
     stdio: (server) => ({
       ...server,
       env: {
-        ...(usesDoppler(server) && {
-          [LOGIN_VARIABLE]: `\${${LOGIN_VARIABLE}}`,
-        }),
+        ...Object.fromEntries(
+          loginVariables(server).map((name) => [name, `\${${name}}`]),
+        ),
         ...server.env,
       },
     }),
@@ -188,6 +190,7 @@ export type McpRenderResult =
   | {
       readonly ok: true;
       readonly rendered: readonly RenderedServers[];
+      readonly excluded?: readonly string[];
       readonly unsupported: readonly string[];
       readonly variables: readonly string[];
     }
@@ -240,7 +243,10 @@ export function renderedHttpVariables(
   return [...found].sort();
 }
 
-export function renderMcp(bundle: CompiledSystemBundle): McpRenderResult {
+export function renderMcp(
+  bundle: CompiledSystemBundle,
+  platform: string,
+): McpRenderResult {
   const { manifest, mcpServers, secretVariables } = bundle;
   const { harnesses, mcp = "", secretBlock } = manifest.profile;
   const problems: ConfigProblem[] = [];
@@ -263,17 +269,28 @@ export function renderMcp(bundle: CompiledSystemBundle): McpRenderResult {
       "Declare this variable and reference in secrets/schema.json.",
     );
 
-  const prepareStdio = (server: Stdio, at: string): Stdio => {
-    const { command, args = [], env = {} } = server;
-    for (const [index, value] of [command, ...args].entries()) {
-      const place = index === 0 ? `${at}/command` : `${at}/args/${index - 1}`;
+  const prepareStdio = (
+    server: Local,
+    name: string,
+    at: string,
+    active: boolean,
+  ): Stdio | undefined => {
+    const { harnesses: _selection, ...settings } = server;
+    const { command, args = [], env = {} } = settings;
+    const checkArgument = (value: string, place: string) => {
       if (secretIn(value, place) !== undefined)
         refuse(
           "SECRET_IN_ARGUMENT",
           place,
           "Other programs can read a command line; pass this secret in env.",
         );
-    }
+    };
+    if (typeof command === "string") checkArgument(command, `${at}/command`);
+    else
+      for (const [os, value] of Object.entries(command))
+        checkArgument(value, `${at}/command/${os}`);
+    for (const [index, value] of args.entries())
+      checkArgument(value, `${at}/args/${index}`);
     const plain: Record<string, string> = {};
     const secrets: SecretEnvironment[] = [];
     for (const [name, value] of Object.entries(env)) {
@@ -283,26 +300,40 @@ export function renderMcp(bundle: CompiledSystemBundle): McpRenderResult {
         secrets.push({ name, reference: value });
       else undeclared(place);
     }
-    if (secrets.length === 0) return server;
+    if (!active) return;
+    const executable =
+      typeof command === "string"
+        ? command
+        : Object.hasOwn(command, platform)
+          ? command[platform as keyof typeof command]
+          : undefined;
+    if (executable === undefined) {
+      refuse(
+        "MCP_COMMAND_MISSING",
+        `${at}/command/${platform}`,
+        `Server ${name} needs a command for ${platform}.`,
+      );
+      return;
+    }
+    if (secrets.length === 0) return { ...settings, command: executable };
     secrets.sort(({ name: left }, { name: right }) =>
       left < right ? -1 : left > right ? 1 : 0,
     );
-    const wrapped = secretBlock
-      ? SECRET_PROVIDERS[secretBlock.provider](secretBlock, {
-          command,
-          args,
-          plain,
-          secrets,
-        })
-      : undefined;
-    if (!wrapped) {
+    const flags =
+      secretBlock &&
+      SECRET_PROVIDERS[secretBlock.provider].flags(secretBlock, secrets);
+    if (!secretBlock || !flags) {
       refuse("SECRET_PROVIDER", at, PROVIDER_REQUIREMENTS);
-      return server;
+      return;
     }
-    return wrapped;
+    return {
+      command: secretBlock.provider,
+      args: ["run", ...flags, "--", executable, ...args],
+      env: plain,
+    };
   };
 
-  const prepareHttp = (server: Http, at: string): Remote => {
+  const prepareHttp = (server: Http, at: string, active: boolean): Remote => {
     secretIn(server.url, `${at}/url`);
     const plain: Record<string, string> = {};
     const secrets: SecretHeader[] = [];
@@ -315,41 +346,74 @@ export function renderMcp(bundle: CompiledSystemBundle): McpRenderResult {
       if (ref === undefined) plain[name] = value;
       else if (variable === undefined) undeclared(place);
       else {
-        variables.add(variable);
+        if (active) variables.add(variable);
         secrets.push({ name, prefix: value.slice(0, -ref.length), variable });
       }
     }
     return { url: server.url, plain, secrets };
   };
 
-  const prepared = Object.entries(mcpServers).map(([name, server]) => {
+  const excluded: string[] = [];
+  const unsupported = new Set<string>();
+  const prepared: {
+    name: string;
+    at: string;
+    destinations: readonly string[];
+    entry: (target: Target) => Entry | string;
+  }[] = [];
+  for (const [name, server] of Object.entries(mcpServers)) {
     const at = `/mcpServers/${name}`;
+    const destinations = harnesses.filter(
+      (h) => !server.harnesses || server.harnesses.includes(h),
+    );
+    if (server.harnesses && destinations.length === 0) excluded.push(name);
+    for (const h of destinations) if (!TARGETS[h]) unsupported.add(h);
+    const legacy =
+      !server.harnesses &&
+      (!("command" in server) || typeof server.command === "string");
+    const active = legacy || destinations.some((h) => TARGETS[h]);
     if ("command" in server) {
-      const stdio = prepareStdio(server, at);
-      return { name, at, entry: (target: Target) => target.stdio(stdio) };
+      const stdio = prepareStdio(server, name, at, active);
+      if (stdio)
+        prepared.push({
+          name,
+          at,
+          destinations,
+          entry: (target) => target.stdio(stdio),
+        });
+    } else {
+      const remote = prepareHttp(server, at, active);
+      if (active)
+        prepared.push({
+          name,
+          at,
+          destinations,
+          entry: (target) => target.http(remote),
+        });
     }
-    const remote = prepareHttp(server, at);
-    return { name, at, entry: (target: Target) => target.http(remote) };
-  });
+  }
   const rendered = harnesses.flatMap((harness): RenderedServers[] => {
     const target = TARGETS[harness];
-    if (!target || prepared.length === 0) return [];
+    if (!target) return [];
     const servers: Record<string, Entry> = {};
-    for (const { name, at, entry } of prepared) {
+    for (const { name, at, entry, destinations } of prepared) {
+      if (!destinations.includes(harness)) continue;
       const value = entry(target);
       if (typeof value === "string")
         refuse("SECRET_HEADER_UNSUPPORTED", at, value);
       else servers[name] = withoutEmpty(value);
     }
+    if (Object.keys(servers).length === 0) return [];
     const { path, key } = target;
     return [{ harness, path, key, servers }];
   });
   if (problems.length > 0) return { ok: false, problems };
-  const unsupported = harnesses.filter((name) => !TARGETS[name]);
+
   return {
     ok: true,
     rendered,
-    unsupported: prepared.length > 0 ? unsupported : [],
+    unsupported: harnesses.filter((h) => unsupported.has(h)),
+    ...(excluded.length ? { excluded } : {}),
     variables: [...variables].sort(),
   };
 }

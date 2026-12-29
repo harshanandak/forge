@@ -7,7 +7,6 @@
     "project",
     "device",
     "tokenId",
-    "expiresAt",
     "binding",
     "transport"
   ],
@@ -16,12 +15,12 @@
     "project": { "type": "string" },
     "device": { "type": "string" },
     "tokenId": { "type": "string" },
-    "expiresAt": { "type": "string" },
     "binding": { "enum": ["created", "unchanged"] },
     "transport": {
       "enum": ["direct", "ssh", "cloudflared", "tailscale"]
     },
     "supervisorPid": { "type": "integer" },
+    "tunnelsLeft": { "type": "integer", "minimum": 1 },
     "guidance": { "type": "string" },
     "tailscaleAddress": { "type": "string" }
   }

@@ -43,7 +43,7 @@ Forge review rules. See [AGENTS.md](AGENTS.md). CI guards what it can (`test/str
 
 - Tests need a third timeout argument, `{ timeout }`, or file-level `setDefaultTimeout(<ms>)`. **Guard:** `test-timeouts`.
 - Inject clocks and fake process ports in unit tests. Run real git and subprocesses only in a labelled integration lane.
-- No in-run test or check retries, retry loops, or raised timeouts. Rerun a failed CI run at most once, only to classify the failure. A pass on rerun confirms a flake. Keep the check enabled and the fix open. Find or file one issue per signature (job, test, first error line). Comment there and increment its count on every repeat. Close only with a root-cause fix and deterministic regression test, or proof the named failure mechanism cannot happen.
+- For failed checks, follow the [flake and load rule](templates/delivery/skills/forge-review/SKILL.md#red-checks).
 - Test each guard against the bad input it addresses. For concurrency or authority fixes, inject the fault and show the journey fails without the fix.
 - CI acceptance runs the real artifact. At minimum, `bun run test:pack` packs once, installs with npm on Node without Bun, and runs `forge --version` and all packed journeys.
 - Admit checks with `bun tools/check-admit.ts <check-name> <break.patch> --guard <check-path>` (defaults: 20 replays, 120 s on Windows). Require all five rows to pass. Keep the patch and verdict JSON.
@@ -62,7 +62,7 @@ Forge review rules. See [AGENTS.md](AGENTS.md). CI guards what it can (`test/str
 - Use titled `ADR-NNN` records for durable choices. Refer to decisions by name.
 - Reports lead with a plain answer, then evidence and what would change it.
 - PR caps: 330 non-test lines for security, state or cloud code (including record admission), about 600 elsewhere, none for deletion-only PRs. Tests default to 2 times the changed code lines plus 100. Tie extra rows to real cases in the PR. Count additions plus deletions with `git diff --numstat origin/main...HEAD`, split test and non-test.
-- Tests run in hosted CI; after a red caused only by a test's own setup, run that one file locally once.
+- Run tests in GitHub CI. Beyond preflight source scans, run tests locally only when CI jobs have queued for over 10 minutes.
 - Review ends with no P0/P1 and own regressions fixed; file adjacent findings. At most 2 review rounds per mechanism, then write a 3-line threat model (asset, threat, mitigation) and choose ship, simplify or park. Never waive P0/P1.
 - The pull request title is a conventional commit title; it becomes the changelog line. Do not edit the changelog by hand.
 - PR CI budget: 12 minutes wall. Explain additions over ~30 s in the PR. The CI Gate prints wall time.

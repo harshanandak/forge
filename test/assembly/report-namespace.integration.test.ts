@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { selectStateNamespace } from "../../src/assembly/state-namespace.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 import {
   done,
@@ -36,7 +37,7 @@ function stage(root: string, version: number, label = "first") {
     "forge.block.json",
     JSON.stringify({
       schemaVersion: "forge.block/1",
-      id: legacy,
+      id: `acme/report-${label}`,
       version: "1.0.0",
       authorAbi: "forge.author/v2",
       profile: "trusted-action/v2",
@@ -132,11 +133,38 @@ for (const version of [1, 2])
       const other = await openHarness([], {}, device);
       try {
         stage(other.root, version);
+        mkdirSync(join(other.root, ".forge"), { recursive: true });
+        writeFileSync(
+          join(other.root, ".forge/config.yaml"),
+          JSON.stringify({
+            schemaVersion: "forge.config/1",
+            blocks: { renamed: { source: { path: "./report-probe" } } },
+          }),
+        );
         expect(await add(other, true)).toBe(digest);
         expect(await inspect(other)).toEqual(visible("first device"));
         expect(await inspect(other, { peer })).toEqual(projectMarker);
         stage(other.root, version, "second");
-        expect(await add(other)).not.toBe(digest);
+        const second = await add(other);
+        expect(second).not.toBe(digest);
+        const copy = (value: string) =>
+          selectStateNamespace(
+            { manifest: { id: legacy }, digest: value, shipped: false },
+            { path: "./report-probe" },
+          );
+        const records = LocalState.deviceRecords(h.deviceRoot);
+        try {
+          const owner = (await records.open(true))!;
+          const first = owner.client(copy(digest), actor);
+          const next = owner.client(copy(second), actor);
+          first.put("first", "first copy", { expectRevision: 0 });
+          next.put("second", "second copy", { expectRevision: 0 });
+          expect(copy(digest)).toBe(`~copy/report/${digest.slice(7)}`);
+          expect(first.list().map((row) => row.value)).toEqual(["first copy"]);
+          expect(next.list().map((row) => row.value)).toEqual(["second copy"]);
+        } finally {
+          await records.close();
+        }
         expect(await inspect(other)).toEqual(empty);
         expect(await inspect(other, { peer })).toEqual(empty);
       } finally {

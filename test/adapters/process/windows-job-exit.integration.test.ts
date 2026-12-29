@@ -1,6 +1,9 @@
 // [integration] A killed process counts as exited only once its process object is signaled.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawn } from "node:child_process";
+import { mkdtempSync, rmdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   openWindowsJob,
   waitForExit,
@@ -43,6 +46,34 @@ test.skipIf(!windows)(
     } finally {
       child.kill();
       job.close();
+    }
+  },
+  30_000,
+);
+
+test.skipIf(!windows)(
+  "a stopped job has released the working directory of every process it ended",
+  async () => {
+    for (let round = 0; round < 5; round += 1) {
+      const cwd = mkdtempSync(join(tmpdir(), "forge-job-cwd-"));
+      const job = openWindowsJob({
+        cleanupTimeoutMs: 5_000,
+        pollIntervalMs: 10,
+      });
+      const child = spawn(
+        process.execPath,
+        ["-e", "console.log('up'); setInterval(() => {}, 1000)"],
+        { cwd, stdio: ["ignore", "pipe", "ignore"], windowsHide: true },
+      );
+      try {
+        job.attach(child.pid!);
+        await new Promise((resolve) => child.stdout.once("data", resolve));
+        await job.stop();
+        rmdirSync(cwd);
+      } finally {
+        child.kill();
+        job.close();
+      }
     }
   },
   30_000,

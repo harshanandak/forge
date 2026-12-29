@@ -1,3 +1,5 @@
+import { directory } from "../../tools/workflows/help-fingerprints.ts";
+import { evaluateStopFindings } from "../../src/assembly/agent-config/orientation.ts";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/server/validators/ajv";
 import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
@@ -6,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -201,25 +204,160 @@ test("root text help lists the four core nouns before Experimental", () => {
         rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
       );
     expect(sha(originalLayout), "Full text help contract").toBe(
-      "58c5f7eb2fafb848da3d38420907cc864c233f22c8595b6171a6b33f85014f1f",
+      "8ca32ad936ba158e2c378c38cb37e87eac3af38ad841c893fdc23ce4e4b91af5",
     );
   } finally {
     removeQuietly(root);
   }
 }, 30_000);
 
-test("root JSON help preserves the full catalog contract", () => {
-  const { root, cli } = project(boardConfig);
+function fingerprints(contracts: Record<string, string>) {
+  const files = new Map<string, string>();
+  const order: string[] = [];
+  const shells: string[] = [];
+  for (const [contract, raw] of Object.entries(contracts)) {
+    type Items = { op?: string; name?: string }[];
+    const doc = JSON.parse(raw) as {
+      result?: { operations?: Items; tools: Items };
+      tools: Items;
+    };
+    const end = raw.slice(raw.trimEnd().length);
+    expect(JSON.stringify(doc) + end, contract).toBe(raw);
+    const items = doc.result?.operations ?? doc.result?.tools ?? doc.tools;
+    order.push("[" + contract + "]");
+    for (const item of items.splice(0)) {
+      const key = contract === "help" ? "op" : "name";
+      const name = item[key]!;
+      expect(name).toMatch(/^[a-z0-9_.-]+$/);
+      order.push(name);
+      const file = "tool-" + name.replaceAll(".", "_") + ".txt";
+      item[key] = "";
+      files.set(
+        file,
+        (files.get(file) ?? "") +
+          contract +
+          " " +
+          sha(JSON.stringify(item)) +
+          "\n",
+      );
+    }
+    shells.push(JSON.stringify(doc) + end);
+  }
+  files.set(
+    "order.txt",
+    ["envelopes " + sha(JSON.stringify(shells)), ...order, ""].join("\n"),
+  );
+  return files;
+}
+
+function differences(files: Map<string, string>, path: string) {
+  const recorded = new Set(readdirSync(path));
+  const errors: string[] = [];
+  for (const [name, content] of files) {
+    const old = recorded.delete(name)
+      ? readFileSync(join(path, name), "utf8")
+      : "";
+    if (old !== content) {
+      const lines = content.split("\n");
+      const previous = old.split("\n");
+      const changed =
+        name === "order.txt"
+          ? "order/envelopes"
+          : [
+              ...lines.filter((line) => !previous.includes(line)),
+              ...previous.filter((line) => !lines.includes(line)),
+            ]
+              .map((line) => line.split(" ")[0])
+              .filter((label, index, labels) => labels.indexOf(label) === index)
+              .join(", ");
+      errors.push(`${name} changed ${changed} received:\n${content}`);
+    }
+  }
+  for (const name of recorded)
+    errors.push(name + " received: absent (remove file)");
+  return errors;
+}
+
+test("help fingerprints", async () => {
+  const { root, cli, env } = project(boardConfig);
+  const contracts: Record<string, string> = {};
   try {
-    expect(sha(cli(["--help", "--json"])), "Full JSON help contract").toBe(
-      "d7161f643dc97a3b477dab15facedca8e73e238824d022f764da5ff5e1c40152",
-    );
+    const digest = /"sha256:[0-9a-f]{64}"/g;
+    const help = cli(["--help", "--json"]);
+    expect(help).toMatch(digest);
+    contracts.help = help.replace(digest, '"sha256:block"');
+    contracts.default = await mcpTools(root, env);
+  } finally {
+    removeQuietly(root);
+  }
+  for (const profile of ["legacy", "compact"])
+    contracts[profile] = await inlined(profile);
+  const files = fingerprints(contracts);
+  if (process.env.FORGE_PRINT_FINGERPRINTS === "1")
+    console.log(JSON.stringify(Object.fromEntries(files)));
+  else {
+    const errors = differences(files, directory);
+    if (errors.length) throw new Error(errors.join("\n"));
+  }
+}, 90_000);
+
+test("a byte changes only its tool and independent edits merge", () => {
+  const { root, env } = project();
+  const git = (...args: string[]) =>
+    expect(spawnSync("git", args, { cwd: root, env }).status).toBe(0);
+  const sample = (a: string, b: string) =>
+    fingerprints({
+      legacy: JSON.stringify({
+        tools: [
+          { name: "alpha", a },
+          { name: "beta", b },
+        ],
+      }),
+    });
+  const commit = (files: Map<string, string>) => {
+    for (const [name, value] of files) writeFileSync(join(root, name), value);
+    git("add", "--", "*.txt");
+    git("commit", "-m", "record");
+  };
+  try {
+    const path = join(root, "records");
+    mkdirSync(path);
+    const base = sample("a", "b");
+    for (const [name, value] of base) writeFileSync(join(path, name), value);
+    const left = sample("A", "b");
+    expect(differences(left, path)).toEqual([
+      "tool-alpha.txt changed legacy received:\n" + left.get("tool-alpha.txt"),
+    ]);
+    const removed = new Map(base);
+    removed.delete("tool-beta.txt");
+    expect(differences(removed, path)).toEqual([
+      "tool-beta.txt received: absent (remove file)",
+    ]);
+    const extra = new Map(base).set("tool-new.txt", "legacy 123\n");
+    expect(differences(extra, path)).toEqual([
+      "tool-new.txt changed legacy received:\nlegacy 123\n",
+    ]);
+    git("init", "-b", "main");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.com");
+    commit(base);
+    git("switch", "-c", "left");
+    commit(left);
+    git("switch", "main");
+    commit(sample("a", "B"));
+    git("merge", "--no-edit", "left");
+    for (const [name, value] of sample("A", "B"))
+      expect(readFileSync(join(root, name), "utf8")).toBe(value);
   } finally {
     removeQuietly(root);
   }
 }, 30_000);
 
-async function mcpTools(root: string, env: NodeJS.ProcessEnv): Promise<string> {
+async function mcpTools(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  request: McpRequest = { method: "tools/list", params: {} },
+): Promise<string> {
   const child = spawn(node, [bin, "--mcp"], {
     cwd: root,
     env,
@@ -261,7 +399,7 @@ async function mcpTools(root: string, env: NodeJS.ProcessEnv): Promise<string> {
         },
       },
       { jsonrpc: "2.0", method: "notifications/initialized" },
-      { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      { jsonrpc: "2.0", id: 2, ...request },
     ])
       child.stdin.write(`${JSON.stringify(message)}\n`);
   });
@@ -462,9 +600,52 @@ test("the shipped orient prompt body stays inside its recorded budget", () => {
   }
 }, 30_000);
 
+function expandedSchema(schema: Record<string, unknown>) {
+  const { $defs, ...root } = schema;
+  const definitions = new Map(Object.entries($defs ?? {}));
+  function expand(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(expand);
+    if (!value || typeof value !== "object") return value;
+    if ("$ref" in value && typeof value.$ref === "string") {
+      const name = value.$ref.slice("#/$defs/".length);
+      expect(definitions.has(name)).toBe(true);
+      const target = expand(definitions.get(name));
+      return Object.keys(value).length === 1
+        ? target
+        : { ...value, $ref: target };
+    }
+    return Object.fromEntries(
+      Object.entries(value).map(([key, child]) => [key, expand(child)]),
+    );
+  }
+  return expand(root);
+}
+
+async function inlined(profile: string) {
+  const { root, env } = project(
+    profile === "legacy" ? config : `${config}mcp:\n  profile: compact\n`,
+  );
+  try {
+    const { result } = JSON.parse(await mcpTools(root, env)) as {
+      result: { tools: Record<string, unknown>[] };
+    };
+    for (const tool of result.tools) {
+      for (const key of ["inputSchema", "outputSchema"]) {
+        const schema = tool[key];
+        if (schema)
+          tool[key] = expandedSchema(schema as Record<string, unknown>);
+      }
+    }
+    return JSON.stringify(result);
+  } finally {
+    removeQuietly(root);
+  }
+}
+
 const SHIPPED_MCP_TOOL_NAMES = [
   "block_add",
   "block_check",
+  "block_new",
   "catalog_call",
   "catalog_describe",
   "catalog_list",
@@ -476,10 +657,13 @@ const SHIPPED_MCP_TOOL_NAMES = [
   "memory_accept",
   "memory_add",
   "memory_attach",
+  "memory_blame",
+  "memory_diff",
   "memory_export",
   "memory_forget",
   "memory_list",
   "memory_move",
+  "memory_projects",
   "memory_proposals",
   "memory_propose-forget",
   "memory_reject",
@@ -492,7 +676,7 @@ const SHIPPED_MCP_TOOL_NAMES = [
   "report_create",
   "skills_sync",
 ];
-const SHIPPED_MCP_TOOL_LIST_BUDGET_BYTES = 146_899;
+const SHIPPED_MCP_TOOL_LIST_BUDGET_BYTES = 143_970;
 
 test("the shipped MCP tool list names its inventory and stays inside its recorded budget", async () => {
   const { root, env } = project();
@@ -506,6 +690,22 @@ test("the shipped MCP tool list names its inventory and stays inside its recorde
     expect(
       new TextEncoder().encode(JSON.stringify(result)).length,
     ).toBeLessThanOrEqual(SHIPPED_MCP_TOOL_LIST_BUDGET_BYTES);
+    const { result: enabled } = JSON.parse(
+      await mcpTools(root, { ...env, FORGE_MCP_BATCH: "1" }),
+    ) as { result: typeof result };
+    expect(Buffer.byteLength(JSON.stringify(enabled))).toBeLessThanOrEqual(
+      SHIPPED_MCP_TOOL_LIST_BUDGET_BYTES,
+    );
+    expect(enabled.tools.pop()?.name).toBe("catalog_batch");
+    expect(enabled.tools).toEqual(
+      result.tools.map((item) => {
+        const { title: _title, ...rest } = item as {
+          name: string;
+          title: string;
+        };
+        return rest;
+      }),
+    );
   } finally {
     removeQuietly(root);
   }
@@ -596,10 +796,6 @@ test("the MCP tool listing keeps its default contract and respects explicit expo
   const { root, env } = project(boardConfig);
   try {
     const defaultListing = await mcpTools(root, env);
-    expect(sha(defaultListing), "The default MCP tool listing changed.").toBe(
-      "3c2232c171945887e08970561c66a93d21c07da9b1619e3fdd7553b8a286960a",
-    );
-
     const listed = (json: string) =>
       (JSON.parse(json) as { result: { tools: { name: string }[] } }).result
         .tools;
@@ -883,3 +1079,152 @@ test("forge why reads decisions when the memory block renames its nouns", () => 
     removeQuietly(device);
   }
 }, 60_000);
+
+test("unfinished scope moves suggest the configured memory noun", () => {
+  const { root, env, cli } = project(
+    config.replace(
+      "forge/memory",
+      "forge/memory\n    rename:\n      memory: notes",
+    ),
+  );
+  const device = mkdtempSync(join(tmpdir(), "forge-move-device-"));
+  env.FORGE_DEVICE_ROOT = device;
+  try {
+    expect(
+      spawnSync("git", ["init", "--quiet"], { cwd: root, env }).status,
+    ).toBe(0);
+    for (const text of ["first", "second"])
+      cli([
+        "notes",
+        "add",
+        "--input",
+        JSON.stringify({ text, scope: "alpha", level: "device" }),
+      ]);
+    expect(
+      JSON.parse(
+        cli([
+          "notes",
+          "move",
+          "--input",
+          '{"scope":"alpha","to":"project","limit":1}',
+        ]),
+      ),
+    ).toMatchObject({
+      ok: true,
+      result: {
+        complete: false,
+        next: "forge notes move --scope alpha --to project --limit 1",
+      },
+    });
+  } finally {
+    removeQuietly(root);
+    removeQuietly(device);
+  }
+}, 30_000);
+
+test("issue list documents local cursor continuation", () => {
+  const docs = readFileSync("src/blocks/work/docs.json", "utf8");
+  expect(docs.match(/local: next as after/g)).toHaveLength(2);
+}, 30_000);
+
+test("renamed groups supply startup, moved note, guard and help commands", () => {
+  const { root, env, cli } = project(
+    config.replace(
+      "forge/memory",
+      "forge/memory\n    rename:\n      memory: notes\n      decision: ruling",
+    ) +
+      `  agent:
+    source:
+      builtin: forge/agent
+    rename:
+      agent: assistant
+    config:
+      adapters:
+        - id: plain
+          detect: [PLAIN]
+          guard:
+            kind: none
+`,
+  );
+  const device = mkdtempSync(join(tmpdir(), "forge-hints-device-"));
+  env.FORGE_DEVICE_ROOT = device;
+  try {
+    expect(
+      spawnSync("git", ["init", "--quiet"], { cwd: root, env }).status,
+    ).toBe(0);
+    const {
+      result: { id },
+    } = JSON.parse(
+      cli(["notes", "add", "--input", '{"text":"example","level":"project"}']),
+    ) as { result: { id: string } };
+    const rules = cli(["notes", "rules"]);
+    cli([
+      "notes",
+      "move",
+      "--input",
+      JSON.stringify({ id, to: "device", expectRevision: 1 }),
+    ]);
+    const shown = cli(["notes", "show", id]);
+    const guard = cli(["assistant", "guard", "plain"]);
+    expect(cli(["notes", "show", "--help"])).toContain(
+      "forge notes search --input -",
+    );
+    const help = cli(["--help"]);
+    const {
+      result: { operations },
+    } = JSON.parse(cli(["--help", "--json"])) as {
+      result: {
+        operations: NonNullable<Parameters<typeof evaluateStopFindings>[2]>;
+      };
+    };
+    expect(
+      evaluateStopFindings(
+        [{ id: "D", revision: 1, pendingDocTargets: ["a"] }],
+        undefined,
+        operations,
+      )[0],
+    ).toContain("forge ruling doc-sync D");
+    expect(rules).toContain("forge notes search");
+    expect(rules).toContain("forge notes show");
+    expect(shown).toContain("Run forge notes show");
+    expect(guard).toContain("forge assistant guard");
+    expect(guard).toContain("forge notes rules");
+    expect(help).toContain("forge notes search --input -");
+  } finally {
+    removeQuietly(root);
+    removeQuietly(device);
+  }
+}, 30_000);
+
+test("the shipped MCP tool list opt-in runs ordinary calls and stops at invalid input", async () => {
+  const { root, env } = project();
+  try {
+    const good = {
+      name: "catalog_describe",
+      arguments: { op: "catalog.list" },
+    };
+    const bad = { name: "catalog_describe", arguments: { op: 42 } };
+    const batch = {
+      method: "tools/call",
+      params: {
+        name: "catalog_batch",
+        arguments: { calls: [good, bad, good] },
+      },
+    } as const;
+    const off = JSON.parse(await mcpTools(root, env, batch)) as McpReply;
+    expect(off.error).toBeDefined();
+    const on = JSON.parse(
+      await mcpTools(root, { ...env, FORGE_MCP_BATCH: "1" }, batch),
+    ) as McpReply;
+    expect(on.result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        result: {
+          results: [{ ok: true }, { ok: false }, { status: "not_run" }],
+        },
+      },
+    });
+  } finally {
+    removeQuietly(root);
+  }
+}, 45000);

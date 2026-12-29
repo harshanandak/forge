@@ -3,7 +3,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { writeGenerated } from "./gen/write.ts";
 
 const PREFIX = "cli-";
-const SINGLE_FILE_ENTRIES = ["daemon-client"];
+const SINGLE_FILE_ENTRIES = ["daemon-client", "early-exit"];
 const LAZY_SINGLE_ENTRIES = ["daemon-windows-key"];
 const SPLIT_ENTRIES = ["daemon-launch", "command", "index"];
 const ENTRIES = [...SINGLE_FILE_ENTRIES, ...SPLIT_ENTRIES];

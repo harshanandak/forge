@@ -2,7 +2,7 @@ import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { laneRunFixtures, script } from "./lane-run-fixture.ts";
+import { laneRunFixtures } from "./lane-run-fixture.ts";
 
 setDefaultTimeout(60_000);
 const {
@@ -13,6 +13,7 @@ const {
   waitForProcess,
   alive,
   killFixture,
+  detachProbe,
   cleanupEach,
   cleanupAll,
 } = laneRunFixtures();
@@ -44,7 +45,7 @@ test("auto reads the Claude tester verdict through the same parser as Codex", ()
 
 test("detached auto survives parent exit and refuses a second chain", async () => {
   const f = autoFixture("auto-slow");
-  const launched = f.launch(script, false, [
+  const launched = f.launch(detachProbe(f).helper, false, [
     "auto",
     "one",
     "--round-cap",
@@ -52,24 +53,24 @@ test("detached auto survives parent exit and refuses a second chain", async () =
     "--detach",
   ]);
   const first = await launched;
-  expect(first.code).toBe(0);
-  expect(Object.keys(first.output).sort()).toEqual([
-    "log",
-    "next",
-    "outcome",
-    "pid",
-    "validated",
-  ]);
-  expect(first.output).toMatchObject({
-    outcome: "detached",
-    next: "bun tools/lane.ts list",
-  });
   const { pid, log } = first.output as unknown as { pid: number; log: string };
   const finish = join(f.root, "finish");
   try {
+    expect(first.code).toBe(0);
+    expect(Object.keys(first.output).sort()).toEqual([
+      "log",
+      "next",
+      "outcome",
+      "pid",
+      "validated",
+    ]);
+    expect(first.output).toMatchObject({
+      outcome: "detached",
+      next: "bun tools/lane.ts list",
+    });
     expect(pid).toBeGreaterThan(0);
     expect(log).toStartWith(f.runs);
-    killFixture(launched.child.pid!, true);
+    expect(alive(-launched.child.pid!)).toBe(false);
     await waitForProcess(
       "detached harness",
       () =>
@@ -111,6 +112,7 @@ test("detached auto survives parent exit and refuses a second chain", async () =
     killFixture(pid, true);
     if (existsSync(join(f.root, "harness-pid")))
       killFixture(Number(readFileSync(join(f.root, "harness-pid"), "utf8")));
+    writeFileSync(finish, "continue");
   }
 });
 
@@ -118,7 +120,7 @@ for (const detect of ["list", "auto", "run"])
   test(`interrupted tester recovers through ${detect} and resumes its session without consuming the cap`, async () => {
     const f = autoFixture("auto-hold");
     change(f, ["docs/guide.md"]);
-    const first = f.launch(script, true, [
+    const first = f.launch(detachProbe(f).helper, true, [
       "run",
       "one",
       "--role",
@@ -272,7 +274,7 @@ test("auto chains builder, failed tester, fixer and passing tester to ready", ()
   expect(f.attempts()[2]!.prompt).toContain(
     String(firstTest.reply).replaceAll("\\", "/"),
   );
-  expect(f.attempts()[2]!.prompt).toContain("fix every P1");
+  expect(f.attempts()[2]!.prompt).toContain("fix every P0 and P1");
   expect(f.attempts()[2]!.prompt).toContain(
     "Re-run the tester's acceptance commands and repros in a temp project, excluding test-suite commands.",
   );
@@ -434,6 +436,21 @@ for (const mode of ["auto-act", "auto-clean", "auto-review-missing"])
     expect(f.auto().code).toBe(0);
     expect(f.roles()).toHaveLength(mode === "auto-clean" ? 2 : 4);
   });
+
+test("auto routes a P0-only review to a fixer responsible for that severity", () => {
+  const f = autoFixture("auto-p0");
+  change(f, ["tools/changed.ts"]);
+  const result = f.auto();
+  expect(f.roles()).toEqual(["tester", "reviewer", "fixer", "tester"]);
+  const report = String(result.lines[1]!.reply);
+  const path = report.replaceAll("\\", "/");
+  const finding = readFileSync(report, "utf8").split("\n")[1]!;
+  expect(finding).toStartWith("P0:");
+  const prompt = f.attempts()[2]!.prompt;
+  const instruction = prompt.split("\n").find((line) => line.includes(path));
+  expect(instruction).toContain(finding.split(":")[0]);
+  expect(result.lines.at(-1)?.outcome).toBe("ready");
+});
 
 test("auto hands reviewer findings to the final tester before accepting PASS", () => {
   const f = autoFixture("auto-handoff");

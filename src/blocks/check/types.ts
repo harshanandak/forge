@@ -34,6 +34,7 @@ export interface CheckConfig {
   readonly review?: { readonly rounds?: number };
   readonly gate?: {
     readonly requiredChecks?: "github-required" | readonly string[];
+    readonly githubReceipts?: { readonly workflow: string };
     readonly receiptChecks?: readonly string[];
     readonly doorPaths?: readonly string[];
     readonly headReviewers?: readonly string[];
@@ -64,6 +65,8 @@ export interface GateResult {
   readonly verdict: "PASS" | "REFUSED";
   readonly head: string;
   readonly receipt?: string;
+  readonly receiptKind?: "local" | "github-actions";
+  readonly runUrl?: string;
   readonly reviews?: readonly {
     readonly kind: string;
     readonly reviewer: string;
@@ -85,6 +88,8 @@ export interface MergeResult {
   readonly pr: number;
   readonly head: string;
   readonly receipt?: string;
+  readonly receiptKind?: "local" | "github-actions";
+  readonly runUrl?: string;
   readonly mergeCommit?: string;
   readonly detail?: string;
   readonly readbackProcess?: {
@@ -108,6 +113,7 @@ export interface CheckInvocationScope {
 }
 export interface InputSnapshot {
   readonly head: string;
+  readonly trackedFiles?: Readonly<Record<string, string>>;
   readonly dirtyPaths?: readonly string[];
   /** Digest of the actual input files, including uncommitted content. */
   readonly filesDigest: string;

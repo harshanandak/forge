@@ -30,11 +30,22 @@ Compound names accept spaces, underscores, hyphens, or joined forms such as
 Forge masks values in assignments with `=` or `:`, flags, and expressions with
 `is` or `was`. Plain token prose stays intact unless a value has a credential shape.
 
-Other masks cover quoted and pasted text, authorization forms, host labels,
+For the summary, other masks cover quoted and pasted text, authorization forms, host labels,
 paths, JWT shapes, and known prefixes such as `fct_`, `gh[p,s,o,u,r]_`,
 `github_pat_`, `sk-`, `xox[a,b,c,p,r,s]-`, `rk_live_`, `AKIA`, and `AIza`.
 Arbitrary unlabeled strings, recursive percent encoding, and base64-encoded
-content are outside this contract. Reports do not accept multiline key material.
+content are outside this contract. Keep key material out of reports.
+
+Optional `intent`, `friction`, `workaround` and `operation` accept multiline
+detail. Only `report show` returns these fields. Paths may remain in detail.
+Secret and host label masks still apply. Private key blocks in detail are masked
+through the matching end marker or the end of the field. A summary-only repeat
+keeps saved detail. Supplying any detail field replaces the entire set.
+Detail never changes the summary fingerprint. Limits are 8,192 Unicode code points
+per field and 16,384 combined, checked before and after masking. Filing with
+detail also checks a shared device budget of 1,048,576 code points across
+current report details. Reports filed at the same moment can each pass that check
+once, so the total can end slightly above it. History and bundles are separate from that budget.
 
 Repeated fingerprints increment one record with a revision check. The record
 keeps its original first-seen time and a last-seen time that never moves
@@ -48,8 +59,8 @@ The next start renames it to `.ingesting-<pid>` and ingests up to 256 KiB/1000 l
 ## Device state
 
 Built-in reports are stored in the device namespace `~builtin/forge-report-v1`.
-Ordinary state handlers in admitted path or package copies of `forge/report` use
-their captured digest's namespace and cannot access the built-in filing host.
+A path or package copy must use its own block id: `forge/report` is refused there. Its
+state handlers use that id's namespace and cannot access the built-in filing host.
 Existing rows in the former `forge/report` namespace are left in place.
 
 Report context records the Forge version, operating system, and whether filing

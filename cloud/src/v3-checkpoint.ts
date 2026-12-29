@@ -61,6 +61,10 @@ const TURN_ROWS = 64;
 const TURN_MAX_NON_TAIL_ROWS = 39;
 const TURN_TAIL_ROWS = Math.floor((TURN_ROWS - TURN_MAX_NON_TAIL_ROWS) / 2);
 const TURN_TAIL_BYTES = 512 * 1024;
+const MAX_APPLY_RECORD_BUCKETS = 12;
+const APPLY_OUTCOME_BUCKETS = 1;
+export const MAX_APPLY_TOUCHED_BUCKETS =
+  MAX_APPLY_RECORD_BUCKETS + APPLY_OUTCOME_BUCKETS;
 const activeStages = new WeakSet<DurableStorage>();
 
 const unverified = () =>
@@ -104,6 +108,27 @@ export function checkpointPrefixLength(lengths: readonly number[]): number {
     count++;
   }
   return count;
+}
+
+export function touchedBucketCount(
+  recordKeys: readonly string[],
+  outcomeKey: string,
+  buckets: number,
+): number {
+  return new Set([
+    bucketOf("outcome", outcomeKey, buckets),
+    ...recordKeys.map((key) => bucketOf("record", key, buckets)),
+  ]).size;
+}
+
+function isApplyCommit(body: unknown): boolean {
+  if (typeof body !== "string") return false;
+  try {
+    const frame: unknown = JSON.parse(body);
+    return isObject(frame) && frame.operation === "issue.apply";
+  } catch {
+    return false;
+  }
 }
 
 type Item = readonly [
@@ -894,9 +919,13 @@ async function checkpoint(
     (row) => String(row.sequence),
   );
   requireCheckpoint(candidates.length === candidateCount);
-  const count = checkpointPrefixLength(
+  const fitting = checkpointPrefixLength(
     candidates.map(({ bytes }) => Number(bytes)),
   );
+  const firstApply = candidates
+    .slice(0, fitting)
+    .findIndex(({ body }) => isApplyCommit(body));
+  const count = firstApply === -1 ? fitting : Math.max(1, firstApply);
   requireCheckpoint(tail === 0 || count > 0);
   const cut = root.coveredHead + count;
   const frames = candidates.slice(0, count);
@@ -1048,6 +1077,7 @@ async function checkpoint(
   }
   finish();
   for (const [id, body] of changedTranscript) packed.set(id, body);
+  const growWithoutTail = buckets > currentBuckets && tail === 0;
   const proposal = canonicalJson(
     roster(projectionPages, current, cut, planned, transcriptPages),
   );
@@ -1057,13 +1087,14 @@ async function checkpoint(
     db.exec(
       `CREATE TABLE ${STAGE} (source TEXT NOT NULL, cut INTEGER NOT NULL, cutoff INTEGER NOT NULL, proposal TEXT NOT NULL)`,
     );
-    db.exec(`CREATE TABLE ${STAGED} ${PAGE_SCHEMA}`);
+    if (!growWithoutTail) db.exec(`CREATE TABLE ${STAGED} ${PAGE_SCHEMA}`);
     db.run(`INSERT INTO ${STAGE} VALUES (?, ?, ?, ?)`, [
       seal,
       cut,
       cutoff,
       proposal,
     ]);
+    if (growWithoutTail) return;
     for (const [id, body] of packed)
       db.run(`INSERT INTO ${STAGED} VALUES (?, ?)`, [
         id,
@@ -1080,11 +1111,12 @@ async function checkpoint(
     requireCheckpoint(
       staged?.source === seal && staged.cut === cut && staged.cutoff === cutoff,
     );
-    const readback = storedPages(db, STAGED);
-    requireCheckpoint(
-      readback.size === packed.size &&
-        [...packed].every(([id, body]) => readback.get(id) === body),
-    );
+    const readback = growWithoutTail ? packed : storedPages(db, STAGED);
+    if (!growWithoutTail)
+      requireCheckpoint(
+        readback.size === packed.size &&
+          [...packed].every(([id, body]) => readback.get(id) === body),
+      );
     const readbackTranscripts = planned.map((meta) => {
       const body = changedTranscript.has(meta.id)
         ? readback.get(meta.id)
@@ -1161,6 +1193,9 @@ async function checkpoint(
             sealBody(db, "page", id, body),
           ]);
       }
+      if (growWithoutTail)
+        for (const [id, body] of packed)
+          requireCheckpoint(publishPages.get(id)?.equals(Buffer.from(body)));
       db.run(`DELETE FROM ${COMMITS} WHERE sequence<=?`, [cut]);
       db.run(`UPDATE ${ROOT} SET body=?, seal=? WHERE id=1`, [
         manifest,

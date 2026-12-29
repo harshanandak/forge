@@ -13,6 +13,7 @@ import {
 } from "../../src/assembly/cloud-profile.ts";
 import { cloudBinding } from "../../src/assembly/cloud-binding.ts";
 import {
+  checkoutTunnelFiles,
   cloudflaredTunnelArgs,
   readTunnelState,
   resolveRemote,
@@ -30,8 +31,10 @@ import type { ProcessPort, ProcessResult } from "../../src/ports/process.ts";
 import type { ForgeHandleStore } from "../../src/ports/secret-provider.ts";
 import {
   clock,
+  json,
   PROJECT,
   PROJECT_ID,
+  readEmptyProject,
   sandbox,
   tokenFor,
   type Sandbox,
@@ -159,17 +162,19 @@ function fakeHandoff(
     calls,
     start: (_executable, argv, options2) => {
       calls.push({ argv: [...argv], env: options2.env });
-      options2.onStarted?.(options.pid ?? SUPERVISOR_PID);
+      const pid = (options.pid ?? SUPERVISOR_PID) + calls.length - 1;
+      options2.onStarted?.(pid);
       if (options.writeState === false) return Promise.resolve();
-      options.alive?.add(options.pid ?? SUPERVISOR_PID);
+      options.alive?.add(pid);
       const config = JSON.parse(options2.env[REMOTE_TUNNEL_ENV] ?? "{}") as {
         transport?: string;
         localPort?: number;
         servePort?: number;
+        stateFile: string;
       };
-      writeTunnelStateFile(sb.home, {
+      writeTunnelStateFile(sb.home, config.stateFile, {
         schema: 1,
-        pid: options.pid ?? SUPERVISOR_PID,
+        pid,
         transport: config.transport ?? "ssh",
         state: "ready",
         servePort: config.servePort ?? 8787,
@@ -229,6 +234,7 @@ function rig(
     },
   };
   const service = createCloudLogin({
+    fetch: readEmptyProject,
     root: sb.root,
     home: sb.home,
     deviceRoot: sb.deviceRoot,
@@ -355,10 +361,10 @@ test("a direct LAN connect stores the credential and binding the sync client alr
     expectNoToken(JSON.stringify(connected) + r.lines.join("\n"));
     expect(r.tokenPaths).toEqual([join(r.sb.root, "device-token.txt")]);
     expect(r.healthCalls).toEqual([LAN_ORIGIN]);
-    const binding = JSON.parse(readFileSync(r.sb.binding, "utf8")) as Record<
-      string,
-      unknown
-    >;
+    expect(existsSync(r.sb.binding)).toBe(false);
+    const binding = JSON.parse(
+      readFileSync(r.sb.localBinding, "utf8"),
+    ) as Record<string, unknown>;
     expect(binding).toEqual({
       schema: 1,
       identity: PROJECT_ID,
@@ -385,7 +391,7 @@ test("a direct LAN connect stores the credential and binding the sync client alr
     ).toBe(LAN_ORIGIN);
     const status = await service.remoteStatus({});
     expect(status).toMatchObject({
-      status: "connected",
+      status: "configured",
       origin: LAN_ORIGIN,
       project: PROJECT,
       device: "dev-1",
@@ -400,7 +406,7 @@ test("a direct LAN connect stores the credential and binding the sync client alr
       tokenId: "0123456789abcdef",
       tunnelStopped: false,
     });
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.localBinding)).toBe(false);
     expect(
       store.lookup(
         { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
@@ -498,6 +504,7 @@ test("an SSH connect spawns the supervisor with no token in argv or env, records
   const handoff = fakeHandoff(probe.rig.sb);
   const r = probe.rig;
   const service = createCloudLogin({
+    fetch: readEmptyProject,
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
@@ -560,10 +567,12 @@ test("an SSH connect spawns the supervisor with no token in argv or env, records
       localPort: 18787,
       servePort: 8787,
     });
-    expect(readTunnelState(r.sb.home)?.state).toBe("ready");
+    expect(
+      readTunnelState(r.sb.home, checkoutTunnelFiles(r.sb.root)[0])?.state,
+    ).toBe("ready");
     const status = await service.remoteStatus({});
     expect(status).toMatchObject({
-      status: "connected",
+      status: "configured",
       origin: "http://127.0.0.1:18787",
       transport: "ssh",
       supervisorPid: SUPERVISOR_PID,
@@ -572,11 +581,61 @@ test("an SSH connect spawns the supervisor with no token in argv or env, records
     const gone = await service.remoteDisconnect({});
     expect(gone.tunnelStopped).toBe(true);
     expect(r.killed).toEqual([SUPERVISOR_PID]);
-    expect(readTunnelState(r.sb.home)).toBeUndefined();
+    expect(
+      readTunnelState(r.sb.home, checkoutTunnelFiles(r.sb.root)[0]),
+    ).toBeUndefined();
   } finally {
     r.sb.close();
   }
 }, 10_000);
+
+for (const code of ["AUTH_INVALID", "AUTH_EXPIRED", "AUTH_REVOKED"])
+  test(`an SSH connect whose token the server refuses with ${code} stops its tunnel and saves nothing`, async () => {
+    const sent: string[] = [];
+    const tunnel: { handoff?: FakeHandoff } = {};
+    const { rig: r, service } = rig({
+      process: fakeProcess().port,
+      handoff: { start: (...args) => tunnel.handoff!.start(...args) },
+      fetch: (url) => {
+        sent.push(url);
+        return Promise.resolve(
+          json(
+            {
+              ok: false,
+              status: "FAIL",
+              error: { code, message: "refused", retry: "never" },
+              warnings: [],
+            },
+            401,
+          ),
+        );
+      },
+    });
+    tunnel.handoff = fakeHandoff(r.sb, { alive: r.alive });
+    try {
+      const refused = await failure(() =>
+        service.remoteConnect({
+          url: "ssh://user@serve.example.test",
+          project: PROJECT,
+          tokenStdin: true,
+        }),
+      );
+      expect(refused.error.code).toBe(code);
+      expect(refused.error.repair).toContain("Nothing was saved");
+      expectNoToken(JSON.stringify(refused.error) + r.lines.join("\n"));
+      expect(sent).toEqual([`http://127.0.0.1:18787/p/${PROJECT}/command`]);
+      expect(r.killed).toEqual([SUPERVISOR_PID]);
+      for (const file of checkoutTunnelFiles(r.sb.root))
+        expect(readTunnelState(r.sb.home, file)).toBeUndefined();
+      expect(existsSync(r.sb.localBinding)).toBe(false);
+      expect(existsSync(r.sb.binding)).toBe(false);
+      expect(
+        existsSync(join(r.sb.home, ".forge", "cloud", "credentials.json")),
+      ).toBe(false);
+    } finally {
+      r.sb.close();
+    }
+  });
 
 test("an SSH connect with no ssh executable is unavailable and stores nothing", async () => {
   const proc = fakeProcess({ unavailable: ["ssh"] });
@@ -592,7 +651,7 @@ test("an SSH connect with no ssh executable is unavailable and stores nothing", 
     expect(failed.error.code).toBe("UNAVAILABLE");
     expect(failed.error.repair).toContain("OpenSSH");
     expect(existsSync(r.sb.credentials)).toBe(false);
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.localBinding)).toBe(false);
   } finally {
     r.sb.close();
   }
@@ -604,6 +663,7 @@ test("a cloudflared connect records the quick-tunnel URL the supervisor reports"
   const handoff = fakeHandoff(probe.rig.sb);
   const r = probe.rig;
   const service = createCloudLogin({
+    fetch: readEmptyProject,
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
@@ -931,7 +991,7 @@ test("a failed health check stores nothing", async () => {
     );
     expect(failed.error.code).toBe("UNAVAILABLE");
     expect(existsSync(r.sb.credentials)).toBe(false);
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.localBinding)).toBe(false);
   } finally {
     r.sb.close();
   }
@@ -953,10 +1013,9 @@ test("a second connect to a different origin conflicts and keeps the first bindi
       }),
     );
     expect(failed.error.code).toBe("INPUT_CONFLICT");
-    const binding = JSON.parse(readFileSync(r.sb.binding, "utf8")) as Record<
-      string,
-      unknown
-    >;
+    const binding = JSON.parse(
+      readFileSync(r.sb.localBinding, "utf8"),
+    ) as Record<string, unknown>;
     expect(binding.origin).toBe(LAN_ORIGIN);
   } finally {
     r.sb.close();
@@ -972,7 +1031,7 @@ test("status before any connect writes nothing and creates no device identity", 
     });
     expect(existsSync(join(r.sb.deviceRoot, "device-id"))).toBe(false);
     expect(existsSync(r.sb.credentials)).toBe(false);
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.localBinding)).toBe(false);
   } finally {
     r.sb.close();
   }
@@ -1195,6 +1254,7 @@ test("an SSH connect without --project leaves no supervisor running and stores n
   const { rig: r, service } = rig({ process: proc.port });
   const handoff = fakeHandoff(r.sb);
   const withHandoff = createCloudLogin({
+    fetch: readEmptyProject,
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
@@ -1236,18 +1296,20 @@ test("an SSH connect without --project leaves no supervisor running and stores n
         (r.killed.includes(SUPERVISOR_PID) && !r.alive.has(SUPERVISOR_PID)),
     ).toBe(true);
     expect(existsSync(r.sb.credentials)).toBe(false);
-    expect(existsSync(r.sb.binding)).toBe(false);
-    expect(readTunnelState(r.sb.home)).toBeUndefined();
+    expect(existsSync(r.sb.localBinding)).toBe(false);
+    expect(
+      readTunnelState(r.sb.home, checkoutTunnelFiles(r.sb.root)[0]),
+    ).toBeUndefined();
   } finally {
     r.sb.close();
   }
 }, 10_000);
 
-test("a stale ready state from a previous supervisor is refused when that supervisor cannot be stopped", async () => {
+test("the ready state of an earlier supervisor is never taken for the replacement, and that supervisor is left alone", async () => {
   const proc = fakeProcess();
   const probe = rig({ process: proc.port });
   const r = probe.rig;
-  writeTunnelStateFile(r.sb.home, {
+  writeTunnelStateFile(r.sb.home, checkoutTunnelFiles(r.sb.root)[0], {
     schema: 1,
     pid: SUPERVISOR_PID,
     transport: "ssh",
@@ -1259,8 +1321,12 @@ test("a stale ready state from a previous supervisor is refused when that superv
     startedAt: FAKE_STARTED_AT,
     command: FAKE_COMMAND,
   });
-  const handoff = fakeHandoff(r.sb, { writeState: false });
+  const handoff = fakeHandoff(r.sb, {
+    pid: SUPERVISOR_PID + 1,
+    writeState: false,
+  });
   const service = createCloudLogin({
+    fetch: readEmptyProject,
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
@@ -1275,7 +1341,7 @@ test("a stale ready state from a previous supervisor is refused when that superv
     readStdin: () => Promise.resolve(`${TOKEN}\n`),
     readTokenFile: () => TOKEN,
     healthCheck: () => Promise.resolve(true),
-    pickPort: () => Promise.resolve(18787),
+    pickPort: () => Promise.resolve(18788),
     processAlive: (pid) => r.alive.has(pid),
     processIdentity: () => ({
       startedAt: FAKE_STARTED_AT,
@@ -1297,8 +1363,12 @@ test("a stale ready state from a previous supervisor is refused when that superv
       }),
     );
     expect(failed.error.code).toBe("UNAVAILABLE");
-    expect(handoff.calls).toHaveLength(0);
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(handoff.calls).toHaveLength(1);
+    expect(r.killed).toEqual([]);
+    expect(
+      readTunnelState(r.sb.home, checkoutTunnelFiles(r.sb.root)[0])?.pid,
+    ).toBe(SUPERVISOR_PID);
+    expect(existsSync(r.sb.localBinding)).toBe(false);
     expect(existsSync(r.sb.credentials)).toBe(false);
   } finally {
     r.sb.close();
@@ -1312,6 +1382,7 @@ test("reconnecting an SSH tunnel on a new local port replaces the binding and le
   const handoff = fakeHandoff(r.sb, { alive: r.alive });
   const ports = [18787, 18788];
   const service = createCloudLogin({
+    fetch: readEmptyProject,
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
@@ -1352,13 +1423,16 @@ test("reconnecting an SSH tunnel on a new local port replaces the binding and le
     });
     expect(second.origin).toBe("http://127.0.0.1:18788");
     expect(handoff.calls).toHaveLength(2);
-    expect(r.killed).toContain(SUPERVISOR_PID);
-    expect(r.alive.has(SUPERVISOR_PID)).toBe(true);
-    expect(readTunnelState(r.sb.home)?.pid).toBe(SUPERVISOR_PID);
-    const binding = JSON.parse(readFileSync(r.sb.binding, "utf8")) as Record<
-      string,
-      unknown
-    >;
+    expect(r.killed).toEqual([SUPERVISOR_PID]);
+    expect([...r.alive]).toEqual([SUPERVISOR_PID + 1]);
+    expect(
+      checkoutTunnelFiles(r.sb.root).map(
+        (file) => readTunnelState(r.sb.home, file)?.pid,
+      ),
+    ).toEqual([undefined, SUPERVISOR_PID + 1]);
+    const binding = JSON.parse(
+      readFileSync(r.sb.localBinding, "utf8"),
+    ) as Record<string, unknown>;
     expect(binding.origin).toBe("http://127.0.0.1:18788");
     expect(binding.project).toBe(PROJECT);
     const store = credentialStore(openCloudFiles(r.sb.home), {
@@ -1388,7 +1462,7 @@ test("reconnecting an SSH tunnel on a new local port replaces the binding and le
       ),
     ).toBeUndefined();
     expect(await service.remoteStatus({})).toMatchObject({
-      status: "connected",
+      status: "configured",
       origin: "http://127.0.0.1:18788",
       transport: "ssh",
     });
@@ -1407,6 +1481,7 @@ test("reconnecting a cloudflared tunnel records the rotated quick-tunnel URL in 
     alive: r.alive,
   });
   const service = createCloudLogin({
+    fetch: readEmptyProject,
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
@@ -1443,11 +1518,13 @@ test("reconnecting a cloudflared tunnel records the rotated quick-tunnel URL in 
     expect(first.origin).toBe("https://first-unit.trycloudflare.com");
     rotated = "https://second-unit.trycloudflare.com";
     const rotatingHandoff = fakeHandoff(r.sb, {
+      pid: SUPERVISOR_PID + 1,
       cloudflaredOrigin: rotated,
       alive: r.alive,
     });
     void handoff;
     const reconnect = createCloudLogin({
+      fetch: readEmptyProject,
       root: r.sb.root,
       home: r.sb.home,
       deviceRoot: r.sb.deviceRoot,
@@ -1480,10 +1557,9 @@ test("reconnecting a cloudflared tunnel records the rotated quick-tunnel URL in 
       tokenStdin: true,
     });
     expect(second.origin).toBe("https://second-unit.trycloudflare.com");
-    const binding = JSON.parse(readFileSync(r.sb.binding, "utf8")) as Record<
-      string,
-      unknown
-    >;
+    const binding = JSON.parse(
+      readFileSync(r.sb.localBinding, "utf8"),
+    ) as Record<string, unknown>;
     expect(binding.origin).toBe("https://second-unit.trycloudflare.com");
     const store = credentialStore(openCloudFiles(r.sb.home), {
       handles: r.handles,
@@ -1512,7 +1588,7 @@ test("reconnecting a cloudflared tunnel records the rotated quick-tunnel URL in 
       ),
     ).toBeUndefined();
     expect(await reconnect.remoteStatus({})).toMatchObject({
-      status: "connected",
+      status: "configured",
       origin: "https://second-unit.trycloudflare.com",
       transport: "cloudflared",
     });
@@ -1530,6 +1606,7 @@ test("status marks the tunnel degraded when the supervisor reports a rotated ori
   });
   try {
     const svc = createCloudLogin({
+      fetch: readEmptyProject,
       root: r.sb.root,
       home: r.sb.home,
       deviceRoot: r.sb.deviceRoot,
@@ -1562,7 +1639,7 @@ test("status marks the tunnel degraded when the supervisor reports a rotated ori
       project: PROJECT,
       tokenStdin: true,
     });
-    writeTunnelStateFile(r.sb.home, {
+    writeTunnelStateFile(r.sb.home, checkoutTunnelFiles(r.sb.root)[0], {
       schema: 1,
       pid: SUPERVISOR_PID,
       transport: "cloudflared",
@@ -1575,7 +1652,7 @@ test("status marks the tunnel degraded when the supervisor reports a rotated ori
     });
     const status = await svc.remoteStatus({});
     expect(status).toMatchObject({
-      status: "connected",
+      status: "configured",
       origin: "https://first-unit.trycloudflare.com",
       tunnelState: "degraded",
     });
@@ -1592,7 +1669,7 @@ test("disconnect does not kill a pid whose recorded start time no longer matches
       project: PROJECT,
       tokenStdin: true,
     });
-    writeTunnelStateFile(r.sb.home, {
+    writeTunnelStateFile(r.sb.home, checkoutTunnelFiles(r.sb.root)[0], {
       schema: 1,
       pid: SUPERVISOR_PID,
       transport: "ssh",
@@ -1604,6 +1681,7 @@ test("disconnect does not kill a pid whose recorded start time no longer matches
       command: FAKE_COMMAND,
     });
     const guarded = createCloudLogin({
+      fetch: readEmptyProject,
       root: r.sb.root,
       home: r.sb.home,
       deviceRoot: r.sb.deviceRoot,
@@ -1632,8 +1710,10 @@ test("disconnect does not kill a pid whose recorded start time no longer matches
     expect(gone.tunnelStopped).toBe(false);
     expect(r.killed).toEqual([]);
     expect(r.alive.has(SUPERVISOR_PID)).toBe(true);
-    expect(readTunnelState(r.sb.home)).toBeUndefined();
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(
+      readTunnelState(r.sb.home, checkoutTunnelFiles(r.sb.root)[0]),
+    ).toBeUndefined();
+    expect(existsSync(r.sb.localBinding)).toBe(false);
     expect(
       credentialStore(openCloudFiles(r.sb.home)).lookup(
         { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
@@ -1659,7 +1739,7 @@ test("disconnect removes a credential left without a binding", async () => {
       device: "dev-1",
       expiresAt: new Date(r.clk.now() + 86_400_000).toISOString(),
     });
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.localBinding)).toBe(false);
     const gone = await service.remoteDisconnect({});
     expect(gone.status).toBe("not-connected");
     expect(
@@ -1681,7 +1761,7 @@ test("disconnect aborts when the binding changes while the tunnel stops", async 
       project: PROJECT,
       tokenStdin: true,
     });
-    writeTunnelStateFile(r.sb.home, {
+    writeTunnelStateFile(r.sb.home, checkoutTunnelFiles(r.sb.root)[0], {
       schema: 1,
       pid: SUPERVISOR_PID,
       transport: "ssh",
@@ -1694,6 +1774,7 @@ test("disconnect aborts when the binding changes while the tunnel stops", async 
     });
     const rewritten = "http://192.168.1.99:8787";
     const racing = createCloudLogin({
+      fetch: readEmptyProject,
       root: r.sb.root,
       home: r.sb.home,
       deviceRoot: r.sb.deviceRoot,
@@ -1717,7 +1798,7 @@ test("disconnect aborts when the binding changes while the tunnel stops", async 
         r.killed.push(pid);
         r.alive.delete(pid);
         writeFileSync(
-          r.sb.binding,
+          r.sb.localBinding,
           `${JSON.stringify(
             {
               schema: 1,
@@ -1733,10 +1814,9 @@ test("disconnect aborts when the binding changes while the tunnel stops", async 
     });
     const failed = await failure(() => racing.remoteDisconnect({}));
     expect(failed.error.code).toBe("INPUT_CONFLICT");
-    const binding = JSON.parse(readFileSync(r.sb.binding, "utf8")) as Record<
-      string,
-      unknown
-    >;
+    const binding = JSON.parse(
+      readFileSync(r.sb.localBinding, "utf8"),
+    ) as Record<string, unknown>;
     expect(binding.origin).toBe(rewritten);
     expect(
       (
@@ -1870,6 +1950,7 @@ test("an SSH connect whose supervisor never writes state still kills the launche
   const r = probe.rig;
   const handoff = fakeHandoff(r.sb, { writeState: false, alive: r.alive });
   const service = createCloudLogin({
+    fetch: readEmptyProject,
     root: r.sb.root,
     home: r.sb.home,
     deviceRoot: r.sb.deviceRoot,
@@ -1910,8 +1991,36 @@ test("an SSH connect whose supervisor never writes state still kills the launche
     expect(handoff.calls).toHaveLength(1);
     expect(r.killed).toEqual([SUPERVISOR_PID]);
     expect(r.alive.has(SUPERVISOR_PID)).toBe(false);
-    expect(existsSync(r.sb.binding)).toBe(false);
+    expect(existsSync(r.sb.localBinding)).toBe(false);
     expect(existsSync(r.sb.credentials)).toBe(false);
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("remote connect reports a tunnel process that ended before recording any state", async () => {
+  const { rig: r, service } = rig({
+    process: fakeProcess().port,
+    handoff: {
+      start: (_executable, _argv, options) => {
+        options.onStarted?.(SUPERVISOR_PID);
+        return Promise.resolve();
+      },
+    },
+    processAlive: () => false,
+    readyTimeoutMs: 2_000,
+  });
+  try {
+    const failed = await failure(() =>
+      service.remoteConnect({
+        url: "ssh://user@serve.example.test",
+        project: PROJECT,
+        tokenStdin: true,
+      }),
+    );
+    expect(failed.error.code).toBe("UNAVAILABLE");
+    expect(failed.error.message).toContain("The tunnel did not become ready");
+    expect(existsSync(r.sb.localBinding)).toBe(false);
   } finally {
     r.sb.close();
   }
@@ -1934,6 +2043,7 @@ test("the tunnel process refuses to run invisibly when its first state write fai
         servePort: 8787,
         home: homeFile,
         cwd: r.sb.root,
+        stateFile: checkoutTunnelFiles(r.sb.root)[0],
       }),
     };
     await expect(

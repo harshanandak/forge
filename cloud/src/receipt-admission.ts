@@ -129,14 +129,14 @@ export async function admitReceipt(
       (row) => (row.value as { relation?: unknown }).relation === "delivers",
     );
   const link = delivery(),
-    repository = { ...ports.repository };
-  if (link !== undefined && (!repository.owner || !repository.repo)) {
-    const p0 = await ports.mergePolicy();
+    repository = { ...ports.repository },
+    binding = ports.mergePolicyBinding(),
+    p0 = await ports.mergePolicy();
+  if (!p0.ok || !repository.owner || !repository.repo)
     throw fail(
       p0.ok ? "UNAVAILABLE" : p0.code,
       p0.ok ? "Server merge policy is missing or invalid" : p0.reason,
     );
-  }
   if (!deliveryMatches(link, repository, pr))
     throw new ForgeFailure(
       {
@@ -146,7 +146,17 @@ export async function admitReceipt(
       },
       "receipt.delivery_mismatch",
     );
-  const proof = await prepareMergeProof({ id, pr, link, repository, ports });
+  const proof = await prepareMergeProof({
+    id,
+    pr,
+    link,
+    repository,
+    ports: {
+      ...ports,
+      mergePolicy: () => Promise.resolve(p0),
+      mergePolicyBinding: () => binding,
+    },
+  });
   const p1 = await ports.mergePolicy();
   return commandWrite(
     db,

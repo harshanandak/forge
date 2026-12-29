@@ -1039,3 +1039,37 @@ test("MCP instructions mention intent_id only when a retryKey tool is served", a
     },
   );
 }, 30_000);
+
+test("batch-enabled MCP starts and lists catalog_batch", async () => {
+  const previous = process.env.FORGE_MCP_BATCH;
+  process.env.FORGE_MCP_BATCH = "1";
+  try {
+    await withProject({ blocks: {} }, async (assembly) => {
+      await withConnection(assembly, async (rpc) => {
+        const tools = (await rpc("tools/list")).result?.tools;
+        expect(tools?.map(({ name }) => name)).toContain("catalog_batch");
+        for (const [call, code] of [
+          [{ name: "skills_sync" }, "INPUT_INVALID"],
+          [
+            { name: "catalog_call", arguments: { op: "skills.sync" } },
+            "UNKNOWN_COMMAND",
+          ],
+        ] as const) {
+          const reply = await rpc("tools/call", {
+            name: "catalog_batch",
+            arguments: { calls: [call, { name: "catalog_list" }] },
+          });
+          expect(reply.result?.structuredContent).toMatchObject({
+            ok: false,
+            result: {
+              results: [{ ok: false, error: { code } }, { status: "not_run" }],
+            },
+          });
+        }
+      });
+    });
+  } finally {
+    if (previous === undefined) delete process.env.FORGE_MCP_BATCH;
+    else process.env.FORGE_MCP_BATCH = previous;
+  }
+}, 30_000);

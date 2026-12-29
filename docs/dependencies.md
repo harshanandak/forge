@@ -42,7 +42,7 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Saves:** maintained native FFI bindings for Windows Job Objects. Node child-process APIs cannot attach a child to a job or retain ownership after its parent exits; this avoids maintaining a native addon and compiler toolchain.
 - **Maintenance:** maintained Koffi 3.x project; exact 3.3.3 released 2026-10-10. [Official documentation](https://koffi.dev/) and [changelog](https://koffi.dev/changelog).
 - **Transitive packages:** no ordinary runtime dependencies; optional prebuilt native packages select the current platform and architecture. No additional package is installed for another platform by a normal install.
-- **Fit:** lazy-loaded only inside the process adapter on Windows (Job Objects). Supported Node 24/26 and Bun use the prebuilt native module; no compiler or service is required. Only synchronous FFI calls are used; bounded polling uses the existing event loop, with no FFI worker pool. The adapter starts each Windows command directly inside its own Job Object with one `CreateProcessW` call, so no helper process exists; at most one command runs at a time and its job is released after every command.
+- **Fit:** lazy-loaded only inside the process adapter on Windows (Job Objects). Supported Node 24/26 and Bun use the prebuilt native module; no compiler or service is required. Only synchronous FFI calls are used; bounded polling uses the existing event loop, with no FFI worker pool. The adapter starts each Windows command directly inside its own Job Object with one `CreateProcessW` call, so no helper process exists; at most one command and one device tunnel run at a time and each job is released after every command.
 - **Licence:** MIT.
 - **Trust:** exact version and registry integrity pinned in bun.lock. Main package registry size is about 1.73 MB compressed; a platform binary is additionally installed. The package can build from source through an install script when a prebuilt binary is absent; Forge neither invokes a compiler nor enables blocked install scripts. An unavailable native module causes typed containment refusal before command spawning.
 - **Swap proof:** only src/adapters/process/ loads Koffi, behind ProcessPort. The Windows native integration and packed detached-descendant journey exercise lifetime, typed refusal and confirmed cleanup. Another Job Object binding changes only this adapter.
@@ -80,6 +80,16 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Licence:** Apache-2.0.
 - **Trust:** Vercel's scoped npm package, pinned by exact version and registry integrity.
 - **Swap proof:** the conformance inventory and report comparator use its pinned report contract. Changing the kit only affects tests.
+
+### board-claims
+
+- **Saves:** exercises real local SQLite claims without reproducing Board's lease protocol.
+- **Maintenance:** Vercel maintains @vercel/board. This test alias pins 0.87.1 independently of the conformance kit.
+- **Transitive packages:** @vercel/oidc, jose and zod, with the full graph in bun.lock.
+- **Fit:** Node >=22.18 runs each agent under Bun's test runner.
+- **Licence:** Apache-2.0.
+- **Trust:** exact npm alias with registry integrity in bun.lock, used only in tests.
+- **Swap proof:** remove the claim test and alias together without changing the 0.64.0 conformance suite.
 
 ### typescript
 

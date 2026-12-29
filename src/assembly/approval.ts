@@ -35,6 +35,46 @@ function canonical(value: unknown): string {
 function operationBinding(op: string, input: unknown): string {
   return digest(canonical({ op, input }));
 }
+function requestBinding(request: {
+  op: string;
+  input: unknown;
+  deviceRoot: string;
+  projectRoot: string;
+}): string {
+  const { op, input, deviceRoot, projectRoot } = request;
+  return digest(canonical({ op, input, deviceRoot, projectRoot }));
+}
+export const admissionAsk = (
+  ids: readonly string[],
+  digest: string,
+  effects: readonly string[],
+): string =>
+  `Admit block ${ids.join(", ")} at ${digest} so its captured code can run. Declared effects: ${effects.join(", ") || "none"}.`;
+const ADMISSION_ASK =
+  /^Admit block (\S+(?:, \S+)*) at (sha256:[a-f0-9]{64}) so its captured code can run\./;
+export function approvedAdmissions(
+  approvals: readonly { readonly value: unknown }[],
+  deviceRoot: string,
+  projectRoots: readonly string[],
+): (blockId: string) => string[] {
+  const found = approvals.flatMap(({ value }) => {
+    const { status, ask, binding, at } = object(value) ?? {};
+    const [, ids, digest] = ADMISSION_ASK.exec(String(ask)) ?? [];
+    if (status !== "used" || ids === undefined || digest === undefined)
+      return [];
+    const asked = { op: "block.admit", input: { digest }, deviceRoot };
+    const here = projectRoots.some(
+      (projectRoot) => binding === requestBinding({ ...asked, projectRoot }),
+    );
+    return here ? [{ ids: ids.split(", "), digest, at: String(at) }] : [];
+  });
+  found.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  return (blockId) => [
+    ...new Set(
+      found.filter(({ ids }) => ids.includes(blockId)).map((x) => x.digest),
+    ),
+  ];
+}
 /** A proof is consumed by the exact trust mutation it authorized. */
 export function consumeOwnerApproval(
   approval: OwnerApproval,
@@ -109,14 +149,7 @@ export function ownerApproval(options: {
   now?: () => number;
 }): OwnerApproval {
   const { approval: evidence, ...input } = options.input;
-  const binding = digest(
-    canonical({
-      op: options.op,
-      input,
-      deviceRoot: options.deviceRoot,
-      projectRoot: options.projectRoot,
-    }),
-  );
+  const binding = requestBinding({ ...options, input });
   const now = (options.now ?? Date.now)();
   if (evidence === undefined) {
     const request = { id: randomUUID(), ask: options.ask, binding };
@@ -246,6 +279,17 @@ export function attendedTerminal(
 ): boolean {
   return stdinTTY && stderrTTY && !agentSession(env);
 }
+export interface TerminalSession {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly terminal?:
+    { readonly stdin: boolean; readonly stderr: boolean } | undefined;
+}
+export const attendedSession = ({ env, terminal }: TerminalSession): boolean =>
+  attendedTerminal(
+    env,
+    terminal?.stdin ?? process.stdin.isTTY === true,
+    terminal?.stderr ?? process.stderr.isTTY === true,
+  );
 const CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 export const ATTENDED_CODE_LIFETIME_MS = 60_000;
 export async function codeConfirmation(
@@ -330,14 +374,7 @@ export function directApproval(options: {
   const input = { ...options.input };
   delete input.approval;
   const id = randomUUID();
-  const binding = digest(
-    canonical({
-      op: options.op,
-      input,
-      deviceRoot: options.deviceRoot,
-      projectRoot: options.projectRoot,
-    }),
-  );
+  const binding = requestBinding({ ...options, input });
   options.state.put(
     id,
     {
@@ -463,7 +500,7 @@ function memoryAsk(
               ? "\nchanges scope: note will have no scope"
               : `\nchanges scope: ${field(item.changedScope)}`
             : "";
-        return `- ${field(item?.id)} (revision ${field(item?.revision)}):\n    ${text}${declaredOp === "memory.accept" && Array.isArray(item?.removedOwnerTags) && item.removedOwnerTags.length > 0 ? `\nremoves owner tags: ${item.removedOwnerTags.map(field).join(", ")}` : ""}${scopeLine}`;
+        return `- ${field(item?.id)} (revision ${field(item?.revision)}):\n    ${text}${declaredOp === "memory.accept" && Array.isArray(item?.removedOwnerTags) && item.removedOwnerTags.length > 0 ? `\nremoves owner tags: ${item.removedOwnerTags.map(field).join(", ")}` : ""}${scopeLine}${declaredOp === "memory.accept" && item?.changedValidTo !== undefined ? `\nchanges expiry: ${item.changedValidTo === null ? "no expiry" : field(item.changedValidTo)}` : ""}`;
       },
     );
     return declaredOp === "memory.accept"

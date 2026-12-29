@@ -1071,12 +1071,12 @@ const headers = {
   "X-Forge-Owner-Expires": String(expiry),
 };
 test(
-  "U7 M3 refuses a seventeenth lease subject",
+  "U7 M3 refuses a 65th lease subject",
   async () => {
     const f = capacityFixture();
     using _db = f.db;
     await provision(f);
-    for (let i = 1; i <= 16; i++) {
+    for (let i = 1; i <= 64; i++) {
       const subject = `work-${i}`;
       const reply = await f.send(
         `${probe}/claim`,
@@ -1098,7 +1098,7 @@ test(
     }
     const image = coldImage(f);
     expect([image.head, image.entries.lease.size, tail(f).length]).toEqual([
-      16, 16, 16,
+      64, 64, 64,
     ]);
     const expected = rootedRecount(f, image);
     expect(usageOf(image)).toEqual(expected);
@@ -1106,7 +1106,7 @@ test(
     const send = () =>
       f.send(
         probe + "/claim",
-        leaseInput("claim", "work-17", "claim-17"),
+        leaseInput("claim", "work-65", "claim-65"),
         headers,
       );
     for (const restart of [false, false, true]) {
@@ -1117,12 +1117,13 @@ test(
           ok: false,
           error: {
             ...capacityError,
+            retry: "reconcile_first",
             message:
-              "This project's history is full: leases 17 of 16. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
+              "Too many live claims (limit 64). Release one with forge issue release <id> and retry.",
             observed: {
               dimension: "leases",
-              usedBytes: 17,
-              limitBytes: 16,
+              usedBytes: 65,
+              limitBytes: 64,
               buckets: 32,
               fillBytes: 131_072,
             },
@@ -1131,7 +1132,7 @@ test(
       });
       expect(effects()).toEqual(noWrites);
       const after = coldImage(f);
-      expect(after.entries.lease.size).toBe(16);
+      expect(after.entries.lease.size).toBe(64);
       expect(usageOf(after)).toEqual(rootedRecount(f, after));
       expect(usageOf(after)).toEqual(expected);
     }
@@ -1142,7 +1143,7 @@ test(
 const capacityError = {
   code: "STORAGE_LIMIT_EXCEEDED",
   message:
-    "This project's history is full: transcript 262,854 of 262,144 bytes. Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
+    "This project's history is full: transcript 262,854 of 262,144 bytes. Ordinary writes are refused to keep room to release leases, stop lanes and restore. Ask the person running the server to check the storage limit.",
   retry: "never",
   observed: {
     dimension: "transcript",

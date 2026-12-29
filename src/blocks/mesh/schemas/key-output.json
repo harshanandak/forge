@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "role", "key", "trustCommand"],
+  "properties": {
+    "name": { "type": "string" },
+    "role": { "enum": ["hub", "worker"] },
+    "key": { "type": "string" },
+    "trustCommand": { "type": "string" },
+    "files": { "type": "boolean" },
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "name": { "type": "string" },
+        "since": { "type": "string" }
+      }
+    }
+  }
+}

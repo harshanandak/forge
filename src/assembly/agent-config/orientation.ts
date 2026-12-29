@@ -1,3 +1,4 @@
+import { commandsFor, type McpCandidate } from "../../contract/mcp.ts";
 import { isObject } from "../../core/config/pointer.ts";
 import { withAgentConfigLock } from "./trust-store.ts";
 import {
@@ -32,7 +33,51 @@ import {
   withPredecessorLinks,
 } from "../decision-links.ts";
 import { harnessIdentity, sessionIdentity } from "../identity.ts";
+import { lazy } from "../lazy.ts";
 import { collectStableDecisions } from "../project-preflight.ts";
+
+const loadCloudBinding = lazy(() => import("../cloud-binding.ts"));
+
+function connectionKey(binding?: {
+  origin: string;
+  identity: string;
+  project: string;
+}) {
+  return (
+    binding &&
+    JSON.stringify([binding.origin, binding.identity, binding.project])
+  );
+}
+
+async function connectionOf(target: string) {
+  const { cloudBinding } = await loadCloudBinding();
+  const { readRemovableBinding } = await import("../cloud-profile.ts");
+  let shared = target;
+  const binding = cloudBinding(
+    target,
+    undefined,
+    undefined,
+    undefined,
+    (root) => {
+      shared = root;
+    },
+  );
+  const connection = connectionKey(
+    binding.kind === "bound" ? binding : undefined,
+  );
+  return {
+    connection,
+    unchanged: () => {
+      try {
+        return (
+          connectionKey(readRemovableBinding(shared)?.binding) === connection
+        );
+      } catch {
+        return false;
+      }
+    },
+  };
+}
 
 function stamp(device: string, root: string, session: string): string {
   const key = createHash("sha256")
@@ -135,7 +180,10 @@ const RECHECK_UNAVAILABLE = {
 };
 
 type Run = { stdout: string; exitCode: number | null };
-type Operation = { blockId: string; declaredOp: string; op: string };
+type Operation = Pick<
+  McpCandidate,
+  "blockId" | "declaredOp" | "op" | "declaration"
+>;
 type BaselineEntry = { revision: number; pendingCount: number };
 export type DecisionBaseline = ReadonlyMap<string, BaselineEntry>;
 
@@ -162,12 +210,18 @@ function baselineFromRows(rows: readonly unknown[]): DecisionBaseline {
   return map;
 }
 
-function readBaseline(file: string): DecisionBaseline | undefined {
+function readBaseline(
+  file: string,
+  connection: string | undefined,
+): DecisionBaseline | undefined {
   if (!entryIdentity(file)) return undefined;
   try {
-    const raw: unknown = JSON.parse(
+    const saved: unknown = JSON.parse(
       readPrivateText(dirname(file), file, 262144),
     );
+    const shared = isObject(saved) ? saved : undefined;
+    if (shared?.connection !== connection) return undefined;
+    const raw = shared ? shared.decisions : saved;
     if (!Array.isArray(raw)) return undefined;
     const map = new Map<string, BaselineEntry>();
     for (const row of raw as unknown[]) {
@@ -193,16 +247,26 @@ const findOp = (
   declaredOp: string,
 ) => ops.find((e) => e.blockId === blockId && e.declaredOp === declaredOp)?.op;
 
-const serializeBaseline = (baseline: DecisionBaseline): string =>
-  JSON.stringify(
-    [...baseline].map(([id, e]) => [id, e.revision, e.pendingCount]),
+const serializeBaseline = (
+  baseline: DecisionBaseline,
+  connection: string | undefined,
+): string => {
+  const decisions = [...baseline].map(([id, e]) => [
+    id,
+    e.revision,
+    e.pendingCount,
+  ]);
+  return JSON.stringify(
+    connection === undefined ? decisions : { connection, decisions },
   );
+};
 
 function createCliRunner(
   root: string,
   session: string,
   timeoutMs: number,
   signal?: AbortSignal,
+  options?: { readonly daemon?: "0" | "existing"; readonly device?: string },
 ) {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
@@ -210,7 +274,9 @@ function createCliRunner(
     ),
   );
   env.FORGE_SESSION = session;
-  env.FORGE_DAEMON = "0";
+  if (options?.device !== undefined) env.FORGE_DEVICE_ROOT = options.device;
+  env.FORGE_DAEMON =
+    process.env.FORGE_DAEMON === "0" ? "0" : (options?.daemon ?? "0");
   const cli = process.argv[1];
   if (!cli || !isAbsolute(cli)) throw new Error("Missing Forge CLI entrypoint");
   const port = createProcessPort({
@@ -263,6 +329,17 @@ async function invokeOp(
   if (reply.ok !== true) throw new Error("Operation failed: " + op);
   return reply.result;
 }
+
+const decisionInvoker =
+  (command: (args: string[]) => Promise<Run>, connection: string | undefined) =>
+  (op: string, input: unknown): Promise<unknown> =>
+    invokeOp(
+      command,
+      op,
+      connection === undefined
+        ? input
+        : { ...(input as object), level: "project" },
+    );
 
 export function parsePreflightResult(run: Run):
   | {
@@ -328,6 +405,7 @@ export async function readPreflight(
   op: string | undefined,
   decisionListOp: string | undefined,
   command: (args: string[]) => Promise<Run>,
+  connection?: string,
 ): Promise<
   | { text: string; snapshotRev?: string; baseline?: DecisionBaseline }
   | undefined
@@ -346,8 +424,9 @@ export async function readPreflight(
     lastRead = read;
     if (!decisionListOp)
       return { text: read.pack, snapshotRev: read.snapshotRev };
-    const rows = await collectStableDecisions(decisionListOp, (name, input) =>
-      invokeOp(command, name, input),
+    const rows = await collectStableDecisions(
+      decisionListOp,
+      decisionInvoker(command, connection),
     ).catch(() => undefined);
     if (
       rows !== undefined &&
@@ -371,8 +450,20 @@ export async function readPreflight(
   };
 }
 
-async function orient(root: string, session: string, signal?: AbortSignal) {
-  const command = createCliRunner(root, session, 10000, signal);
+async function orient(
+  root: string,
+  device: string,
+  session: string,
+  connection: string | undefined,
+  signal?: AbortSignal,
+): Promise<{
+  body: string;
+  preflight: Awaited<ReturnType<typeof readPreflight>>;
+}> {
+  const command = createCliRunner(root, session, 10000, signal, {
+    daemon: "existing",
+    device,
+  });
   const operations = await readOperations(command);
   const nouns = operations
     .filter(
@@ -389,6 +480,8 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
   const decisionListOp = preflightOp
     ? findOp(operations, "forge/memory", "decision.list")
     : undefined;
+  const preflight = () =>
+    readPreflight(preflightOp, decisionListOp, command, connection);
   const issue = (verb: string, args: string[]) =>
     command([noun, verb, ...args]);
   const list = async (verb: "list" | "ready", args: string[]) => {
@@ -412,7 +505,7 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
   if (claim)
     return {
       body: claimedContext(claim, await issue("orient", [claim.id])),
-      preflight: await readPreflight(preflightOp, decisionListOp, command),
+      preflight: await preflight(),
     };
   let incomplete = false;
   if (open.truncated) {
@@ -451,7 +544,7 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
       if (held)
         return {
           body: claimedContext(held, await issue("orient", [held.id])),
-          preflight: await readPreflight(preflightOp, decisionListOp, command),
+          preflight: await preflight(),
         };
       if (!page.truncated) break;
       if (!page.cursor || page.cursor === cursor)
@@ -470,7 +563,7 @@ async function orient(root: string, session: string, signal?: AbortSignal) {
         ? []
         : ["No ready issues. Check forge " + noun + " blocked."]),
     ].join("\n"),
-    preflight: await readPreflight(preflightOp, decisionListOp, command),
+    preflight: await preflight(),
   };
 }
 
@@ -479,6 +572,16 @@ export async function sessionStart(
   device: string,
   input: HookInput,
   _approve: unknown,
+  signal?: AbortSignal,
+): Promise<object> {
+  return startWithOrientation(root, device, input, orient, signal);
+}
+
+export async function startWithOrientation(
+  root: string,
+  device: string,
+  input: HookInput,
+  readOrientation: typeof orient,
   signal?: AbortSignal,
 ): Promise<object> {
   try {
@@ -496,15 +599,28 @@ export async function sessionStart(
     if (entryIdentity(preflightFile)) removeDurable(preflightFile);
     if (entryIdentity(decisionsFile)) removeDurable(decisionsFile);
     if (entryIdentity(shownFile)) removeDurable(shownFile);
-    const { body, preflight } = await orient(target, session, signal);
+    const { connection, unchanged } = await connectionOf(target);
+    const { body, preflight: read } = await readOrientation(
+      target,
+      device,
+      session,
+      connection,
+      signal,
+    );
     signal?.throwIfAborted();
+    const preflight =
+      read && !unchanged()
+        ? {
+            text: "Project preflight unavailable because the project connection changed. Retry hook.session-start.",
+          }
+        : read;
     ensurePrivateDirectory(dirname(file));
     if (preflight?.snapshotRev) {
       writePrivateTextAtomic(preflightFile, preflight.snapshotRev);
       if (preflight.baseline)
         writePrivateTextAtomic(
           decisionsFile,
-          serializeBaseline(preflight.baseline),
+          serializeBaseline(preflight.baseline, connection),
         );
     }
     writePrivateTextAtomic(file, "ready");
@@ -735,6 +851,7 @@ function readShownDigests(file: string): Set<string> | undefined {
 function collectStopFindings(
   matched: readonly Readonly<Record<string, unknown>>[],
   baseline: DecisionBaseline | undefined,
+  operations: readonly Operation[] = [],
 ): { messages: string[]; keys: string[] } {
   const messages: string[] = [];
   const keys: string[] = [];
@@ -746,7 +863,7 @@ function collectStopFindings(
     const missing = pendingTargetsOf(decision);
     if (missing.length > 0) {
       messages.push(
-        `${id}@r${rev} missing docs: ${missing.join(", ")}. Next: update docs and run forge decision doc-sync ${id} --expect-revision ${rev} --pr <pr> after merge (obligations clear only on verified merge).`,
+        `${id}@r${rev} missing docs: ${missing.join(", ")}. Next: update docs and run ${commandsFor(operations, "decision.doc-sync", (e) => e.blockId === "forge/memory")[0] ?? "forge decision doc-sync"} ${id} --expect-revision ${rev} --pr <pr> after merge (obligations clear only on verified merge).`,
       );
       for (const target of missing) keys.push(findingDigest(id, rev, target));
       continue;
@@ -769,16 +886,20 @@ function collectStopFindings(
 export function evaluateStopFindings(
   matched: readonly Readonly<Record<string, unknown>>[],
   baseline: DecisionBaseline | undefined,
+  operations: readonly Operation[] = [],
 ): string[] {
-  return collectStopFindings(matched, baseline).messages;
+  return collectStopFindings(matched, baseline, operations).messages;
 }
 
+type Matched = readonly Readonly<Record<string, unknown>>[];
+type StopCatalog = { matched: Matched; operations: readonly Operation[] };
 export type StopReader = (
   target: string,
   session: string,
   touchedIds: readonly string[],
   signal?: AbortSignal,
-) => Promise<readonly Readonly<Record<string, unknown>>[]>;
+  connection?: string,
+) => Promise<Matched | StopCatalog>;
 
 export async function readIssueForMatch(
   command: (args: string[]) => Promise<Run>,
@@ -815,7 +936,8 @@ async function readMatchedDecisions(
   session: string,
   touchedIds: readonly string[],
   signal?: AbortSignal,
-): Promise<readonly Readonly<Record<string, unknown>>[]> {
+  connection?: string,
+): Promise<Matched | StopCatalog> {
   const deadline = Date.now() + RECHECK_TIMEOUT_MS;
   const run = createCliRunner(target, session, RECHECK_TIMEOUT_MS, signal);
   const command = (args: string[]) => run(args, deadline - Date.now());
@@ -824,17 +946,19 @@ async function readMatchedDecisions(
   const decisionListOp = findOp(operations, "forge/memory", "decision.list");
   if (!decisionListOp) return [];
   const issueShowOp = findOp(operations, "forge/work", "issue.show");
-  const invoke = (op: string, payload: unknown) =>
-    invokeOp(command, op, payload);
+  const invoke = decisionInvoker(command, connection);
   const adopted = await collectStableDecisions(decisionListOp, invoke);
   const linked = await withPredecessorLinks(
     adopted,
     () => collectStableDecisions(decisionListOp, invoke, "superseded"),
     { allSuccessors: true },
   );
-  return matchAdoptedDecisions(linked, touchedIds, (id) =>
-    readIssueForMatch(command, issueShowOp, id),
-  );
+  return {
+    operations,
+    matched: await matchAdoptedDecisions(linked, touchedIds, (id) =>
+      readIssueForMatch(command, issueShowOp, id),
+    ),
+  };
 }
 
 export async function recheckStop(
@@ -852,16 +976,27 @@ export async function recheckStop(
   const touchedIds = [...claimsAt(claimFile(device, at)).keys()];
   if (touchedIds.length === 0) return allow;
   const base = stamp(device, at.target, at.session);
-  const baseline = readBaseline(base + ".decisions");
   const deadline = now() + RECHECK_TIMEOUT_MS;
-  let matched: readonly Readonly<Record<string, unknown>>[];
+  let baseline: DecisionBaseline | undefined;
+  let result: Matched | StopCatalog;
   try {
-    matched = await reader(at.target, at.session, touchedIds, signal);
+    const { connection, unchanged } = await connectionOf(at.target);
+    baseline = readBaseline(base + ".decisions", connection);
+    result = await reader(
+      at.target,
+      at.session,
+      touchedIds,
+      signal,
+      connection,
+    );
+    if (!unchanged()) return RECHECK_UNAVAILABLE;
   } catch {
     return RECHECK_UNAVAILABLE;
   }
   if (now() >= deadline) return RECHECK_UNAVAILABLE;
-  const { messages, keys } = collectStopFindings(matched, baseline);
+  const { matched, operations } =
+    "matched" in result ? result : { matched: result, operations: [] };
+  const { messages, keys } = collectStopFindings(matched, baseline, operations);
   if (messages.length === 0) return allow;
   const reminder = messages.join(" ").replace(/\s+/g, " ").trim();
   const shownFile = base + ".stop-shown";

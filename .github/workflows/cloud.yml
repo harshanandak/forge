@@ -213,7 +213,9 @@ jobs:
           export CONFORMANCE_STATE="$RUNNER_TEMP/conformance-state.json"
           persist="$RUNNER_TEMP/wrangler-state"
           start() {
-            bun x wrangler dev --local --config "${config:-wrangler.test.jsonc}" --var ADMIN_TOKEN:"$CLOUD_ADMIN_TOKEN" --var FORGE_CLOUD_PROJECT:"$FORGE_CLOUD_PROJECT" --var FORGE_CLOUD_ID_PREFIX:"$FORGE_CLOUD_ID_PREFIX" ${vars:-} --persist-to "$persist" > "$RUNNER_TEMP/wrangler-$1.log" 2>&1 &
+            export WORKERD_EXIT_FILE="$RUNNER_TEMP/workerd-$1.exit"
+            : > "$WORKERD_EXIT_FILE"
+            node --import ./scripts/workerd-exit.mjs node_modules/.bin/wrangler dev --local --config "${config:-wrangler.test.jsonc}" --var ADMIN_TOKEN:"$CLOUD_ADMIN_TOKEN" --var FORGE_CLOUD_PROJECT:"$FORGE_CLOUD_PROJECT" --var FORGE_CLOUD_ID_PREFIX:"$FORGE_CLOUD_ID_PREFIX" ${vars:-} --persist-to "$persist" > "$RUNNER_TEMP/wrangler-$1.log" 2>&1 &
             echo $! > "$RUNNER_TEMP/wrangler.pid"
             for _ in $(seq 1 60); do
               if curl -s -o /dev/null "$CLOUD_BASE/p/ready/holder?subject=ready"; then return 0; fi
@@ -224,10 +226,13 @@ jobs:
             return 1
           }
           stop() {
+            local crash
+            crash=$(cat "$WORKERD_EXIT_FILE")
             pkill -P "$(cat "$RUNNER_TEMP/wrangler.pid")" || true
             kill "$(cat "$RUNNER_TEMP/wrangler.pid")" || true
             sleep 2
             pkill -f workerd || true
+            if [ -n "$crash" ]; then echo "::error::$crash"; return 1; fi
             for _ in $(seq 1 20); do
               if ! curl -s -o /dev/null "$CLOUD_BASE/"; then return 0; fi
               sleep 0.5
@@ -742,7 +747,7 @@ jobs:
       - name: Preflight refuses placeholders and missing values
         working-directory: cloud
         run: |
-          sed -e 's/<account-id>/0123456789abcdef0123456789abcdef/' -e 's/<kv-namespace-id>/fedcba9876543210fedcba9876543210/' -e 's/<worker-name>/forge-cloud-ci/' -e 's#<clerk-frontend-api-url>#https://clerk.ci.test#' -e 's/<clerk-client-id>/ci-client/' -e 's#<worker-origin>#https://forge-cloud-ci.ci.test#' -e 's/<owner-subject>/user_CI1/' -e 's/<project-name>/ci-project/' -e 's/<id-prefix>/ci/' wrangler.example.jsonc > wrangler.ci.jsonc
+          sed -e 's/<account-id>/0123456789abcdef0123456789abcdef/' -e 's/<kv-namespace-id>/fedcba9876543210fedcba9876543210/' -e 's/<worker-name>/forge-cloud-ci/' -e 's#<clerk-frontend-api-url>#https://clerk.ci.test#' -e 's/<clerk-client-id>/ci-client/' -e 's#<worker-origin>#https://forge-cloud-ci.ci.test#' -e 's/<owner-subject>/user_CI1/' -e 's/<project-name>/ci-project/' -e 's/<id-prefix>/ci/' -e '/"GITHUB_/d' wrangler.example.jsonc > wrangler.ci.jsonc
           cat > "$RUNNER_TEMP/stub.mjs" <<'EOF'
           import { appendFileSync, readFileSync } from "node:fs";
           const a = process.argv.slice(2);

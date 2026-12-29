@@ -1,7 +1,7 @@
 # Writing a block
 
 Start with `examples/hello-block/`, also included in the `@southbrick/forge` npm
-package. It has five files and no dependencies:
+package. It has five block files, a `package.json` and no dependencies:
 
 - `forge.block.json` declares the block and its operations.
 - `input.schema.json` requires a nonempty text `name` and rejects unknown fields.
@@ -39,7 +39,9 @@ it in the packed journey. Replace `hello.say` with your declared operation name.
 ## Manifest fields
 
 `schemaVersion: forge.block/1` selects the manifest contract. `id` is
-`publisher/name`; replace `example.org/hello` with your own identity. `version`
+`publisher/name`; replace `example.org/hello` with your own identity. Publishers
+such as `forge`, `forge.tools` and `dev.forge` are reserved for the blocks Forge
+ships: using one, even for a copy of a shipped block, returns `NAME_RESERVED`. `version`
 is a semantic version. `authorAbi: forge.author/v2` and
 `profile: trusted-action/v2` select the current handler contract.
 `entry` names the self-contained CommonJS file; it cannot require dependencies.
@@ -51,9 +53,10 @@ into a digest before executing code.
 
 - `input` and `output` name the JSON schemas for the handler's argument and return.
   An output schema may set `"x-cli-output": "value"` to print the returned JSON
-  directly, with `null` producing no stdout. `"x-cli-output": "pretty"` prints
-  two-space JSON with a trailing newline. Failures still print the error envelope; MCP and hooks keep
-  their normal envelopes.
+  directly, with `null` producing no stdout; passing `--json` prints the common
+  result envelope instead, with `"result": null` for `null`. `"x-cli-output": "pretty"`
+  prints two-space JSON with a trailing newline even with `--json`. Failures still
+  print the error envelope; MCP and hooks keep their normal envelopes.
 - `context: stateless` requires no project state or lease.
 - `timeoutMs: 1000` declares a one-second handler budget, adjustable in config.
 - `effects: []` declares no external effects; admission alone grants no effects.
@@ -62,10 +65,18 @@ into a digest before executing code.
   hours returns the first result. Use it only when one `putNext` makes the whole effect. Built-in blocks
   that number their own records can name one with `receiptKey` in `putMany`.
 - `callers: [human, agent]` allows both caller kinds to invoke it.
+- `foregroundOnly: true` (optional) lets the operation run only as a command typed in a
+  terminal. It needs `callers: [human]` and no `retryKey`; otherwise
+  `block check` and `block add` refuse the block. Admission, grants, schemas and the
+  deadline apply as usual. Forge refuses it before the handler runs when input, output
+  or errors are redirected, in an agent session, and for calls from MCP, servers,
+  hooks, workflows, `catalog call`, `block dev` or another block.
+  This does not prove that a person is there: another program in the same account can
+  imitate a terminal.
 - `stability: stable` marks the public operation contract stable.
 
-A block may also declare `distribution`, an optional `forge.distribution/1`
-object saying what it wants to distribute: `manifest.publish` asks to publish
+A block may declare `distribution` using `forge.distribution/1` or
+`forge.distribution/2`. In version 1, `manifest.publish` asks to publish
 the block's manifest, and `state` names the state the block wants shared with
 its `scope` (`user`, `org` or `project`), `protection` (`standard` or `e2ee`)
 and a `schema` file captured inside the block directory; `containsSecrets`
@@ -79,6 +90,17 @@ For device-only records, declare `context: device` on the operation and obtain
 including `forge.project-state@1` project selection from a device operation.
 Project and leased operations need a cloud version of the block. Keep shared
 records in project state. Broader cloud support is tracked in forge-1345.
+
+For records that belong to a project but must stay on this device, require
+`forge.device-project-state@1` and keep `context: project`. It has the methods and
+limits of `forge.state@1`, and writes need the same `<noun>:write` effect. It works
+the same with or without Forge cloud: these records are never synced or enrolled,
+and connecting or disconnecting changes nothing about them. Core splits them by
+block and by the project id in `.forge/project.json`; the block cannot choose
+either. Two clones of one project on a device have the same id, so they share the
+records. Without a project id every call is refused until `forge project init`.
+A block whose operations write must not also require `forge.state@1`: those
+operations then count as project writes too, and a cloud-connected project refuses them.
 
 The explicit `forge.state@2` contract returns Promises for `get`, `put`,
 `putMany`, `range`, `history`, `count` and `max`. `range` and `max` correspond
@@ -135,6 +157,38 @@ and [operation schema](https://github.com/harshanandak/forge/blob/main/schemas/o
 Unexpected handler errors keep their public code, message and retry posture; `BLOCK_EXECUTION_FAILED` adds `error.observed.cause`: the constructor `name`, limited to 200 UTF-8 bytes, plus optional `code` matching `^[A-Z0-9_]{1,40}$` and `syscall` matching `^[a-z_]{1,40}$`. It never carries the message or stack, which can hold paths and secrets.
 Free-text error messages are omitted because they may contain credentials or private paths. Frames outside the block are omitted.
 
+## Request sharing by stream
+
+This is a request and nothing is shared yet. Undeclared streams stay on the device.
+Version 2 has no `state` field, so blocks that use `block enroll` should stay on version 1 for now.
+Use `forge.distribution/2` to declare 1 to 16 streams. Each name is a single
+kebab-case segment local to the block. The manifest ID and local name together
+identify the stream, so two blocks can both declare `cooldown`.
+For example, a router can ask for its cooldown list to follow the user.
+
+```json
+{
+  "distribution": {
+    "schemaVersion": "forge.distribution/2",
+    "streams": {
+      "cooldown": {
+        "scope": "user",
+        "kind": "record",
+        "offline": "queue",
+        "schema": "schemas/cooldown.json",
+        "containsSecrets": false
+      }
+    }
+  }
+}
+```
+
+Each stream needs all five fields. Choose `user` or `project` scope. A `record`
+can request `refuse` or `queue` while offline. A `log` requires `queue`.
+The schema must be a relative path to a valid JSON Schema inside the block.
+Forge captures it in the block digest. Only `containsSecrets: false` is allowed.
+Readers must preserve unknown fields they find in stream data.
+
 ## Check, add, admit, use
 
 Use Node 24.15+ in the 24.x line, or Node 26+, and Git. In a scratch Git project,
@@ -185,6 +239,57 @@ reviewing the new code. Bad manifests return `INPUT_INVALID`, exit 6, the manife
 path and one sentence per failing field, including spelling suggestions. Fix
 every reported field and rerun `check` before proceeding.
 
+If the block declares `distribution.state` with scope `project`, a person can also
+run `npx forge block enroll <block id>`. It approves the block's storage in this
+project on this device only, and syncs nothing yet. The request shows the number of records
+and their inline size against `runtime.sharedInlineBytes` in `.forge/config.yaml`
+(default 65536 bytes); being over the limit is reported, never blocked. Blocks that
+need `e2ee`, other effects or other interfaces are refused. `block reconcile` shows
+the result as `storageApproved`.
+
+Run `npx forge block withdraw <block id>` to remove that approval without a prompt.
+State, admission, grants, other devices and any hosted approval are unaffected.
+Enrolling again asks for approval. Both commands are human-only and unavailable over MCP.
+
+## Remove a block
+
+`npx forge block remove <name>` takes the custom block under that key out of
+`.forge/config.yaml`, even when its files are missing. It is refused while another
+block, a value or a law names it. `--dry-run` shows the change; pass its
+`previousRevision` as `--expect-revision` to refuse a file edited in between. Files,
+records and approvals stay; `kept` lists them. Over MCP, set `mcp.expose: [block.remove]`.
+
+## Check it as a package
+
+An optional block in this repository lives in `blocks/<name>/` and must work
+without the repository. From a checkout, after `bun run build`, run
+`bun tools/check-block-package.ts <folder>`. It packs the folder, installs it
+offline in a new project that has an identity and nothing else, then checks, adds, admits, grants and runs it.
+The folder needs a `package.json` with a `name`, the manifest's `version`,
+`"private": true` and a `files` list naming the manifest and every file it names.
+Install scripts are refused, and so is any `require` or `import` left in `entry`.
+`docs.json` needs an example for one operation that runs in that project.
+
+## A block that is its own program
+
+A tool that already exists can stay a separate program under its own name and
+publisher. Give the block the profile `external-process/v1` and an `external`
+section instead of `authorAbi` and `entry`: the protocol (`mcp-stdio`, MCP over
+stdin and stdout), one self-contained `.mjs` or `.cjs` file inside the block,
+fixed arguments, the names of the environment variables it wants, and the exact
+tool each operation calls. The tool's schemas must equal the operation's schema
+files. `examples/external-hello` is a complete example; run it with
+`GREETER_REGION` set.
+
+Every operation declares `external:process`, plus `environment:read` when it asks
+for variables, so nothing starts before a person admits the block and grants
+those effects. Each call starts the approved bytes in a new process, makes one
+tool call, then ends the program and the processes it started. On Linux and
+macOS, a process that starts its own session is not stopped. The program runs
+with your own user rights; Forge does not sandbox it. It gets only the variables
+the manifest names, plus `SystemRoot` on Windows, never Forge's own or ones that
+look like credentials.
+
 ## Second machine or resumed VM
 
 Git carries your block source files and relative-path configuration in
@@ -198,7 +303,10 @@ After checking out the repository or waking a VM:
    (`ready`, `source_missing`, `invalid`, `admission_required`,
    `grants_required` or `cloud_unsupported`), any missing effects, and the exact
    commands to fix it. `reconcile` is read-only: it never runs block handlers or
-   changes config, trust or grants.
+   changes config, trust or grants. For a block that needs approval, `admittedBefore`
+   lists its earlier digests that were approved in this project and are still
+   admitted, and compares the effects granted to them with the ones declared now.
+   Earlier version numbers and operations are not recorded, so they are `unknown`.
 2. Approve each block and grant any missing effects using the `next` commands
    it prints (`npx forge block admit <digest>` and `npx forge config grant ...`).
    On a cloud-connected project, `reconcile` also lists operations that save

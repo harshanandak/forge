@@ -25,14 +25,30 @@ profile:
 
 Keep each kind of file in its own folder: `instructions/`, `skills/`, `mcp/`, `routing/`, `workflows/`, `hooks/` and `secrets/`.
 
-`forge setup check` checks the folder, verifies its trust status against this device, and compares instruction files with your home folder. It writes nothing.
+`forge setup check` checks the folder, verifies its trust status against this device, and compares instruction files with your home folder. It writes nothing. The `sync` lines use local Git status and the last fetched upstream, without fetching. They report ahead, behind, split or uncommitted changes. On a clean checkout at or behind upstream, “pulled, not applied” means the folder digest differs from the device’s applied record or no record exists. Git status excludes submodules and disables external clean filters. An unavailable status does not change the check verdict.
 
 - `files` lists each instruction file. Your copy is `missing`, `same`, `different` or `unreadable`. A linked file counts as unreadable.
 - `servers` lists the MCP servers each agent would get. They are not compared with your settings yet.
 - `skills` lists the skills the folder holds.
 - `variables` lists the environment variables that remote MCP servers need. Forge does not read their values.
-- `unsupported` lists the agents that get no MCP servers from this folder.
+- `unsupported` lists targeted agents without MCP support.
+- `excluded` appears only when a server selects no agent in the profile and lists those servers.
+- `blocks` lists the optional blocks named by the bundle and whether this device has approved each one.
 - `trust` reports whether this bundle matches the device's trusted pin or a valid signed `bundle.pin.json`.
+
+In `mcp/servers.json`, each HTTP or stdio server can select a subset of the profile's harnesses. Omit `harnesses` to target the whole profile. A stdio command can be a string or a map keyed by `linux`, `darwin` and `win32`. The current OS needs its own entry when a supported agent is targeted. All platforms share `args` and `env`.
+
+```json
+{
+  "mcpServers": {
+    "docs": {
+      "harnesses": ["claude"],
+      "command": { "linux": "docs", "darwin": "docs", "win32": "docs.exe" },
+      "args": ["serve"]
+    }
+  }
+}
+```
 
 `forge setup init` binds this device to the folder's profile and optionally pins an Ed25519 owner public key under `FORGE_DEVICE_ROOT`. It requires attended owner confirmation and refuses cross-profile rebinding.
 
@@ -40,9 +56,23 @@ Keep each kind of file in its own folder: `instructions/`, `skills/`, `mcp/`, `r
 
 `forge setup apply` acquires `<FORGE_DEVICE_ROOT>/agent-config.lock`, verifies the whole-bundle digest and monotonic revision on every run, refuses missing HTTP MCP environment variables or unowned local edits (`DRIFT_LOCAL_EDIT`), writes a pre-write journal under `FORGE_DEVICE_ROOT`, atomically updates targets, verifies post-write digests, and returns `agent-config.changed`.
 
-Skills are written to `~/.agents/skills/`, and when `claude` is listed in `profile.harnesses` they are also written to `~/.claude/skills/` under the same ownership, journal, drift and rollback rules. Hooks are written to `~/.agents/hooks/` and workflows to `~/.t3/workflows/`. When a standalone file previously owned by Forge under one of those four folders is dropped from the bundle (or when `claude` is removed from `profile.harnesses`), apply deletes it if its content still matches the owned digest and refuses with `DRIFT_LOCAL_EDIT` if it was edited locally. Files Forge never owned, shared files such as `CLAUDE.md`, and files reached through links are never deleted. Rollback restores deleted files byte for byte from the private backup, and an interrupted apply unwinds deletions. Entries listed in `skills/external.json` are not installed by Forge; apply returns a `MANUAL_STEP` notice naming them.
+Skills are written to `~/.agents/skills/`, and when `claude` is listed in `profile.harnesses` they are also written to `~/.claude/skills/` under the same ownership, journal, drift and rollback rules. Hooks are written to `~/.agents/hooks/` and workflows to `~/.t3/workflows/`. When a standalone file previously owned by Forge under one of those four folders is dropped from the bundle (or when `claude` is removed from `profile.harnesses`), apply deletes it if its content still matches the owned digest and refuses with `DRIFT_LOCAL_EDIT` if it was edited locally. The routing policy is written to `~/.agent-state/forge-routing-policy.json`. Earlier versions wrote it to `~/.agent-state/routing-policy.json`. The next apply moves it under the same rules, and `forge setup route` keeps using the old file until then. If another tool has since replaced a file Forge wrote at the old path, apply refuses with `DRIFT_LOCAL_EDIT` and leaves it alone: move that file aside, apply, then put it back. Files Forge never owned, shared files such as `CLAUDE.md`, and files reached through links are never deleted. Rollback restores deleted files byte for byte from the private backup, and an interrupted apply unwinds deletions. Entries listed in `skills/external.json` are not installed by Forge; apply returns a `MANUAL_STEP` notice naming them.
 
 `forge setup apply --non-interactive` skips attended approval only when the current whole-bundle digest exactly matches this device's trusted digest and the trusted revision is not lower than the last applied revision. It never trusts or pins a bundle. If the bundle is not already trusted in this way, it refuses with `INPUT_CONFLICT`; run `forge setup trust` in an attended terminal first.
+
+## Optional blocks
+
+Set `blocks: blocks/optional.json` under `profile` to carry the list of optional blocks you use:
+
+```json
+{ "schemaVersion": "forge.agent-config-blocks/1", "blocks": [] }
+```
+
+Each of at most 64 entries has exactly these fields: `id` (listed once), `package`, an exact `version`, the `digest` that `forge block add` reports, and `effects`. A changed list changes the whole-bundle digest, so each device must trust it again. Forge reads and pushes only the file you name in `blocks/`. If you rename or drop it, commit the old file's removal with git.
+
+`forge setup check` reports each block as `admission_required`, `grants_required` or `approved` by this device's approvals for that exact digest. `forge setup apply` returns one `MANUAL_STEP` notice with the commands for the blocks still missing approval. Neither installs, admits or grants a listed block.
+
+## Routes
 
 Run `forge setup route --role build --json` from the trusted configuration folder after applying it. The result contains a primary target and ordered eligible fallbacks. Each target includes its provider, model and options. Unknown roles exit 6. Missing or inconsistent trust, placement, installed policy or committed state exits 4. The command writes nothing.
 
@@ -58,6 +88,18 @@ routingScope:
   project: demo
   placements:
     main: { zoneOrOrg: personal, provider: codex, model: alpha }
+```
+
+With a single project, omit `--project` or pass its exact name. To configure several projects, replace `project` and `placements` with the following map under `routingScope`. Run `forge setup route --role build --project demo --json` or supply `project` in the MCP request. Only the selected project's placements apply, even for explicit targets. Projects can share targets. Editing any project changes the digest and makes the whole file untrusted until you trust and apply it again.
+
+```yaml
+projects:
+  demo:
+    placements:
+      main: { zoneOrOrg: personal, provider: codex, model: alpha }
+  tools:
+    placements:
+      main: { zoneOrOrg: personal, provider: codex, model: alpha }
 ```
 
 For this example, save the following policy in `routing/policy.json` before trusting and applying the bundle.
@@ -104,15 +146,19 @@ Every other harness and flag pair writes nothing and returns a `notices` entry w
 
 Keep the folder in a private git repository to sync it between devices. Both sync operations run `git` through the process port (the `process` slot, `external:process`), resolve `git` from your `PATH`, and pass your environment through untouched, so your existing SSH agent, credential helper and `GIT_SSH_COMMAND` keep working. Forge never stores keys.
 
-`forge setup pull` runs `git fetch` and `git merge --ff-only @{upstream}` in the folder. It only updates the folder: it never touches trust, applied state, the apply journal or your harness files, so you still run `forge setup trust` and `forge setup apply` yourself afterwards. It refuses a dirty working tree, a missing upstream and diverged history, and reports the `before` and `after` commit ids with `changed`.
+`forge setup pull` fetches the configured remote branch, checks the manifest at the commit resolved from `FETCH_HEAD` and runs `git merge --ff-only` with that commit. It only updates the folder: it never touches trust, applied state, the apply journal or your harness files, so you still run `forge setup trust` and `forge setup apply` yourself afterwards. It refuses a dirty working tree, a missing upstream and diverged history, and reports the `before` and `after` commit ids with `changed`.
 
-`forge setup push --message <message>` requires attended owner approval. It first runs the same secret-free validation as `forge setup check`, so a bundle containing a secret is never committed. It then stages only the configuration folders and files (`hooks/`, `instructions/`, `mcp/`, `routing/`, `secrets/`, `skills/`, `workflows/`, `agent-config.yaml`, `bundle.pin.json`), commits with your message, and runs `git push`. When nothing changed it still pushes and reports `committed: false`.
+`forge setup push --message <message>` requires attended owner approval. It first runs the same secret-free validation as `forge setup check`, so a bundle containing a secret is never committed. It then stages only the configuration folders and files (`hooks/`, `instructions/`, `mcp/`, `routing/`, `secrets/`, `skills/`, `workflows/`, `agent-config.yaml`, `bundle.pin.json` and the file named by `blocks`), commits with your message, and runs `git push`. When nothing changed it still pushes and reports `committed: false`.
+
+The first sync on this version trusts the remote history as it stands then. After a successful sync, Forge records the accepted commit on this device for the folder path, remote and branch. Pull and push refuse if the remote branch disappears or its history no longer contains that commit. For a deliberate rewrite, review a fresh clone and keep using its new path. Before any commit is recorded, push can create a branch confirmed absent on the remote.
+
+Devices with an owner public key require a valid owner-signed `bundle.pin.json` to trust or apply a bundle.
 
 Both operations refuse when this device is bound to a different profile, and refuse until `forge setup init` has bound this device to the folder's profile.
 
 The check fails if a file contains a secret. Write a reference such as `secret://personal/docs` instead.
 
-A stdio MCP server whose environment uses declared references is started through a secret provider. Doppler is the default and needs its project and config:
+A stdio MCP server whose environment uses declared references is started through a secret provider. Choose a provider explicitly in `secretBlock`. Doppler requires both project and config:
 
 ```yaml
 secretBlock:
@@ -140,3 +186,5 @@ Enable the work and agent-config blocks. Send the session JSON with an absolute 
 Send tool events to `forge --hook hook.pre-tool-use`. Check `result.decision` for allow or deny and show `result.message` on denial. The exit code reports invocation success. Each destination needs its own project and session stamp in the device orientation directory. Reads need none.
 
 Send completed tool events to `forge --hook hook.post-tool-use` with the Forge JSON result in tool_response.stdout or tool_response.structuredContent. Run `forge --hook hook.stop` before stopping. A block decision at Stop or deny before git push names an issue that needs a successful comment or close for its latest claim generation. Use the same session and project for all events. Only JSON results carrying the current generation count. Comments report the live generation and closes include it in the lease. Push checks follow Git?s -C directory changes.
+
+Snapshot pools can use any configured pool name, provider/model pair or provider, in that order of precedence. Missing usage, usage older than six hours and usage past reset produce `state: "unknown"` unless a live cooldown excludes the pool. `quota.chosenWithoutUsage` flags an unknown primary.

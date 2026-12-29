@@ -115,12 +115,36 @@ function stringEnv(
   return strings;
 }
 
+const VALUE_FLAGS = new Set([
+  "--project",
+  "--input",
+  "--format",
+  "--request-id",
+]);
+
+function isBlockDevInvocation(argv: readonly string[]): boolean {
+  const words: string[] = [];
+  for (
+    let i = 0;
+    i < argv.length && argv[i] !== "--" && words.length < 2;
+    i += 1
+  ) {
+    const arg = argv[i]!;
+    if (VALUE_FLAGS.has(arg)) i += 1;
+    else if (!arg.startsWith("-")) words.push(arg);
+  }
+  return (
+    words[0] === "block.dev" || (words[0] === "block" && words[1] === "dev")
+  );
+}
+
 export async function daemonCliCall(
   argv: readonly string[],
   env: Readonly<Record<string, string | undefined>>,
   cwd: string,
 ): Promise<DaemonOutcome> {
-  if (argv[0] === "--mcp" || argv[0] === "--hook") return { kind: "failed" };
+  if (argv[0] === "--mcp" || argv[0] === "--hook" || isBlockDevInvocation(argv))
+    return { kind: "failed" };
   const deviceRoot = daemonDeviceRoot(env);
   const { address, keyPath } = daemonEndpoint(deviceRoot);
   if (!daemonAddressUsable(address)) return { kind: "failed" };

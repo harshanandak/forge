@@ -175,6 +175,12 @@ test("the product registry owns every first-party declaration once", async () =>
   );
   expect(active.every((operation) => "blockId" in operation)).toBe(true);
   expect(planned).toEqual([]);
+  expect(reconcile(await catalogOperations(), [...active, ...planned])).toEqual(
+    [],
+  );
+}, 5_000);
+
+async function catalogOperations(): Promise<ProductOperation[]> {
   const root = mkdtempSync(join(tmpdir(), "forge-product-"));
   try {
     const assembly = await createAssembly({
@@ -190,16 +196,81 @@ test("the product registry owns every first-party declaration once", async () =>
             entry.blockId === undefined || entry.blockId === "forge/core",
         )
         .map((entry) => blockOperation("forge/core", entry));
-      expect(
-        reconcile(
-          [...core, ...firstPartyManifestOperations()],
-          [...active, ...planned],
-        ),
-      ).toEqual([]);
+      return [...core, ...firstPartyManifestOperations()];
     } finally {
       await assembly.close();
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}
+
+function unknownNames(
+  catalog: ProductOperation[],
+  files: Map<string, string>,
+): string[] {
+  const names = new Set<string>();
+  const nouns = new Set<string>();
+  for (const { declaredOp, cli } of catalog) {
+    if (cli === "source-only") continue;
+    names.add(cli);
+    names.add(declaredOp);
+    nouns.add(declaredOp.split(".")[0]!);
+  }
+  const findings: string[] = [];
+  for (const [file, text] of files) {
+    let fenced = false;
+    for (const [index, line] of text.split("\n").entries()) {
+      if (/^\s*```/.test(line)) fenced = !fenced;
+      const report = (name: string) => {
+        if (!names.has(name)) findings.push(`${file}:${index + 1}: ${name}`);
+      };
+      for (const match of line.matchAll(
+        /(?:^\s*(?:\$ )?|`)(forge [a-z][a-z0-9-]* [a-z][a-z0-9-]*)(?=\s|`|$)/g,
+      ))
+        if (fenced || match[0].startsWith("`") || match[0].includes("$ "))
+          report(match[1]!);
+      for (const match of line.matchAll(
+        /`(([a-z][a-z0-9-]*)\.[a-z][a-z0-9-]*)`/g,
+      )) {
+        if (
+          nouns.has(match[2]!) ||
+          /\boperation $/i.test(line.slice(0, match.index))
+        )
+          report(match[1]!);
+      }
+    }
+  }
+  return findings;
+}
+
+test("shipped instructions name real Forge commands and operations", async () => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const files = new Map<string, string>();
+  for (const file of [
+    "README.md",
+    ...new Bun.Glob("templates/**/*.{md,yaml}").scanSync(root),
+  ])
+    files.set(file, readFileSync(join(root, file), "utf8"));
+  expect(unknownNames(await catalogOperations(), files)).toEqual([]);
+}, 5_000);
+
+test("unknown examples identify the file, line and name without flagging prose", () => {
+  const files = new Map<string, string>([
+    ["README.md", "forge a connection with others.\n`forge catalog vanished`"],
+    [
+      "templates/delivery/skills/example/SKILL.md",
+      "Read `result.head` in `notes.md`.\n`catalog.vanished`",
+    ],
+    [
+      "templates/delivery/AGENTS.md",
+      "```sh\nforge catalog vanished --json\n```\nOperation `invented.run`",
+    ],
+  ]);
+  expect(unknownNames(operations, files)).toEqual([
+    "README.md:2: forge catalog vanished",
+    "templates/delivery/skills/example/SKILL.md:2: catalog.vanished",
+    "templates/delivery/AGENTS.md:2: forge catalog vanished",
+    "templates/delivery/AGENTS.md:4: invented.run",
+  ]);
 }, 5_000);

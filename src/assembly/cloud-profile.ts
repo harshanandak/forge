@@ -1,3 +1,15 @@
+import { processStartTime } from "../adapters/process/index.ts";
+import { type PrivateLocation } from "../adapters/fs/private-location.ts";
+import { isValidHostId } from "../contract/scope-binding.ts";
+import {
+  checkPin,
+  isCanonicalSigningKey,
+  storedEnrollment,
+  type Enrollment,
+  type HostPin,
+  type PinCheckResult,
+  type ProjectPin,
+} from "./login-enrollment.ts";
 // Cloud credentials and the project's cloud binding.
 //
 // The credential file maps (origin, project UUID, project name) to the device token the Worker issued.
@@ -6,8 +18,13 @@
 // (.forge/cloud.json) holds no secret; it is written only after the credential has read back.
 import { randomBytes } from "node:crypto";
 import { entryKind, nodeConfigFiles } from "../adapters/fs/index.ts";
-import { createDeviceFiles } from "../adapters/fs/device-identity.ts";
 import {
+  createDeviceFiles,
+  type DeviceFileChecks,
+} from "../adapters/fs/device-identity.ts";
+import {
+  isPrivateOriginHost,
+  isTrailingDotStoredOrigin,
   validateProject,
   validateStoredOrigin,
 } from "../adapters/http/origin.ts";
@@ -26,8 +43,11 @@ import { PROJECT_ID_PATTERN } from "./project-manifest.ts";
 export const CREDENTIAL_FILE = "credentials.json";
 export const BACKUP_FILE = "credentials.backup.json";
 export const PROJECT_CREDENTIAL_FILE = "project-credentials.json";
+export const HOST_PIN_FILE = "host-pins.json";
 export const BINDING_PATH = ".forge/cloud.json";
+export const LOCAL_BINDING_PATH = ".forge/local.json";
 export const MAX_BOUND_PROJECTS = 64;
+const UNKNOWN_EXPIRY_OLDER_FORGE_READS = "9999-12-31T23:59:59.999Z";
 
 /** A saved credential is found only by all three: the exact origin, project UUID and project name. */
 export interface CredentialKey {
@@ -35,21 +55,24 @@ export interface CredentialKey {
   readonly identity: string;
   readonly project: string;
 }
-/** What the Worker issued; `expiresAt` is the ISO-8601 string it sends. */
 export interface DeviceCredential {
   readonly id: string;
   readonly token: string;
   readonly device: string;
-  readonly expiresAt: string;
+  readonly expiresAt?: string;
   readonly session?: string;
 }
-export interface ProjectGrant extends DeviceCredential {
+export interface IssuedCredential extends DeviceCredential {
+  readonly expiresAt: string;
+}
+export interface ProjectGrant extends IssuedCredential {
   readonly project: string;
 }
 interface ProjectEntry extends ProjectGrant {
   readonly origin: string;
 }
 export interface CredentialEntry extends CredentialKey, DeviceCredential {
+  readonly enrollment?: Enrollment;
   /** The device id this machine holds locally; `device` is the id sent to the Worker. */
   readonly localDevice: string;
 }
@@ -59,9 +82,20 @@ export interface CloudBinding {
   readonly origin: string;
   readonly project: string;
 }
+type BindingPath = typeof BINDING_PATH | typeof LOCAL_BINDING_PATH;
+export interface BindingSnapshot {
+  readonly path: BindingPath;
+  readonly binding: CloudBinding;
+  readonly bytes: Uint8Array;
+}
 type Guard = () => import("../ports/store.ts").StoreGuardExit;
 type BindingWrite = () => "created" | "unchanged";
+type OriginTest = (origin: string) => boolean;
 export interface CredentialStore {
+  hostPin?(key: {
+    readonly origin: string;
+    readonly project: string;
+  }): HostPin | undefined;
   readonly handles?: ForgeHandleStore | Unavailable;
   lookup(key: CredentialKey, nowMs: number): DeviceCredential | undefined;
   associations(identity: string): readonly CredentialKey[];
@@ -76,17 +110,27 @@ export interface CredentialStore {
     entry: CredentialEntry,
     bind: BindingWrite,
     guard?: Guard,
+    ownEarlier?: OriginTest,
+    acceptHostChange?: string,
+    replacing?: boolean,
+    onPinCheck?: (result: PinCheckResult) => void,
+    attended?: boolean,
   ): Promise<ReturnType<BindingWrite>>;
   replace(
     entry: CredentialEntry,
     bind: BindingWrite,
     guard?: Guard,
+    attended?: boolean,
   ): Promise<ReturnType<BindingWrite>>;
   remove(
     key: CredentialKey,
     removal: CredentialRemoval,
   ): Promise<string | undefined>;
-  removeByIdentity(identity: string): Promise<string | undefined>;
+  removeByIdentity(
+    identity: string,
+    usedElsewhere?: OriginTest,
+    checkActive?: () => void,
+  ): Promise<string | undefined>;
 }
 
 export function isEphemeralTunnelOrigin(origin: string): boolean {
@@ -102,10 +146,21 @@ export function isEphemeralTunnelOrigin(origin: string): boolean {
     return false;
   }
 }
+export const isDeviceOrigin = (origin: string): boolean =>
+  isEphemeralTunnelOrigin(origin) ||
+  (URL.canParse(origin) && isPrivateOriginHost(new URL(origin).hostname));
+type Target = Omit<CredentialKey, "identity">;
+const isSiblingTunnel = (one: Target, other: Target): boolean =>
+  one.project === other.project &&
+  isEphemeralTunnelOrigin(one.origin) &&
+  isEphemeralTunnelOrigin(other.origin);
+
 interface CredentialRemoval {
   readonly checkActive: () => void;
   readonly checkBinding: (tokenId: string | undefined) => void;
   readonly removeBinding: (tokenId: string | undefined) => void;
+  readonly usedElsewhere?: () => boolean;
+  readonly everyLogin?: boolean;
 }
 export interface CredentialStoreOptions {
   /** Pauses between attempts to take the file lock. */
@@ -113,10 +168,6 @@ export interface CredentialStoreOptions {
   readonly attempts?: number;
   readonly handles?: ForgeHandleStore | Unavailable;
 }
-type PrivateChecks = {
-  directory(path: string, created?: boolean): void;
-  file(path: string): void;
-};
 
 const DAY_MS = 86_400_000;
 const FILE_LIMIT = 1_048_576;
@@ -176,14 +227,10 @@ const unusable = (): ForgeFailure =>
     message: "The Forge cloud returned a credential that failed its checks",
     retry: "never",
   });
-const conflict = (message: string): ForgeFailure =>
-  new ForgeFailure({
-    code: "INPUT_CONFLICT",
-    message,
-    retry: "never",
-    repair:
-      "An established cloud binding is never changed by login; ask the owner to move it deliberately.",
-  });
+const MOVE_BINDING =
+  "Login never changes an established cloud binding. To move it, run forge auth logout, then forge auth login --origin <https-origin> --project <project>. Shared work stays on the old server. Logout removes every saved login of this project on this device. Other projects keep theirs, local work stays, and the old token is not revoked.";
+const conflict = (message: string, repair = MOVE_BINDING): ForgeFailure =>
+  new ForgeFailure({ code: "INPUT_CONFLICT", message, retry: "never", repair });
 const invalidInput = (message: string): ForgeFailure =>
   new ForgeFailure({ code: "INPUT_INVALID", message, retry: "never" });
 
@@ -207,8 +254,8 @@ const keyOf = (key: CredentialKey): string =>
 
 /** The home's cloud folder as private device files, with the host's native checks on Windows. */
 export function openCloudFiles(
-  home: string | undefined,
-  security?: PrivateChecks,
+  home: PrivateLocation | undefined,
+  security?: DeviceFileChecks,
   /** Inspection only: the folder is verified, never rewritten. `native` stands in for the Windows calls. */
   inspect?: { readonly native?: (() => PrivateFiles) | undefined },
 ): DeviceFiles {
@@ -224,10 +271,14 @@ export function openCloudFiles(
     requireOwner: true,
     ...(inspect === undefined ? {} : { protectDirectories: false }),
   };
-  const host: PrivateChecks | undefined =
+  const host: DeviceFileChecks | undefined =
     security ??
     (process.platform === "win32" || inspect?.native !== undefined
       ? {
+          parent(path, childExists) {
+            guard ??= privateFileGuard(native(), options);
+            return guard.parent(path, childExists);
+          },
           directory(path, created) {
             guard ??= privateFileGuard(native(), options);
             guard.directory(path, created);
@@ -238,7 +289,7 @@ export function openCloudFiles(
           },
         }
       : undefined);
-  return createDeviceFiles(home, host, "cloud");
+  return createDeviceFiles(home, host, "cloud", processStartTime);
 }
 
 /** Parse and check the Worker's credential string; the token is never quoted in a failure. */
@@ -247,7 +298,7 @@ export function parseDeviceCredential(
   wireDevice: string,
   nowMs: number,
   session?: string,
-): DeviceCredential {
+): IssuedCredential {
   let value: Record<string, unknown> | undefined;
   try {
     value = record(JSON.parse(text));
@@ -304,7 +355,7 @@ export function parseFanoutCredential(
   own: string,
   session?: string,
 ): {
-  credential: DeviceCredential;
+  credential: IssuedCredential;
   grants: readonly ProjectGrant[];
   skipped: readonly string[];
 } {
@@ -366,10 +417,55 @@ export function parseFanoutCredential(
   return { credential, grants, skipped };
 }
 
+const KEPT_HOST_KEY =
+  "The new host key was kept; run forge auth login again to finish the login.";
+function withKeptHostKey(error: unknown): ForgeFailure {
+  if (error instanceof ForgeFailure) {
+    const base = error.error.message.replace(/\.$/, "");
+    return new ForgeFailure(
+      { ...error.error, message: `${base}. ${KEPT_HOST_KEY}` },
+      error.reasonId,
+    );
+  }
+  return new ForgeFailure({
+    code: "UNAVAILABLE",
+    message: `The cloud credential could not be saved. ${KEPT_HOST_KEY}`,
+    retry: "never",
+  });
+}
+
+function validEntryOrigin(origin: string, allowTrailingDot: boolean): boolean {
+  try {
+    return validateStoredOrigin(origin) === origin;
+  } catch {
+    return allowTrailingDot && isTrailingDotStoredOrigin(origin);
+  }
+}
+
+const isAside = (entry: { readonly origin: string }): boolean =>
+  isTrailingDotStoredOrigin(entry.origin);
+const splitAside = <T extends { readonly origin: string }>(
+  map: Readonly<Record<string, T>>,
+): {
+  readonly entries: Record<string, T>;
+  readonly aside: Record<string, T>;
+} => {
+  const entries: Record<string, T> = {};
+  const aside: Record<string, T> = {};
+  for (const [key, item] of Object.entries(map))
+    if (isAside(item)) aside[key] = item;
+    else entries[key] = item;
+  return { entries, aside };
+};
+
 const projectKey = (origin: string, project: string): string =>
   `${origin}|${project}`;
 
-function parseProjectEntry(key: string, value: unknown): ProjectEntry {
+function parseProjectEntry(
+  key: string,
+  value: unknown,
+  allowTrailingDot = false,
+): ProjectEntry {
   const fields = record(value);
   if (
     fields === undefined ||
@@ -389,7 +485,7 @@ function parseProjectEntry(key: string, value: unknown): ProjectEntry {
     if (
       typeof origin !== "string" ||
       typeof project !== "string" ||
-      validateStoredOrigin(origin) !== origin ||
+      !validEntryOrigin(origin, allowTrailingDot) ||
       validateProject(project) !== project ||
       typeof device !== "string" ||
       !WIRE_DEVICE.test(device) ||
@@ -435,13 +531,17 @@ function parseProjectFile(text: string): Record<string, ProjectEntry> {
   return Object.fromEntries(
     Object.entries(entries).map(([key, entry]) => [
       key,
-      parseProjectEntry(key, entry),
+      parseProjectEntry(key, entry, true),
     ]),
   );
 }
 
 /** One stored entry, or an integrity failure; its key must be the one it is stored under. */
-function parseEntry(key: string, value: unknown): CredentialEntry {
+function parseEntry(
+  key: string,
+  value: unknown,
+  allowTrailingDot = false,
+): CredentialEntry {
   const fields = record(value);
   if (
     fields === undefined ||
@@ -450,6 +550,7 @@ function parseEntry(key: string, value: unknown): CredentialEntry {
       "identity",
       "project",
       "localDevice",
+      ...(Object.hasOwn(fields, "enrollment") ? ["enrollment"] : []),
       "device",
       "id",
       "token",
@@ -473,7 +574,7 @@ function parseEntry(key: string, value: unknown): CredentialEntry {
     if (
       typeof origin !== "string" ||
       typeof project !== "string" ||
-      validateStoredOrigin(origin) !== origin ||
+      !validEntryOrigin(origin, allowTrailingDot) ||
       validateProject(project) !== project ||
       typeof identity !== "string" ||
       !PROJECT_ID_PATTERN.test(identity) ||
@@ -491,20 +592,121 @@ function parseEntry(key: string, value: unknown): CredentialEntry {
       keyOf({ origin, identity, project }) !== key
     )
       throw integrity();
+    const enrollment =
+      fields.enrollment === undefined
+        ? undefined
+        : storedEnrollment(fields.enrollment, () => {
+            throw integrity();
+          });
+    return {
+      ...(enrollment === undefined ? {} : { enrollment }),
+      origin,
+      identity,
+      project,
+      localDevice,
+      device,
+      id,
+      token,
+      ...(expiresAt === UNKNOWN_EXPIRY_OLDER_FORGE_READS ? {} : { expiresAt }),
+      ...(session === undefined ? {} : { session }),
+    };
   } catch {
     throw integrity();
   }
-  return {
-    origin,
-    identity,
-    project,
-    localDevice,
-    device,
-    id,
-    token,
-    expiresAt,
-    ...(session === undefined ? {} : { session }),
-  };
+}
+
+interface HostPinFile {
+  readonly schema: 1;
+  readonly hosts: Record<string, string>;
+  readonly projects: Record<string, ProjectPin>;
+}
+
+const pinIntegrity = (): ForgeFailure =>
+  new ForgeFailure({
+    code: "ACCOUNT_INTEGRITY",
+    message: "The host signing key pin file failed integrity checks",
+    retry: "never",
+    repair: "Check ~/.forge/cloud/host-pins.json is yours and private.",
+  });
+
+function parseHostPinFile(text: string): HostPinFile {
+  try {
+    const value = record(JSON.parse(text));
+    const hosts = record(value?.hosts);
+    const projects = record(value?.projects);
+    if (
+      !value ||
+      !exactly(value, ["schema", "hosts", "projects"]) ||
+      value.schema !== 1 ||
+      !hosts ||
+      !projects
+    )
+      throw pinIntegrity();
+    const parsedHosts: Record<string, string> = {};
+    for (const [origin, key] of Object.entries(hosts)) {
+      if (
+        !origin.startsWith("https://") ||
+        validateStoredOrigin(origin) !== origin ||
+        !isCanonicalSigningKey(key)
+      )
+        throw pinIntegrity();
+      parsedHosts[origin] = key;
+    }
+    const parsedProjects: Record<string, ProjectPin> = {};
+    for (const [key, entry] of Object.entries(projects)) {
+      const [origin, project, extra] = key.split("|");
+      const f = record(entry);
+      if (
+        extra !== undefined ||
+        !origin ||
+        !project ||
+        validateStoredOrigin(origin) !== origin ||
+        validateProject(project) !== project ||
+        !Object.hasOwn(parsedHosts, origin) ||
+        !f ||
+        !exactly(f, ["projectId", "zoneId", "assignmentGeneration"]) ||
+        !isValidHostId(f.projectId) ||
+        !isValidHostId(f.zoneId) ||
+        typeof f.assignmentGeneration !== "number" ||
+        !Number.isSafeInteger(f.assignmentGeneration) ||
+        f.assignmentGeneration < 1
+      )
+        throw pinIntegrity();
+      parsedProjects[key] = {
+        projectId: f.projectId,
+        zoneId: f.zoneId,
+        assignmentGeneration: f.assignmentGeneration,
+      };
+    }
+    return { schema: 1, hosts: parsedHosts, projects: parsedProjects };
+  } catch {
+    throw pinIntegrity();
+  }
+}
+
+function serializeHostPins(pins: HostPinFile): string {
+  const hosts = Object.fromEntries(Object.entries(pins.hosts).sort());
+  const projects = Object.fromEntries(Object.entries(pins.projects).sort());
+  return `${JSON.stringify({ schema: 1, hosts, projects }, null, 2)}\n`;
+}
+
+function pinFor(
+  pins: HostPinFile,
+  key: { readonly origin: string; readonly project: string },
+): HostPin | undefined {
+  const pk = projectKey(key.origin, key.project);
+  const signingPublicKey = Object.hasOwn(pins.hosts, key.origin)
+    ? pins.hosts[key.origin]
+    : undefined;
+  const project = Object.hasOwn(pins.projects, pk)
+    ? pins.projects[pk]
+    : undefined;
+  return signingPublicKey || project
+    ? {
+        ...(signingPublicKey ? { signingPublicKey } : {}),
+        ...(project ? { project } : {}),
+      }
+    : undefined;
 }
 
 function parseFile(text: string): Record<string, CredentialEntry> {
@@ -524,12 +726,21 @@ function parseFile(text: string): Record<string, CredentialEntry> {
     throw integrity();
   const map: Record<string, CredentialEntry> = {};
   for (const [key, entry] of Object.entries(entries))
-    map[key] = parseEntry(key, entry);
+    map[key] = parseEntry(key, entry, true);
   return map;
 }
-function serialize(map: Readonly<Record<string, CredentialEntry>>): string {
-  const entries: Record<string, CredentialEntry> = {};
-  for (const key of Object.keys(map).sort()) entries[key] = map[key]!;
+const asStored = <T extends DeviceCredential>(entry: T): T => ({
+  ...entry,
+  expiresAt: entry.expiresAt ?? UNKNOWN_EXPIRY_OLDER_FORGE_READS,
+});
+function serialize<T extends DeviceCredential>(
+  map: Readonly<Record<string, T>>,
+  aside: Readonly<Record<string, T>> = {},
+): string {
+  const combined = { ...aside, ...map };
+  const entries: Record<string, T> = {};
+  for (const key of Object.keys(combined).sort())
+    entries[key] = asStored(combined[key]!);
   return `${JSON.stringify({ schema: 1, entries }, null, 2)}\n`;
 }
 
@@ -541,10 +752,12 @@ export function credentialStore(
   const wait =
     options.wait ??
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const load = (): Record<string, CredentialEntry> => {
+  const loadAll = (): Record<string, CredentialEntry> => {
     const text = files.read(CREDENTIAL_FILE);
     return text === undefined ? {} : parseFile(text);
   };
+  const load = (): Record<string, CredentialEntry> =>
+    splitAside(loadAll()).entries;
   const handleStore: ForgeHandleStore | undefined =
     options.handles === undefined || unavailableOf(options.handles)
       ? undefined
@@ -552,6 +765,7 @@ export function credentialStore(
 
   async function referenced<T extends DeviceCredential>(
     map: Readonly<Record<string, T>>,
+    staged?: string[],
   ): Promise<Record<string, T> | undefined> {
     if (handleStore === undefined) return undefined;
     const next: Record<string, T> = {};
@@ -565,12 +779,25 @@ export function credentialStore(
       }
       const nonce = randomBytes(8).toString("hex");
       const name = cloudTokenHandle(entry.id, nonce);
-      const put = await handleStore.set(name, entry.token);
+      const enrollment = (
+        entry as DeviceCredential & { enrollment?: Enrollment }
+      ).enrollment;
+      const secret = enrollment?.privateKey
+        ? JSON.stringify([entry.token, enrollment.privateKey])
+        : entry.token;
+      if (enrollment) staged?.push(name);
+      const put = await handleStore.set(name, secret);
       if (unavailableOf(put)) return undefined;
       const back = await handleStore.get(name);
       if (unavailableOf(back)) return undefined;
-      if (back !== entry.token) throw integrity();
-      next[key] = { ...entry, token: cloudTokenReference(entry.id, nonce) };
+      if (back !== secret) throw integrity();
+      const copy = { ...entry };
+      if (enrollment) {
+        const publicData = { ...enrollment };
+        delete publicData.privateKey;
+        Object.assign(copy, { enrollment: publicData });
+      }
+      next[key] = { ...copy, token: cloudTokenReference(entry.id, nonce) };
     }
     return next;
   }
@@ -591,6 +818,7 @@ export function credentialStore(
     projects: Record<string, ProjectEntry>,
     previousCredentials: Readonly<Record<string, CredentialEntry>>,
     previousProjects: Readonly<Record<string, ProjectEntry>>,
+    staged?: string[],
   ): Promise<
     | {
         readonly credentials: Record<string, CredentialEntry>;
@@ -599,7 +827,7 @@ export function credentialStore(
       }
     | undefined
   > {
-    const nextCredentials = await referenced(credentials);
+    const nextCredentials = await referenced(credentials, staged);
     if (nextCredentials === undefined) return undefined;
     const nextProjects = await referenced(projects);
     if (nextProjects === undefined) return undefined;
@@ -624,7 +852,7 @@ export function credentialStore(
     const text = files.read(BACKUP_FILE);
     if (text === undefined) return;
     const kept = Object.entries(parseFile(text));
-    const current = load();
+    const current = loadAll();
     const onlyCopy = kept.some(
       ([name]) => !Object.hasOwn(current, name) && !removed.includes(name),
     );
@@ -652,6 +880,24 @@ export function credentialStore(
     }
   }
 
+  async function dropStaged(names: readonly string[]): Promise<void> {
+    if (handleStore === undefined || !names.length) return;
+    let used: Set<string>;
+    try {
+      used = refHandles(loadAll());
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (used.has(name)) continue;
+      try {
+        await handleStore.delete(name);
+      } catch {
+        continue;
+      }
+    }
+  }
+
   /** Never held while waiting for approval: taken only to merge one verified entry. */
   async function lock(checkActive?: () => void): Promise<{ release(): void }> {
     for (let attempt = 1; ; attempt++) {
@@ -672,15 +918,26 @@ export function credentialStore(
 
   return {
     ...(options.handles === undefined ? {} : { handles: options.handles }),
+    hostPin(key) {
+      const text = files.read(HOST_PIN_FILE);
+      return text === undefined
+        ? undefined
+        : pinFor(parseHostPinFile(text), key);
+    },
     lookup(key, nowMs) {
       const found = load()[keyOf(key)];
-      if (found === undefined || Date.parse(found.expiresAt) <= nowMs)
+      if (
+        found === undefined ||
+        (found.expiresAt !== undefined && Date.parse(found.expiresAt) <= nowMs)
+      )
         return undefined;
       return {
         id: found.id,
         token: found.token,
         device: found.device,
-        expiresAt: found.expiresAt,
+        ...(found.expiresAt === undefined
+          ? {}
+          : { expiresAt: found.expiresAt }),
         ...(found.session === undefined ? {} : { session: found.session }),
       };
     },
@@ -690,7 +947,11 @@ export function credentialStore(
         text === undefined
           ? undefined
           : parseProjectFile(text)[projectKey(key.origin, key.project)];
-      if (found === undefined || Date.parse(found.expiresAt) <= nowMs)
+      if (
+        found === undefined ||
+        isAside(found) ||
+        Date.parse(found.expiresAt) <= nowMs
+      )
         return undefined;
       const { origin: _origin, project: _project, ...credential } = found;
       return credential;
@@ -699,8 +960,9 @@ export function credentialStore(
       return underLock("saved", async () => {
         const previous = files.read(PROJECT_CREDENTIAL_FILE);
         if (previous === undefined && grants.length === 0) return;
-        const previousProjects =
-          previous === undefined ? {} : parseProjectFile(previous);
+        const { entries: previousProjects, aside: projectsAside } = splitAside(
+          previous === undefined ? {} : parseProjectFile(previous),
+        );
         const next: Record<string, ProjectEntry> = {};
         for (const [name, entry] of Object.entries(previousProjects))
           if (entry.origin !== origin) next[name] = entry;
@@ -716,34 +978,51 @@ export function credentialStore(
             `This device already has ${MAX_BOUND_PROJECTS} projects bound to this Forge cloud; unbind one before binding another`,
           );
         const previousCredentialsText = files.read(CREDENTIAL_FILE);
-        const previousCredentials =
-          previousCredentialsText === undefined
-            ? {}
-            : parseFile(previousCredentialsText);
-        const prepared = await prepareMigration(
-          previousCredentials,
-          next,
-          previousCredentials,
-          previousProjects,
-        );
-        if (prepared === undefined) {
-          writeProjects(previous, next);
-          return;
-        }
-        writeProjects(previous, prepared.projects);
-        const credentialsText = serialize(prepared.credentials);
+        const { entries: previousCredentials, aside: credentialsAside } =
+          splitAside(
+            previousCredentialsText === undefined
+              ? {}
+              : parseFile(previousCredentialsText),
+          );
+        const staged: string[] = [];
+        let committed = false;
         try {
-          if (
-            credentialsText !== previousCredentialsText &&
-            (previousCredentialsText !== undefined ||
-              Object.keys(prepared.credentials).length > 0)
-          )
-            persist(previousCredentialsText, prepared.credentials);
-        } catch (error) {
-          restoreProjects(previous);
-          throw error;
+          const prepared = await prepareMigration(
+            previousCredentials,
+            next,
+            previousCredentials,
+            previousProjects,
+            staged,
+          );
+          if (prepared === undefined) {
+            writeProjects(previous, next, projectsAside);
+            return;
+          }
+          writeProjects(previous, prepared.projects, projectsAside);
+          const credentialsText = serialize(
+            prepared.credentials,
+            credentialsAside,
+          );
+          try {
+            if (
+              credentialsText !== previousCredentialsText &&
+              (previousCredentialsText !== undefined ||
+                Object.keys(prepared.credentials).length > 0)
+            )
+              persist(
+                previousCredentialsText,
+                prepared.credentials,
+                credentialsAside,
+              );
+          } catch (error) {
+            restoreProjects(previous);
+            throw error;
+          }
+          committed = true;
+          await bestEffortCleanup(prepared.superseded);
+        } finally {
+          if (!committed) await dropStaged(staged);
         }
-        await bestEffortCleanup(prepared.superseded);
       });
     },
     associations(identity) {
@@ -757,90 +1036,124 @@ export function credentialStore(
         .map(({ identity, project }) => ({ origin, identity, project }));
     },
     save,
-    replace: (entry, bind, guard) => save(entry, bind, guard, true),
+    replace: (entry, bind, guard, attended) =>
+      save(entry, bind, guard, undefined, undefined, true, undefined, attended),
     async remove(key, removal) {
       return underLock(
         "removed",
         async () => {
           removal.checkActive();
           const previous = files.read(CREDENTIAL_FILE);
-          const saved = previous === undefined ? {} : parseFile(previous);
+          const { entries: saved, aside } = splitAside(
+            previous === undefined ? {} : parseFile(previous),
+          );
           const name = keyOf(key);
-          const tokenId = saved[name]?.id;
+          const keep = removal.usedElsewhere?.() === true;
+          const tokenId = keep ? undefined : saved[name]?.id;
           removal.checkBinding(tokenId);
-          const droppedEntry = saved[name];
+          if (keep) {
+            removal.checkActive();
+            removal.removeBinding(undefined);
+            return undefined;
+          }
+          const names = Object.keys(saved).filter(
+            (other) =>
+              other === name ||
+              (removal.everyLogin === true &&
+                saved[other]!.identity === key.identity),
+          );
+          const origins = new Set([
+            key.origin,
+            ...names.map((other) => saved[other]!.origin),
+          ]);
+          const droppedHandles = names.map((other) =>
+            credentialTokenHandle(saved[other]!.token, saved[other]!.id),
+          );
           const projectsText = files.read(PROJECT_CREDENTIAL_FILE);
           const projectHandles =
             projectsText === undefined
               ? []
-              : Object.values(parseProjectFile(projectsText))
-                  .filter((entry) => entry.origin === key.origin)
+              : Object.values(
+                  splitAside(parseProjectFile(projectsText)).entries,
+                )
+                  .filter((entry) => origins.has(entry.origin))
                   .map((entry) => credentialTokenHandle(entry.token, entry.id))
                   .filter((handle): handle is string => handle !== undefined);
-          const dropped = dropProjects(new Set([key.origin]));
+          const dropped = dropProjects(origins);
           try {
-            if (tokenId !== undefined) {
-              delete saved[name];
+            if (names.length > 0) {
+              for (const other of names) delete saved[other];
               removal.checkActive();
-              persist(previous, saved);
+              persist(previous, saved, aside);
             }
             try {
               removal.checkActive();
               removal.removeBinding(tokenId);
             } catch (error) {
-              if (tokenId !== undefined && previous !== undefined)
-                recover(previous);
+              if (names.length > 0 && previous !== undefined) recover(previous);
               throw error;
             }
           } catch (error) {
             restoreProjects(dropped);
             throw error;
           }
-          const removedHandles = [
-            ...(droppedEntry === undefined
-              ? []
-              : [credentialTokenHandle(droppedEntry.token, droppedEntry.id)]),
-            ...projectHandles,
-          ].filter((handle): handle is string => handle !== undefined);
-          await bestEffortCleanup(removedHandles, [name]);
+          const removedHandles = [...droppedHandles, ...projectHandles].filter(
+            (handle): handle is string => handle !== undefined,
+          );
+          await bestEffortCleanup(removedHandles, [name, ...names]);
           return tokenId;
         },
         removal.checkActive,
       );
     },
-    async removeByIdentity(identity) {
-      return underLock("removed", async () => {
-        const previous = files.read(CREDENTIAL_FILE);
-        if (previous === undefined) return undefined;
-        const saved = parseFile(previous);
-        const names = Object.keys(saved).filter(
-          (name) => saved[name]?.identity === identity,
-        );
-        if (names.length === 0) return undefined;
-        const tokenId = saved[names[0]!]!.id;
-        const origins = new Set(names.map((name) => saved[name]!.origin));
-        const projectsText = files.read(PROJECT_CREDENTIAL_FILE);
-        const removedHandles = [
-          ...names.map((name) =>
-            credentialTokenHandle(saved[name]!.token, saved[name]!.id),
-          ),
-          ...(projectsText === undefined
-            ? []
-            : Object.values(parseProjectFile(projectsText))
-                .filter((entry) => origins.has(entry.origin))
-                .map((entry) => credentialTokenHandle(entry.token, entry.id))),
-        ].filter((handle): handle is string => handle !== undefined);
-        for (const name of names) delete saved[name];
-        const dropped = dropProjects(origins);
-        try {
-          persist(previous, saved);
-        } catch (error) {
-          restoreProjects(dropped);
-          throw error;
-        }
-        await bestEffortCleanup(removedHandles, names);
-        return tokenId;
-      });
+    async removeByIdentity(
+      identity,
+      usedElsewhere = () => false,
+      checkActive?: () => void,
+    ) {
+      return underLock(
+        "removed",
+        async () => {
+          const previous = files.read(CREDENTIAL_FILE);
+          if (previous === undefined) return undefined;
+          const { entries: saved, aside } = splitAside(parseFile(previous));
+          const names = Object.keys(saved).filter(
+            (name) =>
+              saved[name]?.identity === identity &&
+              !usedElsewhere(saved[name].origin),
+          );
+          if (names.length === 0) return undefined;
+          const tokenId = saved[names[0]!]!.id;
+          const origins = new Set(names.map((name) => saved[name]!.origin));
+          const projectsText = files.read(PROJECT_CREDENTIAL_FILE);
+          const removedHandles = [
+            ...names.map((name) =>
+              credentialTokenHandle(saved[name]!.token, saved[name]!.id),
+            ),
+            ...(projectsText === undefined
+              ? []
+              : Object.values(
+                  splitAside(parseProjectFile(projectsText)).entries,
+                )
+                  .filter((entry) => origins.has(entry.origin))
+                  .map((entry) =>
+                    credentialTokenHandle(entry.token, entry.id),
+                  )),
+          ].filter((handle): handle is string => handle !== undefined);
+          for (const name of names) delete saved[name];
+          checkActive?.();
+          const dropped = dropProjects(origins);
+          try {
+            persist(previous, saved, aside);
+          } catch (error) {
+            restoreProjects(dropped);
+            throw error;
+          }
+          await bestEffortCleanup(removedHandles, names);
+          return tokenId;
+        },
+        checkActive,
+      );
     },
   };
 
@@ -849,40 +1162,70 @@ export function credentialStore(
     entry: CredentialEntry,
     bind: BindingWrite,
     guard?: Guard,
+    ownEarlier?: OriginTest,
+    acceptHostChange?: string,
     replacing?: boolean,
+    onPinCheck?: (result: PinCheckResult) => void,
+    attended?: boolean,
   ): Promise<ReturnType<BindingWrite>>;
   function save(
     entry: CredentialEntry,
     bind?: BindingWrite,
     guard?: Guard,
+    ownEarlier: OriginTest = () => false,
+    acceptHostChange?: string,
     replacing = false,
+    onPinCheck?: (result: PinCheckResult) => void,
+    attended = false,
   ): Promise<ReturnType<BindingWrite> | void> {
     return underLock("saved", async () => {
       const previous = files.read(CREDENTIAL_FILE);
-      const saved = previous === undefined ? {} : parseFile(previous);
+      const { entries: saved, aside: credentialsAside } = splitAside(
+        previous === undefined ? {} : parseFile(previous),
+      );
+      const previousPinsText = files.read(HOST_PIN_FILE);
+      const pins: HostPinFile =
+        previousPinsText === undefined
+          ? { schema: 1 as const, hosts: {}, projects: {} }
+          : parseHostPinFile(previousPinsText);
+      const { enrollment, origin, project } = entry;
+      const pinCheck = checkPin(
+        pinFor(pins, entry),
+        enrollment && {
+          ...enrollment.binding,
+          signingPublicKey: enrollment.signingPublicKey,
+        },
+        entry,
+        acceptHostChange,
+        attended,
+      );
+      if (enrollment) {
+        const { projectId, zoneId, assignmentGeneration } = enrollment.binding;
+        pins.hosts[origin] = enrollment.signingPublicKey;
+        pins.projects[projectKey(origin, project)] = {
+          projectId,
+          zoneId,
+          assignmentGeneration,
+        };
+      }
       const conflicting = Object.entries(saved).filter(
         ([, other]) =>
           other.identity === entry.identity &&
           (other.origin !== entry.origin || other.project !== entry.project),
       );
-      const rotation =
-        conflicting.length > 0 &&
-        conflicting.every(
-          ([, other]) =>
-            other.project === entry.project &&
-            isEphemeralTunnelOrigin(other.origin),
-        ) &&
-        isEphemeralTunnelOrigin(entry.origin);
-      if (conflicting.length > 0 && !rotation && !replacing)
+      if (
+        !replacing &&
+        !conflicting.every(([, other]) => isSiblingTunnel(other, entry))
+      )
         throw conflict(
           "Another login already saved this project's credential for a different Forge cloud origin or project",
         );
       const next = {
         ...saved,
-        [keyOf(entry)]: parseEntry(keyOf(entry), entry),
+        [keyOf(entry)]: parseEntry(keyOf(entry), asStored(entry)),
       };
-      if (rotation || replacing)
-        for (const [name] of conflicting) delete next[name];
+      for (const [name, other] of conflicting)
+        if (replacing || ownEarlier(other.origin)) delete next[name];
       if (
         !Object.hasOwn(saved, keyOf(entry)) &&
         Object.values(next).filter((other) => other.origin === entry.origin)
@@ -893,62 +1236,107 @@ export function credentialStore(
         );
       const previousProjectsText = files.read(PROJECT_CREDENTIAL_FILE);
       let previousProjects: Record<string, ProjectEntry> = {};
+      let projectsAside: Record<string, ProjectEntry> = {};
       let projectsReadable = true;
       if (previousProjectsText !== undefined) {
         try {
-          previousProjects = parseProjectFile(previousProjectsText);
+          ({ entries: previousProjects, aside: projectsAside } = splitAside(
+            parseProjectFile(previousProjectsText),
+          ));
         } catch {
           projectsReadable = false;
         }
       }
-      const prepared = await prepareMigration(
-        next,
-        previousProjects,
-        saved,
-        projectsReadable ? previousProjects : {},
-      );
-      const rollbackCredential = (previousBytes: string | undefined): void => {
-        if (previousBytes !== undefined) {
-          recover(previousBytes);
-          return;
-        }
-        try {
-          files.write(CREDENTIAL_FILE, serialize({}));
-          if (files.read(CREDENTIAL_FILE) !== serialize({})) throw integrity();
-        } catch {
-          throw integrity();
-        }
-      };
-      const exit = guard?.();
-      let persisted = false;
-      let projectsWritten = false;
-      let bound: ReturnType<BindingWrite> | undefined;
+      const staged: string[] = [];
+      let committed = false;
       try {
-        exit?.verify?.();
-        persist(previous, prepared?.credentials ?? next);
-        persisted = true;
-        if (prepared !== undefined && projectsReadable) {
-          writeProjects(previousProjectsText, prepared.projects);
-          projectsWritten = true;
+        const prepared = await prepareMigration(
+          next,
+          previousProjects,
+          saved,
+          projectsReadable ? previousProjects : {},
+          staged,
+        );
+        const rollbackCredential = (
+          previousBytes: string | undefined,
+        ): void => {
+          if (previousBytes !== undefined) {
+            recover(previousBytes);
+            return;
+          }
+          try {
+            files.write(CREDENTIAL_FILE, serialize({}));
+            if (files.read(CREDENTIAL_FILE) !== serialize({}))
+              throw integrity();
+          } catch {
+            throw integrity();
+          }
+        };
+        const exit = guard?.();
+        let pinWritten = false;
+        let persisted = false;
+        let projectsWritten = false;
+        let bound: ReturnType<BindingWrite> | undefined;
+        try {
+          exit?.verify?.();
+          if (enrollment) pinWritten = writeHostPins(previousPinsText, pins);
+          persist(previous, prepared?.credentials ?? next, credentialsAside);
+          persisted = true;
+          if (prepared !== undefined && projectsReadable) {
+            writeProjects(
+              previousProjectsText,
+              prepared.projects,
+              projectsAside,
+            );
+            projectsWritten = true;
+          }
+          bound = bind?.();
+        } catch (error) {
+          let rollbackError: ForgeFailure | undefined;
+          const tryRollback = (step: () => void): void => {
+            try {
+              step();
+            } catch (err) {
+              rollbackError ??=
+                err instanceof ForgeFailure ? err : pinIntegrity();
+            }
+          };
+          if (projectsWritten)
+            tryRollback(() => restoreProjects(previousProjectsText));
+          if (persisted) tryRollback(() => rollbackCredential(previous));
+          const failure = rollbackError ?? error;
+          if (pinWritten) throw withKeptHostKey(failure);
+          throw failure;
+        } finally {
+          exit?.();
         }
-        bound = bind?.();
-      } catch (error) {
-        if (persisted) rollbackCredential(previous);
-        if (projectsWritten) restoreProjects(previousProjectsText);
-        throw error;
+        committed = prepared !== undefined;
+        onPinCheck?.(pinCheck);
+        if (prepared !== undefined)
+          await bestEffortCleanup(prepared.superseded);
+        return bound;
       } finally {
-        exit?.();
+        if (!committed) await dropStaged(staged);
       }
-      if (prepared !== undefined) await bestEffortCleanup(prepared.superseded);
-      return bound;
     });
+  }
+
+  function writeHostPins(prev: string | undefined, next: HostPinFile): boolean {
+    const text = serializeHostPins(next);
+    if (text === prev) return false;
+    if (Buffer.byteLength(text) > FILE_LIMIT) throw pinIntegrity();
+    parseHostPinFile(text);
+    files.write(HOST_PIN_FILE, text);
+    if (files.read(HOST_PIN_FILE) !== text) throw pinIntegrity();
+    return true;
   }
 
   function writeProjects(
     previous: string | undefined,
     next: Record<string, ProjectEntry>,
+    aside: Readonly<Record<string, ProjectEntry>> = {},
   ): void {
-    const text = `${JSON.stringify({ schema: 1, entries: next }, null, 2)}\n`;
+    const text = serialize(next, aside);
     if (text === previous) return;
     if (Buffer.byteLength(text) > FILE_LIMIT) throw integrity();
     try {
@@ -973,13 +1361,13 @@ export function credentialStore(
   function dropProjects(origins: ReadonlySet<string>): string | undefined {
     const previous = files.read(PROJECT_CREDENTIAL_FILE);
     if (previous === undefined) return undefined;
-    const entries = parseProjectFile(previous);
+    const { entries, aside } = splitAside(parseProjectFile(previous));
     const kept = Object.fromEntries(
       Object.entries(entries).filter(([, entry]) => !origins.has(entry.origin)),
     );
     if (Object.keys(kept).length === Object.keys(entries).length)
       return undefined;
-    writeProjects(previous, kept);
+    writeProjects(previous, kept, aside);
     return previous;
   }
 
@@ -1007,8 +1395,9 @@ export function credentialStore(
   function persist(
     previous: string | undefined,
     next: Record<string, CredentialEntry>,
+    aside: Readonly<Record<string, CredentialEntry>> = {},
   ): void {
-    const text = serialize(next);
+    const text = serialize(next, aside);
     if (Buffer.byteLength(text) > FILE_LIMIT) throw integrity();
     parseFile(text);
     try {
@@ -1016,6 +1405,12 @@ export function credentialStore(
       if (files.read(CREDENTIAL_FILE) !== text) throw integrity();
     } catch (error) {
       if (previous !== undefined) recover(previous);
+      else
+        try {
+          files.write(CREDENTIAL_FILE, serialize({}));
+        } catch {
+          throw error;
+        }
       throw error;
     }
   }
@@ -1060,19 +1455,19 @@ export function credentialStore(
   }
 }
 
-function parseBinding(bytes: Uint8Array): CloudBinding {
+function parseBinding(path: BindingPath, bytes: Uint8Array): CloudBinding {
   let value: Record<string, unknown> | undefined;
   try {
     value = record(JSON.parse(new TextDecoder().decode(bytes)));
   } catch {
-    throw invalidInput(`${BINDING_PATH} is not valid JSON`);
+    throw invalidInput(`${path} is not valid JSON`);
   }
   if (
     value === undefined ||
     !exactly(value, ["schema", "identity", "origin", "project"])
   )
     throw invalidInput(
-      `${BINDING_PATH} must be an object with only schema, identity, origin and project`,
+      `${path} must be an object with only schema, identity, origin and project`,
     );
   const { schema, identity, origin, project } = value;
   if (
@@ -1082,7 +1477,7 @@ function parseBinding(bytes: Uint8Array): CloudBinding {
     typeof origin !== "string" ||
     typeof project !== "string"
   )
-    throw invalidInput(`${BINDING_PATH} has a field that is not valid`);
+    throw invalidInput(`${path} has a field that is not valid`);
   return {
     schema: 1,
     identity,
@@ -1091,62 +1486,108 @@ function parseBinding(bytes: Uint8Array): CloudBinding {
   };
 }
 
-/** The committed binding, undefined when absent; a malformed or unsafe one fails closed. */
+const sameBinding = (one: CloudBinding, other: CloudBinding): boolean =>
+  one.identity === other.identity &&
+  one.origin === other.origin &&
+  one.project === other.project;
+
+const onThisDevice = (shared: CloudBinding, origin: string): CloudBinding =>
+  isDeviceOrigin(shared.origin) && isDeviceOrigin(origin)
+    ? { ...shared, origin }
+    : shared;
+
 export function readBinding(root: string): CloudBinding | undefined {
   return readBindingSnapshot(root)?.binding;
 }
 
-function readBindingBytes(root: string): Uint8Array | undefined {
+function readBindingBytes(root: string, path: BindingPath) {
   try {
-    const kind = entryKind(root, BINDING_PATH);
+    const kind = entryKind(root, path);
     if (kind === "missing") return undefined;
     if (kind !== "file") throw new Error("not a plain file");
-    return nodeConfigFiles(root).read(BINDING_PATH, BINDING_LIMIT);
+    return nodeConfigFiles(root).read(path, BINDING_LIMIT);
   } catch {
-    throw invalidInput(
-      `${BINDING_PATH} is not a plain file Forge can read safely`,
-    );
+    throw invalidInput(`${path} is not a plain file Forge can read safely`);
   }
 }
 
-export function readBindingSnapshot(
+function readBindingAt(
   root: string,
-): { binding: CloudBinding; bytes: Uint8Array } | undefined {
-  const bytes = readBindingBytes(root);
+  path: BindingPath,
+): BindingSnapshot | undefined {
+  const bytes = readBindingBytes(root, path);
   return bytes === undefined
     ? undefined
-    : { binding: parseBinding(bytes), bytes };
+    : { path, binding: parseBinding(path, bytes), bytes };
 }
 
-export function checkBindingBytes(root: string, expected: Uint8Array): void {
-  const current = readBindingBytes(root);
-  if (current === undefined || !Buffer.from(current).equals(expected))
-    throw removeConflict(BINDING_PATH);
+export const readRemovableBinding = (
+  root: string,
+): BindingSnapshot | undefined =>
+  readBindingAt(root, LOCAL_BINDING_PATH) ?? readBindingAt(root, BINDING_PATH);
+
+export function readBindingSnapshot(root: string): BindingSnapshot | undefined {
+  const used = readRemovableBinding(root);
+  const shared = readBindingAt(root, BINDING_PATH)?.binding;
+  if (
+    used !== undefined &&
+    shared !== undefined &&
+    !sameBinding(onThisDevice(shared, used.binding.origin), used.binding)
+  )
+    throw new ForgeFailure({
+      code: "INPUT_CONFLICT",
+      message: `${BINDING_PATH} names ${shared.project} at ${shared.origin}, but this device's ${LOCAL_BINDING_PATH} names ${used.binding.project} at ${used.binding.origin}`,
+      retry: "never",
+      repair: `To use the server in ${BINDING_PATH}, run forge remote disconnect, then forge auth login. To keep this device's server, ask the owner to correct ${BINDING_PATH}.`,
+    });
+  return used;
 }
+
+export function bindingFor(
+  root: string,
+  origin: string | undefined,
+): CloudBinding | undefined {
+  const used = readBindingSnapshot(root);
+  return used?.path === BINDING_PATH && origin !== undefined
+    ? onThisDevice(used.binding, origin)
+    : used?.binding;
+}
+
+const usedPath = (root: string): BindingPath =>
+  readBindingBytes(root, LOCAL_BINDING_PATH) === undefined
+    ? BINDING_PATH
+    : LOCAL_BINDING_PATH;
+
+export function checkBindingBytes(root: string, expected: Uint8Array): void {
+  const path = usedPath(root);
+  const current = readBindingBytes(root, path);
+  if (current === undefined || !Buffer.from(current).equals(expected))
+    throw removeConflict(path);
+}
+
+const bindingPath = (origin: string): BindingPath =>
+  isDeviceOrigin(origin) ? LOCAL_BINDING_PATH : BINDING_PATH;
 
 /** Create the binding once. An identical existing one is fine; any other is never changed. */
 export function writeBinding(
   root: string,
   binding: CloudBinding,
 ): "created" | "unchanged" {
+  const path = bindingPath(binding.origin);
   const bytes = new TextEncoder().encode(
     `${JSON.stringify(binding, null, 2)}\n`,
   );
   let created: boolean;
   try {
-    created = nodeConfigFiles(root).createExclusive(BINDING_PATH, bytes);
+    created = nodeConfigFiles(root).createExclusive(path, bytes);
   } catch {
-    throw invalidInput(`${BINDING_PATH} could not be written safely`);
+    throw invalidInput(`${path} could not be written safely`);
   }
   if (created) return "created";
-  const existing = readBinding(root);
-  if (
-    existing?.identity === binding.identity &&
-    existing.origin === binding.origin &&
-    existing.project === binding.project
-  )
+  const existing = readBindingAt(root, path)?.binding;
+  if (existing !== undefined && sameBinding(existing, binding))
     return "unchanged";
-  throw conflict(`${BINDING_PATH} already binds this project elsewhere`);
+  throw conflict(`${path} already binds this project elsewhere`);
 }
 
 export function writeTunnelBinding(
@@ -1162,7 +1603,8 @@ export function writeTunnelBinding(
       error.error.code !== "INPUT_CONFLICT"
     )
       throw error;
-    const existing = readBinding(root);
+    const path = bindingPath(binding.origin);
+    const existing = readBindingAt(root, path)?.binding;
     if (
       existing === undefined ||
       existing.identity !== binding.identity ||
@@ -1175,35 +1617,70 @@ export function writeTunnelBinding(
       `${JSON.stringify(binding, null, 2)}\n`,
     );
     try {
-      nodeConfigFiles(root).write(BINDING_PATH, bytes);
+      nodeConfigFiles(root).write(path, bytes);
     } catch {
-      throw invalidInput(`${BINDING_PATH} could not be written safely`);
+      throw invalidInput(`${path} could not be written safely`);
     }
     return "created";
   }
 }
 
-export function removeBinding(root: string, expected: Uint8Array): void {
+export function moveBinding(
+  root: string,
+  binding: CloudBinding,
+): "created" | "unchanged" {
+  const written = writeTunnelBinding(root, binding, true);
+  const other = readBindingAt(
+    root,
+    isDeviceOrigin(binding.origin) ? BINDING_PATH : LOCAL_BINDING_PATH,
+  );
+  if (
+    other !== undefined &&
+    !sameBinding(onThisDevice(other.binding, binding.origin), binding)
+  )
+    removeBinding(root, other.bytes, other.path);
+  return written;
+}
+
+export function removeBinding(
+  root: string,
+  expected: Uint8Array,
+  path: BindingPath = usedPath(root),
+): void {
   try {
     nodeConfigFiles(root, { requireExistingRemove: true }).remove(
-      BINDING_PATH,
+      path,
       expected,
     );
   } catch (error) {
     if (error instanceof ForgeFailure) throw error;
-    throw invalidInput(`${BINDING_PATH} could not be removed safely`);
+    throw invalidInput(`${path} could not be removed safely`);
   }
 }
 
 /** The origin and project a login targets, or a refusal when it would change an established binding. */
 export function resolveTarget(
-  input: { readonly origin?: string; readonly project?: string },
+  given: { readonly origin?: string; readonly project?: string },
   identity: string,
   binding: CloudBinding | undefined,
   associations: readonly CredentialKey[],
 ): { readonly origin: string; readonly project: string } {
+  const matches =
+    binding === undefined &&
+    given.origin !== undefined &&
+    given.project === undefined
+      ? associations.filter(
+          (a) => a.identity === identity && a.origin === given.origin,
+        )
+      : [];
+  const matched = matches.length === 1 ? matches[0] : undefined;
+  const input =
+    matched === undefined ? given : { ...given, project: matched.project };
+  const { origin = "", project = "" } = binding ?? input;
   const pairs = new Map(
-    associations.map((a) => [`${a.origin}|${a.project}`, a] as const),
+    associations
+      .filter((a) => !isSiblingTunnel(a, { origin, project }))
+      .map((a) => [`${a.origin}|${a.project}`, a] as const),
   );
   const established =
     binding !== undefined
@@ -1212,7 +1689,10 @@ export function resolveTarget(
         ? [...pairs.values()][0]
         : undefined;
   if (binding !== undefined && binding.identity !== identity)
-    throw conflict(`${BINDING_PATH} belongs to a different project identity`);
+    throw conflict(
+      `The binding in ${LOCAL_BINDING_PATH} or ${BINDING_PATH} belongs to a different project identity`,
+      `Restore the ${BINDING_PATH} or .forge/project.json that belongs to this project, or delete a ${LOCAL_BINDING_PATH} copied from another one, then connect again.`,
+    );
   if (
     pairs.size > 1 ||
     (binding !== undefined &&

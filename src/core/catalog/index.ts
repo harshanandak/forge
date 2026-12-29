@@ -1,3 +1,6 @@
+import { operations as catalog } from "./operations.ts";
+import { operations as trust } from "../trust/operations.ts";
+import { operations as state } from "../state/operations.ts";
 import { Buffer } from "node:buffer";
 import type { BorrowedHandle } from "../../ports/lifetime.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
@@ -23,6 +26,7 @@ import {
 import {
   validateBlockManifest,
   validateConfigDocument,
+  validateSemVer,
 } from "../../generated/validators.ts";
 import type {
   BlockManifest,
@@ -49,7 +53,11 @@ export interface CaptureFiles {
 }
 
 export interface FileCapturePort {
-  open(root: string, shipped?: boolean): BorrowedHandle<CaptureFiles>;
+  open(
+    root: string,
+    shipped?: boolean,
+    shownAs?: string,
+  ): BorrowedHandle<CaptureFiles>;
 }
 
 export interface CaptureLimits {
@@ -85,9 +93,11 @@ export class CapturedBlock {
    * bytes; nothing in config or the manifest can set it.
    */
   readonly shipped: boolean;
+  readonly packageVersion: string | undefined;
   readonly #files: ReadonlyMap<string, string>;
   readonly #registry: SchemaRegistry;
   readonly #base: string;
+  readonly #parseLimits: ParseLimits | undefined;
 
   constructor(
     files: ReadonlyMap<string, string>,
@@ -95,10 +105,14 @@ export class CapturedBlock {
     byteDigest?: string,
     shipped = false,
     buildChecked = false,
+    parseLimits: ParseLimits = DEFAULT_PARSE_LIMITS,
+    packageVersion?: string,
   ) {
+    this.packageVersion = packageVersion;
     this.manifest = freeze(structuredClone(manifest));
     this.shipped = shipped;
     this.#files = new Map(files);
+    this.#parseLimits = buildChecked ? undefined : parseLimits;
     this.digest =
       byteDigest ??
       digest(
@@ -119,6 +133,8 @@ export class CapturedBlock {
       schemaPaths.add(manifest.configSchema);
     if (manifest.distribution?.state !== undefined)
       schemaPaths.add(manifest.distribution.state.schema);
+    for (const stream of Object.values(manifest.distribution?.streams ?? {}))
+      schemaPaths.add(stream.schema);
     const documents = new Map<
       string,
       import("../../contract/schema.ts").SchemaObject
@@ -185,7 +201,14 @@ export class CapturedBlock {
     name: string,
     uri: string,
   ): { readonly schema: JsonSchema; readonly document: SchemaObject } {
-    const schema: unknown = JSON.parse(this.text(name));
+    let schema: unknown;
+    if (this.#parseLimits === undefined) {
+      schema = JSON.parse(this.text(name));
+    } else {
+      const parsed = parseUntrustedJson(this.text(name), this.#parseLimits);
+      if (!parsed.ok) refuse(parsed.error.code, parsed.error.message);
+      schema = parsed.value;
+    }
     if (!isSchemaObject(schema) && typeof schema !== "boolean")
       refuse("INPUT_INVALID", "schema must be an object or boolean");
     return {
@@ -328,6 +351,65 @@ function requiredOf(
     : undefined;
 }
 
+export function codeFile(manifest: BlockManifest): string {
+  return manifest.external?.program ?? manifest.entry!;
+}
+
+export function externalNotice(
+  { manifest }: CapturedBlock,
+  format: (text: string) => string,
+): string {
+  if (manifest.external === undefined) return "";
+  const { program, env = [] } = manifest.external;
+  return ` It runs ${format(program)} as a separate program with your own user rights, not in a sandbox. Environment variables it receives: ${env.map(format).join(", ") || "none"}. On Windows it also receives SystemRoot.`;
+}
+
+function missingField({ keyword, pointer }: SchemaProblem): number {
+  return Number(keyword === "required" && pointer.lastIndexOf("/") === 0);
+}
+
+const CREDENTIAL_ENV =
+  /TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|COOKIE|AUTH(?!OR(?!IZ))|PRIVATE|(?:^|_)(?:\w*KEY|PAT|PWD|DSN)(?:_|$)/i;
+const HOST_ENV = /^(?:FORGE|NODE|LD|DYLD)_/i;
+
+function externalProblems(manifest: BlockManifest): SchemaProblem[] {
+  const { external } = manifest;
+  if (external === undefined) return [];
+  const problems: SchemaProblem[] = [];
+  const add = (pointer: string, message: string) =>
+    problems.push({ pointer, keyword: "external", message });
+  for (const [op, { effects, retryKey }] of Object.entries(
+    manifest.operations,
+  )) {
+    const at = `/operations/${op}`;
+    if (!Object.hasOwn(external.tools, op))
+      add("/external/tools", `names no tool for operation "${op}"`);
+    if (!effects.includes("external:process"))
+      add(
+        `${at}/effects`,
+        'must include "external:process": a separate program runs',
+      );
+    if (external.env?.length && !effects.includes("environment:read"))
+      add(
+        `${at}/effects`,
+        'must include "environment:read": the program receives environment variables',
+      );
+    if (retryKey === true)
+      add(`${at}/retryKey`, "is not available to an external program");
+  }
+  for (const op of Object.keys(external.tools))
+    if (!Object.hasOwn(manifest.operations, op))
+      add(`/external/tools/${op}`, "names an operation that is not declared");
+  external.env?.forEach((name, index) => {
+    if (HOST_ENV.test(name) || CREDENTIAL_ENV.test(name))
+      add(
+        `/external/env/${index}`,
+        `asks for "${name}"; Forge's own, runtime and credential variables are never passed on`,
+      );
+  });
+  return problems;
+}
+
 const NOTHING_CHECKED: ReadonlySet<string> = new Set();
 
 /** Reads bounded regular files contained in one root; discovery executes no module. */
@@ -342,9 +424,71 @@ export function captureBlock(
     .block;
 }
 
+export function captureInstalledBlock(
+  rootPath: string,
+  capture: FileCapturePort,
+  limits?: CaptureLimits,
+): CapturedBlock {
+  const block = captureBlock(rootPath, capture, limits);
+  requirePersonOnly(block.manifest);
+  return block;
+}
+
+function requirePersonOnly(manifest: BlockManifest): void {
+  const problems = Object.entries(manifest.operations).flatMap(
+    ([op, { foregroundOnly, callers, retryKey }]) => {
+      if (foregroundOnly !== true) return [];
+      const pointer = `/operations/${op}`;
+      return [
+        ...(callers.some((caller) => caller !== "human")
+          ? [
+              {
+                pointer: `${pointer}/callers`,
+                keyword: "const",
+                message:
+                  'must be ["human"], because only a person can run a foregroundOnly operation',
+              },
+            ]
+          : []),
+        ...(retryKey === true
+          ? [
+              {
+                pointer: `${pointer}/retryKey`,
+                keyword: "const",
+                message:
+                  "must be left out, because a foregroundOnly operation cannot be retried",
+              },
+            ]
+          : []),
+      ];
+    },
+  );
+  if (problems.length > 0)
+    throw new ForgeFailure(
+      inputError(`block manifest of ${manifest.id}`, problems),
+    );
+}
+
 export interface PackedBlock {
   readonly digest: string;
   readonly files: Readonly<Record<string, string>>;
+}
+
+function installedVersion(
+  source: CaptureFiles,
+  limits: ParseLimits,
+): string | undefined {
+  try {
+    const parsed = parseUntrustedJson(
+      source.read("package.json", limits.maxBytes),
+      limits,
+    );
+    if (!parsed.ok || !isSchemaObject(parsed.value)) return undefined;
+    const version = validateSemVer(parsed.value.version);
+    return version.ok ? version.value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function captureDetailed(
@@ -379,17 +523,31 @@ function captureDetailed(
   const checked = buildChecked.has(hashes.get("block.json")!)
     ? { ok: true as const, value: parsed.value as BlockManifest }
     : validateBlockManifest(parsed.value);
-  if (!checked.ok)
-    throw new ForgeFailure(
-      inputError(
-        `block manifest ${rootPath.replaceAll("\\", "/").replace(/\/$/, "")}/${source.manifestPath ?? "block.json"}`,
-        new SchemaRegistry(SCHEMA_DOCUMENTS, SCHEMA_BASE).validate(
-          "block.json",
-          parsed.value,
-          true,
-        ),
-      ),
+  if (!checked.ok) {
+    const problems = new SchemaRegistry(SCHEMA_DOCUMENTS, SCHEMA_BASE)
+      .validate("block.json", parsed.value, true)
+      .sort((a, b) => missingField(b) - missingField(a));
+    const failure = inputError(
+      `block manifest ${rootPath.replaceAll("\\", "/").replace(/\/$/, "")}/${source.manifestPath ?? "block.json"}`,
+      problems,
+      undefined,
+      {},
+      [],
+      undefined,
+      true,
     );
+    const unknown = problems.find(
+      ({ keyword, pointer }) =>
+        keyword === "additionalProperties" &&
+        pointer.startsWith("/distribution/streams/"),
+    );
+    if (unknown?.expected)
+      throw new ForgeFailure({
+        ...failure,
+        message: failure.message + ". Allowed fields: " + unknown.expected,
+      });
+    throw new ForgeFailure(failure);
+  }
   const manifest = checked.value;
   const duplicate = (manifest.requires ?? []).findIndex(
     ({ slot }, index, slots) => slots.findIndex((s) => s.slot === slot) < index,
@@ -407,8 +565,17 @@ function captureDetailed(
         ],
       ),
     );
+  const external = externalProblems(manifest);
+  if (external.length > 0)
+    throw new ForgeFailure(
+      inputError(
+        `block manifest ${rootPath.replaceAll("\\", "/").replace(/\/$/, "")}/${source.manifestPath ?? "block.json"}`,
+        external,
+      ),
+    );
+  const code = codeFile(manifest);
   const paths = new Set([
-    manifest.entry,
+    code,
     manifest.docs,
     ...(manifest.files ?? []),
     ...Object.values(manifest.operations).flatMap((op) => [
@@ -419,6 +586,8 @@ function captureDetailed(
   if (manifest.configSchema !== undefined) paths.add(manifest.configSchema);
   if (manifest.distribution?.state !== undefined)
     paths.add(manifest.distribution.state.schema);
+  for (const stream of Object.values(manifest.distribution?.streams ?? {}))
+    paths.add(stream.schema);
   for (const path of paths) read(path);
   const blockDigest = digest(
     JSON.stringify(
@@ -428,12 +597,20 @@ function captureDetailed(
   const unchanged = buildChecked.has(blockDigest);
   if (!unchanged)
     for (const path of paths)
-      if (path !== manifest.entry && path.endsWith(".json")) {
+      if (path !== code && path.endsWith(".json")) {
         const result = parseUntrustedJson(read(path), limits.parse);
         if (!result.ok) refuse(result.error.code, result.error.message);
       }
   return {
-    block: new CapturedBlock(files, manifest, blockDigest, shipped, unchanged),
+    block: new CapturedBlock(
+      files,
+      manifest,
+      blockDigest,
+      shipped,
+      unchanged,
+      limits.parse,
+      shipped ? undefined : installedVersion(source, limits.parse),
+    ),
     files,
     hashes,
   };
@@ -451,7 +628,7 @@ export function packBlock(
     false,
     NOTHING_CHECKED,
   );
-  const entry = block.manifest.entry;
+  const entry = codeFile(block.manifest);
   const packedFiles: Record<string, string> = {};
   for (const name of [...files.keys()].sort())
     if (name !== "block.json" && name !== entry)
@@ -497,7 +674,15 @@ function requiredPackedPaths(
       Array.isArray(distribution)
     )
       return undefined;
-    const state = (distribution as Record<string, unknown>).state;
+    const { state, streams } = distribution as Record<string, unknown>;
+    if (streams !== undefined) {
+      if (!isSchemaObject(streams)) return undefined;
+      for (const stream of Object.values(streams)) {
+        if (!isSchemaObject(stream) || typeof stream.schema !== "string")
+          return undefined;
+        paths.push(stream.schema);
+      }
+    }
     if (state !== undefined) {
       if (typeof state !== "object" || state === null || Array.isArray(state))
         return undefined;
@@ -630,6 +815,32 @@ export class Catalog {
           "INPUT_INVALID",
           `block ${manifest.id} requires Forge ${manifest.forgeVersion}; current version ${forgeVersion ?? "was not supplied"}`,
         );
+      const { source } = instance;
+      const { digest: captured, packageVersion } = this.#blocks.get(name)!;
+      if (
+        "package" in source &&
+        source.version !== undefined &&
+        source.version !== packageVersion
+      )
+        refuse(
+          "INPUT_CONFLICT",
+          `blocks.${name}.source.version pins ${source.version}, but package ${source.package} ${packageVersion === undefined ? "has no readable version in package.json" : "is now " + packageVersion}`,
+          {
+            repair: `Reinstall ${source.package}@${source.version}, or review the installed package and update blocks.${name}.source.version.`,
+          },
+        );
+      if (
+        "package" in source &&
+        source.digest !== undefined &&
+        source.digest !== captured
+      )
+        refuse(
+          "INPUT_CONFLICT",
+          `blocks.${name}.source.digest pins ${source.digest}, but package ${source.package} is now ${captured}`,
+          {
+            repair: `Review the installed package, then set blocks.${name}.source.digest to ${captured}, or install the pinned version.`,
+          },
+        );
       const publisher = manifest.id.split("/")[0] ?? "";
       for (const op of Object.keys(manifest.operations)) {
         const declared = op.split(".")[0] ?? "";
@@ -642,10 +853,22 @@ export class Catalog {
       }
       for (const provided of manifest.provides ?? []) {
         const provision = parseInterfaceVersionRef(provided.interface);
-        const document = INTERFACE_DOCUMENTS.find(
+        const supported = INTERFACE_DOCUMENTS.filter(
           (doc) => doc.id === provision?.id,
         );
-        if (document === undefined) continue;
+        if (!supported.length)
+          refuse(
+            "INTERFACE_INCOMPATIBLE",
+            `block ${manifest.id} provides ${provided.interface}, an interface this Forge does not know. Known interfaces: ${INTERFACE_DOCUMENTS.map((doc) => `${String(doc.id)}@${String(doc.version)}`).join(", ")}`,
+          );
+        const document = supported.find(
+          (doc) => doc.version === provided.interface.split("@")[1],
+        );
+        if (!document)
+          refuse(
+            "INTERFACE_INCOMPATIBLE",
+            `Unsupported ${provided.interface}. Supported versions: ${supported.map((doc) => doc.version).join(", ")}`,
+          );
         const nouns =
           provided.noun === undefined
             ? [
@@ -675,12 +898,29 @@ export class Catalog {
       this.config,
       new Map([...blocks].map(([name, block]) => [name, block.manifest])),
       coreProvides,
+      coreOperationGroups.flatMap((group) => Object.keys(group)),
     );
-    if (!this.#composition.ok)
+    if (!this.#composition.ok) {
+      const { errors } = this.#composition;
+      if (errors.length === 1) {
+        const only = errors[0]!;
+        refuse(
+          only.code,
+          only.message,
+          only.repair === undefined ? undefined : { repair: only.repair },
+        );
+      }
+      const repairs = [
+        ...new Set(
+          errors.flatMap((e) => (e.repair === undefined ? [] : [e.repair])),
+        ),
+      ];
       refuse(
         "INPUT_INVALID",
-        this.#composition.errors.map((e) => e.message).join("; "),
+        errors.map((e) => e.message).join("; "),
+        repairs.length === 0 ? undefined : { repair: repairs.join("; ") },
       );
+    }
   }
 
   list(): readonly string[] {
@@ -741,7 +981,7 @@ export function addBlock(
   capture: FileCapturePort,
   limits: CaptureLimits = DEFAULT_CAPTURE_LIMITS,
 ): { readonly block: CapturedBlock; readonly admitted: boolean } {
-  const block = captureBlock(root, capture, limits);
+  const block = captureInstalledBlock(root, capture, limits);
   try {
     trust.check(block.digest, []);
     return { block, admitted: true };
@@ -754,6 +994,12 @@ export function addBlock(
     return { block, admitted: false };
   }
 }
+
+export const coreOperationGroups: readonly BlockManifest["operations"][] = [
+  catalog,
+  trust,
+  state,
+];
 
 /** Assemble area-owned fragments; duplicate declarations are refused. No module activation. */
 export function assembleCoreManifest(

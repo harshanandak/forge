@@ -1,8 +1,12 @@
+import { writeFileSync } from "node:fs";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spyOn } from "bun:test";
+import * as importSource from "../../tools/import-source.ts";
+import { loadProjection } from "../../tools/import-v3.ts";
 import {
   admitSource,
   currentState,
+  projectSource,
   imageDigests,
   importDispositions,
   pagesOf,
@@ -556,5 +560,127 @@ test("all declared work families have an explicit import or acknowledged local d
         "local runtime state; retained in the pre-cutover snapshot; never imported as live approvals",
     };
     expect(rows).toContainEqual(expected);
+  }
+});
+
+test("projection scans admitted work records once and keeps verified numbering floors", () => {
+  const source = f.source(4, true);
+  const scratch = f.database();
+  f.owner(scratch).initialize();
+  const reads = spyOn(source.db, "all");
+  try {
+    const projected = projectSource(
+      source.db,
+      scratch,
+      source.manifest,
+      limits,
+    );
+    expect(
+      reads.mock.calls.filter(([sql]) =>
+        sql.startsWith("SELECT namespace,key,body FROM state_records"),
+      ),
+    ).toHaveLength(1);
+    expect(
+      new Map(projected.numberFloors).get("allocation:issue:work-"),
+    ).toEqual({ prefix: "issue:work-", number: 12000 });
+  } finally {
+    reads.mockRestore();
+  }
+});
+
+test("projection replays over 32 MiB of admitted records and repairs the last record once", async () => {
+  const comments = 512;
+  const comment = { id: "work-1", body: "x".repeat(65_000) };
+  const sourceActor = { ...f.actor, id: "界".repeat(200) };
+  const payloadBytes = Buffer.byteLength(comment.body + sourceActor.id);
+  expect(comments * payloadBytes).toBeGreaterThan(32 * 1024 * 1024);
+  const closed = { ...f.issueValue(), status: "closed" };
+  const source = f.source(4, true, false, (_db, state) => {
+    for (let n = 1; n <= comments; n++)
+      state.put(f.ns, `comment:work-1:${n}`, comment, sourceActor, {
+        expectRevision: 0,
+      });
+    state.put(f.ns, "issue:work-1", closed, f.actor, { expectRevision: 1 });
+  });
+  const firstPage = "SELECT namespace,key,body FROM state_records ORDER BY";
+  let scans = 0;
+  const countScans = (db: typeof source.db): typeof source.db => ({
+    ...db,
+    all(sql, params) {
+      if (sql.startsWith(firstPage)) scans++;
+      return db.all(sql, params);
+    },
+  });
+  const db = countScans(source.db);
+  const scratch = f.database();
+  const owner = f.owner(scratch);
+  owner.initialize();
+  const projected = projectSource(db, scratch, source.manifest, limits);
+  expect(projected.retained).toBeUndefined();
+  expect(scans).toBe(3);
+  expect(projected.summary).toMatchObject({
+    records: comments + 1,
+    floors: 3,
+    events: comments + 4,
+    repaired: { records: 1, historicalUpdates: 1 },
+  });
+  for (let n = 1; n <= comments; n++)
+    expect(owner.get(f.ns, `comment:work-1:${n}`)?.value).toEqual(comment);
+  expect(owner.get(f.ns, "issue:work-1")?.value).toEqual({
+    ...closed,
+    withoutReceipt: repair,
+  });
+  for (const [prefix, number] of [
+    ["issue:work-", 12000],
+    ["comment:work-1:", 9000],
+    ["link:work-1:", 9000],
+  ] as const)
+    expect(owner.get(f.ns, `allocation:${prefix}`)?.value).toEqual({
+      prefix,
+      number,
+    });
+
+  const backup = source.db.get("PRAGMA database_list")?.file;
+  if (typeof backup !== "string" || !backup) throw new Error("Missing backup");
+  const manifest = `${backup}.json`;
+  writeFileSync(manifest, JSON.stringify(source.manifest), { flag: "wx" });
+  scans = 0;
+  const { opened } = importSource;
+  const spy = spyOn(importSource, "opened").mockImplementation(
+    async (path, readOnly, handles, security) => {
+      const copy = await opened(path, readOnly, handles, security);
+      return readOnly ? countScans(copy) : copy;
+    },
+  );
+  try {
+    const converted = await loadProjection({ backup, manifest, limits });
+    expect(scans).toBe(4);
+    expect(converted.repaired).toEqual(projected.summary.repaired);
+    expect(converted.issues).toEqual([
+      {
+        number: 1,
+        value: { ...closed, withoutReceipt: repair },
+        updatedAt: source.manifest.at,
+        updatedBy: f.actor,
+      },
+    ]);
+    expect(converted.comments).toHaveLength(comments);
+    const ordered = converted.comments.toSorted(
+      (a, b) => a.ordinal - b.ordinal,
+    );
+    for (const [index, entry] of ordered.entries())
+      expect(entry).toEqual({
+        number: 1,
+        ordinal: index + 1,
+        body: comment.body,
+        updatedAt: source.manifest.at,
+        updatedBy: sourceActor,
+        payload: false,
+      });
+    expect(converted.issueFloor).toBe(12000);
+    expect(converted.commentFloors).toEqual(new Map([[1, 9000]]));
+    expect(converted.linkFloors).toEqual(new Map([[1, 9000]]));
+  } finally {
+    spy.mockRestore();
   }
 });

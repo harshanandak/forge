@@ -76,12 +76,16 @@ function section(
     ...(deprecated === undefined ? [] : [`Deprecated: use \`${deprecated}\`.`]),
     docs.summary,
     "",
-    ...(command === op
-      ? []
-      : [
-          `- CLI: \`forge ${(cliWords(command) ?? [command]).join(" ")} --input '<json>'\``,
-        ]),
-    ...(mcpToolName(op, prefix) === undefined ? ["- MCP: `catalog_call`"] : []),
+    ...(declaration.foregroundOnly
+      ? ["- CLI only"]
+      : command === op
+        ? []
+        : [
+            `- CLI: \`forge ${(cliWords(command) ?? [command]).join(" ")} --input '<json>'\``,
+          ]),
+    ...(isAgentCallable(declaration) && mcpToolName(op, prefix) === undefined
+      ? ["- MCP: `catalog_call`"]
+      : []),
     `- Input: ${fields(candidate.argumentSchema ?? candidate.inputSchema)}`,
     `- Effects: ${effects}; ${declaration.idempotent ? "idempotent" : "not idempotent"}`,
     "",
@@ -95,7 +99,24 @@ function section(
 
 function describe(noun: string, agent: readonly McpCandidate[]): string {
   const verbs = agent.map((c) => parseOperationName(c.op)?.verb).join(", ");
-  return `Forge ${noun}: ${verbs}. CLI or MCP.`;
+  const surface = agent.every((c) => c.declaration.foregroundOnly)
+    ? "CLI only"
+    : "CLI or MCP";
+  return `Forge ${noun}: ${verbs}. ${surface}.`;
+}
+
+function inSkill(c: McpCandidate) {
+  const d = c.declaration;
+  return (
+    isAgentCallable(d) ||
+    (c.builtin &&
+      c.blockId === "forge/mesh" &&
+      d.foregroundOnly &&
+      d.idempotent &&
+      d.effects.includes("external:process") &&
+      d.effects.includes("external:network") &&
+      d.effects.length === 2)
+  );
 }
 
 function skill(
@@ -103,8 +124,8 @@ function skill(
   entries: readonly McpCandidate[],
   prefix: string | undefined,
 ): string {
-  const agent = entries.filter((c) => isAgentCallable(c.declaration));
-  const human = entries.filter((c) => !isAgentCallable(c.declaration));
+  const agent = entries.filter((c) => inSkill(c));
+  const human = entries.filter((c) => !inSkill(c));
   const block = entries[0]?.blockId;
   return [
     "---",
@@ -121,7 +142,7 @@ function skill(
       ? [`<!-- forge block: ${block} -->`]
       : []),
     `Operation \`<noun>.<verb>\` maps to CLI: \`forge <noun> <verb> --input '<json>'\` and, when exposed, MCP: \`${prefix === undefined ? "" : `${prefix}_`}<noun>_<verb>\` (keep hyphens). A section shows CLI or MCP only where it differs.`,
-    "Every call returns a JSON result envelope. MCP requires exposure. Set `mcp.expose` for experimental operations and turn off `mcp.readOnly` for writes. For exposed operations omitted from the tool list, use `catalog_call` with the operation name and input. `catalog_describe` returns the full schemas.",
+    "Every call returns a JSON result envelope. MCP requires exposure. Under `mcp`, set `expose` for experimental operations and turn off `readOnly` for writes. For exposed operations omitted from the tool list, use `catalog_call` with the operation name and input. `catalog_describe` returns the full schemas.",
     "Input fields and effects for each operation are in `reference.md` next to this file.",
     "",
     ...agent.map((c) => section(c, prefix)),
@@ -146,6 +167,13 @@ export function renderSkills(
   candidates: readonly McpCandidate[],
   prefix?: string,
 ): readonly SkillFile[] {
+  return [...iterateSkills(candidates, prefix)];
+}
+
+export function* iterateSkills(
+  candidates: readonly McpCandidate[],
+  prefix?: string,
+): Generator<SkillFile> {
   const byNoun = new Map<string, McpCandidate[]>();
   for (const candidate of [...candidates].sort((a, b) =>
     a.op < b.op ? -1 : a.op > b.op ? 1 : 0,
@@ -155,31 +183,28 @@ export function renderSkills(
     if (noun === undefined || CORE_NOUNS.includes(noun)) continue;
     byNoun.set(noun, [...(byNoun.get(noun) ?? []), candidate]);
   }
-  return [...byNoun]
-    .filter(([, entries]) =>
-      entries.some((c) => isAgentCallable(c.declaration)),
-    )
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .flatMap(([noun, entries]) => [
-      {
-        noun,
-        path: `${noun}/SKILL.md`,
-        text: skill(noun, entries, prefix),
-      },
-      {
-        noun,
-        path: `${noun}/reference.md`,
-        text: [
-          GENERATED_MARKER,
-          `<!-- forge version: ${buildIdentity.version} -->`,
-          `# ${noun} reference`,
-          "",
-          ...entries
-            .filter((c) => isAgentCallable(c.declaration))
-            .map((c) => section(c, prefix, true)),
-        ].join("\n"),
-      },
-    ]);
+  for (const [noun, entries] of [...byNoun]
+    .filter(([, entries]) => entries.some((c) => inSkill(c)))
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    yield {
+      noun,
+      path: `${noun}/SKILL.md`,
+      text: skill(noun, entries, prefix),
+    };
+    yield {
+      noun,
+      path: `${noun}/reference.md`,
+      text: [
+        GENERATED_MARKER,
+        `<!-- forge version: ${buildIdentity.version} -->`,
+        `# ${noun} reference`,
+        "",
+        ...entries
+          .filter((c) => inSkill(c))
+          .map((c) => section(c, prefix, true)),
+      ].join("\n"),
+    };
+  }
 }
 
 const scalar = (value: unknown): value is string | number | boolean =>
@@ -201,6 +226,7 @@ export function renderTemplateSkill(
   const text = source
     .replace(/\r\n/g, "\n")
     .replace(/\{\{\s*([^{}]*?)\s*\}\}/g, (whole, key: string) => {
+      if (key !== "values" && !key.startsWith("values.")) return whole;
       let value: unknown = /^values(?:\.[^.\s]+)+$/.test(key)
         ? values
         : undefined;
@@ -242,6 +268,19 @@ const ROUTING_LITERAL =
   `(?<![\\w-])(?:--model(?:[ \\t]*=[ \\t]*|[ \\t]+)|-m[ \\t]+)["'\x60]?${MODEL_LITERAL}["'\x60]?` +
   `|(?<![\\w-])(?:--effort(?:[ \\t]*=[ \\t]*|[ \\t]+)|["']?(?:model_reasoning_effort|reasoning_effort|reasoning|effort)["']?[ \\t]*[:=][ \\t]*|reasoning[ \\t]+)["'\x60]?${EFFORT_LEVEL}["'\x60]?`;
 
+function descriptionLength(raw: string): number {
+  const value = raw.trim();
+  const double = /^"((?:[^"\\]|\\.)*)(?:"(?:[ \t]+#.*)?|\\)?$/.exec(value)?.[1];
+  if (double !== undefined)
+    return double.replace(
+      /\\(?:x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|.)/g,
+      "_",
+    ).length;
+  const single = /^'((?:[^']|'')*)(?:'(?:[ \t]+#.*)?)?$/.exec(value)?.[1];
+  if (single !== undefined) return single.replaceAll("''", "'").length;
+  return value.replace(/[ \t]#.*$/, "").trimEnd().length;
+}
+
 /**
  * D9: a skill must fit the size ceiling, carry a name and description, avoid literal model/effort
  * choices, and name only catalog operations. Operations are read from code spans: `noun.verb`, `noun_verb` and
@@ -259,7 +298,7 @@ export function lintSkill(
   const description = /^description: (.*)$/m.exec(front)?.[1];
   if (description === undefined)
     problems.push("frontmatter has no description");
-  else if (description.length > SKILL_DESCRIPTION_MAX + 2)
+  else if (descriptionLength(description) > SKILL_DESCRIPTION_MAX)
     problems.push(`description exceeds ${SKILL_DESCRIPTION_MAX} characters`);
   return [...problems, ...lintReference(text, candidates, prefix, maxBytes)];
 }

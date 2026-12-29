@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { assignShards, SERIAL_WEIGHT } from "../../tools/ci/test-shards.ts";
+import { changedTestGroups } from "../../tools/test-changed.ts";
 
 test("whole-file balancing separates expensive serial files and includes unknown timings", () => {
   const files = ["unit", "parallel", "lane-run", "lane", "unknown"];
@@ -30,20 +31,37 @@ test.each(["test:integration", "test:changed"])(
     };
     const groups = pkg.scripts[script]!.split(" && ");
     expect(groups[0]).toBe("bun run build");
-    expect(groups).toHaveLength(3);
-    expect(groups[1]).toContain("--parallel --timeout 30000");
-    expect(groups[1]).toContain("--path-ignore-patterns '");
-    const ignore = new Bun.Glob(groups[1]!.split("'")[1]!);
-    const serial = groups[2]!.replaceAll(
-      / \$FORGE_TEST_(?:SHARD|TIMINGS|UPDATE)_ARG/g,
-      "",
-    );
-    expect(serial).toStartWith("bun test --timeout 30000 ");
-    expect(serial).not.toContain("--parallel");
+    const base = "a".repeat(40);
+    const commands =
+      script === "test:changed"
+        ? changedTestGroups(base)
+        : groups
+            .slice(1)
+            .map((group) => group.replaceAll("'", "").split(" ").slice(1));
+    expect(commands).toHaveLength(2);
+    const [parallel = [], serial = []] = commands;
     if (script === "test:changed") {
-      expect(groups[1]).toContain("--changed=origin/main");
-      expect(serial).toContain("--changed=origin/main");
+      expect(groups).toEqual(["bun run build", "bun tools/test-changed.ts"]);
+      expect(parallel).toContain(`--changed=${base}`);
+      expect(serial).toContain(`--changed=${base}`);
+    } else {
+      expect(groups).toHaveLength(3);
+      expect(groups[1]).toStartWith("bun test ");
+      expect(groups[1]).toContain("--path-ignore-patterns '");
+      expect(groups[2]).toStartWith("bun test ");
     }
+    expect(parallel.slice(0, 4)).toEqual([
+      "test",
+      "--parallel",
+      "--timeout",
+      "30000",
+    ]);
+    expect(serial.slice(0, 3)).toEqual(["test", "--timeout", "30000"]);
+    expect(serial).not.toContain("--parallel");
+    expect(parallel).toContain("--path-ignore-patterns");
+    const ignore = new Bun.Glob(
+      parallel[parallel.indexOf("--path-ignore-patterns") + 1]!,
+    );
     const files = [
       ...(script === "test:integration"
         ? [
@@ -58,20 +76,20 @@ test.each(["test:integration", "test:changed"])(
       ["assembly/shared-store", "shared-store"],
       ["tools", "lane"],
       ["tools", "cli-speed"],
+      ["structure", "team-boundary"],
+      ["assembly/agent-config", "orientation-speed"],
     ];
     const paths = files.map(
       ([folder, name]) => `test/${folder}/${name}.integration.test.ts`,
     );
     for (const path of paths) {
-      expect(serial.split(" ").filter((arg) => arg === path)).toHaveLength(1);
+      expect(serial.filter((arg) => arg === path)).toHaveLength(1);
       expect(ignore.match(path), `${path} excluded from bulk`).toBe(true);
     }
     expect(
       ignore.match("test/blocks/l7-work/lane-start.integration.test.ts"),
     ).toBe(false);
-    const serialPaths = serial
-      .split(" ")
-      .filter((arg) => arg.endsWith(".test.ts"));
+    const serialPaths = serial.filter((arg) => arg.endsWith(".test.ts"));
     expect(serialPaths).toHaveLength(paths.length);
     const integrationPaths = [
       ...new Bun.Glob("test/**/*.integration.test.ts").scanSync("."),
@@ -99,3 +117,15 @@ test.each(["test:integration", "test:changed"])(
   },
   30_000,
 );
+
+test("structure runs the public compile once after parallel guards", () => {
+  const pkg = JSON.parse(readFileSync(resolve("package.json"), "utf8")) as {
+    scripts: Record<string, string>;
+  };
+  const path = "test/structure/team-boundary.integration.test.ts";
+  const groups = pkg.scripts["test:structure"]!.split(" && ");
+  expect(groups).toHaveLength(2);
+  expect(groups[0]!.split(" ")).toContain("--parallel=2");
+  expect(new Bun.Glob(groups[0]!.split("'")[1]!).match(path)).toBe(true);
+  expect(groups[1]).toBe(`bun test --timeout 30000 ${path}`);
+}, 1000);

@@ -149,7 +149,12 @@ test("a project write without a lease succeeds, and extra context is dropped, no
 
 test("a connected non-delivery run succeeds: starter composes, binds state to core, and claims then updates under a lease", () => {
   const manifests = firstPartyManifests();
-  const resolved = resolveComposition(starter.config, manifests);
+  const { context, ...others } = starter.config.blocks;
+  const config: ConfigDocument = {
+    ...starter.config,
+    blocks: { ...others, context: { ...context!, bind: { tracker: "work" } } },
+  };
+  const resolved = resolveComposition(config, manifests);
   if (!resolved.ok) throw new Error(JSON.stringify(resolved.errors));
   const { composition } = resolved;
   // no delivery block is installed

@@ -52,14 +52,17 @@ export function renderExample(
   if (nonObject || Object.keys(record(input) ?? {}).length > 0) {
     const properties = record(schema.properties) ?? {};
     const values = Object.entries(record(input) ?? { input });
-    const args = values.every(
-      ([key, value]) =>
+    const args = values.every(([key, value]) => {
+      const flag = flagName(key);
+      return (
         !nonObject &&
         Object.hasOwn(properties, key) &&
-        !RESERVED_FLAGS.includes(flagName(key) ?? "") &&
+        flag !== undefined &&
+        !RESERVED_FLAGS.includes(flag) &&
         (typeof value === "string" ||
-          record(properties[key])?.type !== undefined),
-    )
+          record(properties[key])?.type !== undefined)
+      );
+    })
       ? values
       : [["input", input] as const];
     const positional = positions.every((key) =>

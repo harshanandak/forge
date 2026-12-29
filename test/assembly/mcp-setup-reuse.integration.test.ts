@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -467,12 +467,19 @@ test("MCP sees a package manifest edit in derived config", async () => {
 });
 
 test("MCP refuses invalid config and accepts it after repair", async () => {
-  await withProject(workConfig(true), async ({ assembly, file }) => {
+  await withProject(workConfig(true), async ({ assembly, file, root }) => {
     await withConnection(assembly, async (wire) => {
       writeFileSync(file, "{unclosed");
       const invalid = await wire.rpc("tools/list");
       expect(invalid.result).toBeUndefined();
       expect(invalid.error?.message).toContain("INPUT_INVALID");
+      expect(invalid.error!.message).toContain(
+        `Project ${basename(root)}: .forge/config.yaml`,
+      );
+      for (const spelling of [root, root.replaceAll("\\", "/")])
+        expect(JSON.stringify(invalid.error!)).not.toContain(
+          JSON.stringify(spelling).slice(1, -1),
+        );
       writeFileSync(file, workConfig(true));
       aged(file);
       expect(await wire.ok("issue_list")).toMatchObject({ ok: true });

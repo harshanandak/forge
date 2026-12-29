@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { expect } from "bun:test";
 import { Database } from "bun:sqlite";
+import { V3_IDLE_CHECKPOINT_MS } from "../../cloud/src/v3-maintenance.ts";
 import { Project } from "../../cloud/src/project.ts";
 import type { ForgeError, ResultEnvelope } from "../../src/generated/types.ts";
 import { exitCode } from "../../src/surface/result.ts";
@@ -324,6 +325,9 @@ export function fixture(
   };
 }
 
+export const checkpointArmed = (f: ReturnType<typeof fixture>) =>
+  (f.alarms.at(-1) ?? Infinity) <= Date.now() + V3_IDLE_CHECKPOINT_MS;
+
 export function guardFixture(
   env?: unknown,
   setup?: SealSetup,
@@ -549,7 +553,7 @@ export function typedReplyCases(time: number, device: string) {
         exit: 3,
         error: {
           code: "NOT_FOUND",
-          message: "Issue was not found",
+          message: "Issue forge-9 was not found",
           retry: "never",
         },
       } satisfies ExpectedReply,

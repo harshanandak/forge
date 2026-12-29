@@ -2,10 +2,21 @@ import {
   createHash,
   timingSafeEqual as timingSafeEqualBytes,
 } from "node:crypto";
+import {
+  checkStoredFormat,
+  type ReadableStorage,
+  stampFormat,
+  WORKER_FORMAT_VERSION,
+} from "./format-guard.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
-import { digestValue } from "../../src/core/config/pointer.ts";
+import { canonicalJson, digestValue } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
-import { fail, type ServeReply } from "../../src/serve/errors.ts";
+import {
+  RenewalUnavailable,
+  fail,
+  statusOf,
+  type ServeReply,
+} from "../../src/serve/errors.ts";
 import type {
   DeviceIdentity,
   DeviceTokenIssuer,
@@ -17,6 +28,7 @@ import {
   INVITES,
   admitInviteInput,
   approverRole,
+  approverRoleReadOnly,
   listInvites,
   listMembers,
   mintInvite,
@@ -26,7 +38,13 @@ import {
   roleAllows,
   type MemberRole,
 } from "./auth/directory.ts";
+import {
+  commandRateLimitResponse,
+  createCommandRateLimiter,
+  type CommandRateLimitOptions,
+} from "./command-rate-limit.ts";
 import { composeGithub } from "./github-compose.ts";
+import { commandKind } from "./issue-commands.ts";
 import type { ReceiptPrincipal } from "./issue-request-id.ts";
 import { Project } from "./project.ts";
 import type { DurableStorage } from "./store.ts";
@@ -39,17 +57,31 @@ import {
   wellFormed,
   type DeviceInput as CloudDeviceInput,
 } from "./tokens.ts";
+import {
+  compactProfileTools,
+  parseToolListProfile,
+  withCatalogProfile,
+} from "./mcp-catalog.ts";
+import { PINNED_ALL_MCP_TOOLS } from "./mcp-pinned-tools.ts";
+import { mcpCommandBody } from "./mcp-read.ts";
+import { mcpRpc, type McpRun } from "./mcp-rpc.ts";
 import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
+import { orientSnapshot } from "./v3-orient-claim.ts";
 import { commandV3, prepareCloseProof } from "./v3-commands.ts";
-import { guardedCheckpoint, maintainV3 } from "./v3-maintenance.ts";
+import { guardedCheckpoint, maintainV3, upkeepDue } from "./v3-maintenance.ts";
 import {
   createPresence,
   PRESENCE_MAX_ENTRIES,
   PRESENCE_TTL_MS,
 } from "./v3-presence.ts";
 import { exportV3 } from "./v3-export.ts";
+import {
+  EXPORT_STREAM_CONTENT_TYPE,
+  createExportNdjsonStream,
+  wantsExportStream,
+} from "./v3-export-stream.ts";
 import { exportIdentityOf } from "./v3-portable.ts";
-import { holdActionOf, setV3Hold } from "./v3-hold.ts";
+import { holdRequestOf, readV3Hold, setV3Hold } from "./v3-hold.ts";
 import {
   bindProjectIdentity,
   provisionIdentityOf,
@@ -61,7 +93,19 @@ import {
   serveAdminPromotionMatches,
 } from "./v3-promote.ts";
 import { restoreV3Page } from "./v3-restore.ts";
-import { sealOf, type Seal } from "./v3-seal.ts";
+import {
+  strongKey,
+  verifyDevice,
+  requestDevice,
+  redeemDevice,
+} from "./serve-device-requests.ts";
+import { rotateApproval, forgetApprovals } from "./serve-approvals.ts";
+export {
+  approve as approveDevice,
+  deny as denyDevice,
+  pending as pendingDevices,
+} from "./serve-approvals.ts";
+import { signToken, sealOf, type Seal } from "./v3-seal.ts";
 import { verifyRestoreV3 } from "./v3-verify-restore.ts";
 import {
   isDigest,
@@ -69,7 +113,9 @@ import {
   RESUME_OPERATION,
 } from "./v3-authority.ts";
 import {
+  V3_TOKENS,
   COMMITS,
+  ROOT,
   hasV3Root,
   leaseV3,
   provisionV3,
@@ -84,7 +130,13 @@ import { changedIds, syncEpoch } from "./v3-push.ts";
 import {
   authenticV3Token,
   authorizeV3Token,
+  insertV3Token,
+  authorizeV3TokenReadOnly,
+  liveV3Token,
+  renewal,
   issueV3Token,
+  prepareV3Token,
+  type RetireTokens,
   revokeV3Token,
   revokeV3TokensByApprover,
   tokenInventoryReadOnly,
@@ -123,12 +175,16 @@ export interface V3Call {
   readonly method: string;
   readonly search: string;
   readonly presented: string | undefined;
+  readonly labelOrderHeader?: string;
   readonly manifestDigest?: string;
+  readonly holdDevice?: string;
+  readonly accept?: string;
 }
 
 export interface V3HostOptions {
   readonly prefix?: string;
   readonly env?: unknown;
+  readonly commandRateLimit?: CommandRateLimitOptions;
 }
 
 export interface SyncPush {
@@ -142,6 +198,7 @@ export interface SyncPush {
 export interface SyncRevoke {
   readonly project: string | undefined;
   readonly db: SqlDatabase;
+  readonly replaced?: boolean;
   readonly tokenIds: readonly string[];
 }
 
@@ -219,10 +276,20 @@ type LiveToken = ReturnType<typeof authorizeV3Token>;
 
 const states = new WeakMap<SqlDatabase, HostState>();
 
-function sealFor(seal: string): Seal {
+type ServeSeal = Seal & { readonly text: string };
+
+function sealFor(seal: string): ServeSeal {
   const scope = createHash("sha256").update(seal, "utf8").digest("hex");
-  return sealOf({ V3_SEAL_KEY: seal }, { toString: () => scope });
+  return {
+    ...sealOf({ V3_SEAL_KEY: seal }, { toString: () => scope }),
+    text: seal,
+  };
 }
+
+const retireFor =
+  (db: SqlDatabase, seal: ServeSeal): RetireTokens =>
+  (hashes, now) =>
+    forgetApprovals(db, seal.text, hashes, now);
 
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
@@ -312,14 +379,29 @@ function epochFor(state: HostState, image: V3Image): string {
   return `sha256:${createHash("sha256").update(`${base}:${salt}`, "utf8").digest("hex")}`;
 }
 
-function durableHeadOf(db: SqlDatabase, image: V3Image): number | undefined {
+const rootBodies = new WeakMap<V3Image["root"], string>();
+
+function rootBodyOf({ root }: V3Image): string {
+  let body = rootBodies.get(root);
+  if (body === undefined) {
+    body = canonicalJson(root);
+    rootBodies.set(root, body);
+  }
+  return body;
+}
+
+function isDurable(db: SqlDatabase, image: V3Image): boolean {
   try {
     const row = db.get(
-      `SELECT sequence FROM ${COMMITS} ORDER BY sequence DESC LIMIT 1`,
+      `SELECT (SELECT sequence FROM ${COMMITS} ORDER BY sequence DESC LIMIT 1) AS sequence FROM ${ROOT} WHERE id=1 AND body=?`,
+      [rootBodyOf(image)],
     );
-    return Math.max(image.root.coveredHead, Number(row?.sequence ?? 0));
+    return (
+      row !== undefined &&
+      Math.max(image.root.coveredHead, Number(row.sequence ?? 0)) === image.head
+    );
   } catch {
-    return undefined;
+    return false;
   }
 }
 
@@ -482,16 +564,29 @@ function jsonText(value: unknown): string {
 }
 
 export function serveStorageFor(db: SqlDatabase): DurableStorage {
-  return stateFor(db).storage;
+  return storageState(db).storage;
+}
+
+export function checkServeFormat(storage: ReadableStorage, version?: number) {
+  const format = checkStoredFormat(storage, version);
+  if (!format.ok)
+    throw new ForgeFailure({
+      code: "UNAVAILABLE",
+      message: format.message,
+      retry: "safe",
+    });
 }
 
 function stateFor(db: SqlDatabase): HostState {
+  const state = storageState(db);
+  checkServeFormat(state.storage);
+  return state;
+}
+
+function storageState(db: SqlDatabase): HostState {
   const found = states.get(db);
   if (found !== undefined) return found;
   const wrapped = savepointTransactions(db);
-  wrapped.exec(
-    `CREATE TABLE IF NOT EXISTS ${KV_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
-  );
   const storage: DurableStorage = {
     sql: {
       exec: (sql, ...bindings) => {
@@ -500,6 +595,14 @@ function stateFor(db: SqlDatabase): HostState {
       },
     },
     transactionSync: (body) => wrapped.transaction(body),
+    kv: {
+      put(key, value) {
+        wrapped.run(
+          `INSERT OR REPLACE INTO ${KV_TABLE} (key, value) VALUES (?, ?)`,
+          [key, jsonText(value)],
+        );
+      },
+    },
     get(key) {
       const row = wrapped.get(`SELECT value FROM ${KV_TABLE} WHERE key=?`, [
         key,
@@ -511,11 +614,7 @@ function stateFor(db: SqlDatabase): HostState {
       try {
         if (value === undefined)
           wrapped.run(`DELETE FROM ${KV_TABLE} WHERE key=?`, [key]);
-        else
-          wrapped.run(
-            `INSERT OR REPLACE INTO ${KV_TABLE} (key, value) VALUES (?, ?)`,
-            [key, jsonText(value)],
-          );
+        else storage.kv.put(key, value);
       } catch (error) {
         return Promise.reject(
           error instanceof Error ? error : new Error(String(error)),
@@ -531,6 +630,9 @@ function stateFor(db: SqlDatabase): HostState {
       return Promise.resolve();
     },
   };
+  wrapped.exec(
+    `CREATE TABLE IF NOT EXISTS ${KV_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  );
   const state: HostState = {
     image: undefined,
     presence: createPresence({
@@ -577,7 +679,11 @@ function adoptRecoveredImage(
 }
 
 function imageFor(db: SqlDatabase, seal: Seal, state: HostState): V3Image {
-  if (state.image === undefined || state.image.stale)
+  if (
+    state.image === undefined ||
+    state.image.stale ||
+    !isDurable(db, state.image)
+  )
     return adoptRecoveredImage(state, recoverV3(db, seal, checkFor(db)));
   return state.image;
 }
@@ -594,9 +700,43 @@ function ensureRoot(
     return imageFor(db, seal, state);
   }
   state.presence.clear();
+  stampFormat(db, WORKER_FORMAT_VERSION);
   state.image = provisionV3(db, seal, false, checkFor(db), binding);
   if (state.historyFloor === undefined) state.historyFloor = state.image.head;
   return state.image;
+}
+
+export async function handleDeviceRequest(
+  db: SqlDatabase,
+  seal: string,
+  project: string,
+  action: "request" | "redeem",
+  input: unknown,
+  now: number,
+): Promise<
+  { id: string; expiresAt: number; fingerprint: string } | { token: string }
+> {
+  if (action === "request") return requestDevice(db, seal, project, input, now);
+  const { token } = await redeemDevice(db, seal, project, input, now, () =>
+    prepareServeToken(db, seal),
+  );
+  return { token };
+}
+
+export async function prepareServeToken(db: SqlDatabase, sealText: string) {
+  const seal = sealFor(sealText);
+  const prepared = await prepareV3Token();
+  return (input: CloudDeviceInput, now: number) => {
+    const cached = states.has(db);
+    try {
+      const state = stateFor(db);
+      ensureRoot(state.db, seal, state);
+      const retire = retireFor(state.db, seal);
+      return insertV3Token(state.db, seal, prepared, input, now, null, retire);
+    } finally {
+      if (!cached) states.delete(db);
+    }
+  };
 }
 
 const summaryOf = (image: V3Image): Record<string, unknown> => ({
@@ -612,8 +752,13 @@ async function checkpointDb(
   db: SqlDatabase,
   seal: Seal,
   state: HostState,
-): Promise<unknown> {
+  minimumBuckets?: number,
+) {
   const beforeHead = state.image?.head;
+  if (state.image !== undefined && !isDurable(db, state.image)) {
+    state.clearedHead = beforeHead;
+    state.image = undefined;
+  }
   return guardedCheckpoint(state.storage, () =>
     checkpointV3(
       db,
@@ -629,13 +774,18 @@ async function checkpointDb(
         adoptRecoveredImage(state, image, beforeHead);
       },
       Project.admitLeaseRequest,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      minimumBuckets,
     ),
   );
 }
 
 async function maintain(
   db: SqlDatabase,
-  seal: Seal,
+  seal: ServeSeal,
   state: HostState,
   now: number,
 ): Promise<void> {
@@ -645,10 +795,10 @@ async function maintain(
       db,
       seal,
       storage: state.storage,
-      checkpoint: async () => {
-        await checkpointDb(db, seal, state);
-        return { more: false };
-      },
+      image: state.image,
+      retire: retireFor(db, seal),
+      checkpoint: (options) =>
+        checkpointDb(db, seal, state, options?.minimumBuckets),
       now,
     });
   } catch {
@@ -697,7 +847,7 @@ export function recordPush(
 
 async function afterWrite(
   db: SqlDatabase,
-  seal: Seal,
+  seal: ServeSeal,
   state: HostState,
   image: V3Image | undefined,
   head: number,
@@ -713,7 +863,7 @@ async function afterWrite(
 ): Promise<void> {
   if (image !== undefined && context !== undefined)
     recordPush(state, image, head, context, emitPush);
-  if (image !== undefined && image.head !== head)
+  if (image !== undefined && (image.head !== head || upkeepDue(image)))
     await maintain(db, seal, state, now);
 }
 
@@ -856,6 +1006,35 @@ const okReply = (status: number, value: unknown): ServeReply => ({
   body: { ok: true, value },
 });
 
+const SERVE_MCP_TOOLS = compactProfileTools(PINNED_ALL_MCP_TOOLS);
+const SERVE_MCP_READ_TOOLS = SERVE_MCP_TOOLS.filter(
+  (tool) => tool.annotations.readOnlyHint,
+);
+const MCP_WRITE_REFUSAL = {
+  code: "AUTH_FORBIDDEN",
+  message: "MCP serves read-only tools",
+  retry: "never",
+} as const satisfies ForgeFailure["error"];
+
+const mcpFailure = (error: ForgeFailure["error"]): Response =>
+  Response.json(
+    { ok: false, status: "FAIL", error, warnings: [] },
+    { status: statusOf(error.code) },
+  );
+
+async function mcpServeReply(response: Response): Promise<ServeReply> {
+  const text = await response.text();
+  const headers: Record<string, string> = {};
+  response.headers.forEach((value, key) => {
+    headers[key] = value;
+  });
+  return {
+    status: response.status,
+    body: text === "" ? undefined : (JSON.parse(text) as unknown),
+    ...(Object.keys(headers).length === 0 ? {} : { headers }),
+  };
+}
+
 async function freshToken(
   call: V3Call,
   db: SqlDatabase,
@@ -868,8 +1047,31 @@ async function freshToken(
   return authorizeV3Token(db, seal, parts, now);
 }
 
+export function listDevices(raw: SqlDatabase, text: string) {
+  const db = savepointTransactions(raw);
+  const seal = sealFor(text);
+  if (!hasV3Root(db)) return [];
+  return tokenInventoryReadOnly(db, seal).map(({ fields: t }) => ({
+    id: t.id,
+    name: t.device,
+    created: object(renewal(db, seal, t.id) ?? "{}").created ?? null,
+    expires: t.expiresAt,
+    revoked: t.revokedAt,
+  }));
+}
 export function createV3Host(options: V3HostOptions = {}): V3Host {
   installSubtleTimingSafeEqual();
+  const commandRateLimits = new Map<
+    string,
+    ReturnType<typeof createCommandRateLimiter>
+  >();
+  const commandRateLimitFor = (project: string) => {
+    const found = commandRateLimits.get(project);
+    if (found !== undefined) return found;
+    const created = createCommandRateLimiter(options.commandRateLimit ?? {});
+    commandRateLimits.set(project, created);
+    return created;
+  };
   const pushListeners = new Set<(push: SyncPush) => void>();
   const revokeListeners = new Set<(revoke: SyncRevoke) => void>();
   let hostClosed = false;
@@ -909,6 +1111,14 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     });
     return same(approver, await ownerApprover);
   };
+  const grantedRole = (role: MemberRole | undefined): MemberRole => {
+    if (role === undefined)
+      throw fail(
+        "AUTH_FORBIDDEN",
+        "Membership is no longer granted for this project",
+      );
+    return role;
+  };
   const assertApproverCurrent = async (
     state: HostState,
     project: string,
@@ -917,13 +1127,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     if (approver === null) return undefined;
     if (await configuredOwner(approver)) return "owner";
     ensureDirectory(state);
-    const role = approverRole(state.db, project, approver);
-    if (role === undefined)
-      throw fail(
-        "AUTH_FORBIDDEN",
-        "Membership is no longer granted for this project",
-      );
-    return role;
+    return grantedRole(approverRole(state.db, project, approver));
   };
   const memberAdmin = async (
     call: V3Call,
@@ -970,9 +1174,12 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       const seal = sealFor(sealText);
       const state = stateFor(db);
       ensureRoot(state.db, seal, state);
-      const issued = await issueV3Token(
+      if (input.publicKey !== undefined && !strongKey(input.publicKey))
+        throw fail("INPUT_INVALID", "Invalid device public key");
+      const issued = insertV3Token(
         state.db,
         seal,
+        await prepareV3Token(),
         {
           device: input.device,
           session: input.session,
@@ -981,6 +1188,16 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           ttlMs: input.ttlMs,
         },
         now,
+        null,
+        retireFor(state.db, seal),
+        input.publicKey === undefined
+          ? undefined
+          : () =>
+              JSON.stringify({
+                publicKey: input.publicKey,
+                created: now,
+                epoch: epochFor(state, imageFor(state.db, seal, state)),
+              }),
       );
       return {
         id: String(issued.id),
@@ -1002,6 +1219,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         now,
         () => imageFor(state.db, seal, state),
         (device, session) => state.presence.drop(device, session),
+        retireFor(state.db, seal),
       );
       emitRevoke({ project: undefined, db, tokenIds: [id] });
       if (state.project !== undefined) {
@@ -1020,16 +1238,30 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       }
       return { id };
     },
+    checkFormat(db) {
+      checkServeFormat({
+        sql: {
+          exec: (sql, ...bindings) => ({
+            toArray: () => eagerExec(db, sql, bindings),
+          }),
+        },
+      });
+    },
     async authorize(db, sealText, presented, now, project) {
       const parts = await tokenParts(presented);
-      const token = authorizeV3Token(
-        stateFor(db).db,
+      const readable = states.get(db)?.db ?? savepointTransactions(db);
+      const token = authorizeV3TokenReadOnly(
+        readable,
         sealFor(sealText),
         parts,
         now,
       );
-      if (project !== undefined)
-        await assertApproverCurrent(stateFor(db), project, token.approver);
+      if (
+        project !== undefined &&
+        token.approver !== null &&
+        !(await configuredOwner(token.approver))
+      )
+        grantedRole(approverRoleReadOnly(readable, project, token.approver));
       return {
         tokenId: token.id,
         device: token.device,
@@ -1056,29 +1288,12 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       const seal = sealFor(sealText);
       const state = stateFor(db);
       state.project = project;
-      let image = imageFor(state.db, seal, state);
+      const image = imageFor(state.db, seal, state);
       let epoch: string;
       try {
         epoch = epochFor(state, image);
       } catch {
         return { kind: "restored" };
-      }
-      const durableHead = durableHeadOf(state.db, image);
-      if (durableHead === undefined || durableHead !== image.head) {
-        let durable: V3Image;
-        try {
-          durable = recoverV3(state.db, seal, checkFor(state.db));
-        } catch {
-          return { kind: "restored" };
-        }
-        if (durable.head !== image.head) {
-          image = adoptRecoveredImage(state, durable);
-          try {
-            epoch = epochFor(state, image);
-          } catch {
-            return { kind: "restored" };
-          }
-        }
       }
       if (hello.epoch !== "" && hello.epoch !== epoch)
         return { kind: "restored" };
@@ -1162,13 +1377,175 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
   const handler = async (call: V3Call): Promise<ServeReply> => {
     const { route, body, now } = call;
     const seal = sealFor(call.seal);
+    if (!call.state && route === "hold" && call.method === "GET") {
+      if (call.auth.kind !== "admin")
+        throw fail("AUTH_INVALID", "An admin token is required");
+      const db = savepointTransactions(call.db);
+      if (!hasV3Root(db)) throw fail("INPUT_CONFLICT", "A v3 root is required");
+      const value = readV3Hold(db, seal);
+      return { status: 200, body: { ok: true, value } };
+    }
     const state = stateFor(call.db);
     state.project = call.project;
     const db = state.db;
     if (call.state)
       throw fail("UNKNOWN_COMMAND", "Routes are /p/<projectId>/<route>");
+    if (route === "token/renew") {
+      const invalid = () => fail("AUTH_INVALID", "Token is not valid");
+      try {
+        if (
+          call.method !== "POST" ||
+          call.auth.kind !== "device" ||
+          !call.presented
+        )
+          throw invalid();
+        const { id, hash } = await tokenParts(call.presented);
+        const rate = commandRateLimitFor(call.project).take(id, now, true);
+        if (!rate.allowed)
+          return mcpServeReply(commandRateLimitResponse(rate.retryAfter));
+        const input = object(body);
+        const { newHash, time, signature } = input;
+        if (
+          Object.keys(input).length !== 3 ||
+          typeof newHash !== "string" ||
+          !/^[a-f0-9]{64}$/.test(newHash) ||
+          hash === newHash ||
+          typeof time !== "number" ||
+          !Number.isSafeInteger(time) ||
+          Math.abs(time - now) > 120000
+        )
+          throw invalid();
+        const expiresAt = now + V3_MAX_TTL_MS;
+        db.transaction(() => {
+          const token = liveV3Token(db, seal, id, now, hash);
+          const binding = object(renewal(db, seal, id) ?? "{}");
+          if (
+            !strongKey(binding.publicKey) ||
+            binding.epoch !== epochFor(state, imageFor(db, seal, state))
+          )
+            throw invalid();
+          verifyDevice(
+            binding.publicKey,
+            signature,
+            Buffer.from(
+              JSON.stringify([
+                "forge/serve/token-renew/v1",
+                call.project,
+                id,
+                hash,
+                newHash,
+                time,
+              ]),
+            ),
+          );
+          const mac = signToken(seal, { ...token, hash: newHash, expiresAt });
+          if (
+            db.run(
+              `UPDATE ${V3_TOKENS} SET hash=?, expires_at=?, mac=? WHERE id=? AND hash=? AND revoked_at IS NULL AND expires_at>?`,
+              [newHash, expiresAt, mac, id, hash, now],
+            ).changes !== 1
+          )
+            throw invalid();
+          rotateApproval(db, call.seal, hash, newHash, now);
+        });
+        emitRevoke({
+          project: call.project,
+          db: call.db,
+          tokenIds: [id],
+          replaced: true,
+        });
+        return okReply(200, { id, expiresAt });
+      } catch (error) {
+        if (
+          error instanceof ForgeFailure &&
+          (error.error.code.startsWith("AUTH_") ||
+            error.error.code === "INPUT_INVALID")
+        )
+          throw invalid();
+        throw new RenewalUnavailable();
+      }
+    }
     if (route === "sync")
       throw fail("INPUT_INVALID", "Sync requires a WebSocket upgrade");
+    if (route === "mcp") {
+      if (call.method !== "POST")
+        throw fail("UNKNOWN_COMMAND", `No route for ${call.method} /${route}`);
+      const url = new URL(
+        `http://serve.local/p/${call.project}/mcp${call.search}`,
+      );
+      if (
+        url.searchParams.has("profile") &&
+        parseToolListProfile(url) !== "compact"
+      )
+        throw fail("INPUT_INVALID", "profile must be compact when present");
+      const token = await freshToken(call, db, seal, now);
+      await assertApproverCurrent(state, call.project, token.approver);
+      const run: McpRun = (op, input, toolName) => {
+        const tool = PINNED_ALL_MCP_TOOLS.find(
+          (candidate) => candidate.op === op && candidate.name === toolName,
+        );
+        if (tool === undefined || !tool.annotations.readOnlyHint)
+          return Promise.resolve(mcpFailure(MCP_WRITE_REFUSAL));
+        const text = mcpCommandBody(
+          op,
+          input,
+          `serve-mcp:${token.id}`,
+          undefined,
+          undefined,
+          token.session,
+        );
+        const rate = commandRateLimitFor(call.project).take(
+          token.id,
+          now,
+          commandKind(text) !== "read",
+        );
+        if (!rate.allowed)
+          return Promise.resolve(commandRateLimitResponse(rate.retryAfter));
+        try {
+          const host = {
+            project: call.project,
+            device: token.device,
+            session: token.session,
+            principal: ["token", token.id, token.device],
+            prefix: prefixFor(options, call.project),
+            expiresAt: token.expiresAt,
+            now,
+            approvalConfig: {},
+            fillHeldLease: true,
+            mcp: true,
+            readOnly: true,
+          } as const;
+          const image = () => imageFor(db, seal, state);
+          return Promise.resolve(
+            op === "issue.orient"
+              ? orientSnapshot(db, seal, image, text, host)
+              : commandV3(db, seal, image(), text, host),
+          );
+        } catch (error) {
+          if (error instanceof ForgeFailure)
+            return Promise.resolve(mcpFailure(error.error));
+          throw error;
+        }
+      };
+      const routed = withCatalogProfile(
+        "compact",
+        PINNED_ALL_MCP_TOOLS,
+        new Map<string, never>(),
+        false,
+        undefined,
+        run,
+      );
+      const response = await mcpRpc(
+        new Request(url.href, { method: "POST", body }),
+        routed,
+        undefined,
+        {
+          tools: SERVE_MCP_TOOLS,
+          visibleTools: SERVE_MCP_READ_TOOLS,
+        },
+      );
+      return mcpServeReply(response);
+    }
     if (route === "command") {
       const token = await freshToken(call, db, seal, now);
       const role = await assertApproverCurrent(
@@ -1190,7 +1567,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           expiresAt: token.expiresAt,
           now,
           readOnly,
-          approvalConfig: {},
+          approvalConfig: { FORGE_HOME_REOPEN: env.FORGE_HOME_REOPEN },
           evidence: {
             ...composeGithub(options.env ?? {}, undefined, call.project),
             signal: new AbortController().signal,
@@ -1209,6 +1586,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           head = image.head;
         }
         const response = commandV3(db, seal, image, body, {
+          labelOrderHeader: call.labelOrderHeader,
           ...host,
           ...(fresh === undefined ? {} : fresh),
           ...(closeProof === undefined ? {} : { closeProof }),
@@ -1216,20 +1594,21 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         const replyBody: unknown = await response.json();
         return { status: response.status, body: replyBody };
       } finally {
-        await afterWrite(
-          db,
-          seal,
-          state,
-          image,
-          head,
-          Date.now(),
-          {
-            project: call.project,
-            prefix: prefixFor(options, call.project),
-            db: call.db,
-          },
-          emitPush,
-        );
+        if (commandKind(body) !== "read")
+          await afterWrite(
+            db,
+            seal,
+            state,
+            image,
+            head,
+            Date.now(),
+            {
+              project: call.project,
+              prefix: prefixFor(options, call.project),
+              db: call.db,
+            },
+            emitPush,
+          );
       }
     }
     if (route === "claim" || route === "renew" || route === "release") {
@@ -1462,6 +1841,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         fields,
         now,
         fields.approver ?? null,
+        retireFor(db, seal),
       );
       return { status: 200, body: { ok: true, value } };
     }
@@ -1508,9 +1888,18 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
                   now,
                   loadImage,
                   gone,
+                  retireFor(db, seal),
                 ),
               }
-            : revokeV3Token(db, seal, text(input, "id"), now, loadImage, gone);
+            : revokeV3Token(
+                db,
+                seal,
+                text(input, "id"),
+                now,
+                loadImage,
+                gone,
+                retireFor(db, seal),
+              );
         emitRevoke({
           project: call.project,
           db: call.db,
@@ -1541,17 +1930,33 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       if (call.method !== "POST")
         throw fail("UNKNOWN_COMMAND", `No route for ${call.method} /hold`);
       if (!hasV3Root(db)) throw fail("INPUT_CONFLICT", "A v3 root is required");
-      const action = holdActionOf(object(body));
-      return {
-        status: 200,
-        body: {
-          ok: true,
-          value: { held: setV3Hold(db, seal, action === "hold") },
-        },
-      };
+      const { action, move } = holdRequestOf(object(body));
+      const value = setV3Hold(db, seal, action === "hold", move, {
+        device: call.holdDevice,
+        now,
+      });
+      return { status: 200, body: { ok: true, value } };
     }
     if (route === "export" && call.method === "POST") {
+      if (call.auth.kind !== "admin")
+        throw fail("AUTH_INVALID", "An admin token is required");
       const projectIdentity = exportIdentityOf(body);
+      if (wantsExportStream(call.accept, call.search))
+        return {
+          status: 200,
+          body: undefined,
+          headers: { "content-type": EXPORT_STREAM_CONTENT_TYPE },
+          stream: createExportNdjsonStream(
+            db,
+            seal,
+            call.project,
+            Project.admitLeaseRequest,
+            undefined,
+            undefined,
+            undefined,
+            projectIdentity,
+          ),
+        };
       const { rootHash: _rootHash, ...value } = exportV3(
         db,
         seal,

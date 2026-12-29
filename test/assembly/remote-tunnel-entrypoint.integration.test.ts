@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
+  checkoutTunnelFiles,
   pickFreePort,
   readTunnelState,
   REMOTE_TUNNEL_ENV,
@@ -10,6 +11,8 @@ import {
 import { sandbox } from "./cloud-fixture.ts";
 
 setDefaultTimeout(30_000);
+
+const STATE_FILE = checkoutTunnelFiles(import.meta.dirname)[0];
 
 function outsideDirectory(root: string, candidate: string): boolean {
   const relation = relative(root, candidate);
@@ -31,6 +34,7 @@ test("the built remote-tunnel entrypoint runs under real node and writes its sup
     cwd: childCwd,
     env: {
       ...process.env,
+      FORGE_DEVICE_ROOT: sb.deviceRoot,
       [REMOTE_TUNNEL_ENV]: JSON.stringify({
         schema: 1,
         transport: "ssh",
@@ -40,6 +44,7 @@ test("the built remote-tunnel entrypoint runs under real node and writes its sup
         servePort: 8787,
         home: sb.home,
         cwd: childCwd,
+        stateFile: STATE_FILE,
       }),
     },
     stdio: "ignore",
@@ -49,14 +54,14 @@ test("the built remote-tunnel entrypoint runs under real node and writes its sup
   });
   try {
     const deadline = Date.now() + 10_000;
-    let state = readTunnelState(sb.home);
+    let state = readTunnelState({ deviceRoot: sb.deviceRoot }, STATE_FILE);
     while (
       (state === undefined || state.pid !== child.pid) &&
       child.exitCode === null &&
       Date.now() < deadline
     ) {
       await new Promise((done) => setTimeout(done, 50));
-      state = readTunnelState(sb.home);
+      state = readTunnelState({ deviceRoot: sb.deviceRoot }, STATE_FILE);
     }
     expect(child.exitCode).toBeNull();
     expect(state?.pid).toBe(child.pid);
@@ -109,6 +114,7 @@ test.skipIf(process.platform === "win32")(
       cwd: childCwd,
       env: {
         ...process.env,
+        FORGE_DEVICE_ROOT: sb.deviceRoot,
         PATH: `${fakeBin}:${process.env["PATH"] ?? ""}`,
         [REMOTE_TUNNEL_ENV]: JSON.stringify({
           schema: 1,
@@ -119,6 +125,7 @@ test.skipIf(process.platform === "win32")(
           servePort: 8787,
           home: sb.home,
           cwd: childCwd,
+          stateFile: STATE_FILE,
         }),
       },
       stdio: "ignore",
@@ -128,7 +135,7 @@ test.skipIf(process.platform === "win32")(
     });
     try {
       const deadline = Date.now() + 15_000;
-      let state = readTunnelState(sb.home);
+      let state = readTunnelState({ deviceRoot: sb.deviceRoot }, STATE_FILE);
       while (
         (state === undefined ||
           state.pid !== child.pid ||
@@ -137,7 +144,7 @@ test.skipIf(process.platform === "win32")(
         Date.now() < deadline
       ) {
         await new Promise((done) => setTimeout(done, 50));
-        state = readTunnelState(sb.home);
+        state = readTunnelState({ deviceRoot: sb.deviceRoot }, STATE_FILE);
       }
       expect(child.exitCode).toBeNull();
       expect(state?.pid).toBe(child.pid);

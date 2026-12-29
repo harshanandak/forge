@@ -100,65 +100,76 @@ test("a failed holder read marks the successful claim incomplete", async () => {
 
 const ONLY_GIT_READS_THIS_CONFIG = ["extensions.forgeTest", "true"];
 
-test("advisory authority reads do not repeat prefix discovery per issue", async () => {
-  await project(async ({ good }, repo, root) => {
-    laneGit(["config", ...ONLY_GIT_READS_THIS_CONFIG], repo);
-    await good("issue.create", planned);
-    const { LocalState } = (await import(
-      new URL("../../../dist/src/assembly/state.js", import.meta.url).href
-    )) as typeof import("../../../src/assembly/state.ts");
-    const state = new LocalState(join(repo, ".forge", "state.sqlite"));
-    try {
-      const owner = await state.open(true);
-      if (owner === undefined)
-        throw new Error("Issue fixture store unavailable");
-      const createdAt = new Date().toISOString();
-      owner.putMany(
-        "forge/work",
-        Array.from({ length: 63 }, (_, i) => {
-          const id = `work-${i + 2}`;
-          return {
-            key: `issue:${id}`,
-            expectRevision: 0,
-            value: {
-              ...planned,
-              id,
-              prefix: "sample",
-              status: "open",
-              labels: [],
-              dependsOn: [],
-              createdAt,
-            },
-          };
-        }),
-        { kind: "human", id: "local-cli" },
+test.each([true, false])(
+  "advisory authority reads do not repeat prefix discovery per issue (configured: %s)",
+  async (configured) => {
+    await project(async ({ good }, repo, root) => {
+      laneGit(["config", ...ONLY_GIT_READS_THIS_CONFIG], repo);
+      await good("issue.create", planned);
+      const { LocalState } = (await import(
+        new URL("../../../dist/src/assembly/state.js", import.meta.url).href
+      )) as typeof import("../../../src/assembly/state.ts");
+      const state = new LocalState(join(repo, ".forge", "state.sqlite"));
+      try {
+        const owner = await state.open(true);
+        if (owner === undefined)
+          throw new Error("Issue fixture store unavailable");
+        const createdAt = new Date().toISOString();
+        owner.putMany(
+          "forge/work",
+          Array.from({ length: 63 }, (_, i) => {
+            const id = `work-${i + 2}`;
+            return {
+              key: `issue:${id}`,
+              expectRevision: 0,
+              value: {
+                ...planned,
+                id,
+                prefix: "sample",
+                status: "open",
+                labels: [],
+                dependsOn: [],
+                createdAt,
+              },
+            };
+          }),
+          { kind: "human", id: "local-cli" },
+        );
+      } finally {
+        await state.close();
+      }
+      if (!configured) {
+        const config = join(repo, ".forge/config.yaml");
+        writeFileSync(
+          config,
+          readFileSync(config, "utf8").replace("idPrefix: sample, ", ""),
+        );
+      }
+      const ref = "refs/remotes/origin/HEAD";
+      const snapshot =
+        process.platform === "win32"
+          ? {
+              ref,
+              sha: laneGit(["rev-parse", ref], repo),
+              config: readFileSync(join(repo, ".forge/config.yaml"), "utf8"),
+            }
+          : undefined;
+      const { reply, calls } = observedCli(
+        root,
+        repo,
+        ["issue", "claim", "sample-64"],
+        snapshot === undefined ? {} : { snapshot },
       );
-    } finally {
-      await state.close();
-    }
-    const ref = "refs/remotes/origin/HEAD";
-    const snapshot =
-      process.platform === "win32"
-        ? {
-            ref,
-            sha: laneGit(["rev-parse", ref], repo),
-            config: readFileSync(join(repo, ".forge/config.yaml"), "utf8"),
-          }
-        : undefined;
-    const { reply, calls } = observedCli(
-      root,
-      repo,
-      ["issue", "claim", "sample-64"],
-      snapshot === undefined ? {} : { snapshot },
-    );
-    expect(reply.ok).toBe(true);
-    expect(
-      calls.filter((args) => args.includes("remote.origin.url")),
-    ).toHaveLength(1);
-    expect(calls.length).toBeLessThanOrEqual(65);
-    if (snapshot) expect(mapWarnings(reply)).toEqual([]);
-  });
-}, 30_000);
+      expect(reply.ok).toBe(true);
+      expect(
+        calls.filter((args) => args.includes("remote.origin.url")),
+      ).toHaveLength(configured ? 0 : 1);
+      expect(calls.length).toBeLessThanOrEqual(65);
+      if (snapshot) expect(mapWarnings(reply)).toEqual([]);
+    });
+  },
+  30_000,
+);
 
 const generatedRule = {
   glob: "src/generated/*.ts",

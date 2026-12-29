@@ -34,6 +34,9 @@ The sync and async state interfaces use the same namespace for a given capture.
 | Path or package copy declaring `forge/report`                   | `~copy/report/<captured SHA-256 hex>` |
 | Other block IDs                                                 | The exact manifest ID                 |
 
+`forge.device-project-state@1` stores its records in the device store under
+`~copy/device-project/<SHA-256 hex>`, hashing the namespace above with the project manifest ID.
+
 The installed report namespace stays stable across package updates. The host
 requires the built-in source key, shipped flag and captured manifest ID to agree
 before using it. Copy namespaces follow the full captured digest, so identical
@@ -50,6 +53,25 @@ for recovery. A read never falls back to the legacy ID.
 This boundary is specific to reports. The public cloud namespace admission still
 uses block IDs. The report filing operation and its installed-package privacy
 checks are tracked separately in forge-1981.
+
+### Block source identity
+
+`verifiedSource` in `src/assembly/block-source-identity.ts` says where a configured block comes from,
+and `sourceKey` turns that into a stable string without a file path. No namespace, trust record or
+store uses it yet.
+
+Block IDs whose publisher is reserved for Forge (`forge/…`, `forge.tools/…`, `dev.forge/…`) load only
+from the built-in source they name. A folder or package block using one is refused with
+`NAME_RESERVED` at check, add, approval and use, even with an approval stored earlier. It stays listed
+with that reason until removed from settings, and records under its ID are left alone.
+
+| Configured source | Identity                                                              |
+| ----------------- | --------------------------------------------------------------------- |
+| Built-in          | The registered block ID                                               |
+| Package           | The installed package name Forge resolved, not one the block states   |
+| Folder            | The project manifest ID, shared by every folder block in that project |
+
+"Verified" means Forge worked the identity out from the project's settings. It does not mean signed.
 
 ## Checkpoint format
 
@@ -98,6 +120,8 @@ The adapter closes the live connection, refuses lingering SQLite sidecars, retai
 `withState` closes owned handles on success and failure and leaves borrowed handles open. The storage adapter releases partial opens and closes idempotently.
 
 The recovery adapter binds approval to file identity and content, pins open descriptors, retains a separate exclusive private copy, and checks the source, backup, recovery copy and sidecars through the supplied commit verifier. Keep the retained copy for recovery. `hardenPrivatePaths` applies and reads back a protected owner-only Windows ACL through `ProcessPort`; other systems use private file modes. Pass their verifier to `restore` for the final fenced approval check.
+
+`initialize` takes an optional `beforeUpgrade` callback. It runs inside the migration's write transaction, before the first change, only when an existing store has pending migrations; a throw leaves the store unchanged. The device, trust and project stores use it to call `backupUpgrade`, which writes a `VACUUM INTO` image in a private folder next to the store (for a project, inside `.forge/state-backups/`, whose own `.gitignore` is in place first), checks its integrity and row counts, then links it to its final name. The write lock is held throughout, so competing processes make one upgrade and one backup. Report capture, the report sender and usage counting skip their write instead of upgrading.
 
 Filesystem classification is pure over host signals; its adapter rejects recognized cloud and network paths, naming the store path and directing the user to a local unsynced disk. Missing platform probes remain unknown and produce no warning. Cross-filesystem access warns once per process. Hosts should supply drive and mount evidence to `classifyFilesystem` when available.
 

@@ -295,6 +295,23 @@ for (const platform of ["win32", "linux", "darwin"] as const) {
       );
     });
   }
+  for (const { label, character } of [
+    { label: "CR", character: "\r" },
+    { label: "LF", character: "\n" },
+    { label: "NUL", character: "\0" },
+  ]) {
+    test(`R2-3 ${platform} guard refuses installed paths containing ${label}`, () => {
+      const fixture = call({ id: "codex" }, [codex]);
+      fixture.services.environment.platform = platform;
+      fixture.services.environment.packageRoot =
+        platform === "win32"
+          ? `C:\\Forge ${character} install`
+          : `/tmp/Forge ${character} install`;
+      expect(() => operations["agent.guard"]!(fixture)).toThrow(
+        `INPUT_INVALID: Unsupported path character ${character}`,
+      );
+    });
+  }
   test(`R2-3 ${platform} guard refuses dollar-parentheses in installed paths containing spaces`, () => {
     const fixture = call({ id: "codex" }, [codex]);
     fixture.services.environment.platform = platform;
@@ -307,6 +324,53 @@ for (const platform of ["win32", "linux", "darwin"] as const) {
     );
   });
 }
+for (const platform of ["linux", "darwin"] as const) {
+  for (const { label, packageRoot } of [
+    { label: "one backslash", packageRoot: "/tmp/Forge\\install" },
+    {
+      label: "two backslashes in a row",
+      packageRoot: "/tmp/Forge\\\\install",
+    },
+  ]) {
+    test(`R2-3 ${platform} guard refuses POSIX root with ${label}`, () => {
+      const fixture = call({ id: "codex" }, [codex]);
+      fixture.services.environment.platform = platform;
+      fixture.services.environment.packageRoot = packageRoot;
+      expect(() => operations["agent.guard"]!(fixture)).toThrow(
+        "INPUT_INVALID: Unsupported path character \\",
+      );
+    });
+  }
+}
+test("R2-3 win32 guard accepts Windows root with backslashes", () => {
+  const fixture = call({ id: "codex" }, [codex]);
+  fixture.services.environment.platform = "win32";
+  fixture.services.environment.packageRoot = "C:\\Users\\Forge install";
+  const result = operations["agent.guard"]!(fixture) as Guard;
+  expect(result.config!.hooks.Stop![0]!.hooks[0]!.command).toBe(
+    'node "C:/Users/Forge install/templates/delivery/skills/forge-build/done-claim.mjs"',
+  );
+  expect(result.config!.hooks.PreToolUse![0]!.hooks[0]!.command).toBe(
+    'node "C:/Users/Forge install/templates/delivery/harness/guard.mjs"',
+  );
+});
+test("R2-3 POSIX guard keeps paths with spaces and non-ASCII letters unchanged", () => {
+  for (const [platform, packageRoot] of [
+    ["linux", "/tmp/Forge install"],
+    ["darwin", "/tmp/Forge café install"],
+  ] as const) {
+    const fixture = call({ id: "codex" }, [codex]);
+    fixture.services.environment.platform = platform;
+    fixture.services.environment.packageRoot = packageRoot;
+    const result = operations["agent.guard"]!(fixture) as Guard;
+    expect(result.config!.hooks.Stop![0]!.hooks[0]!.command).toBe(
+      `node "${packageRoot}/templates/delivery/skills/forge-build/done-claim.mjs"`,
+    );
+    expect(result.config!.hooks.PreToolUse![0]!.hooks[0]!.command).toBe(
+      `node "${packageRoot}/templates/delivery/harness/guard.mjs"`,
+    );
+  }
+});
 test("guard refuses colliding hook events", () => {
   expect(() =>
     operations["agent.guard"]!(

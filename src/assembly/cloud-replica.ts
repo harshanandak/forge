@@ -1,3 +1,4 @@
+import { type PrivateLocation } from "../adapters/fs/private-location.ts";
 import {
   openReplyCache,
   type ReplyCacheSecurity,
@@ -46,7 +47,7 @@ const SHOW_READ = "issue.show";
 const INVALIDATED_READS: readonly string[] = [...LIST_READS, SHOW_READ];
 
 export async function replyCacheSession(
-  home: string | undefined,
+  home: PrivateLocation | undefined,
   key: ReplyCacheKey,
   security: ReplyCacheSecurity | undefined,
   create: boolean,

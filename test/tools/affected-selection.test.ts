@@ -76,3 +76,16 @@ test.each([
   },
   1_000,
 );
+
+test("editing either orientation timing sibling selects both", () => {
+  const siblings = [
+    "test/assembly/agent-config/orientation-speed.integration.test.ts",
+    "test/assembly/agent-config/orientation.integration.test.ts",
+  ].sort();
+  for (const path of siblings) {
+    expect(
+      selectAffectedTests([path], siblings, () => false)?.tests,
+      path,
+    ).toEqual(siblings);
+  }
+}, 1_000);

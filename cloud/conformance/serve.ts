@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { request as httpRequest } from "node:http";
+import { connect as netConnect } from "node:net";
 import {
   existsSync,
   mkdirSync,
@@ -317,6 +318,126 @@ function upgradeStatus(
     probe.on("error", (error) => settle(() => rejectProbe(error)));
     probe.end();
   });
+}
+
+function refusedUpload(token: string): Promise<string> {
+  return new Promise((resolveReply, reject) => {
+    const socket = netConnect({ host: "127.0.0.1", port });
+    const chunk = Buffer.alloc(64 * 1024, 0x78);
+    let raw = "";
+    socket.setTimeout(20_000, () => {
+      socket.destroy(new Error("refused upload got no answer"));
+    });
+    socket.pause();
+    socket.on("data", (data: Buffer) => {
+      raw += data.toString();
+    });
+    socket.once("error", reject);
+    socket.once("close", () => {
+      resolveReply(raw);
+    });
+    socket.once("connect", () => {
+      socket.write(
+        `POST /p/${project}/restore HTTP/1.1\r\nhost: 127.0.0.1:${port}\r\nauthorization: Bearer ${token}\r\ncontent-type: application/json\r\ncontent-length: ${33 * chunk.byteLength}\r\n\r\n`,
+      );
+      let sent = 0;
+      const timer = setInterval(() => {
+        if (sent === 33 || socket.destroyed) {
+          clearInterval(timer);
+          socket.resume();
+          return;
+        }
+        sent += 1;
+        socket.write(chunk);
+      }, 10);
+    });
+  });
+}
+
+function refusedChunkedUpload(token: string): Promise<string> {
+  return new Promise((resolveReply, reject) => {
+    const socket = netConnect({ host: "127.0.0.1", port });
+    const chunk = Buffer.alloc(64 * 1024, 0x78);
+    const frame = Buffer.concat([
+      Buffer.from(`${chunk.byteLength.toString(16)}\r\n`, "ascii"),
+      chunk,
+      Buffer.from("\r\n", "ascii"),
+    ]);
+    let raw = "";
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const stopTimer = () => {
+      if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    socket.setTimeout(20_000, () => {
+      stopTimer();
+      socket.destroy(new Error("refused chunked upload got no answer"));
+    });
+    socket.pause();
+    socket.on("data", (data: Buffer) => {
+      raw += data.toString();
+    });
+    socket.once("error", (error) => {
+      stopTimer();
+      reject(error);
+    });
+    socket.once("close", () => {
+      stopTimer();
+      resolveReply(raw);
+    });
+    socket.once("connect", () => {
+      socket.write(
+        `POST /p/${project}/restore HTTP/1.1\r\nhost: 127.0.0.1:${port}\r\nauthorization: Bearer ${token}\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n`,
+      );
+      let sent = 0;
+      timer = setInterval(() => {
+        if (socket.destroyed) {
+          stopTimer();
+          return;
+        }
+        if (sent === 37) {
+          stopTimer();
+          socket.write("0\r\n\r\n");
+          socket.resume();
+          return;
+        }
+        sent += 1;
+        socket.write(frame);
+      }, 10);
+    });
+  });
+}
+
+async function disconnectDuringRefusal(
+  child: ChildProcess,
+  token: string,
+): Promise<void> {
+  const reply = await new Promise<string>((resolveReply, reject) => {
+    const socket = netConnect({ host: "127.0.0.1", port });
+    let raw = "";
+    socket.setTimeout(20_000, () => {
+      socket.destroy(new Error("refused upload got no answer"));
+    });
+    socket.on("data", (data: Buffer) => {
+      raw += data.toString();
+      if (raw.includes('"RESTORE_TOO_LARGE"')) socket.resetAndDestroy();
+    });
+    socket.once("error", reject);
+    socket.once("close", () => {
+      resolveReply(raw);
+    });
+    socket.write(
+      `POST /p/${project}/restore HTTP/1.1\r\nhost: 127.0.0.1:${port}\r\nauthorization: Bearer ${token}\r\ncontent-type: application/json\r\ncontent-length: ${100 * 1024 * 1024}\r\n\r\n`,
+    );
+  });
+  assert.match(reply, /^HTTP\/1\.1 413 /);
+  const health = await fetch(`${base}/healthz`, {
+    signal: AbortSignal.timeout(20_000),
+  });
+  assert.equal(health.status, 200);
+  assert.equal(child.exitCode, null, "serve exited after a client disconnect");
 }
 
 async function start(
@@ -792,6 +913,13 @@ async function main(): Promise<void> {
       true,
       JSON.stringify(checkpointed.body),
     );
+    const oversized = await refusedUpload(adminToken);
+    assert.match(oversized, /^HTTP\/1\.1 413 /);
+    assert.match(oversized, /"RESTORE_TOO_LARGE"/);
+    const oversizedChunked = await refusedChunkedUpload(adminToken);
+    assert.match(oversizedChunked, /^HTTP\/1\.1 413 /);
+    assert.match(oversizedChunked, /"RESTORE_TOO_LARGE"/);
+    await disconnectDuringRefusal(child, adminToken);
     const exported = await request("export", {
       token: adminToken,
       body: { projectIdentity: crypto.randomUUID() },
@@ -978,6 +1106,7 @@ async function main(): Promise<void> {
   assert.match(createdId ?? "", /^ci-serve-\d+$/);
   child = await start();
   try {
+    await disconnectDuringRefusal(child, adminToken);
     const again = await command(laptopToken, {
       requestId: "serve-show-after-restart",
       op: "issue.show",

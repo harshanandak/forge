@@ -1,4 +1,5 @@
 import {
+  fchmodSync,
   closeSync,
   constants,
   fstatSync,
@@ -7,9 +8,9 @@ import {
   mkdtempSync,
   opendirSync,
   openSync,
-  readSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   writeFileSync,
@@ -31,11 +32,12 @@ import {
 } from "node:path";
 import { ForgeFailure } from "../../contract/failure.ts";
 import {
+  attempt,
   createPrivateDirectory,
   createPrivateFile,
   errorCode,
   removeDurable,
-  publishExclusive,
+  publishExclusiveVisible,
   removePrivateDirectory,
   replaceDurable,
   sameFile,
@@ -79,6 +81,7 @@ export interface CloneFileWriteOptions extends CloneFileCondition {
 }
 export type CloneLaneState = "missing" | "worktree" | "empty" | "leftover";
 export interface CloneFilesService {
+  canonicalDirectory(path: string): string;
   readonly root: string;
   readonly roots: Readonly<Record<CloneFileArea, string>>;
   read(
@@ -130,6 +133,11 @@ export interface CloneFileInspection {
 }
 
 const MAX_BYTES = 1_048_576;
+export const MAX_PROJECT_FILE_BYTES: number = 32 * MAX_BYTES;
+export interface ProjectFileBytes {
+  read(path: string, maxBytes: number): Uint8Array | undefined;
+  create(path: string, bytes: Uint8Array): void;
+}
 function failure(code: string, message: string): never {
   throw new ForgeFailure({
     code,
@@ -328,7 +336,10 @@ export function checkLockHost(
     );
   }
 }
-export function lockDirectory(target: string): CloneFileLock {
+export function lockDirectory(
+  target: string,
+  startTime?: (pid: number) => string | undefined,
+): CloneFileLock {
   const pending =
     markerCleanupHosts.get(hostMarkerScheduler) ??
     new MarkerCleanup(hostMarkerScheduler);
@@ -340,7 +351,7 @@ export function lockDirectory(target: string): CloneFileLock {
       target,
       pending,
       free,
-      undefined,
+      startTime,
       undefined,
       lockHostIdentity(),
     );
@@ -610,7 +621,7 @@ function sameCapturedFile(
 function canonicalLockPath(path: string): string {
   if (!isAbsolute(path))
     failure("INPUT_INVALID", "Clone lock path belongs to another platform");
-  const absolute = resolve(path);
+  const absolute = process.platform === "win32" ? resolve(path) : path;
   const suffix = [basename(absolute)];
   let ancestor = dirname(absolute);
   for (;;) {
@@ -677,16 +688,23 @@ const laneSweepTimer = (
 function createCloneFilesAccess(
   options: CloneFilesOptions,
   hooks: CloneFilesTestHooks = {},
+  ceiling: number = MAX_BYTES,
 ): {
   readonly service: CloneFilesService;
   readonly readBytes: (
     path: string,
     maxBytes: number,
   ) => Uint8Array | undefined;
+  readonly replaceKeepingMode: (
+    path: string,
+    text: string,
+    expected: string | null,
+  ) => void;
+  readonly create: ProjectFileBytes["create"];
   readonly close: () => void;
 } {
   active(options);
-  const limit = boundedLimit(options.maxBytes ?? MAX_BYTES, MAX_BYTES);
+  const limit = boundedLimit(options.maxBytes ?? ceiling, ceiling);
   const roots: Readonly<Record<CloneFileArea, string>> = Object.freeze({
     project: validateRoot(options.projectRoot),
     git: validateRoot(options.gitDirectory),
@@ -838,8 +856,9 @@ function createCloneFilesAccess(
     area: CloneFileArea,
     path: string,
     condition: CloneFileCondition,
-    text?: string,
+    text?: string | Uint8Array,
     executable = false,
+    keepMode = false,
   ): void {
     checkActive();
     if (!options.write)
@@ -847,9 +866,9 @@ function createCloneFilesAccess(
         "EFFECT_UNDECLARED",
         "Clone file mutation requires the declared files:write effect",
       );
-    if (text !== undefined && Buffer.byteLength(text, "utf8") > limit)
+    if (text !== undefined && Buffer.byteLength(text) > limit)
       failure("LIMIT_EXCEEDED", "Clone file exceeds the declared byte limit");
-    if (text !== undefined && !text.isWellFormed())
+    if (typeof text === "string" && !text.isWellFormed())
       failure("INPUT_INVALID", "Clone file text must be valid Unicode");
     const target = targetFor(area, path);
     if (text === undefined && stat(target) === null) {
@@ -860,6 +879,8 @@ function createCloneFilesAccess(
         );
       return;
     }
+    if (condition.expected === null && stat(target) !== null)
+      failure("INPUT_CONFLICT", "Clone file already exists");
     targetFor(area, path, true);
     const lock = `${target}.lock`;
     let fd: number;
@@ -880,7 +901,7 @@ function createCloneFilesAccess(
     function restoreClaim(): void {
       if (claimed === undefined || stat(claimed) === null) return;
       try {
-        publishExclusive(claimed, target);
+        publishExclusiveVisible(claimed, target);
       } catch {
         failure(
           "INPUT_CONFLICT",
@@ -916,6 +937,12 @@ function createCloneFilesAccess(
         );
       if (text !== undefined) {
         writeFileSync(fd, text, "utf8");
+        if (keepMode && captured !== null) {
+          const mode = Number(captured.mode & 0o777n);
+          if ((mode & 0o200) === 0)
+            failure("INPUT_INVALID", "Clone file is read-only");
+          if (process.platform !== "win32") fchmodSync(fd, mode);
+        }
         fsyncSync(fd);
       }
       hooks.beforeCommit?.();
@@ -971,7 +998,7 @@ function createCloneFilesAccess(
         checkActive();
         if (text !== undefined) {
           try {
-            publishExclusive(lock, target);
+            publishExclusiveVisible(lock, target);
           } catch (error) {
             if (errorCode(error) === "EEXIST")
               failure(
@@ -980,7 +1007,18 @@ function createCloneFilesAccess(
               );
             throw error;
           }
-          removeDurable(lock);
+          try {
+            removeDurable(lock);
+          } catch (error) {
+            const published = stat(target);
+            if (
+              condition.expected === null &&
+              published !== null &&
+              sameFile(published, identity)
+            )
+              removeDurable(target);
+            throw error;
+          }
           promoted = true;
         }
         if (claimed !== undefined && stat(claimed) !== null)
@@ -1248,6 +1286,15 @@ function createCloneFilesAccess(
     }
   }
   const service: CloneFilesService = Object.freeze({
+    canonicalDirectory(path: string): string {
+      checkActive();
+      if (!options.read)
+        failure(
+          "EFFECT_UNDECLARED",
+          "Directory resolution requires files:read",
+        );
+      return dirname(canonicalLockPath(path + "/.forge-probe"));
+    },
     get root(): string {
       checkActive();
       return roots.project;
@@ -1453,6 +1500,10 @@ function createCloneFilesAccess(
       closed = true;
       releaseAll([...locks], [...recoverable, ...pendingCleanup]);
     },
+    replaceKeepingMode: (path, text, expected) =>
+      mutation("project", path, { expected }, text, false, true),
+    create: (path, bytes) =>
+      mutation("project", path, { expected: null }, bytes),
     readBytes(path: string, maxBytes: number): Uint8Array | undefined {
       checkActive();
       if (!options.read)
@@ -1472,11 +1523,81 @@ export function createCloneFiles(
   return createCloneFilesAccess(options, hooks).service;
 }
 
+export function addMissingLine(root: string, path: string, line: string): void {
+  const access = createCloneFilesAccess({
+    projectRoot: root,
+    gitDirectory: root,
+    commonDirectory: root,
+    read: true,
+    write: true,
+    signal: new AbortController().signal,
+  });
+  const before = access.service.read(path, MAX_BYTES) ?? null;
+  if (before?.split(/\r?\n/).includes(line)) return;
+  const gap = !before || before.endsWith("\n") ? "" : "\n";
+  access.replaceKeepingMode(path, `${before ?? ""}${gap}${line}\n`, before);
+}
+
 export function createCloneFilesLease(
   options: CloneFilesOptions,
 ): CloneFilesLease {
   const access = createCloneFilesAccess(options);
   return { service: access.service, close: access.close };
+}
+
+export function openProjectFileBytes(
+  options: CloneFilesOptions,
+  privateFolders: readonly string[],
+): ProjectFileBytes {
+  const access = createCloneFilesAccess(options, {}, MAX_PROJECT_FILE_BYTES);
+  const folders = [
+    options.gitDirectory,
+    options.commonDirectory,
+    ...privateFolders,
+  ].flatMap((folder) => stat(folder) ?? []);
+  const admit = (path: string): string => {
+    const segments = segmentsOf(path);
+    const reserved = segments.some((segment, index) => {
+      if (/^\.(?:git|forge)$/i.test(segment)) return true;
+      const parent = join(access.service.root, ...segments.slice(0, index + 1));
+      const info = attempt(() => stat(parent));
+      return !!info && folders.some((folder) => sameFile(folder, info));
+    });
+    if (reserved)
+      failure("INPUT_INVALID", "Git and Forge folders are not project files");
+    return path;
+  };
+  return {
+    read: (path, maxBytes) => access.readBytes(admit(path), maxBytes),
+    create: (path, bytes) => access.create(admit(path), bytes),
+  };
+}
+
+export function trackedFileIdentities(
+  options: CloneFilesOptions,
+  paths: readonly string[],
+): Record<string, string> {
+  if (!options.read)
+    failure("EFFECT_UNDECLARED", "File identities require files:read");
+  return Object.fromEntries(
+    paths.map((path) => {
+      active(options);
+      if (path.includes("\uFFFD") || path.split("/").includes(".."))
+        failure("INPUT_CONFLICT", "Cannot resolve tracked Git path");
+      let stat;
+      try {
+        stat = lstatSync(join(options.projectRoot, path), {
+          bigint: true,
+          throwIfNoEntry: false,
+        });
+      } catch (error) {
+        if ((error as { code?: unknown }).code !== "ENOTDIR") throw error;
+      }
+      if (!stat) return [path, "missing"];
+      if (stat.isDirectory()) return [path, "directory"];
+      return [path, `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`];
+    }),
+  );
 }
 
 /** The ordered paths and missing markers are framed separately from exact file bytes. */

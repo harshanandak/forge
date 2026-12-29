@@ -1,0 +1,14 @@
+{
+  "type": "object",
+  "required": ["path"],
+  "properties": {
+    "path": { "type": "string", "minLength": 1, "maxLength": 512 },
+    "op": { "type": "string", "minLength": 5, "maxLength": 43 },
+    "input": { "type": "object" },
+    "watch": { "type": "boolean" },
+    "debounceMs": { "type": "integer", "minimum": 50, "maximum": 5000 },
+    "maxReloads": { "type": "integer", "minimum": 1 },
+    "approval": {}
+  },
+  "additionalProperties": false
+}

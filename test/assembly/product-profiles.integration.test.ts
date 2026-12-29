@@ -110,6 +110,14 @@ const enabled: ConfigDocument = {
   },
 };
 const discovery = new Set(discoveryOperations.map(({ op }) => op));
+const everyProject = new Set([
+  "cloud.remote-hold",
+  "cloud.remote-provision",
+  "cloud.remote-revoke",
+  "cloud.remote-status",
+  "cloud.remote-dump",
+  "cloud.remote-restore",
+]);
 const profiles = [
   {
     name: "default",
@@ -123,11 +131,14 @@ const profiles = [
 for (const { name, config, owners } of profiles) {
   test(`the ${name} profile publishes the registry CLI and MCP identities`, async () => {
     const selected = operations.filter(
-      (op) => "blockId" in op && owners.includes(op.blockId),
+      (op) =>
+        "blockId" in op &&
+        (owners.includes(op.blockId) || everyProject.has(op.declaredOp)),
     );
     const expected: Identities = {
       cli: selected.flatMap(({ cli }) => (cli === null ? [] : [cli])).sort(),
       mcp: selected
+        .filter(({ declaredOp }) => declaredOp !== "catalog.batch")
         .flatMap(({ declaredOp, mcp }) =>
           mcp.exposure === "tool" ||
           (mcp.exposure === "conditional" &&

@@ -1,6 +1,17 @@
 import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
-import { guardFixture, noWrites, probe } from "./v3-project.fixture.ts";
+import {
+  guardFixture,
+  noWrites,
+  probe,
+  portableOf,
+  portableUpload,
+} from "./v3-project.fixture.ts";
+import {
+  capacityFixture,
+  cold,
+  fillTranscript,
+} from "./v3-capacity-boundary.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
   Object.defineProperty(crypto.subtle, "timingSafeEqual", {
@@ -80,12 +91,13 @@ async function renew(
   ttl = leaseMs,
   generation = 1,
   renewer: typeof holder = holder,
+  tokenExpiry = expiry,
 ) {
   if (kind === "raw")
     return f.send(
       `${probe}/renew`,
       { subject, holder: renewer, requestId, generation, ttlMs: ttl },
-      headers(),
+      { ...headers(), "X-Forge-Owner-Expires": String(tokenExpiry) },
     );
   return f.send(
     `${probe}/command`,
@@ -95,7 +107,7 @@ async function renew(
       input: { id: "forge-1", ttlSeconds: ttl / 1000 },
       context: { ...renewer, leaseGeneration: generation },
     },
-    headers(),
+    { ...headers(), "X-Forge-Owner-Expires": String(tokenExpiry) },
   );
 }
 
@@ -313,3 +325,194 @@ test.each(["raw", "typed"] as const)(
   },
   timeout,
 );
+
+const heldRefusal = {
+  code: "INPUT_CONFLICT",
+  message: "The project is held for migration",
+};
+
+test.each(["raw", "typed"] as const)(
+  "a migration hold answers an early %s renew from the stored expiry and refuses a later one, writing nothing",
+  async (kind) => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await provision(f);
+    const claimed = await claim(kind, f);
+    expect(claimed.status).toBe(200);
+    const persisted = grantedExpiry(kind, claimed);
+    expect(persisted).toBe(new Date(t0 + leaseMs).toISOString());
+    expect((await f.send("hold", { action: "hold" })).status).toBe(200);
+    const effects = f.observeEffects();
+    setSystemTime(t0 + leaseMs / 4);
+    const early = await renew(kind, f, "held-early");
+    expect(early.status).toBe(200);
+    expect(grantedExpiry(kind, early)).toBe(persisted);
+    const stranger = { actor, session: { id: "stranger" } };
+    const foreign = await renew(kind, f, "foreign", leaseMs, 1, stranger);
+    expect(foreign.status).toBe(409);
+    setSystemTime(t0 + leaseMs / 2 + 1);
+    const later = await renew(kind, f, "held-later");
+    expect(later.status).toBe(409);
+    expect(errorOf(later)).toMatchObject(heldRefusal);
+    expect(effects()).toEqual(noWrites);
+  },
+  timeout,
+);
+
+test.each(["raw", "typed"] as const)(
+  "an early %s renew leaves its request id free until a renew is recorded under it",
+  async (kind) => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await provision(f);
+    expect((await claim(kind, f)).status).toBe(200);
+    const at = t0 + leaseMs / 4;
+    setSystemTime(at);
+    expect((await renew(kind, f, "reused")).status).toBe(200);
+    const recorded = await renew(kind, f, "reused", 2 * leaseMs);
+    expect(recorded.status).toBe(200);
+    expect(grantedExpiry(kind, recorded)).toBe(
+      new Date(at + 2 * leaseMs).toISOString(),
+    );
+    const changed = await renew(kind, f, "reused");
+    expect(changed.status).toBe(409);
+    expect(errorOf(changed)?.code).toBe("INPUT_CONFLICT");
+  },
+  timeout,
+);
+
+for (const kind of ["raw", "typed"] as const) {
+  test.each([leaseMs, leaseMs / 2])(
+    `a ${kind} renewal with half remaining and TTL %i preserves the stored expiry`,
+    async (ttl) => {
+      const f = guardFixture(env);
+      using _db = f.db;
+      await provision(f);
+      expect((await claim(kind, f)).status).toBe(200);
+      setSystemTime(t0 + leaseMs / 2);
+      const effects = f.observeEffects();
+      const reply = await renew(kind, f, "boundary", ttl);
+      expect(reply.status).toBe(200);
+      expect(grantedExpiry(kind, reply)).toBe(
+        new Date(t0 + leaseMs).toISOString(),
+      );
+      expect(effects()).toEqual(noWrites);
+    },
+    timeout,
+  );
+
+  test(
+    `a ${kind} early renewal cannot change holder or exceed token lifetime`,
+    async () => {
+      const f = guardFixture(env);
+      using _db = f.db;
+      await provision(f);
+      expect((await claim(kind, f)).status).toBe(200);
+      setSystemTime(t0 + leaseMs / 4);
+      const other = await renew(kind, f, "foreign", leaseMs, 1, {
+        actor,
+        session: { id: "other" },
+      });
+      expect(other.status).toBe(409);
+      expect(errorOf(other)?.code).toBe("LEASE_NOT_HELD");
+      const beyond = await renew(
+        kind,
+        f,
+        "beyond",
+        leaseMs,
+        1,
+        holder,
+        t0 + leaseMs,
+      );
+      expect(beyond.status).toBe(400);
+      expect(errorOf(beyond)?.code).toBe("INPUT_INVALID");
+      setSystemTime(t0 + leaseMs);
+      const expired = await renew(kind, f, "expired");
+      expect(expired.status).toBe(409);
+      expect(errorOf(expired)?.code).toBe("LEASE_EXPIRED");
+    },
+    timeout,
+  );
+
+  test(
+    `an early ${kind} renewal leaves its request id free for release and cannot revive the released lease`,
+    async () => {
+      const f = guardFixture(env);
+      using _db = f.db;
+      await provision(f);
+      expect((await claim(kind, f)).status).toBe(200);
+      setSystemTime(t0 + leaseMs / 4);
+      const requestId = "shared";
+      expect((await renew(kind, f, requestId)).status).toBe(200);
+      const released =
+        kind === "raw"
+          ? await f.send(
+              probe + "/release",
+              { subject, holder, generation: 1, requestId },
+              headers(),
+            )
+          : await f.send(
+              probe + "/command",
+              {
+                op: "issue.release",
+                requestId,
+                input: { id: "forge-1" },
+                context: { ...holder, leaseGeneration: 1 },
+              },
+              headers(),
+            );
+      expect(released.status).toBe(200);
+      const after = await renew(kind, f, "after-release");
+      expect(after.status).toBe(409);
+      expect(errorOf(after)?.code).toBe("LEASE_NOT_HELD");
+    },
+    timeout,
+  );
+
+  test(
+    `a stopped restore refuses an early ${kind} renewal`,
+    async () => {
+      const f = guardFixture(env);
+      using _db = f.db;
+      await provision(f);
+      expect((await claim(kind, f)).status).toBe(200);
+      expect((await f.send(probe + "/checkpoint", {})).status).toBe(200);
+      expect(commitCount(f)).toBe(0);
+      const target = guardFixture(env);
+      using _target = target.db;
+      const snapshot = portableOf(f);
+      const upload = portableUpload(target, snapshot);
+      for (const page of snapshot.pages.keys())
+        expect((await upload(page)).status).toBe(200);
+      setSystemTime(t0 + leaseMs / 4);
+      const stopped = await renew(kind, target, "stopped");
+      expect(stopped.status).toBe(409);
+      expect(errorOf(stopped)).toMatchObject({
+        code: "INPUT_CONFLICT",
+        message: "The restored project is stopped",
+      });
+    },
+    timeout,
+  );
+
+  test(
+    `an early ${kind} renewal needs no transcript capacity`,
+    async () => {
+      const f = capacityFixture(env);
+      using _db = f.db;
+      await provision(f);
+      expect((await claim(kind, f)).status).toBe(200);
+      setSystemTime(t0 + leaseMs / 4);
+      fillTranscript(f, cold(f), 0);
+      f.restart();
+      const effects = f.observeEffects();
+      const reply = await renew(kind, f, "full");
+      expect(reply.status).toBe(200);
+      expect(grantedExpiry(kind, reply)).toBe(
+        new Date(t0 + leaseMs).toISOString(),
+      );
+      expect(effects()).toEqual(noWrites);
+    },
+    timeout,
+  );
+}

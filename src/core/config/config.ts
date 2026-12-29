@@ -4,7 +4,10 @@
 import { ForgeFailure } from "../../contract/failure.ts";
 import { compatibleConfig } from "./compatible.ts";
 import { operationTimeoutProblems } from "../../contract/operation-timeouts.ts";
-import { bindingProblems } from "../../contract/composition.ts";
+import {
+  bindingProblems,
+  resolveBindings,
+} from "../../contract/composition.ts";
 import { formatProblem as schemaDiagnostic } from "../../contract/input-error.ts";
 import type {
   BlockManifest,
@@ -39,13 +42,16 @@ import {
   METADATA_KEYS,
   resolveLayers,
 } from "./layers.ts";
+import { takeOutBlock, type TakenBlock } from "./remove-block.ts";
 import { absoluteUses, schemaDefaults, schemaMaps } from "./short.ts";
 import {
   clone,
+  digestBytes,
   formatPointer,
   getIn,
   hasIn,
   isObject,
+  isPrefix,
   leaves,
   type JsonObject,
   parsePointer,
@@ -57,6 +63,7 @@ import {
   CONFIG_FILE,
   type Committed,
   commit,
+  revisionConflict,
   type ProjectConfig,
   readProject,
   type StoreDeps,
@@ -147,10 +154,7 @@ function usable(
         !flagged.some((f) => p.pointer === f || p.pointer.startsWith(`${f}/`)),
     ),
   ];
-  const file =
-    lookup.projectRoot === undefined
-      ? CONFIG_FILE
-      : `Project ${lookup.projectRoot}: ${CONFIG_FILE}`;
+  const file = CONFIG_FILE;
   const shape =
     'schemaVersion: forge.config/1; blocks: {name: {source: {builtin: "publisher/name"} or {path: "./block"} or {package: "name"}, enabled: boolean, config: {}}}; templates: [{template: "publisher/name@1.0.0", digest: "sha256:<64 lowercase hex>"}]; values: {}';
   const byUnit = new Map<string, string[]>();
@@ -276,6 +280,43 @@ function sourceOf(entry: LayerEntry): ValueSource {
     : "project";
 }
 
+function ownerOf(
+  entries: readonly LayerEntry[],
+  segments: readonly string[],
+  set: boolean,
+): LayerEntry | undefined {
+  const pointer = formatPointer(segments);
+  const exact = entries.find((e) => e.active && e.pointer === pointer);
+  if (exact !== undefined) return exact;
+  if (!set) return undefined;
+  let covering: LayerEntry | undefined;
+  let coveringDepth = -1;
+  for (const entry of entries) {
+    if (!entry.active) continue;
+    const at = parsePointer(entry.pointer) ?? [];
+    if (
+      at.length < segments.length &&
+      at.length > coveringDepth &&
+      isPrefix(at, segments)
+    ) {
+      covering = entry;
+      coveringDepth = at.length;
+    }
+  }
+  if (covering === undefined) return undefined;
+  const coveringSource = sourceOf(covering);
+  const mixed = entries.some((entry) => {
+    if (!entry.active) return false;
+    const at = parsePointer(entry.pointer) ?? [];
+    return (
+      at.length > segments.length &&
+      isPrefix(segments, at) &&
+      sourceOf(entry) !== coveringSource
+    );
+  });
+  return mixed ? undefined : covering;
+}
+
 export interface ExplainResult {
   readonly pointer: string;
   readonly set: boolean;
@@ -356,6 +397,7 @@ export function planBytes(
   current: ProjectConfig,
   next: JsonObject,
   repair?: (pointer: string) => string,
+  keepFile = false,
 ): { bytes: Uint8Array | null; changes: Change[] } {
   if (!Object.hasOwn(next, "blocks")) next.blocks = {};
   const explicit = clone(next);
@@ -367,11 +409,14 @@ export function planBytes(
   checkDocument(next, repair);
   const proposed = next as unknown as ConfigDocument;
   const manifests = new Map<string, BlockManifest>();
+  const hasBindings = Object.values(proposed.blocks).some(
+    (instance) => instance.enabled !== false && instance.bind !== undefined,
+  );
   if (env.blockManifest !== undefined)
     for (const [name, instance] of Object.entries(proposed.blocks)) {
       if (
         instance.enabled === false ||
-        !(instance.operationTimeouts || instance.bind)
+        !(instance.operationTimeouts || instance.rename || hasBindings)
       )
         continue;
       try {
@@ -382,11 +427,19 @@ export function planBytes(
     }
   const problems = operationTimeoutProblems(proposed, manifests);
   problems.push(...bindingProblems(proposed, manifests));
+  if (hasBindings)
+    problems.push(...resolveBindings(proposed, manifests).problems);
   if (problems.length > 0) {
     const first = problems[0]!;
     throw new ForgeFailure({
       ...first,
-      message: problems.map((problem) => problem.message).join("\n"),
+      message: problems
+        .map((problem) =>
+          problem.repair && !problem.message.includes(problem.repair)
+            ? `${problem.message}. Fix: ${problem.repair}`
+            : problem.message,
+        )
+        .join("\n"),
     });
   }
   // check what the block will run with, so a detected or default value counts without being saved
@@ -414,6 +467,7 @@ export function planBytes(
     current.document ?? emptyDocument(),
     env.warn,
     env.limits,
+    keepFile,
   );
   const after = bytes === null ? undefined : explicit;
   return { bytes, changes: diff(current.document, after) };
@@ -471,6 +525,17 @@ export interface ConfigApi {
     readonly patch: readonly PatchStep[];
     readonly expectRevision: string;
   }): WriteResult;
+  removeBlock(input: {
+    readonly name: string;
+    readonly dryRun?: boolean;
+    readonly expectRevision?: string;
+  }): RemoveBlockResult;
+}
+
+export interface RemoveBlockResult extends WriteResult, TakenBlock {
+  readonly block: string;
+  readonly dryRun: boolean;
+  readonly text?: string;
 }
 
 export interface DetectResult {
@@ -525,9 +590,9 @@ export function createConfig(env: ConfigEnvironment): ConfigApi {
           ({ segments, value }) =>
             !isObject(value) || leaves(getIn(document, segments)).length === 0,
         )
-        .map(({ segments }) => ({
+        .map(({ segments, value }) => ({
           segments,
-          value: getIn(document, segments),
+          value,
         }));
       const layers = resolve(env, document, implied, derived, kept);
       const blocks = isObject(document?.blocks) ? document.blocks : {};
@@ -574,15 +639,13 @@ export function createConfig(env: ConfigEnvironment): ConfigApi {
       const layers = resolve(env, document, implied, derive());
       const entries = entriesAt(layers, segments);
       const set = hasIn(layers.effective, segments);
-      const exact = entries.find(
-        (e) => e.active && e.pointer === formatPointer(segments),
-      );
+      const owner = ownerOf(entries, segments, set);
       return {
         pointer: formatPointer(segments),
         set,
         value: set ? (getIn(layers.effective, segments) ?? null) : null,
-        layer: exact?.layer ?? null,
-        source: exact === undefined ? null : sourceOf(exact),
+        layer: owner?.layer ?? null,
+        source: owner === undefined ? null : sourceOf(owner),
         entries,
       };
     },
@@ -627,6 +690,28 @@ export function createConfig(env: ConfigEnvironment): ConfigApi {
       return edit("config.apply", input.expectRevision, (document) =>
         applySteps(document, input.patch),
       );
+    },
+
+    removeBlock({ name, dryRun = false, expectRevision }) {
+      const current = readProject(env);
+      const { revision } = current;
+      if (expectRevision !== undefined && expectRevision !== revision)
+        throw revisionConflict(expectRevision, revision);
+      const next = writable(current);
+      const taken = takeOutBlock(next, name, revision, env);
+      const { bytes, changes } = planBytes(env, current, next, undefined, true);
+      if (!dryRun) commit(env, "block.remove", revision, () => ({ bytes }));
+      return {
+        block: name,
+        ...taken,
+        dryRun,
+        file: CONFIG_FILE,
+        previousRevision: revision,
+        revision: digestBytes(bytes!),
+        changes,
+        fileRemoved: false,
+        ...(dryRun ? { text: new TextDecoder().decode(bytes!) } : {}),
+      };
     },
   };
 }

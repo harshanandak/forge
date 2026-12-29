@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { statSync } from "node:fs";
+import packageJson from "../../package.json" with { type: "json" };
 import {
   classifyChange,
   nativePackageScope,
@@ -121,6 +123,7 @@ test("PR and merge group classify their own diff while merge groups keep full sc
       ...noSubsystems,
       native: false,
       native_packages: false,
+      packed: false,
     });
   }
   expect(
@@ -134,6 +137,7 @@ test("PR and merge group classify their own diff while merge groups keep full sc
     ...allSubsystems,
     native: false,
     native_packages: false,
+    packed: true,
   });
   expect(
     classifyChange({ ...diff, EVENT: "merge_group" }, () => [
@@ -168,6 +172,7 @@ test("parity plus native changes select both native client and native packaging"
 
 test.each([
   "native/client/src/main.rs",
+  "native/client/rust-toolchain.toml",
   "tools/release/native-packages.ts",
   "tools/release/packed-manifest.ts",
   "src/assembly/daemon-client.ts",
@@ -222,8 +227,26 @@ test("native selection is empty for an empty diff and conservative for an unavai
   ).toMatchObject({ native: true, native_packages: true });
 }, 1_000);
 
-test("push and schedule select all jobs without reading a diff", () => {
-  for (const event of ["push", "schedule"]) {
+test("scheduled runs select no source jobs and never read a diff", () => {
+  for (const run of ["mac", "packages"]) {
+    expect(
+      classifyChange({ EVENT: "schedule", SCHEDULED_RUN: run }, () => {
+        throw new Error("unexpected diff");
+      }),
+    ).toEqual({
+      scope: "none",
+      windows: false,
+      comment_guard: false,
+      ...allSubsystems,
+      native: false,
+      native_packages: run === "packages",
+      packed: false,
+    });
+  }
+}, 1_000);
+
+test("push and a full run select all jobs without reading a diff", () => {
+  for (const event of ["push", "workflow_dispatch"]) {
     expect(
       classifyChange({ EVENT: event }, () => {
         throw new Error("unexpected diff");
@@ -234,8 +257,119 @@ test("push and schedule select all jobs without reading a diff", () => {
       ...allSubsystems,
       native: true,
       native_packages: true,
+      packed: true,
     });
   }
+}, 1_000);
+
+const packed = (paths: readonly string[] | null) =>
+  classifyChange({ ...diff, EVENT: "pull_request" }, () => paths).packed;
+
+test.each([
+  "bin/forge.ts",
+  "bin/removed.ts",
+  "src/adapters/http/index.ts",
+  "src/adapters/mcp-transport/index.ts",
+  "src/assembly/cloud-binding.ts",
+  "src/assembly/cloud-state-client.ts",
+  "src/assembly/remote-connect.ts",
+  "src/assembly/daemon-client.ts",
+  "src/assembly/early-exit.ts",
+  "src/assembly/index.ts",
+  "src/assembly/mcp.ts",
+  "src/blocks/cloud/forge.block.json",
+  "src/contract/failure.ts",
+  "src/surface/cli.ts",
+  "schemas/state.json",
+  "templates/delivery/forge.template.json",
+  "cloud/src/serve-bridge.ts",
+  "cloud/src/project.ts",
+  "package.json",
+  "bun.lock",
+  "tsconfig.build.json",
+  "tsconfig.serve-bridge.json",
+  "tools/bundle-cli.ts",
+  "tools/bundle-work-primitives.ts",
+  "tools/bundle-yaml.ts",
+  "tools/release/packed-manifest.ts",
+  "tools/pack-smoke/api.mjs",
+  ".github/workflows/ci.yml",
+  ".github/actions/journey-setup/action.yml",
+  "tools/ci/change-scope.ts",
+  "tools/ci/packed-scope.ts",
+  "test/assembly/cloud-dist/packed.integration.test.ts",
+  "test/blocks/removed/packed.integration.test.ts",
+  "test/integration/packed-consumer.ts",
+  "test/assembly/cloud-dist/fixture.ts",
+  "test/assembly/cloud-dist/tracker.fixture.ts",
+  "test/assembly/cloud-fixture.ts",
+  "test/node-fixtures/work/journeys.mjs",
+])(
+  "%s selects the packed tests",
+  (path) => {
+    expect(packed([path])).toBe(true);
+    expect(packed(["docs/reference/cloud.md", path])).toBe(true);
+  },
+  1_000,
+);
+
+test.each([
+  "cloud/conformance/serve.ts",
+  "docs/reference/cloud.md",
+  "AGENTS.md",
+  "test/tools/change-scope.test.ts",
+  "test/assembly/cloud-login.test.ts",
+  "src/assembly/mesh-node.ts",
+  "src/assembly/doctor.ts",
+  "src/blocks/check/README.md",
+  "src/blocks/cloud/README.md",
+  "src/core/state/index.ts",
+  "tools/bench/cli-speed.ts",
+  "tools/ci/node-sensitive.ts",
+  "tools/lane.ts",
+  ".github/workflows/tests.yml",
+])(
+  "%s alone does not select the packed tests",
+  (path) => {
+    expect(packed([path])).toBe(false);
+  },
+  1_000,
+);
+
+test("the source files of both changes that broke main select the packed tests", () => {
+  expect(
+    packed(["src/assembly/cloud-binding.ts", "src/assembly/store-exclude.ts"]),
+  ).toBe(true);
+  expect(
+    packed(["src/adapters/http/index.ts", "test/cloud/retry-advice.test.ts"]),
+  ).toBe(true);
+}, 1_000);
+
+test("packed selection is empty for an empty diff and conservative for an unavailable diff", () => {
+  expect(packed([])).toBe(false);
+  expect(packed(null)).toBe(true);
+}, 1_000);
+
+test("every published file and package build script selects the packed tests", () => {
+  const { files, scripts } = packageJson as {
+    files: string[];
+    scripts: Record<string, string>;
+  };
+  const repoRoot = new URL("../../", import.meta.url);
+  const shipped = files
+    .filter((entry) => entry !== "dist")
+    .map((entry) =>
+      statSync(new URL(entry, repoRoot)).isDirectory()
+        ? entry + "/added.json"
+        : entry,
+    );
+  const built = ["gen", "build", "postbuild", "test:pack"].flatMap(
+    (name) =>
+      scripts[name]!.match(/(?:tools\/[\w./-]+|tsconfig[\w.-]+)/g) ?? [],
+  );
+  expect(shipped.length).toBeGreaterThan(0);
+  expect(built.length).toBeGreaterThan(0);
+  expect([...shipped, ...built].filter((path) => !packed([path]))).toEqual([]);
 }, 1_000);
 
 test("Changes refuses unknown events, invalid diff inputs and failed Git reads", () => {
@@ -255,9 +389,12 @@ test("Changes refuses unknown events, invalid diff inputs and failed Git reads",
       }),
     ).toThrow("failed Git read");
   }
-  expect(() =>
-    classifyChange({ EVENT: "workflow_dispatch" }, () => []),
-  ).toThrow();
+  for (const unknown of [
+    { EVENT: "repository_dispatch" },
+    { EVENT: "schedule" },
+    { EVENT: "schedule", SCHEDULED_RUN: "full" },
+  ])
+    expect(() => classifyChange(unknown, () => [])).toThrow();
 }, 1_000);
 
 test.each([
@@ -308,5 +445,27 @@ test("non-Markdown documentation selects subsystems without changing the legacy 
     ...allSubsystems,
     native: false,
     native_packages: false,
+    packed: false,
   });
 }, 1_000);
+
+test("main compares the entire push only after successful predecessor CI", () => {
+  const push = { ...diff, EVENT: "push", VERIFIED_BEFORE: diff.BASE_SHA };
+  const select = (paths: string[] | null) =>
+    classifyChange(push, (before, head) => {
+      expect([before, head]).toEqual([diff.BASE_SHA, diff.HEAD_SHA]);
+      return paths;
+    }).comment_guard;
+  expect(select(["docs/a.md", "src/index.ts"])).toBe(false);
+  expect(select(["tools/checks/a.ts", "docs/b.md"])).toBe(true);
+  expect(select(null)).toBe(true);
+  for (const override of [
+    { BASE_SHA: "" },
+    { BASE_SHA: "0".repeat(40), VERIFIED_BEFORE: "0".repeat(40) },
+    { VERIFIED_BEFORE: "" },
+    { VERIFIED_BEFORE: "c".repeat(40) },
+  ])
+    expect(
+      classifyChange({ ...push, ...override }, () => []).comment_guard,
+    ).toBe(true);
+}, 1000);

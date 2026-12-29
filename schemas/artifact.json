@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/harshanandak/forge/main/schemas/artifact.json",
+  "title": "Artifact",
+  "type": "object",
+  "required": ["mediaType", "digest", "size"],
+  "properties": {
+    "mediaType": { "type": "string", "minLength": 1 },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "maxLength": 71
+    },
+    "size": { "type": "integer", "minimum": 0 },
+    "artifactType": { "type": "string", "minLength": 1 },
+    "annotations": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    }
+  },
+  "additionalProperties": false
+}

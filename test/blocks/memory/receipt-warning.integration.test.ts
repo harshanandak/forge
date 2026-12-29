@@ -1,5 +1,5 @@
 // [integration] Shared CLI/MCP assembly with a synthetic broken config and disposable stores.
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import {
   appendFileSync,
   mkdirSync,
@@ -9,12 +9,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { createAssembly, localCall } from "../../../src/assembly/index.ts";
-import { blockCapture } from "../../../src/assembly/capture.ts";
-import { firstPartyBlocks } from "../../../src/assembly/first-party.ts";
 import { runCli } from "../../../src/surface/cli.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
+import { serveShipped } from "../../support/shipped-blocks.ts";
 import {
   done,
   memoryTimings,
@@ -43,11 +41,7 @@ module.exports["memory.rules"] = (args) => {
   return rules(args);
 };`,
     );
-  const builtin = fileURLToPath(firstPartyBlocks["forge/memory"]!);
-  const open = blockCapture.open.bind(blockCapture);
-  const capture = spyOn(blockCapture, "open").mockImplementation((path) =>
-    open(path === builtin ? staged : path),
-  );
+  const release = serveShipped({ "forge/memory": staged });
   const assembly = await createAssembly({
     root,
     deviceRoot: join(work, "device"),
@@ -205,7 +199,7 @@ module.exports["memory.rules"] = (args) => {
     }
   } finally {
     await assembly.close();
-    capture.mockRestore();
+    release();
     rmSync(work, { recursive: true, force: true });
   }
 }

@@ -1,3 +1,5 @@
+import { verifyRecordFrame } from "../../cloud/src/v3-record-transitions.ts";
+import { checkStoredFormat } from "../../cloud/src/format-guard.ts";
 import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import {
@@ -6,6 +8,7 @@ import {
 } from "../../cloud/src/issue-request-id.ts";
 import { failed } from "../../cloud/src/issue-commands.ts";
 import { Project } from "../../cloud/src/project.ts";
+import { approverOf } from "../../cloud/src/tokens.ts";
 import { canonicalJson, digestBytes } from "../../src/core/config/pointer.ts";
 import type { ForgeError } from "../../src/generated/types.ts";
 import contextSchema from "../../schemas/context.json" with { type: "json" };
@@ -17,7 +20,11 @@ import { readV3Value, recoverV3, viewV3 } from "../../cloud/src/v3-store.ts";
 import {
   changedCommandReply,
   expectTypedReply,
+  checkpointArmed,
   guardFixture,
+  fakeSyncSocket,
+  portableOf,
+  portableUpload,
   noWrites,
   probe,
   readOnlyReply,
@@ -103,8 +110,19 @@ const tokenRows = (f: Fixture) =>
         f.db.query("SELECT * FROM cloud_v3_tokens ORDER BY id").all(),
       )
     : "";
-const checkpointArmed = (f: Fixture) =>
-  f.alarms.some((at) => at < time + 24 * 3_600_000);
+test(
+  "only the latest alarm counts against the current idle deadline",
+  () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    f.alarms.push(time + 1, time + 120_000);
+    expect(checkpointArmed(f)).toBe(false);
+    setSystemTime(time + 60_000);
+    expect(checkpointArmed(f)).toBe(true);
+  },
+  timeout,
+);
+
 const send = (
   f: Fixture,
   body: object,
@@ -1610,7 +1628,7 @@ test.each(modes)(
       "missing",
       { ...update.input, id: "forge-9" },
       404,
-      never("NOT_FOUND", "Issue was not found"),
+      never("NOT_FOUND", "Issue forge-9 was not found"),
     );
     await refuse(
       "no-lease",
@@ -2404,6 +2422,746 @@ test(
     await fixtureIssue(f);
     await guarded(f, "owner", clm("empty-owner", grant), "");
     await oneRow(f, () => send(f, clm("named-owner", grant)));
+  },
+  timeout,
+);
+
+const utf8InvalidError = {
+  code: "INPUT_INVALID",
+  message: "body must be valid UTF-8",
+  retry: "never",
+} as const;
+
+const utf8BytesWithInvalid = (payload: unknown): Uint8Array =>
+  new TextEncoder()
+    .encode(JSON.stringify(payload))
+    .map((byte) => (byte === 0x7f ? 0xff : byte));
+
+test(
+  "every JSON-body cloud route family refuses raw 0xff UTF-8 with no writes and accepts valid non-ASCII with BOM",
+  async () => {
+    const utf8Env = {
+      ...env,
+      ADMIN_TOKEN: "admin-secret",
+      CLERK_ISSUER: "https://clerk.example",
+      FORGE_OWNER_SUBJECT: "user_owner",
+      CLERK_CLIENT_ID: "client_1",
+    };
+    const ownerApprover = await approverOf({
+      issuer: utf8Env.CLERK_ISSUER,
+      subject: utf8Env.FORGE_OWNER_SUBJECT,
+    });
+    const v3 = guardFixture(utf8Env);
+    using _v3 = v3.db;
+    expect(await v3.send("provision", {})).toMatchObject({ status: 200 });
+    const v3Issued = await v3.send("devices", {
+      device: "laptop",
+      session: "fixture",
+      ttlMs: 2 * ttlMs,
+      approver: ownerApprover,
+    });
+    expect(v3Issued.status).toBe(200);
+    const v3Token = (v3Issued.body as { value: Issued }).value.token;
+
+    const v2 = guardFixture({ ...utf8Env, FORGE_V3_PROJECTS: "" });
+    using _v2 = v2.db;
+    const v2Issued = await v2.send("devices", {
+      device: "laptop",
+      session: "fixture",
+      ttlMs: 2 * ttlMs,
+      approver: ownerApprover,
+    });
+    expect(v2Issued.status).toBe(200);
+    const v2Token = (v2Issued.body as { value: Issued }).value.token;
+
+    const v3Auth = { Authorization: `Bearer ${v3Token}` };
+    const v2Auth = { Authorization: `Bearer ${v2Token}` };
+    const mcpAuth = {
+      "X-Forge-Owner": `oauth-owner:${ownerApprover}`,
+      "X-Forge-Owner-Expires": String(expiry),
+    };
+    const bad = "bad\u007futf8";
+    const rows: readonly [
+      string,
+      Fixture,
+      string,
+      Record<string, string>,
+      unknown,
+      "command" | "serve",
+    ][] = [
+      [
+        "v3 command",
+        v3,
+        "command",
+        v3Auth,
+        {
+          op: "issue.create",
+          requestId: "utf8-cmd-v3",
+          input: { title: bad },
+          context: { actor },
+        },
+        "command",
+      ],
+      [
+        "v2 command",
+        v2,
+        "command",
+        v2Auth,
+        {
+          op: "issue.create",
+          requestId: "utf8-cmd-v2",
+          input: { title: bad },
+          context: { actor },
+        },
+        "command",
+      ],
+      [
+        "mcp command",
+        v3,
+        "mcp",
+        mcpAuth,
+        {
+          op: "issue.create",
+          requestId: "utf8-mcp",
+          input: { title: bad },
+          context: { actor },
+        },
+        "command",
+      ],
+      [
+        "feedback bucket",
+        v3,
+        "feedback-bucket",
+        mcpAuth,
+        { subject: bad },
+        "command",
+      ],
+      [
+        "v3 lease",
+        v3,
+        "claim",
+        v3Auth,
+        { subject: `issue:${bad}`, requestId: "utf8-lease-v3", holder, ttlMs },
+        "serve",
+      ],
+      [
+        "v2 lease",
+        v2,
+        "claim",
+        v2Auth,
+        { subject: `issue:${bad}`, requestId: "utf8-lease-v2", holder, ttlMs },
+        "serve",
+      ],
+      [
+        "v2 state",
+        v2,
+        "state/read",
+        v2Auth,
+        {
+          version: 1,
+          kind: "read",
+          namespace: "forge/memory",
+          operation: "memory.show",
+          policyRevision: "discover",
+          context: { actor },
+          query: { kind: "get", key: bad },
+        },
+        "command",
+      ],
+      ["v3 devices", v3, "devices", {}, { device: bad, ttlMs }, "serve"],
+      ["v2 devices", v2, "devices", {}, { device: bad, ttlMs }, "serve"],
+      ["v3 hold", v3, "hold", {}, { action: "hold", move: bad }, "serve"],
+      ["v3 publisher", v3, "publisher", v3Auth, { action: bad }, "serve"],
+      ["v3 provision", v3, "provision", {}, { identity: bad }, "serve"],
+      ["v3 export", v3, "export", {}, { identity: bad }, "serve"],
+      ["v3 promotion", v3, "promotion", v3Auth, { note: bad }, "serve"],
+      ["v3 promote", v3, "promote", v3Auth, { approval: bad }, "serve"],
+      [
+        "device login",
+        v3,
+        "loginstart",
+        {},
+        { device: bad, session: "fixture" },
+        "serve",
+      ],
+      ["portal", v3, "portallist", {}, { approver: bad }, "serve"],
+      ["invites", v3, "invites", v3Auth, { role: bad }, "serve"],
+      ["v2 restore", v2, "restore", {}, { format: bad }, "serve"],
+      ["v2 upgrade", v2, "upgrade", {}, { note: bad }, "serve"],
+    ];
+
+    for (const [label, target, route, hdrs, payload, envelope] of rows) {
+      const effects = target.observeEffects();
+      const response = await target.fetch(
+        new Request(`https://fixture.example/p/a/${route}`, {
+          method: "POST",
+          headers: hdrs,
+          body: new Blob([new Uint8Array(utf8BytesWithInvalid(payload))]),
+        }),
+      );
+      expect({ label, status: response.status }).toEqual({
+        label,
+        status: 400,
+      });
+      expect({ label, body: await response.json() }).toEqual({
+        label,
+        body:
+          envelope === "command"
+            ? failed(utf8InvalidError)
+            : { ok: false, error: utf8InvalidError },
+      });
+      expect({ label, effects: effects() }).toEqual({
+        label,
+        effects: noWrites,
+      });
+    }
+
+    const validTitle = "caf\u00e9 \ud83d\ude80";
+    const validBytes = new Uint8Array([
+      0xef,
+      0xbb,
+      0xbf,
+      ...new TextEncoder().encode(
+        JSON.stringify({
+          op: "issue.create",
+          requestId: "utf8-valid-create",
+          input: { title: validTitle },
+          context: { actor },
+        }),
+      ),
+    ]);
+    const validResponse = await v3.fetch(
+      new Request("https://fixture.example/p/a/command", {
+        method: "POST",
+        headers: v3Auth,
+        body: new Blob([validBytes]),
+      }),
+    );
+    expect(validResponse.status).toBe(200);
+    expect(await validResponse.json()).toMatchObject({
+      ok: true,
+      op: "issue.create",
+      status: "OK",
+      result: { id: "forge-1", title: validTitle, revision: 1 },
+    });
+    expect(record(v3).value).toMatchObject({ title: validTitle });
+  },
+  timeout,
+);
+
+test(
+  "v3 dependency edits fence revisions and replay only under the live lease",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await provision(f);
+    await send(f, create);
+    await send(f, create, "tablet");
+    const input = {
+      id: "forge-1",
+      target: "forge-2",
+      action: "add",
+      expectRevision: 1,
+    };
+    const dep = { ...update, op: "issue.dep", requestId: "dep", input };
+    const change = (patch: object, requestId = "dep") =>
+      send(f, { ...dep, requestId, input: { ...input, ...patch } });
+    refused(
+      await change({ id: "forge-9", target: "?" }, "missing"),
+      404,
+      "NOT_FOUND",
+    );
+    refused(await change({ id: "?" }, "malformed"), 400, "INPUT_INVALID");
+    refused(await change({ action: "bad" }, "bad"), 400, "INPUT_INVALID");
+    refused(await send(f, dep), 409, "LEASE_NOT_HELD");
+    await rawClaim(f);
+    refused(
+      await send(f, { ...dep, context: { ...holder, leaseGeneration: 2 } }),
+      409,
+      "LEASE_STALE",
+    );
+    refused(await change({ expectRevision: 2 }), 409, "REVISION_CONFLICT");
+    refused(await change({ target: "forge-3" }), 404, "NOT_FOUND");
+    refused(await change({ target: "forge-1" }), 409, "INPUT_CONFLICT");
+    const first = await send(f, dep);
+    expect(first.body).toMatchObject({
+      result: { revision: 2, dependsOn: ["forge-2"] },
+    });
+    refused(await change({ action: "remove" }), 409, "INPUT_CONFLICT");
+    expect(
+      (await change({ action: "remove", expectRevision: 2 }, "remove")).body,
+    ).toMatchObject({ result: { revision: 3, dependsOn: [] } });
+    expect(await send(f, dep)).toEqual(first);
+    setSystemTime(time + ttlMs + 1);
+    refused(await send(f, dep), 409, "LEASE_STALE");
+    refused(
+      await change({ expectRevision: 3 }, "expired"),
+      409,
+      "LEASE_EXPIRED",
+    );
+  },
+  timeout,
+);
+
+test(
+  "dependency graph repairs dangling edges, rejects cycles and bounds reads and fanout",
+  async () => {
+    const { changedDependencies: change } =
+      await import("../../cloud/src/issue-dep.ts");
+    const missing = () => undefined;
+    expect(
+      change(missing, "work-1", ["work-2"], "work-2", "remove", "forge"),
+    ).toEqual([]);
+    expect(() =>
+      change(
+        missing,
+        "work-1",
+        ["work-2", "work-3"],
+        "work-2",
+        "remove",
+        "forge",
+      ),
+    ).toThrow("Issue forge-3 was not found");
+    expect(() =>
+      change(() => ["work-1"], "work-1", [], "work-2", "add", "forge"),
+    ).toThrow("cycle");
+    const full = Array.from({ length: 256 }, (_, i) => "work-" + (i + 2));
+    expect(() =>
+      change(missing, "work-1", full, "work-258", "add", "forge"),
+    ).toThrow("At most 256");
+    let reads = 0;
+    expect(() =>
+      change(
+        () => ["work-" + (++reads + 2)],
+        "work-1",
+        [],
+        "work-2",
+        "add",
+        "forge",
+      ),
+    ).toThrow("read budget");
+    expect(reads).toBe(10000);
+  },
+  timeout,
+);
+
+test(
+  "ordinary v3 issue writes and page restore keep reader version 2",
+  async () => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await provision(f);
+    const id = "forge-1";
+    const context = update.context;
+    const expected = { ok: true, requiredVersion: 2 } as const;
+    for (const command of [
+      create,
+      {
+        op: "issue.claim",
+        requestId: "claim",
+        input: { id, ttlSeconds: 60 },
+        context: holder,
+      },
+      update,
+      {
+        op: "issue.comment",
+        requestId: "comment",
+        input: { id, body: "Progress" },
+        context: { actor },
+      },
+      {
+        op: "issue.close",
+        requestId: "close",
+        input: { id, withoutReceipt: "manual close" },
+        context,
+      },
+      { op: "issue.release", requestId: "release", input: { id }, context },
+    ]) {
+      expect((await send(f, command)).status, command.op).toBe(200);
+      expect(checkStoredFormat(f.storage), command.op).toEqual(expected);
+    }
+    let more = true;
+    while (more) {
+      const reply = await f.send(`${probe}/checkpoint`, {});
+      expect(reply.status).toBe(200);
+      more = (reply.body as { value: { more: boolean } }).value.more;
+    }
+    const portable = portableOf(f);
+    const target = guardFixture(env);
+    using _target = target.db;
+    const upload = portableUpload(target, portable);
+    for (const page of portable.pages.keys())
+      expect((await upload(page)).status).toBe(200);
+    expect(checkStoredFormat(target.storage)).toEqual(expected);
+  },
+  timeout,
+);
+
+for (const scenario of ["commit", "rollback", "restore", "refused"] as const)
+  test(
+    `dependency format on ${scenario}`,
+    async () => {
+      const f = guardFixture(env);
+      using _db = f.db;
+      await provision(f);
+      await send(f, create);
+      await send(f, create, "tablet");
+      await rawClaim(f);
+      const marker = () => checkStoredFormat(f.storage, 3);
+      expect(marker()).toEqual({ ok: true, requiredVersion: 2 });
+      const dep = {
+        ...update,
+        op: "issue.dep",
+        requestId: "dep",
+        input: {
+          id: scenario === "refused" ? "forge-9" : "forge-1",
+          target: "forge-2",
+          action: "add",
+          expectRevision: 1,
+        },
+      };
+      const before = frames(f);
+      if (scenario === "refused") {
+        refused(await send(f, dep), 404, "NOT_FOUND");
+        expect(frames(f)).toEqual(before);
+        expect(marker()).toEqual({ ok: true, requiredVersion: 2 });
+        return;
+      }
+      if (scenario === "rollback") {
+        f.db.run(
+          "CREATE TRIGGER abort_dep AFTER INSERT ON cloud_v3_commits WHEN (SELECT value FROM domain_cloud_pragma WHERE name='min_reader_version')=3 BEGIN SELECT RAISE(ABORT,'abort dep'); END",
+        );
+        const reply = await send(f, dep).catch(() => undefined);
+        expect(reply?.status).not.toBe(200);
+        expect(frames(f)).toEqual(before);
+        expect(marker()).toEqual({ ok: true, requiredVersion: 2 });
+        return;
+      }
+      const first = await send(f, dep);
+      expect(first.status).toBe(200);
+      expect(await send(f, dep)).toEqual(first);
+      expect(frames(f)).toHaveLength(before.length + 1);
+      expect(frames(f).at(-1)?.operation).toBe("issue.dep");
+      if (scenario === "restore") {
+        let more = true;
+        while (more) {
+          const reply = await f.send(`${probe}/checkpoint`, {});
+          expect(reply.status).toBe(200);
+          more = (reply.body as { value: { more: boolean } }).value.more;
+        }
+        const portable = portableOf(f);
+        const target = guardFixture(env);
+        using _target = target.db;
+        const upload = portableUpload(target, portable);
+        for (const page of portable.pages.keys())
+          expect((await upload(page)).status).toBe(200);
+        expect(checkStoredFormat(target.storage, 3)).toEqual({
+          ok: true,
+          requiredVersion: 3,
+        });
+        return;
+      }
+      expect(marker()).toEqual({ ok: true, requiredVersion: 3 });
+      const { checkServeFormat } =
+        await import("../../cloud/src/serve-bridge.ts");
+      expect(() => checkServeFormat(f.storage, 2)).toThrow(
+        "Cloud Worker binary is older than the project storage format version",
+      );
+      const old = new Project({ ...f.context, formatVersion: 2 }, f.env);
+      const reply = await old.fetch(f.request("status"));
+      expect(reply.status).toBe(503);
+      expect(await reply.json()).toMatchObject({
+        error: {
+          code: "UNAVAILABLE",
+          message:
+            "Cloud Worker binary is older than the project storage format version",
+          retry: "safe",
+        },
+      });
+      const socket = fakeSyncSocket();
+      old.webSocketMessage(socket, "ping");
+      expect(socket.closes).toEqual([
+        { code: 4411, reason: "storage format too new" },
+      ]);
+      const effects = f.observeEffects();
+      await old.alarm();
+      expect(effects()).toEqual(noWrites);
+    },
+    timeout,
+  );
+
+const reopenCall = {
+  op: "issue.claim",
+  requestId: "reopen",
+  input: { id: "forge-1", reopen: "  wrong issue  " },
+  context: holder,
+};
+const closeCall = {
+  ...update,
+  op: "issue.close",
+  requestId: "first-close",
+  input: { id: "forge-1", withoutReceipt: "manual", reason: "completed" },
+};
+async function closedFixture(f: Fixture, mode: Mode, release = true) {
+  await provision(f);
+  await enroll(f, mode);
+  for (const call of [
+    create,
+    { ...reopenCall, requestId: "initial", input: { id: "forge-1" } },
+    closeCall,
+    ...(release
+      ? [
+          {
+            ...update,
+            op: "issue.release",
+            requestId: "release",
+            input: { id: "forge-1" },
+          },
+        ]
+      : []),
+  ])
+    expect((await send(f, call)).status, call.op).toBe(200);
+  expect(checkStoredFormat(f.storage)).toEqual({
+    ok: true,
+    requiredVersion: 2,
+  });
+}
+
+test.each(modes)(
+  "reopen is off without a write (%s)",
+  async (mode) => {
+    const f = guardFixture(env);
+    using _db = f.db;
+    await closedFixture(f, mode);
+    const before = frames(f);
+    const reply = await send(f, reopenCall);
+    expect(reply).toMatchObject(error(400, "INPUT_INVALID"));
+    expect(JSON.stringify(reply.body)).toContain("switched off");
+    expect(frames(f)).toEqual(before);
+    expect(checkStoredFormat(f.storage)).toEqual({
+      ok: true,
+      requiredVersion: 2,
+    });
+  },
+  timeout,
+);
+
+const reopenEnv = { ...env, FORGE_HOME_REOPEN: "1" };
+test.each(modes)(
+  "reopen history dates the last edit after closing (%s)",
+  async (mode) => {
+    const f = guardFixture(reopenEnv);
+    using _db = f.db;
+    await closedFixture(f, mode, false);
+    setSystemTime(time + 1000);
+    expect(
+      (
+        await send(f, {
+          ...update,
+          input: { ...update.input, expectRevision: 2 },
+        })
+      ).status,
+    ).toBe(200);
+    setSystemTime(time + 2000);
+    expect((await send(f, reopenCall)).status).toBe(200);
+    const history = await send(f, {
+      op: "issue.comments",
+      context: { actor },
+      input: { id: "forge-1" },
+      requestId: "edited-history",
+    });
+    expect(JSON.stringify(history.body)).toContain(
+      JSON.stringify(
+        '"lastChangedAt":"' + new Date(time + 1000).toISOString() + '"',
+      ).slice(1, -1),
+    );
+  },
+  timeout,
+);
+test.each(modes)(
+  "reopen after an interrupted claim resumes once and blocks dependent work (%s)",
+  async (mode) => {
+    const f = guardFixture(reopenEnv);
+    using _db = f.db;
+    await closedFixture(f, mode);
+    expect(
+      (
+        await send(f, {
+          ...create,
+          requestId: "dependent",
+          input: { title: "Next", dependsOn: ["forge-1"] },
+        })
+      ).status,
+    ).toBe(200);
+    f.db.run(
+      "CREATE TRIGGER stop_claim BEFORE INSERT ON cloud_v3_commits WHEN json_extract(NEW.body,'$.operation')='issue.claim' BEGIN SELECT RAISE(ABORT,'interrupted'); END",
+    );
+    expect((await send(f, reopenCall).catch(() => undefined))?.status).not.toBe(
+      200,
+    );
+    expect(frames(f).at(-1)?.operation).toBe("issue.reopen");
+    f.db.run("DROP TRIGGER stop_claim");
+    f.restart();
+    const show = {
+      op: "issue.show",
+      context: { actor },
+      input: { id: "forge-1" },
+      requestId: "show",
+    };
+    const opened = await send(f, show);
+    expect(opened.body).toMatchObject({ result: { status: "open" } });
+    expect(opened.body).not.toHaveProperty("result.lease");
+    expect(checkStoredFormat(f.storage)).toEqual({
+      ok: true,
+      requiredVersion: 4,
+    });
+    expect(checkStoredFormat(f.storage, 3)).toMatchObject({
+      ok: false,
+      reason: "binary_too_old",
+    });
+    const old = new Project({ ...f.context, formatVersion: 3 }, f.env);
+    expect((await old.fetch(f.request("status"))).status).toBe(503);
+    const grant = await send(f, reopenCall);
+    expect(grant.body).toMatchObject({
+      result: { id: "forge-1", generation: 2 },
+    });
+    expect(await send(f, reopenCall)).toEqual(grant);
+    expect(
+      frames(f).filter((row) => row.operation === "issue.reopen"),
+    ).toHaveLength(1);
+    const history = await send(f, {
+      ...show,
+      op: "issue.comments",
+      requestId: "history",
+    });
+    for (const text of [
+      "wrong issue",
+      "manual",
+      "completed",
+      "lastChangedAt",
+      "closedBy",
+      "reopenedAt",
+      "fixture",
+    ])
+      expect(JSON.stringify(history.body)).toContain(text);
+    const blocked = {
+      ...reopenCall,
+      requestId: "blocked",
+      input: { id: "forge-2" },
+    };
+    expect((await send(f, blocked)).body).toMatchObject({
+      error: { code: "CLAIM_BLOCKED" },
+    });
+    expect(
+      (
+        await send(f, {
+          ...closeCall,
+          requestId: "second-close",
+          context: { ...holder, leaseGeneration: 2 },
+          input: { id: "forge-1", withoutReceipt: "fixed" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(await send(f, reopenCall)).toMatchObject(
+      error(409, "REVISION_CONFLICT"),
+    );
+    expect((await send(f, { ...blocked, requestId: "ready" })).status).toBe(
+      200,
+    );
+  },
+  timeout,
+);
+
+test.each(modes)(
+  "only one device reopens and stale revisions fail recovery (%s)",
+  async (mode) => {
+    const f = guardFixture(reopenEnv);
+    using _db = f.db;
+    await closedFixture(f, mode);
+    const replies = await Promise.all(
+      ["laptop", "tablet"].map((device) => send(f, reopenCall, device)),
+    );
+    expect(replies.map((r) => r.status).sort()).toEqual([200, 409]);
+    const rows = frames(f);
+    expect(rows.filter((row) => row.operation === "issue.reopen")).toHaveLength(
+      1,
+    );
+    const reopen = rows.find(
+      (row) => row.operation === "issue.reopen",
+    )! as unknown as Parameters<typeof verifyRecordFrame>[0];
+    const closed = rows.find((row) => row.operation === "issue.close")!;
+    const previous = (
+      closed.changes as {
+        value: { revision: number; updatedAt: string; value: unknown };
+      }[]
+    )[0]!.value;
+    const check = (revision: number) =>
+      verifyRecordFrame(
+        reopen,
+        1,
+        () => ({ ...previous, revision }),
+        () => new Error("stale reopen"),
+        (collection) => (collection === "record" ? previous.value : undefined),
+      );
+    expect(check(previous.revision).changes[0]?.value.revision).toBe(
+      previous.revision + 1,
+    );
+    expect(() => check(previous.revision + 1)).toThrow("stale reopen");
+    tamper(
+      f,
+      rows.findIndex((row) => row.operation === "issue.reopen") + 1,
+      (frame) => {
+        (frame.events as Json[])[0]!.expectRevision = 1;
+      },
+    );
+    expect(await send(f, reopenCall)).toMatchObject(error(503, "UNAVAILABLE"));
+  },
+  timeout,
+);
+
+test(
+  "reopen keeps the caller's live generation and survives portable restore",
+  async () => {
+    const f = guardFixture(reopenEnv);
+    using _db = f.db;
+    await closedFixture(f, "owner", false);
+    await checkpoint(f);
+    expect((await send(f, reopenCall)).body).toMatchObject({
+      result: { generation: 1 },
+    });
+    const history = async (project: Fixture) => {
+      const reply = await send(project, {
+        op: "issue.comments",
+        context: { actor },
+        input: { id: "forge-1" },
+        requestId: "history",
+      });
+      expect(reply.status).toBe(200);
+      return JSON.stringify(reply.body);
+    };
+    const bytes = await history(f);
+    expect(bytes).toContain("closedBy");
+    expect(bytes).toContain("completed");
+    let more = true;
+    while (more) {
+      const reply = await f.send(`${probe}/checkpoint`, {});
+      expect(reply.status).toBe(200);
+      more = (reply.body as { value: { more: boolean } }).value.more;
+    }
+    f.restart();
+    expect(await history(f)).toBe(bytes);
+    const portable = portableOf(f);
+    const target = guardFixture(reopenEnv);
+    using _target = target.db;
+    const upload = portableUpload(target, portable);
+    for (const page of portable.pages.keys())
+      expect((await upload(page)).status).toBe(200);
+    expect(checkStoredFormat(target.storage)).toEqual({
+      ok: true,
+      requiredVersion: 4,
+    });
+    target.restart();
+    expect(await history(target)).toBe(bytes);
   },
   timeout,
 );

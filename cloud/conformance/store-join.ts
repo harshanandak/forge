@@ -8,6 +8,7 @@ function fake(): { storage: DurableStorage; outcomes: string[] } {
   const storage: DurableStorage = {
     sql: { exec: () => ({ toArray: () => [] }) },
     get: () => Promise.resolve(undefined),
+    kv: { put() {} },
     put: () => Promise.resolve(),
     delete: () => Promise.resolve(false),
     transactionSync: (body) => {

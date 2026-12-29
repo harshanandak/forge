@@ -1,3 +1,18 @@
+import { remoteAdmin } from "./remote-admin.ts";
+import { privateLocation } from "../adapters/fs/private-location.ts";
+import {
+  attendedSession,
+  codeConfirmation,
+  type TerminalSession,
+} from "./approval.ts";
+import {
+  checkStartPin,
+  deviceKeys,
+  isChangingTunnelHost,
+  PERSON_REQUIRED,
+  verifyLogin,
+  type PinCheckResult,
+} from "./login-enrollment.ts";
 // `forge auth login`: the device flow against one Forge cloud project, then a private credential.
 //
 // The CLI starts a challenge, prints the verification address and the user code on stderr, and polls
@@ -5,41 +20,55 @@
 // locked only to merge one verified entry, and the project binding is written last, after the
 // credential has read back. Nothing here sends a bearer token, and nothing routes any other command
 // to the cloud. The forge/cloud block declares the operation; this is the service it calls.
+import { nodeConfigFiles } from "../adapters/fs/index.ts";
 import { openAuthorityLock } from "../adapters/store-sqlite/authority-lock.ts";
-import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
+import {
+  nodeDeviceIdentity,
+  type DeviceFileChecks,
+} from "../adapters/fs/device-identity.ts";
 import {
   createCloudHttp,
   validateOrigin,
   validateProject,
-  type CloudFetch,
-  type LoginChallenge,
 } from "../adapters/http/index.ts";
+import type { CloudFetch, LoginChallenge } from "../ports/cloud-http.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { isLoginSession } from "../contract/login-session.ts";
 import { storageRefusal } from "../adapters/http/storage-refusal.ts";
+import INPUT_SCHEMA from "../blocks/cloud/schemas/input.json" with { type: "json" };
 import { validateWithSchema } from "../contract/schema.ts";
 import type { DesktopLauncher, ProcessPort } from "../ports/process.ts";
 import type { ProcessHandoffPort } from "../ports/process-handoff.ts";
 import type { ForgeHandleStore } from "../ports/secret-provider.ts";
 import type { Unavailable } from "../generated/types.ts";
-import { createRemote, type ProcessIdentity } from "./remote-connect.ts";
+import { remoteHold } from "./remote-hold.ts";
+import {
+  connectionRoot,
+  createRemote,
+  keepAddressPrivate,
+  readSecretFile,
+  reportSharedBinding,
+  type ProcessIdentity,
+} from "./remote-connect.ts";
 import type {
   CloudLogin,
   CloudLoginResult,
   CloudLogoutResult,
 } from "../ports/cloud-login.ts";
 import {
+  bindingFor,
   checkBindingBytes,
   openCloudFiles,
   parseDeviceCredential,
   parseFanoutCredential,
-  readBinding,
-  readBindingSnapshot,
+  readRemovableBinding,
   removeBinding,
   resolveTarget,
   writeBinding,
   type CloudBinding,
+  type CredentialStore,
 } from "./cloud-profile.ts";
+import { recordCheckout } from "./connected-checkouts.ts";
 import { cloudCredentialStoreFor } from "./cloud-credential-store.ts";
 import { sessionIdentity } from "./identity.ts";
 import { readProjectManifest } from "./project-manifest.ts";
@@ -59,6 +88,13 @@ export interface CloudLoginDeps {
   readonly deviceRoot: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly fetch?: CloudFetch;
+  readonly terminal?: NonNullable<TerminalSession["terminal"]>;
+  readonly readCode?: (
+    ask: string,
+    code: string,
+    deadline: number,
+    signal: AbortSignal,
+  ) => Promise<string | undefined>;
   readonly browser?: DesktopLauncher;
   readonly platform?: NodeJS.Platform;
   readonly now?: () => number;
@@ -69,10 +105,7 @@ export interface CloudLoginDeps {
   /** Progress lines; the default writes to stderr. */
   readonly progress?: (line: string) => void;
   /** Private-file checks for the credential folder; the host default is used when left out. */
-  readonly security?: {
-    directory(path: string, created?: boolean): void;
-    file(path: string): void;
-  };
+  readonly security?: DeviceFileChecks;
   readonly process?: ProcessPort;
   readonly handles?: ForgeHandleStore | Unavailable;
   readonly handoff?: ProcessHandoffPort;
@@ -90,17 +123,6 @@ export interface CloudLoginDeps {
   readonly processIdentity?: (pid: number) => ProcessIdentity;
   readonly readyTimeoutMs?: number;
 }
-
-/** What the operation accepts. The block's own schema is loose on purpose: the shared validator quotes a rejected value, and this input can hold a token pasted into the wrong place. */
-const INPUT_SCHEMA = {
-  type: "object",
-  additionalProperties: false,
-  properties: {
-    origin: { type: "string", minLength: 1, maxLength: 300 },
-    project: { type: "string", minLength: 1, maxLength: 64 },
-    bindSession: { type: "boolean" },
-  },
-} as const;
 
 const LOGOUT_INPUT_SCHEMA = {
   type: "object",
@@ -254,6 +276,33 @@ async function openBrowser(deps: CloudLoginDeps, url: string): Promise<void> {
   }
 }
 
+async function confirmHostChange(
+  deps: CloudLoginDeps,
+  origin: string,
+  change: PinCheckResult,
+): Promise<void> {
+  const organization = change.acceptedOrgMove
+    ? ` Organization: old=${change.previousZoneId}, new=${change.zoneId}.`
+    : "";
+  const answer = await codeConfirmation(
+    `Trust a changed host at ${origin}? Signing key fingerprint: old=${change.previousFingerprint}, new=${change.fingerprint}.${organization} Confirm this with the host owner first.`,
+    (ask, code, deadline) =>
+      deps.readCode?.(ask, code, deadline, deps.signal) ??
+      Promise.resolve(undefined),
+  );
+  if (deps.signal.aborted) throw cancelled();
+  if (answer !== "confirmed")
+    throw new ForgeFailure({
+      code: "APPROVAL_REQUIRED",
+      message:
+        answer === "expired"
+          ? "The typed code expired. The host change was not accepted."
+          : "The code was not typed exactly. The host change was not accepted.",
+      retry: "never",
+      repair: "Run the same forge auth login command again to get a new code.",
+    });
+}
+
 async function login(
   deps: CloudLoginDeps,
   input: unknown,
@@ -264,14 +313,18 @@ async function login(
   if (problems.length > 0)
     throw new ForgeFailure({
       code: "INPUT_INVALID",
-      message: `Invalid input for ${CLOUD_LOGIN_OP}: expected optional origin, project and boolean bindSession`,
+      message: `Invalid input for ${CLOUD_LOGIN_OP}: expected optional origin, project, boolean bindSession and acceptHostChange`,
       retry: "never",
     });
   const given = input as {
     origin?: string;
     project?: string;
     bindSession?: boolean;
+    acceptHostChange?: string;
   };
+  const attended = attendedSession(deps);
+  if (given.acceptHostChange !== undefined && !attended)
+    throw failed(PERSON_REQUIRED, "INPUT_INVALID");
   const session =
     given.bindSession === true ? sessionIdentity(deps.env, "") : undefined;
   if (session === "")
@@ -303,14 +356,18 @@ async function login(
       retry: "never",
       repair: "Run forge project init, commit the file, then log in.",
     });
-  const files = openCloudFiles(deps.home, deps.security);
+  const files = openCloudFiles(
+    privateLocation(deps.env, deps.home),
+    deps.security,
+  );
   const store = cloudCredentialStoreFor(files, deps);
   const target = resolveTarget(
     asked,
     manifest.id,
-    readBinding(deps.root),
+    bindingFor(deps.root, asked.origin),
     store.associations(manifest.id),
   );
+  const hostPin = store.hostPin?.(target);
   const local = deviceId(deps);
   const wire = wireDeviceId(local);
   const signal = deps.signal;
@@ -321,15 +378,38 @@ async function login(
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
   });
   const fanout = deps.env.FORGE_CLOUD_FANOUT === "1";
-  const started = await http.loginStart(wire, signal, session, fanout);
+  const keys = deviceKeys();
+  const started = await http.loginStart(
+    wire,
+    signal,
+    session,
+    fanout,
+    fanout ? undefined : keys.deviceKeyId,
+  );
   if (started.kind === "refused") throw refusalFailure(started.error);
   const { challenge } = started;
   const deadline = (deps.now ?? Date.now)() + challenge.expiresIn * 1_000;
+  const startPin = checkStartPin(
+    hostPin,
+    challenge.scope,
+    target,
+    given.acceptHostChange,
+    attended,
+  );
+  if (startPin.acceptedRotation || startPin.acceptedOrgMove)
+    await confirmHostChange(deps, target.origin, startPin);
+  const { fingerprint, firstTrust } = startPin;
   const progress =
     deps.progress ??
     ((line: string) =>
       process.stderr.write(`${line}
 `));
+  const warning = `Warning: ${target.origin} does not sign logins. A changed host cannot be detected.`;
+  if (!fingerprint) progress(warning);
+  else if (firstTrust)
+    progress(
+      `First contact with ${target.origin}. Signing key SHA-256 fingerprint: ${fingerprint}. Confirm it with the host owner before approval.`,
+    );
   const link = `${target.origin}/p/${encodeURIComponent(target.project)}/device?code=${encodeURIComponent(challenge.userCode)}`;
   const expiresAt = new Date(deadline).toISOString();
   progress(
@@ -340,11 +420,27 @@ async function login(
   );
   progress(`Waiting for approval. The CLI stops waiting by ${expiresAt}.`);
   progress(
-    `forge-login-pending ${JSON.stringify({ url: link, code: challenge.userCode, expiresAt })}`,
+    `forge-login-pending ${JSON.stringify({ url: link, code: challenge.userCode, expiresAt, ...(fingerprint ? { fingerprint } : { warning }) })}`,
   );
   await openBrowser(deps, link);
-  const text = await pollForCredential(deps, http, challenge, signal, deadline);
+  const response = await pollForCredential(
+    deps,
+    http,
+    challenge,
+    signal,
+    deadline,
+  );
   const now = (deps.now ?? Date.now)();
+  const { text, enrollment } = await verifyLogin(
+    response,
+    challenge.scope,
+    target,
+    keys,
+    now,
+    store.hostPin?.(target),
+    given.acceptHostChange,
+    attended,
+  );
   const { credential, grants, skipped } = fanout
     ? parseFanoutCredential(text, wire, now, target.project, session)
     : {
@@ -357,12 +453,24 @@ async function login(
     identity: manifest.id,
     ...target,
   } as const;
+  for (const line of await keepAddressPrivate(deps, target.origin))
+    progress(line);
   const authority = await openAuthorityLock(deps.root);
   let binding: CloudLoginResult["binding"];
+  let finalPinCheck: PinCheckResult | undefined;
   try {
     binding = await store.save(
-      { ...target, identity: manifest.id, localDevice: local, ...credential },
-      () => writeLoginBinding(deps.root, targetBinding),
+      {
+        ...target,
+        identity: manifest.id,
+        localDevice: local,
+        ...credential,
+        ...(enrollment ? { enrollment } : {}),
+      },
+      () => {
+        recordCheckout(files, deps.root);
+        return writeLoginBinding(deps.root, targetBinding);
+      },
       () =>
         authority.enter(() => {
           if (signal.aborted) throw cancelled();
@@ -371,11 +479,37 @@ async function login(
               "The project identity changed during login.",
               "INPUT_CONFLICT",
             );
-          resolveTarget(target, manifest.id, readBinding(deps.root), []);
+          const agreed = bindingFor(deps.root, target.origin);
+          resolveTarget(target, manifest.id, agreed, []);
         }),
+      undefined,
+      given.acceptHostChange,
+      false,
+      (result) => {
+        finalPinCheck = result;
+      },
+      attended,
     );
   } finally {
     authority.close();
+  }
+  if (enrollment !== undefined && finalPinCheck?.fingerprint !== undefined) {
+    if (finalPinCheck.acceptedRotation)
+      progress(
+        `Accepted new signing key for ${target.origin} (old: ${finalPinCheck.previousFingerprint}, new: ${finalPinCheck.fingerprint}).`,
+      );
+    else if (isChangingTunnelHost(target.origin))
+      progress(
+        `Trusted signing key ${finalPinCheck.fingerprint} for ${target.origin} as delivered by the host (temporary tunnel address; each address is trusted separately without continuity).`,
+      );
+    else if (finalPinCheck.firstTrust)
+      progress(
+        `Trusted signing key ${finalPinCheck.fingerprint} for ${target.origin} as delivered by the host (first trust).`,
+      );
+    if (finalPinCheck.acceptedOrgMove)
+      progress(
+        `Accepted organization change for ${target.project} on ${target.origin} (old: ${finalPinCheck.previousZoneId} gen ${finalPinCheck.previousGeneration}, new: ${finalPinCheck.zoneId} gen ${finalPinCheck.generation}).`,
+      );
   }
   await store.saveProjects(target.origin, grants).catch((error: unknown) => {
     if (error instanceof ForgeFailure) throw error;
@@ -402,6 +536,7 @@ async function login(
     origin: target.origin,
     project: target.project,
     device: wire,
+    ...(fingerprint ? { fingerprint } : { warning }),
     tokenId: credential.id,
     expiresAt: credential.expiresAt,
     binding,
@@ -440,11 +575,26 @@ async function logout(
     if (deps.signal.aborted) throw cancelled("logout");
   };
   checkActive();
-  const snapshot = readBindingSnapshot(deps.root);
-  if (snapshot === undefined)
-    return { status: "not-bound", tokenRevoked: false };
-  const { binding, bytes } = snapshot;
+  const snapshot = readRemovableBinding(deps.root);
   const manifest = readProjectManifest(deps.root);
+  const home = privateLocation(deps.env, deps.home);
+  if (snapshot === undefined) {
+    const tokenId =
+      manifest === undefined || !home
+        ? undefined
+        : await forgetSavedLogins(
+            deps,
+            cloudCredentialStoreFor(openCloudFiles(home, deps.security), deps),
+            manifest.id,
+            checkActive,
+          );
+    return {
+      status: "not-bound",
+      ...(tokenId === undefined ? {} : { tokenId }),
+      tokenRevoked: false,
+    };
+  }
+  const { binding, bytes } = snapshot;
   if (manifest === undefined)
     throw new ForgeFailure({
       code: "CONTEXT_MISSING",
@@ -455,20 +605,23 @@ async function logout(
     });
   if (binding.identity !== manifest.id)
     throw failed(
-      ".forge/cloud.json belongs to a different project identity",
+      `${snapshot.path} belongs to a different project identity`,
       "INPUT_CONFLICT",
     );
   const store = cloudCredentialStoreFor(
-    openCloudFiles(deps.home, deps.security),
+    openCloudFiles(home, deps.security),
     deps,
   );
   const tokenId = await store.remove(binding, {
+    everyLogin: true,
     checkActive,
     checkBinding: (id) =>
       logoutBindingStep(id, () => checkBindingBytes(deps.root, bytes)),
     removeBinding: (id) =>
       logoutBindingStep(id, () => removeBinding(deps.root, bytes)),
   });
+  reportSharedBinding(deps);
+  await warnOfHeldLanes(deps, binding);
   return {
     status: "logged-out",
     origin: binding.origin,
@@ -476,6 +629,58 @@ async function logout(
     ...(tokenId === undefined ? {} : { tokenId }),
     tokenRevoked: false,
   };
+}
+
+async function forgetSavedLogins(
+  deps: CloudLoginDeps,
+  store: CredentialStore,
+  identity: string,
+  checkActive: () => void,
+): Promise<string | undefined> {
+  if (store.associations(identity).length === 0) return undefined;
+  return store.removeByIdentity(
+    identity,
+    () => readRemovableBinding(deps.root) !== undefined,
+    checkActive,
+  );
+}
+
+async function warnOfHeldLanes(
+  deps: CloudLoginDeps,
+  binding: CloudBinding,
+): Promise<void> {
+  const progress =
+    deps.progress ?? ((line: string) => void process.stderr.write(`${line}\n`));
+  try {
+    if (!nodeConfigFiles(deps.deviceRoot).list(".").includes("records.sqlite"))
+      return;
+    const [{ LocalState }, { boundLaneKey, readBoundLane }] = await Promise.all(
+      [import("./state.ts"), import("../blocks/work/bound-lane-state.ts")],
+    );
+    const device = LocalState.deviceRecords(deps.deviceRoot);
+    try {
+      const prefix = boundLaneKey(binding);
+      const held = (
+        (await device.open(false))?.list("forge/work", prefix) ?? []
+      )
+        .map(({ key, value }) => readBoundLane(value, key.slice(prefix.length)))
+        .filter((lane) => lane.active || lane.releaseNeeded === true)
+        .map(
+          ({ cloudId, grant }) =>
+            `${cloudId} (recorded until ${grant.expiresAt})`,
+        );
+      if (held.length > 0)
+        progress(
+          `Warning: this device may still hold leases on ${binding.origin}: ${held.join(", ")}. Logout did not release them. They end when they expire, or log in there again and run forge lane release.`,
+        );
+    } finally {
+      await device.close();
+    }
+  } catch {
+    progress(
+      `Warning: logout could not read this device's lane records, so it cannot say which leases are still held on ${binding.origin}.`,
+    );
+  }
 }
 
 function logoutBindingStep(tokenId: string | undefined, run: () => void): void {
@@ -490,12 +695,16 @@ function logoutBindingStep(tokenId: string | undefined, run: () => void): void {
 /** The login service one invocation gets. */
 export function createCloudLogin(deps: CloudLoginDeps): CloudLogin {
   const remote = createRemote(deps);
+  const bound = () => ({ ...deps, root: connectionRoot(deps.root) });
   return {
     login: (input) => login(deps, input),
-    logout: (input) => logout(deps, input),
+    logout: async (input) => logout(bound(), input),
     remoteConnect: (input) => remote.connect(input),
-    remoteStatus: (input) => remote.status(input),
-    remoteDisconnect: (input) => remote.disconnect(input),
+    remoteStatus: async (input) => createRemote(bound()).status(input),
+    remoteDisconnect: async (input) => createRemote(bound()).disconnect(input),
+    remoteAdmin: (route, input) => remoteAdmin(route, input, deps),
+    remoteHold: (input) =>
+      remoteHold(input, deps, (path) => readSecretFile(path, "project", deps)),
     remoteMigrate: (input) => remote.migrate(input),
   };
 }

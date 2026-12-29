@@ -8,11 +8,21 @@ import type {
   InterfaceDocument,
   OperationDeclaration,
 } from "../generated/types.ts";
-import { nounCollisions, parseOperationName } from "./naming.ts";
+import { cliOperation, renamedOperation } from "./mcp.ts";
+import {
+  CORE_NOUNS,
+  SURFACE_NOUNS,
+  nounCollisions,
+  parseOperationName,
+} from "./naming.ts";
 import { operationTimeoutProblems } from "./operation-timeouts.ts";
-import { escapePointer } from "./schema.ts";
+import { closestNames, escapePointer } from "./schema.ts";
 import { formatConfigProblem } from "./input-error.ts";
-import { interfaceSatisfies, parseInterfaceVersionRef } from "./version.ts";
+import {
+  interfaceSatisfies,
+  parseInterfaceRef,
+  parseInterfaceVersionRef,
+} from "./version.ts";
 
 /** Interfaces core itself provides to every block; `core` is their binding target. */
 export const CORE_PROVIDES: readonly string[] = ["forge.state@1.0.0"];
@@ -53,7 +63,7 @@ export function bindingProblems(
     const manifest = manifests.get(name);
     if (instance.enabled === false || manifest === undefined) return [];
     const slots = (manifest.requires ?? []).map((required) => required.slot);
-    return Object.keys(instance.bind ?? {})
+    const errors: ForgeError[] = Object.keys(instance.bind ?? {})
       .filter((key) => !slots.includes(key))
       .map((key) => ({
         code: "INPUT_INVALID",
@@ -65,6 +75,26 @@ export function bindingProblems(
         ),
         retry: "never",
       }));
+    const declaredNouns = [
+      ...new Set(
+        Object.keys(manifest.operations)
+          .map((o) => parseOperationName(o)?.noun)
+          .filter((n) => n !== undefined),
+      ),
+    ];
+    for (const key of Object.keys(instance.rename ?? {})) {
+      if (!declaredNouns.includes(key)) {
+        const nearest = closestNames(key, declaredNouns);
+        errors.push({
+          pointer: `/blocks/${escapePointer(name)}/rename/${escapePointer(key)}`,
+          code: "INPUT_INVALID",
+          message: `blocks.${name}.rename names the noun "${key}", which block "${manifest.id}" does not declare`,
+          retry: "never",
+          repair: `rename one of: ${(nearest.length ? nearest : declaredNouns).join(", ")}`,
+        });
+      }
+    }
+    return errors;
   });
 }
 
@@ -76,6 +106,7 @@ export function resolveComposition(
   config: ConfigDocument,
   manifests: ReadonlyMap<string, BlockManifest>,
   coreProvides: readonly string[] = CORE_PROVIDES,
+  reservedOperations: readonly string[] = [],
 ): CompositionResult {
   const errors = operationTimeoutProblems(config, manifests);
   errors.push(...bindingProblems(config, manifests));
@@ -100,19 +131,6 @@ export function resolveComposition(
   for (const [name, instance] of enabled) {
     const manifest = manifests.get(name);
     if (manifest === undefined) continue;
-    const declaredNouns = new Set(
-      Object.keys(manifest.operations).map((o) => parseOperationName(o)?.noun),
-    );
-    for (const key of Object.keys(instance.rename ?? {})) {
-      if (!declaredNouns.has(key)) {
-        errors.push({
-          code: "INPUT_INVALID",
-          message: `blocks.${name}.rename names the noun "${key}", which block "${manifest.id}" does not declare`,
-          retry: "never",
-          repair: `rename one of: ${[...declaredNouns].filter((n) => n !== undefined).join(", ")}`,
-        });
-      }
-    }
     // projected noun -> the noun this instance declared under it, to catch renames that land together
     const projected = new Map<string, string>();
     for (const [declaredOp, declaration] of Object.entries(
@@ -153,6 +171,33 @@ export function resolveComposition(
       });
     }
   }
+  const names = new Set([
+    ...operations.keys(),
+    ...reservedOperations,
+    ...CORE_NOUNS,
+    ...SURFACE_NOUNS,
+  ]);
+  for (const operation of operations.values())
+    names.add(cliOperation(operation));
+  for (const { instance, declaration } of operations.values()) {
+    for (const former of declaration.formerly ?? []) {
+      const alias = renamedOperation(former, config.blocks[instance]?.rename);
+      const clash = [...names].find(
+        (name) =>
+          name === alias ||
+          name.startsWith(alias + ".") ||
+          alias.startsWith(name + "."),
+      );
+      if (clash !== undefined) {
+        errors.push({
+          code: "NOUN_COLLISION",
+          message: `Former name collision: ${alias} conflicts with ${clash}`,
+          retry: "never",
+        });
+      }
+      names.add(alias);
+    }
+  }
   for (const [first, second] of nounCollisions([...nounOwners.keys()])) {
     if (first === second) continue;
     errors.push({
@@ -162,34 +207,83 @@ export function resolveComposition(
     });
   }
 
+  const { bindings, problems } = resolveBindings(
+    config,
+    manifests,
+    coreProvides,
+  );
+  errors.push(...problems);
+  return errors.length === 0
+    ? { ok: true, composition: { operations, bindings } }
+    : { ok: false, errors };
+}
+
+export function resolveBindings(
+  config: ConfigDocument,
+  manifests: ReadonlyMap<string, BlockManifest>,
+  coreProvides?: readonly string[],
+): { bindings: SlotBinding[]; problems: ForgeError[] } {
+  const errors: ForgeError[] = [];
+  const enabled = Object.entries(config.blocks).filter(
+    ([, instance]) => instance.enabled !== false,
+  );
   const bindings: SlotBinding[] = [];
   for (const [name, instance] of enabled) {
     const manifest = manifests.get(name);
     for (const required of manifest?.requires ?? []) {
       const providers = (target: string): readonly string[] =>
         target === CORE_TARGET
-          ? coreProvides
+          ? (coreProvides ?? [])
           : (manifests.get(target)?.provides ?? []).map((p) => p.interface);
       const compatible = (target: string): boolean =>
         providers(target).some((p) =>
           interfaceSatisfies(p, required.interface),
         );
+      const listCandidates = () =>
+        [
+          CORE_TARGET,
+          ...enabled.map(([n]) => n).filter((n) => n !== name),
+        ].filter(compatible);
       const explicit = instance.bind?.[required.slot];
+      if (
+        coreProvides === undefined &&
+        (explicit === undefined ||
+          explicit === CORE_TARGET ||
+          (enabled.some(([n]) => n === explicit) && !manifests.has(explicit)))
+      )
+        continue;
       if (explicit !== undefined) {
-        if (
+        if (explicit === name && explicit !== CORE_TARGET) {
+          errors.push({
+            code: "INPUT_INVALID",
+            message: `${name}.${required.slot} is bound to itself ("${name}"); a block cannot be its own provider`,
+            retry: "never",
+            repair: `bind ${name}.${required.slot} to ${listCandidates().join(" or ") || "another provider"}, or remove the binding`,
+          });
+        } else if (
           explicit !== CORE_TARGET &&
           !enabled.some(([n]) => n === explicit)
         ) {
+          const candidates = listCandidates();
           errors.push({
             code: "PROVIDER_MISSING",
             message: `${name}.${required.slot} is bound to "${explicit}", which is not an enabled instance`,
             retry: "never",
+            repair:
+              candidates.length > 0
+                ? `bind to one of: ${candidates.join(", ")}, or enable "${explicit}"`
+                : `enable "${explicit}" or remove blocks.${name}.bind.${required.slot}`,
           });
         } else if (!compatible(explicit)) {
+          const candidates = listCandidates();
           errors.push({
             code: "INTERFACE_INCOMPATIBLE",
             message: `${name}.${required.slot} needs ${required.interface}; "${explicit}" provides ${providers(explicit).join(", ") || "nothing"}`,
             retry: "never",
+            repair:
+              candidates.length > 0
+                ? `bind to one of: ${candidates.join(", ")}`
+                : `remove blocks.${name}.bind.${required.slot}`,
           });
         } else {
           bindings.push({
@@ -201,18 +295,24 @@ export function resolveComposition(
         }
         continue;
       }
-      const candidates = [
-        CORE_TARGET,
-        ...enabled.map(([n]) => n).filter((n) => n !== name),
-      ].filter(compatible);
+      const candidates = listCandidates();
       const [only] = candidates;
-      if (candidates.length === 1 && only !== undefined) {
+      if (candidates.length === 1 && only === CORE_TARGET) {
         bindings.push({
           instance: name,
           slot: required.slot,
           interface: required.interface,
-          provider: only,
+          provider: CORE_TARGET,
         });
+      } else if (candidates.length === 1 && only !== undefined) {
+        if (required.optional !== true) {
+          errors.push({
+            code: "PROVIDER_MISSING",
+            message: `${name}.${required.slot} needs ${required.interface}; "${only}" provides it, but non-core providers must be bound explicitly`,
+            retry: "never",
+            repair: `blocks.${name}.bind: { ${required.slot}: ${JSON.stringify(only)} }`,
+          });
+        }
       } else if (candidates.length > 1) {
         errors.push({
           code: "BINDING_AMBIGUOUS",
@@ -221,18 +321,127 @@ export function resolveComposition(
           repair: `bind it: blocks.${name}.bind: { ${required.slot}: <instance> }`,
         });
       } else if (required.optional !== true) {
+        const req = parseInterfaceRef(required.interface);
+        const otherMajors =
+          req === undefined
+            ? []
+            : enabled
+                .map(([n]) => n)
+                .filter((n) => n !== name)
+                .flatMap((target) =>
+                  providers(target)
+                    .filter((p) => {
+                      const prov = parseInterfaceVersionRef(p);
+                      return (
+                        prov !== undefined &&
+                        prov.id === req.id &&
+                        prov.version.major !== req.major
+                      );
+                    })
+                    .map((p) => `${target} provides ${p}`),
+                );
         errors.push({
           code: "PROVIDER_MISSING",
-          message: `${name}.${required.slot} needs ${required.interface} and nothing in this config provides it`,
+          message:
+            otherMajors.length === 0
+              ? `${name}.${required.slot} needs ${required.interface} and nothing in this config provides it`
+              : `${name}.${required.slot} needs ${required.interface}, but only another major version is enabled: ${otherMajors.join(", ")}`,
           retry: "never",
         });
       }
     }
   }
 
-  return errors.length === 0
-    ? { ok: true, composition: { operations, bindings } }
-    : { ok: false, errors };
+  errors.push(...bindingCircleErrors(bindings));
+
+  return { bindings, problems: errors };
+}
+
+const byName = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+function shortestCircle(
+  members: ReadonlySet<string>,
+  adj: ReadonlyMap<string, readonly string[]>,
+): string[] {
+  const root = [...members].reduce((a, b) => (b < a ? b : a));
+  const prev = new Map<string, string>();
+  const queue = [root];
+  for (const cur of queue) {
+    for (const next of adj.get(cur) ?? []) {
+      if (!members.has(next)) continue;
+      if (next === root) {
+        const cycle: string[] = [];
+        for (let n: string | undefined = cur; n !== undefined; n = prev.get(n))
+          cycle.push(n);
+        return cycle.reverse();
+      }
+      if (!prev.has(next)) {
+        prev.set(next, cur);
+        queue.push(next);
+      }
+    }
+  }
+  return [root];
+}
+
+function bindingCircleErrors(bindings: readonly SlotBinding[]): ForgeError[] {
+  const edges = new Map<string, Set<string>>();
+  for (const { instance, provider } of bindings) {
+    if (provider === CORE_TARGET || provider === instance) continue;
+    const targets = edges.get(instance) ?? new Set<string>();
+    edges.set(instance, targets.add(provider));
+    if (!edges.has(provider)) edges.set(provider, new Set());
+  }
+  const adj = new Map([...edges].map(([k, v]) => [k, [...v].sort(byName)]));
+  const idx = new Map<string, number>();
+  const low = new Map<string, number>();
+  const stack: string[] = [];
+  const onStack = new Set<string>();
+  const cycles: string[][] = [];
+  const lower = (node: string, value: number): void => {
+    low.set(node, Math.min(low.get(node) ?? value, value));
+  };
+  const visit = (node: string): { node: string; next: number } => {
+    const id = idx.size;
+    idx.set(node, id);
+    low.set(node, id);
+    stack.push(node);
+    onStack.add(node);
+    return { node, next: 0 };
+  };
+  for (const start of [...adj.keys()].sort(byName)) {
+    if (idx.has(start)) continue;
+    const dfs = [visit(start)];
+    for (let top = dfs.at(-1); top !== undefined; top = dfs.at(-1)) {
+      const target = adj.get(top.node)?.[top.next++];
+      if (target !== undefined) {
+        const targetIdx = idx.get(target);
+        if (targetIdx === undefined) dfs.push(visit(target));
+        else if (onStack.has(target)) lower(top.node, targetIdx);
+        continue;
+      }
+      dfs.pop();
+      const parent = dfs.at(-1)?.node;
+      const topLow = low.get(top.node);
+      if (parent !== undefined && topLow !== undefined) lower(parent, topLow);
+      if (topLow !== idx.get(top.node)) continue;
+      const members = new Set<string>();
+      for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+        onStack.delete(node);
+        members.add(node);
+        if (node === top.node) break;
+      }
+      if (members.size > 1) cycles.push(shortestCircle(members, adj));
+    }
+  }
+  return cycles
+    .sort((a, b) => byName(a.join(" -> "), b.join(" -> ")))
+    .map((cycle) => ({
+      code: "INPUT_INVALID",
+      message: `binding circle: ${[...cycle, cycle[0] ?? ""].join(" -> ")}; blocks in a circle cannot provide for each other`,
+      retry: "never",
+      repair: `break the circle by binding one of ${cycle.join(", ")} to a provider outside the circle`,
+    }));
 }
 
 /**
@@ -246,7 +455,7 @@ export function checkProvidedInterface(
   doc: InterfaceDocument,
 ): readonly string[] {
   const provision = parseInterfaceVersionRef(provided);
-  if (provision === undefined || provision.id !== doc.id) {
+  if (provision === undefined || provided !== `${doc.id}@${doc.version}`) {
     return [`${provided} does not name the interface ${doc.id}`];
   }
   const problems: string[] = [];

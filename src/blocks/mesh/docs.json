@@ -1,0 +1,64 @@
+{
+  "operations": {
+    "mesh.key": {
+      "title": "Show this device's mesh key",
+      "summary": "Show this device's name, role and public key. The first run needs --name and makes the key.",
+      "examples": [{ "input": { "name": "desk", "role": "hub" } }]
+    },
+    "mesh.trust": {
+      "title": "Trust another device",
+      "summary": "Save another device's name, role, public key and at most one route. Asks you to confirm in a terminal.",
+      "examples": [
+        {
+          "input": {
+            "name": "desk",
+            "role": "hub",
+            "key": "MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=",
+            "ssh": "me@192.168.1.20",
+            "port": 4820
+          }
+        }
+      ]
+    },
+    "mesh.untrust": {
+      "title": "Stop trusting a device",
+      "summary": "Remove a trusted device and close its connections.",
+      "examples": [{ "input": { "name": "desk" } }]
+    },
+    "mesh.listen": {
+      "title": "Answer your trusted devices",
+      "summary": "Answer trusted devices on 127.0.0.1 until you stop it with Ctrl-C. Prints the port.",
+      "examples": [{ "input": { "port": 4820 } }]
+    },
+    "mesh.status": {
+      "title": "Ask a trusted device for its status",
+      "summary": "Ask a trusted device directly whether it is up, which Forge build it runs and how loaded it is.",
+      "examples": [{ "input": { "name": "desk" } }]
+    },
+    "mesh.files": {
+      "title": "Control folder listing",
+      "summary": "Turn listing of all accessible folders on or off for trusted devices. Confirm at a terminal.",
+      "examples": [{ "input": { "mode": "on" } }]
+    },
+    "mesh.list": {
+      "title": "List a folder on a trusted device",
+      "summary": "List names, kinds, sizes and modification times. Paths start at the remote home folder.",
+      "examples": [{ "input": { "name": "desk" } }]
+    },
+    "mesh.tools-add": {
+      "title": "Choose a local tool server",
+      "summary": "Save one local stdio server with tools off. Use --replace to change it.",
+      "examples": [{ "input": { "name": "desk", "program": "/opt/server" } }]
+    },
+    "mesh.tools-off": {
+      "title": "Disable local tools",
+      "summary": "Turn off local tools without a prompt. Unreadable settings are removed.",
+      "examples": [{ "input": {} }]
+    },
+    "mesh.tools-on": {
+      "title": "Enable local tools",
+      "summary": "Confirm the saved program and arguments in a terminal to enable tools.",
+      "examples": [{ "input": {} }]
+    }
+  }
+}

@@ -1,4 +1,14 @@
 import {
+  add,
+  cap,
+  empty,
+  negate,
+  remaining,
+  TEST_TRANSCRIPT_PAGES,
+  TEST_BUCKET_FILL_BYTES,
+} from "./v3-capacity-boundary.fixture.ts";
+import { publisher } from "../../cloud/src/v3-publisher.ts";
+import {
   createHash,
   createHmac,
   randomBytes,
@@ -22,6 +32,10 @@ import { Project } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { receiptScope } from "../../cloud/src/issue-request-id.ts";
 import {
+  type Frame,
+  admits,
+  MINIMUM_SNAPSHOT_BUCKETS,
+  append,
   readV3GlobalControl,
   readV3Value,
   viewV3,
@@ -129,7 +143,7 @@ const fieldsOf = (row: ApprovalRow): ApprovalFields => ({
   tokenId: row.token_id as string,
   device: row.device as string,
   session: row.session as string,
-  controlEpoch: row.control_epoch as 1,
+  controlEpoch: row.control_epoch as number,
   policyIdentity: row.policy_identity as string,
   status: row.status as ApprovalFields["status"],
   requestedAt: row.requested_at as number,
@@ -719,7 +733,6 @@ test("a resumed project closes claims renews releases checkpoints exports and re
     context: { actor, session },
   });
   expect(claimReply.status).toBe(200);
-  expect(claimReply.status).toBe(200);
   expect(
     (
       await run({
@@ -1152,4 +1165,163 @@ test("a restore leaves an expired unreleased lease unchanged so its old holder i
     ok: false,
     error: { code: "LEASE_STALE" },
   });
+});
+
+test("inventory stays readable across promotion and resume", async () => {
+  const { f, token, approval } = await resumed();
+  using _db = f.db;
+  const grant = publisher(
+    writableStore(f.storage),
+    f.seal(),
+    "a",
+    "owner",
+    { action: "create", source: "store-a", ttlMs: 60000 },
+    Date.now(),
+  );
+  if (!grant || !("token" in grant)) throw new Error("Missing publisher");
+  const read = () =>
+    f.send("inventory", undefined, {
+      authorization: "Bearer " + grant.token,
+      "X-Forge-Publisher-Source": "store-a",
+    });
+  expect(await read()).toMatchObject({
+    status: 200,
+    body: { value: { items: [] } },
+  });
+  expect((await resume(f, token.token, approval.id)).status).toBe(200);
+  expect(await read()).toMatchObject({
+    status: 200,
+    body: { value: { items: [] } },
+  });
+});
+
+for (const reason of ["FORBIDDEN", "REVOKED", "EXPIRED"]) {
+  test(`resume refuses AUTH_${reason} before spending approval`, async () => {
+    const { f, token, approval } = await resumed();
+    using _db = f.db;
+    if (reason === "REVOKED")
+      expect((await f.send("revoke", { id: token.id })).status).toBe(200);
+    if (reason === "EXPIRED") setSystemTime(token.expiresAt);
+    await expectRefusal(
+      f,
+      async () => {
+        const request = resumeRequest(token.token, approval.id);
+        if (reason === "FORBIDDEN")
+          request.headers.set("X-Forge-Owner", "laptop");
+        const response = await f.fetch(request);
+        return {
+          status: response.status,
+          body: (await response.json()) as Reply["body"],
+        };
+      },
+      reason === "FORBIDDEN" ? 403 : 401,
+      `AUTH_${reason}`,
+    );
+  });
+}
+
+test("resume conflicts without writes when approval predates the stop", async () => {
+  const { f, token, approval } = await resumed();
+  using _db = f.db;
+  replaceApproval(f, approval, {
+    requestedAt: base - 2,
+    decidedAt: base - 1,
+    expiresAt: base - 2 + LIFETIME,
+  });
+  await expectRefusal(
+    f,
+    () => resume(f, token.token, approval.id),
+    409,
+    "INPUT_CONFLICT",
+  );
+});
+
+for (const requestId of ["resume", "promotion"]) {
+  const create = {
+    op: "issue.create",
+    requestId,
+    input: { title: "Legacy" },
+    context: { actor },
+  };
+  test(`ordinary commands cannot reserve ${requestId}`, async () => {
+    const { f, token, approval } = await resumed();
+    using _db = f.db;
+    expect((await resume(f, token.token, approval.id)).status).toBe(200);
+    const other = await issued(f, otherTokenBody);
+    const effects = f.observeEffects();
+    expect(await command(f, other.token, create)).toMatchObject({
+      status: 400,
+      body: { error: { code: "INPUT_INVALID" } },
+    });
+    expect(effects().sqlWriteAttempts).toBe(0);
+  });
+
+  test(`stored ordinary ${requestId} receipts survive recovery and replay`, async () => {
+    const { f, token, approval } = await resumed();
+    using _db = f.db;
+    expect((await resume(f, token.token, approval.id)).status).toBe(200);
+    const other = await issued(f, otherTokenBody);
+    const original = await command(f, other.token, {
+      ...create,
+      requestId: "ordinary",
+    });
+    expect(original.status).toBe(200);
+    const row = commitRows(f).at(-1)!;
+    const {
+      format: _format,
+      sequence: _sequence,
+      ...frame
+    } = JSON.parse(row.body) as Frame & { format: string; sequence: number };
+    const id = prepareReceipt(
+      "command",
+      ["token", other.id, otherTokenBody.device],
+      requestId,
+      null,
+    ).requestId;
+    const outcome = { ...frame.outcome!, id };
+    f.db.run("DELETE FROM cloud_v3_commits WHERE sequence=?", [row.sequence]);
+    const db = writableStore(f.storage);
+    append(db, f.seal(), recovered(db, f.seal()), [{ ...frame, outcome }]);
+    f.restart();
+    expect(outcomeOf(f, id)?.outcome).toEqual(outcome);
+    const effects = f.observeEffects();
+    expect(await command(f, other.token, create)).toEqual(original);
+    expect(effects().sqlWriteAttempts).toBe(0);
+  });
+}
+
+test("promotion and resume fit the final reserved rows and bytes at admission limits", async () => {
+  const { f, token, approval, client, browser } = await awaiting();
+  using _db = f.db;
+  const usage = () => recovered(writableStore(f.storage), f.seal()).usage;
+  const before = usage();
+  const approve = (row: ApprovalRow) =>
+    decideApproval(client, f, row, browser, "approve");
+  expect(
+    (await promote(f, token.token, (await approve(approval)).id)).status,
+  ).toBe(200);
+  const next = await approve(await requestedApproval(f, token.token));
+  expect((await resume(f, token.token, next.id)).status).toBe(200);
+  const after = usage();
+  const rows = commitRows(f).slice(1);
+  const used = {
+    leases: 0,
+    rows: rows.length,
+    raw: rows.reduce((n, row) => n + Buffer.byteLength(row.body), 0),
+    transcript: after.transcript - before.transcript,
+    snapshot: after.snapshot - before.snapshot,
+    directory: after.directory - before.directory,
+  };
+  const atLimit = add(cap, negate(remaining));
+  expect(
+    admits(
+      atLimit,
+      add(atLimit, used),
+      remaining,
+      empty,
+      TEST_TRANSCRIPT_PAGES,
+      TEST_BUCKET_FILL_BYTES,
+      MINIMUM_SNAPSHOT_BUCKETS,
+    ),
+  ).toBe(true);
 });

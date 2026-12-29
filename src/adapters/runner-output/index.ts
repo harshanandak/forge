@@ -23,6 +23,18 @@ const malformed: OutputReport = {
 const LINE_LIMIT = 65_536;
 // A structured report is read whole; a larger one is reported, never guessed at.
 const REPORT_LIMIT = 8_388_608;
+const ZERO_TEST_LINE = new RegExp(
+  String.raw`(?:^|[:|>\]]\s+|collecting \.{3}\s+)(?:${[
+    String.raw`no test(?:s| files)? (?:found|collected)[.!]?`,
+    String.raw`no test(?:s| files) found, exiting with code \d+`,
+    String.raw`no tests found related to files changed since .+`,
+    String.raw`no test files found\. you can change the file name pattern .+`,
+    String.raw`no tests found! tests need .+`,
+    String.raw`collected 0 items(?: / \d+ (?:errors?|deselected|skipped|selected))*`,
+    String.raw`(?:=+ )?no tests (?:ran|collected)(?: \(\d+ deselected\))?(?:, \d+ (?:warnings?|errors?))*(?: in \d+(?:\.\d+)?s(?: \([^)]+\))?)?(?: =+)?`,
+  ].join("|")})$`,
+  "i",
+);
 const count = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 function jsonReport(text: string, statusOnly = false): OutputReport {
@@ -130,6 +142,15 @@ function hasReportKey(text: string): boolean {
   return false;
 }
 
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function nestedReport(text: string): OutputReport {
   let nested: OutputReport | undefined;
   let value: unknown;
@@ -153,7 +174,7 @@ function nestedReport(text: string): OutputReport {
 
 /** One stream's object and string state, independent of summary-line buffering. */
 class StructuredReports {
-  private prefix = "";
+  private prefix: number[] = [];
   private depth = 0;
   private quoted = false;
   private escaped = false;
@@ -179,16 +200,16 @@ class StructuredReports {
       if (this.quoted && (byte === 10 || byte === 13)) {
         if (this.evidence) this.result = retainFailure(this.result, malformed);
         this.reset();
-        this.prefix = "";
+        this.prefix = [];
         continue;
       }
-      if (byte === 10) this.prefix = "";
+      if (byte === 10) this.prefix = [];
       if (!this.depth) {
-        if (this.prefix.length < 128) this.prefix += String.fromCharCode(byte);
+        if (this.prefix.length < 128) this.prefix.push(byte);
         if (
           byte !== 123 ||
-          /^\s*\((?:pass|fail|skip|todo)\)/.test(
-            stripVTControlCharacters(this.prefix),
+          /^\s*(?:\((?:pass|fail|skip|todo)\)|[✓✔√✕✗✖×○↓✎□])/.test(
+            stripVTControlCharacters(Buffer.from(this.prefix).toString("utf8")),
           )
         )
           continue;
@@ -264,6 +285,7 @@ class StructuredReports {
 class SummaryLines {
   bytes = 0;
   structured = false;
+  unreadable = false;
   jest: OutputReport | undefined;
   vitest: OutputReport | undefined;
   pytest: OutputReport | undefined;
@@ -340,11 +362,10 @@ class SummaryLines {
           : malformed;
   }
   private line(): void {
-    const text = this.overlong
+    const raw = this.overlong
       ? ""
-      : stripVTControlCharacters(
-          Buffer.concat(this.pending).toString("utf8"),
-        ).replace(/\r$/, "");
+      : Buffer.concat(this.pending).toString("utf8");
+    const text = stripVTControlCharacters(raw).replace(/\r$/, "");
     this.pending = [];
     this.pendingBytes = 0;
     this.overlong = false;
@@ -361,7 +382,10 @@ class SummaryLines {
     )
       this.nodeFailure = true;
     if (!text) return;
-    if (/^\s*\{/.test(text) && hasReportKey(text)) this.structured = true;
+    if (/^\s*\{/.test(text) && hasReportKey(text)) {
+      this.structured = true;
+      if (!isJson(raw)) this.unreadable = true;
+    }
     const jest = /^\s*Tests:\s*(.*?)\s*(\d+)\s+total\s*$/.exec(text)?.slice(1);
     if (jest) this.jest = retainFailure(this.jest, summary("Jest", jest));
     const vitest = /^\s*Tests\s+(.*?)\((\d+)\)\s*$/.exec(text)?.slice(1);
@@ -415,10 +439,7 @@ class SummaryLines {
         this.bunSummary(this.bunBailTotal, failed);
       this.bunBailTotal = undefined;
     }
-    if (
-      /no test(?:s| files)? (?:found|collected)|collected 0 items/i.test(text)
-    )
-      this.zero = true;
+    if (ZERO_TEST_LINE.test(text.trim())) this.zero = true;
     const candidate =
       /^[\t ]*(.*?)[\t ]+in[\t ]+\d+(?:\.\d+)?s(?:[\t ]+\(.*\))?[\t ]*=*[\t ]*$/.exec(
         text,
@@ -477,7 +498,8 @@ function mainRecognizer(format: ReportFormat): OutputRecognizer {
       if (format === "status-json")
         return overflow ? malformed : jsonReport(text.trim(), true);
       const reports: OutputReport[] = [];
-      if (stderr.structured || (stdout.structured && !structured))
+      const lineFault = format === "auto" ? "unreadable" : "structured";
+      if (stderr[lineFault] || (stdout[lineFault] && !structured))
         reports.push(malformed);
       // An overflowing object is never read whole, so its counts may lie past what was kept.
       if (format === "json" || (structured && (overflow || hasReportKey(text))))

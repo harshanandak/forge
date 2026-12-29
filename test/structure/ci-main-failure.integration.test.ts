@@ -21,7 +21,7 @@ test("main CI and its nightly caller use a completed listener plus scheduled rec
     concurrency: Record<string, unknown>;
   };
   expect(config.on.workflow_run).toEqual({
-    workflows: ["CI", "Nightly full verification"],
+    workflows: ["CI", "Nightly Mac run"],
     types: ["completed"],
     branches: ["main"],
   });
@@ -42,6 +42,9 @@ test("the trusted checkout and secret-free preflight precede the only step with 
   expect(job?.if).toContain("github.repository == 'harshanandak/forge'");
   expect(job?.if).toContain(
     "github.event.workflow_run.head_repository.full_name == github.repository",
+  );
+  expect(job?.if).toContain(
+    "github.event.workflow_run.event != 'workflow_dispatch'",
   );
   expect(job?.if).toMatch(
     /conclusion == 'failure'[\s\S]*conclusion == 'cancelled'/,

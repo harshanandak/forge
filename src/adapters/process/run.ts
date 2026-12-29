@@ -1,3 +1,4 @@
+import { recordProcessLimit } from "./resolve.ts";
 import { existsSync } from "node:fs";
 import type {
   ProcessResult,
@@ -14,15 +15,15 @@ import {
   type ContainmentScope,
 } from "./containment.ts";
 import { captureStreams } from "./capture.ts";
-import { runProcessTree } from "./process-tree.ts";
+import { lingers, runProcessTree } from "./process-tree.ts";
 import {
+  active,
   MAX_SUPERVISORS,
   validateSupervision,
   type SupervisionOptions,
 } from "./supervision.ts";
 
 const MAX_TIMER_MS = 2147483647;
-let activeSupervisors = 0;
 
 function validate(options: SpawnOptions): void {
   const bad = (what: string): never => {
@@ -52,6 +53,8 @@ function validate(options: SpawnOptions): void {
         options.maxOutputBytes)
   )
     bad("capture headBytes + tailBytes must fit maxOutputBytes.");
+  if (options.converse && options.stdin !== undefined)
+    bad("converse and stdin cannot be combined.");
   if (!existsSync(options.cwd))
     bad(`the working directory "${options.cwd}" does not exist.`);
   for (const [name, value] of Object.entries(options.env)) {
@@ -75,15 +78,21 @@ export async function runProcess(
       "INVALID_OPTIONS",
       "Process invocation is cancelled",
     );
+  const slot = options.toolServer
+    ? "toolServer"
+    : options.tunnel
+      ? "tunnel"
+      : "command";
   if (
-    activeSupervisors >=
-    Math.min(MAX_SUPERVISORS, supervisionConfig.maxConcurrent)
-  )
+    active[slot] >= Math.min(MAX_SUPERVISORS, supervisionConfig.maxConcurrent)
+  ) {
+    recordProcessLimit();
     throw new ProcessSpawnError(
       "PROCESS_LIMIT_EXCEEDED",
       "The configured process supervisor limit is reached",
     );
-  activeSupervisors++;
+  }
+  active[slot]++;
   const started = performance.now();
   let scope: Awaited<ReturnType<typeof openContainment>> | undefined;
   try {
@@ -118,7 +127,7 @@ export async function runProcess(
     try {
       scope?.close();
     } finally {
-      activeSupervisors--;
+      active[slot]--;
     }
   }
 }
@@ -143,7 +152,40 @@ async function runInJob(
   // Loaded here so POSIX never loads the Windows launcher or koffi.
   const { launchCaptured, stopCaptured } =
     await import("./windows-launch-stdio.ts");
+  if (options.signal?.aborted)
+    throw new ProcessSpawnError(
+      "INVALID_OPTIONS",
+      "Process invocation is cancelled",
+    );
   const { stdout, stderr } = captureStreams(options);
+  const remainingMs = options.timeoutMs - (performance.now() - started);
+  if (remainingMs <= 0)
+    return {
+      exitCode: null,
+      signal: "SIGKILL",
+      stdout: stdout.text(),
+      stderr: stderr.text(),
+      timedOut: true,
+      truncated: false,
+      durationMs: Math.round(performance.now() - started),
+      supervision: {
+        mode: options.containment ?? "supervised",
+        backend: scope.backend,
+        supervisorPid: 0,
+        stoppedPids: [],
+        confirmed: true,
+        pidSnapshotComplete: true,
+        supervisorResidentBytes: 0,
+      },
+      ...(options.capture
+        ? {
+            outputEvidence: {
+              stdout: stdout.evidence(true),
+              stderr: stderr.evidence(true),
+            },
+          }
+        : {}),
+    };
   let timedOut = false;
   let interrupted = false;
   let wake!: () => void;
@@ -159,10 +201,7 @@ async function runInJob(
       timedOut = true;
       cancel();
     },
-    Math.min(
-      Math.max(1, options.timeoutMs - (performance.now() - started)),
-      MAX_TIMER_MS,
-    ),
+    Math.min(remainingMs, MAX_TIMER_MS),
   );
   options.signal?.addEventListener("abort", cancel, { once: true });
   if (options.signal?.aborted) cancel();
@@ -173,6 +212,7 @@ async function runInJob(
       env: options.env,
       pollIntervalMs: config.pollIntervalMs,
       ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
+      ...(options.converse ? { converse: options.converse } : {}),
       onStdout: (chunk) => stdout.push(chunk),
       onStderr: (chunk) => stderr.push(chunk),
     });
@@ -197,6 +237,10 @@ async function runInJob(
     }
     clearTimeout(timeout);
     options.signal?.removeEventListener("abort", cancel);
+    const leftBehind =
+      options.converse &&
+      commandExited &&
+      (await lingers(() => scope.job.activeCount() > 0, config));
     let stop: Awaited<ReturnType<typeof stopCaptured>> | undefined;
     let cleanupFailure: unknown;
     try {
@@ -231,6 +275,7 @@ async function runInJob(
       // The command itself is always part of what ended; the job snapshot adds anything it left behind.
       stoppedPids: [...new Set([launch.pid, ...stop.stopped])],
       confirmed: true,
+      ...(options.converse ? { leftBehind: leftBehind === true } : {}),
       pidSnapshotComplete: true,
       supervisorResidentBytes: 0,
     };

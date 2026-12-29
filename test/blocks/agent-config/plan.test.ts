@@ -69,7 +69,7 @@ profile:
   const compiled = compileBundle(files, yamlConfigCodec);
   if (!compiled.ok) throw new Error(JSON.stringify(compiled.problems));
   const instructions = renderInstructions(compiled.bundle);
-  const mcp = renderMcp(compiled.bundle);
+  const mcp = renderMcp(compiled.bundle, "linux");
   if (!instructions.ok || !mcp.ok) throw new Error("Render failed");
   return { bundle: compiled.bundle, instructions: instructions.files, mcp };
 }
@@ -85,7 +85,8 @@ test("planApply projects all targets, preserves user settings, and computes chan
   expect(paths).toContain(".hermes/SOUL.md");
   expect(paths).toContain(".agents/skills/review/SKILL.md");
   expect(paths).toContain(".agents/skills/review/icon.bin");
-  expect(paths).toContain(".agent-state/routing-policy.json");
+  expect(paths).toContain(".agent-state/forge-routing-policy.json");
+  expect(paths).not.toContain(".agent-state/routing-policy.json");
   expect(paths).toContain(".t3/workflows/dispatch.ts");
   expect(paths).toContain(".agents/hooks/guard.js");
 
@@ -317,6 +318,14 @@ test("planApply refuses unowned TOML mcp_servers tables outside the managed bloc
 });
 
 test("planApply clears previously owned MCP targets when mcpServers becomes empty and refuses unowned edits", () => {
+  checkRemoval({});
+});
+
+test("planApply clears previously owned MCP targets when the last server is excluded and refuses drift", () => {
+  checkRemoval({ docs: { command: "run", harnesses: ["pi"] } });
+}, 30_000);
+
+function checkRemoval(mcpServers: Record<string, unknown>) {
   const v1 = buildFixture();
   const initial = planApply({
     bundle: v1.bundle,
@@ -349,7 +358,7 @@ test("planApply clears previously owned MCP targets when mcpServers becomes empt
   );
 
   const v2 = buildFixture({
-    "mcp/servers.json": JSON.stringify({ mcpServers: {} }),
+    "mcp/servers.json": JSON.stringify({ mcpServers }),
   });
   const v2Paths = planTargetPaths(
     v2.bundle,
@@ -425,7 +434,7 @@ test("planApply clears previously owned MCP targets when mcpServers becomes empt
       path: ".claude.json",
     }),
   ]);
-});
+}
 
 test("hygiene ownership admits new flags independently and refuses owned local edits", () => {
   const manifest = (hygiene: string) => `schemaVersion: forge.agent-config/1

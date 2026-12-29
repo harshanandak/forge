@@ -1,4 +1,5 @@
 import { ForgeFailure } from "../contract/failure.ts";
+import { HOLD_DEVICE_HEADER } from "../contract/hold-placement.ts";
 import { canonicalJson } from "../core/config/pointer.ts";
 import { PROJECT_ID_PATTERN } from "./project-manifest.ts";
 import {
@@ -36,6 +37,7 @@ export interface RemoteMigrationInput {
   readonly source: MigrationEndpoint;
   readonly target: MigrationEndpoint;
   readonly journal: RemoteMigrationJournal;
+  readonly device?: string;
   readonly fetch?: typeof fetch;
   readonly signal?: AbortSignal;
   readonly now?: () => number;
@@ -193,8 +195,8 @@ export async function migrateCloudToServe(
     route: string,
     method: string,
     body?: string,
-    manifestDigest?: string,
-  ) => request(endpoint, fetcher, signal, route, method, body, manifestDigest);
+    headers?: Readonly<Record<string, string>>,
+  ) => request(endpoint, fetcher, signal, route, method, body, headers);
   const journal = matchingJournal(input);
   let sourceHeld = false;
   const liveTarget = `The target ${input.target.origin}/p/${input.target.project} may already be accepting writes: rerun the same command to finish, and discard that target before any release of the source. `;
@@ -218,6 +220,24 @@ export async function migrateCloudToServe(
       rememberedPin = journal.envelopeDigest;
       promoted = journal;
     }
+    const sourceRestore = await call(input.source, "restore/verify", "GET")
+      .then(valueOf)
+      .catch((error: unknown) => {
+        if (
+          inputConflict(error) &&
+          error.error.message ===
+            "Restore verification reads only an activated restore before promotion"
+        )
+          return undefined;
+        throw error;
+      });
+    if (digest(sourceRestore?.envelopeDigest))
+      throw conflict(
+        "The source project is an activated restore awaiting promotion.",
+        "Finish promoting the source project before retrying the migration.",
+      );
+    if (sourceRestore !== undefined && sourceRestore.activated !== false)
+      throw unavailable("The source restore state was invalid");
     sourceHeld = true;
     const held = valueOf(
       await call(
@@ -225,6 +245,9 @@ export async function migrateCloudToServe(
         "hold",
         "POST",
         JSON.stringify({ action: "hold" }),
+        input.device === undefined
+          ? undefined
+          : { [HOLD_DEVICE_HEADER]: input.device },
       ),
     );
     if (held.held !== true)
@@ -274,7 +297,7 @@ export async function migrateCloudToServe(
             ...member,
             ...(page === 0 ? { manifest: archive.manifest } : {}),
           }),
-          page === 0 ? archive.pin : undefined,
+          page === 0 ? { "x-forge-manifest-digest": archive.pin } : undefined,
         ),
       );
       if (uploaded.page !== page)

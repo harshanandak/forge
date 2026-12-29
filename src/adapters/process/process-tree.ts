@@ -4,6 +4,7 @@ import type { ProcessResult, SpawnOptions } from "../../ports/process.ts";
 import { captureStreams, type StreamCapture } from "./capture.ts";
 import { ProcessSpawnError } from "./errors.ts";
 import type { SpawnPlan } from "./plan.ts";
+import { linuxTunnelLauncher } from "./report-sender-launch.ts";
 import { cleanupRemaining, type SupervisionOptions } from "./supervision.ts";
 import { runBunProcessTree } from "./bun-process-tree.ts";
 
@@ -94,6 +95,33 @@ export async function endProcessGroup(
   return state === "present" || state === "gone";
 }
 
+const LEFT_BEHIND_GRACE_MS = 500;
+
+export async function lingers(
+  alive: () => boolean,
+  timing: SupervisionOptions,
+): Promise<boolean> {
+  const grace = cleanupRemaining(timing, 2 * LEFT_BEHIND_GRACE_MS) / 2;
+  const until = performance.now() + grace;
+  while (alive()) {
+    if (performance.now() >= until) return true;
+    await sleep(10);
+  }
+  return false;
+}
+
+export function groupLingers(
+  pid: number,
+  timing: SupervisionOptions,
+): Promise<boolean> {
+  return lingers(
+    () =>
+      signalGroup((target, kind) => process.kill(target, kind), pid, 0) ===
+      "present",
+    timing,
+  );
+}
+
 /** Only ESRCH proves the group is gone; EPERM is a refusal, any other error a failure. */
 function signalGroup(
   kill: Kill,
@@ -112,13 +140,51 @@ export const immediateProcessAbort: unique symbol = Symbol(
   "immediate process abort",
 );
 
+const liveGroups = new Set<() => void>();
+
+function reapGroups() {
+  for (const stop of liveGroups) stop();
+}
+
+function onInterrupt() {
+  terminate("SIGINT", onInterrupt);
+}
+
+function onTerminate() {
+  terminate("SIGTERM", onTerminate);
+}
+
+function terminate(signal: "SIGINT" | "SIGTERM", listener: () => void) {
+  const hostDecidesWhenToExit = process.listenerCount(signal) > 1;
+  if (hostDecidesWhenToExit) return;
+  reapGroups();
+  process.off(signal, listener);
+  process.kill(process.pid, signal);
+}
+
+export function trackGroup(stop: () => void): () => void {
+  if (!liveGroups.size) {
+    process.on("exit", reapGroups);
+    process.prependListener("SIGINT", onInterrupt);
+    process.prependListener("SIGTERM", onTerminate);
+  }
+  liveGroups.add(stop);
+  return () => {
+    liveGroups.delete(stop);
+    if (liveGroups.size) return;
+    process.off("exit", reapGroups);
+    process.off("SIGINT", onInterrupt);
+    process.off("SIGTERM", onTerminate);
+  };
+}
+
 export function watchGroupAbort(
   pid: number | undefined,
   signal: AbortSignal | undefined,
 ): { state: () => KillState | undefined; dispose(): void } {
   let state: KillState | undefined;
-  const stop = () => {
-    if (pid === undefined || signal?.reason !== immediateProcessAbort) return;
+  const kill = () => {
+    if (pid === undefined) return;
     const result = signalGroup(
       (target, kind) => process.kill(target, kind),
       pid,
@@ -126,11 +192,16 @@ export function watchGroupAbort(
     );
     state = result;
   };
+  const release = pid === undefined ? undefined : trackGroup(kill);
+  const stop = () => {
+    if (signal?.reason === immediateProcessAbort) kill();
+  };
   signal?.addEventListener("abort", stop, { once: true });
   if (signal?.aborted) stop();
   return {
     state: () => state,
     dispose() {
+      release?.();
       signal?.removeEventListener("abort", stop);
     },
   };
@@ -161,6 +232,17 @@ export function runProcessTree(
   supervision: SupervisionOptions,
   started: number,
 ): Promise<ProcessResult> {
+  if (
+    (options.toolServer || (options.tunnel && !useBun)) &&
+    process.platform === "linux"
+  ) {
+    const launcher = linuxTunnelLauncher();
+    plan = {
+      ...plan,
+      file: process.execPath,
+      args: [launcher, String(process.pid), plan.file, ...plan.args],
+    };
+  }
   if (useBun) return runBunProcessTree(plan, options, supervision, started);
   return new Promise((resolveRun, rejectRun) => {
     const spawned = performance.now();
@@ -171,7 +253,11 @@ export function runProcessTree(
     const child = spawn(plan.file, [...plan.args], {
       cwd: options.cwd,
       env: { ...options.env },
-      stdio: [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+      stdio: [
+        options.stdin === undefined && !options.converse ? "ignore" : "pipe",
+        "pipe",
+        "pipe",
+      ],
       detached: true,
       shell: false,
     });
@@ -227,6 +313,11 @@ export function runProcessTree(
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", cancel);
       const pid = child.pid;
+      const leftBehind =
+        options.converse &&
+        !interrupt &&
+        pid !== undefined &&
+        (await groupLingers(pid, supervision));
       const confirmed =
         pid === undefined ||
         (await endProcessGroup(
@@ -281,6 +372,7 @@ export function runProcessTree(
           stoppedPids: pid === undefined ? [] : [pid],
           ...(pid === undefined ? {} : { groupId: pid }),
           confirmed: true,
+          ...(options.converse ? { leftBehind: leftBehind === true } : {}),
           pidSnapshotComplete: false,
           supervisorResidentBytes: 0,
         },
@@ -323,5 +415,19 @@ export function runProcessTree(
       void settle(false);
     });
     void exited.then(() => settle(false));
+    if (options.converse && child.stdin) {
+      const { stdin } = child;
+      stdin.on("error", () => undefined);
+      try {
+        options.converse({
+          write: (text) => void stdin.write(text),
+          end: () => void stdin.end(),
+        });
+      } catch (error) {
+        failure ??=
+          error instanceof Error ? error : new Error("The conversation failed");
+        void settle(true);
+      }
+    }
   });
 }

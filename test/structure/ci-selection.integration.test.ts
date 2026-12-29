@@ -1,10 +1,12 @@
 import { afterAll, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { withoutAgentRunnerVariables } from "../support/agent-runner-env.ts";
+import { projectTemp } from "../support/project-temp.ts";
 import { classifyChangeManifest } from "../../tools/ci/change-scope.ts";
+import { removeFixtureRoot } from "../blocks/report/fixture-cleanup.ts";
 import { importHistory } from "../support/git-history.ts";
 
 const workValue = "src/blocks/work/value.ts";
@@ -97,7 +99,7 @@ const mergedFiles = treeWith({
 let seededRepo: { cwd: string; ancestor: string } | undefined;
 
 afterAll(() => {
-  if (seededRepo) rmSync(seededRepo.cwd, { recursive: true, force: true });
+  if (seededRepo) removeFixtureRoot(seededRepo.cwd);
 });
 
 function baseRepo() {
@@ -109,12 +111,12 @@ async function withRepo(
   run: (repo: ReturnType<typeof fixture>) => Promise<void> | void,
 ) {
   const base = baseRepo();
-  const cwd = mkdtempSync(join(tmpdir(), "forge-ci-selection-"));
+  const cwd = mkdtempSync(join(projectTemp(), "forge-ci-selection-"));
   try {
     cpSync(base.cwd, cwd, { recursive: true });
     await run(fixture(cwd, base.ancestor));
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    removeFixtureRoot(cwd);
   }
 }
 
@@ -134,7 +136,7 @@ function repoTools(cwd: string) {
 }
 
 function seedRepo() {
-  const cwd = mkdtempSync(join(tmpdir(), "forge-ci-selection-seed-"));
+  const cwd = mkdtempSync(join(projectTemp(), "forge-ci-selection-seed-"));
   const { git, write } = repoTools(cwd);
   git("init", "-qb", "base");
   git("config", "user.name", "Selection Fixture");
@@ -481,7 +483,13 @@ test("runs a selected cross-block test and keeps a consumer removed by the teste
     const execution = spawnSync(
       process.execPath,
       ["test", ...result.tests.map((file) => "./" + file)],
-      { cwd, encoding: "utf8", timeout: 10_000, windowsHide: true },
+      {
+        cwd,
+        encoding: "utf8",
+        env: withoutAgentRunnerVariables(),
+        timeout: 10_000,
+        windowsHide: true,
+      },
     );
     expect(execution.status, execution.stderr).toBe(0);
     expect(execution.stderr).toContain("memory observes the tested work value");

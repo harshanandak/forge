@@ -8,9 +8,7 @@
     "schemaVersion",
     "id",
     "version",
-    "authorAbi",
     "profile",
-    "entry",
     "operations",
     "docs"
   ],
@@ -22,6 +20,7 @@
     "authorAbi": { "enum": ["forge.author/v1", "forge.author/v2"] },
     "profile": { "$ref": "#/$defs/ExecutionProfile" },
     "entry": { "$ref": "common.json#/$defs/RelativePath" },
+    "external": { "$ref": "#/$defs/ExternalProcess" },
     "files": {
       "description": "The exact files captured and digested at add time.",
       "type": "array",
@@ -79,10 +78,77 @@
     "support": { "type": "string", "maxLength": 500 }
   },
   "additionalProperties": false,
+  "if": {
+    "required": ["profile"],
+    "properties": { "profile": { "const": "external-process/v1" } }
+  },
+  "then": {
+    "required": ["external"],
+    "properties": { "authorAbi": false, "entry": false, "requires": false }
+  },
+  "else": {
+    "required": ["authorAbi", "entry"],
+    "properties": { "external": false }
+  },
   "$defs": {
     "ExecutionProfile": {
-      "description": "trusted-action/v2: handlers receive {input, config, services, signal, deadline} and return JSON or a Promise of JSON. Legacy v1 manifests use the same runtime.",
-      "enum": ["trusted-action-sync/v1", "trusted-action/v2"]
+      "description": "trusted-action/v2: handlers receive {input, config, services, signal, deadline} and return JSON or a Promise of JSON. Legacy v1 manifests use the same runtime. external-process/v1: the block is a separate program that Forge starts for each call and never evaluates in its own process.",
+      "enum": [
+        "trusted-action-sync/v1",
+        "trusted-action/v2",
+        "external-process/v1"
+      ]
+    },
+    "ExternalProcess": {
+      "description": "How to run the block's program and which of its tools each operation calls. The program runs with the user's own rights; this is not a sandbox.",
+      "type": "object",
+      "required": ["protocol", "program", "tools"],
+      "properties": {
+        "protocol": {
+          "description": "mcp-stdio: MCP messages over the program's stdin and stdout.",
+          "enum": ["mcp-stdio"]
+        },
+        "program": {
+          "description": "One self-contained JavaScript module inside the block, captured with it and run by the same Node that runs Forge.",
+          "allOf": [{ "$ref": "common.json#/$defs/RelativePath" }],
+          "type": "string",
+          "pattern": "\\.(?:mjs|cjs)$"
+        },
+        "args": {
+          "description": "Fixed arguments, passed to the program as they are; no shell reads them.",
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "maxLength": 1000,
+            "pattern": "^[^\\u0000]*$"
+          }
+        },
+        "env": {
+          "description": "Names of the environment variables the program wants, never values.",
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          }
+        },
+        "tools": {
+          "description": "The exact tool name each declared operation calls.",
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 128,
+          "propertyNames": { "$ref": "common.json#/$defs/OperationName" },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      },
+      "additionalProperties": false
     },
     "NounDeclaration": {
       "type": "object",

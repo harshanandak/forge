@@ -305,6 +305,16 @@ test("the guard rejects a package imported outside its adapter, and allows it in
   );
 }, 30_000);
 
+test("prefix-only Node builtins do not admit an undeclared package with the same name", () => {
+  const files = [
+    { path: "test/a.ts", text: 'import { mock } from "node:test";' },
+    { path: "test/b.ts", text: 'import { mock } from "test";' },
+  ];
+  expect(
+    findDependencyViolations(files, withPackage, []).map((v) => v.file),
+  ).toEqual(["test/b.ts"]);
+}, 1000);
+
 test("the guard rejects undeclared packages, Bun APIs in shipped code and stray child_process", () => {
   const files = [
     { path: "src/core/a.ts", text: 'import left from "left-pad";\n' },
@@ -588,3 +598,9 @@ test("the toolchain exemption covers only detector modules of the project block,
   ];
   expect(findToolchainNames(allowed)).toEqual([]);
 }, 30_000);
+
+test("contract modules load before core discovery is generated", () => {
+  for (const { path, text } of code)
+    if (path.startsWith("src/contract/"))
+      expect(text).not.toContain("generated/core-discovery");
+}, 5000);

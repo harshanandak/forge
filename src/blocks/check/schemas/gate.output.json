@@ -12,7 +12,12 @@
   "properties": {
     "verdict": { "enum": ["PASS", "REFUSED"] },
     "head": { "type": "string" },
-    "receipt": { "type": "string", "pattern": "^[a-f0-9-]{36}$" },
+    "receipt": {
+      "type": "string",
+      "pattern": "^(?:[a-f0-9-]{36}|github-actions:check-run:[1-9][0-9]*:[a-f0-9]{40}(?:[a-f0-9]{24})?:success)$"
+    },
+    "receiptKind": { "enum": ["local", "github-actions"] },
+    "runUrl": { "type": "string" },
     "reviews": {
       "type": "array",
       "items": {

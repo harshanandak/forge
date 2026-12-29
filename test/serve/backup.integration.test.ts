@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { PROJECT_ID } from "../assembly/cloud-fixture.ts";
+import { spawnCapture } from "../spawn-capture.ts";
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
@@ -9,6 +12,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,8 +30,12 @@ import initInput from "../../src/blocks/serve/schemas/init-input.json" with { ty
 import registerInput from "../../src/blocks/serve/schemas/register-input.json" with { type: "json" };
 import mintInput from "../../src/blocks/serve/schemas/device-mint-input.json" with { type: "json" };
 import revokeInput from "../../src/blocks/serve/schemas/device-revoke-input.json" with { type: "json" };
+import requestsInput from "../../src/blocks/serve/schemas/device-requests-input.json" with { type: "json" };
+import approveInput from "../../src/blocks/serve/schemas/device-approve-input.json" with { type: "json" };
+import denyInput from "../../src/blocks/serve/schemas/device-deny-input.json" with { type: "json" };
 import restoreInput from "../../src/blocks/serve/schemas/restore-input.json" with { type: "json" };
 import startInput from "../../src/blocks/serve/schemas/start-input.json" with { type: "json" };
+import { withoutAgentEnv } from "../support/agent-env.ts";
 import { freePort } from "./support.ts";
 
 const { foreground } = (await import(
@@ -47,6 +55,10 @@ const schemas: Readonly<Record<string, unknown>> = {
   "serve.register": registerInput,
   "serve.device-mint": mintInput,
   "serve.device-revoke": revokeInput,
+  "serve.device-list": requestsInput,
+  "serve.device-requests": requestsInput,
+  "serve.device-approve": approveInput,
+  "serve.device-deny": denyInput,
   "serve.backup": backupInput,
   "serve.restore": restoreInput,
   "serve.start": startInput,
@@ -80,7 +92,10 @@ const invoke = async (
     context: {},
   };
   const paths = { root: "", stateRoot: "", manifestRoot: "", deviceRoot: "" };
-  return handler(request, targetFor(op), paths, options?.signal);
+  const run = () => handler(request, targetFor(op), paths, options?.signal);
+  return op === "serve.device-approve" || op === "serve.device-deny"
+    ? withoutAgentEnv(run)
+    : run();
 };
 
 const codeOf = async (run: () => Promise<unknown>): Promise<string> => {
@@ -227,6 +242,51 @@ test("backup then restore into a fresh directory keeps the minted device token w
       expect(body.result.title).toBe("After restore");
     } finally {
       await server.stop();
+    }
+  });
+}, 30_000);
+
+test("backup and restore keep who placed a hold and the restored hold can be released", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    const { adminToken } = await seeded(dataDir);
+    const hold = async (url: string, action?: "hold" | "release") => {
+      const response = await fetch(`${url}/p/proj/hold`, {
+        method: action === undefined ? "GET" : "POST",
+        headers: {
+          authorization: `Bearer ${adminToken}`,
+          "content-type": "application/json",
+          "x-forge-hold-device": "laptop",
+        },
+        ...(action === undefined ? {} : { body: JSON.stringify({ action }) }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { value: unknown }).value;
+    };
+    const source = await startServer(dataDir);
+    let shown: unknown;
+    try {
+      await hold(source.url, "hold");
+      shown = await hold(source.url);
+      expect(shown).toMatchObject({
+        state: "held",
+        placement: { reportedDevice: "laptop" },
+      });
+    } finally {
+      await source.stop();
+    }
+    const outDir = join(root, "backup");
+    const restoredDir = join(root, "restored");
+    await invoke("serve.backup", { dataDir, out: outDir });
+    await invoke("serve.restore", { from: outDir, dataDir: restoredDir });
+    const restored = await startServer(restoredDir);
+    try {
+      expect(await hold(restored.url)).toEqual(shown);
+      expect(await hold(restored.url, "release")).toEqual({ held: false });
+      expect(await hold(restored.url)).toEqual({ state: "free" });
+    } finally {
+      await restored.stop();
     }
   });
 }, 30_000);
@@ -485,5 +545,411 @@ test("backup into a pre-existing empty output directory succeeds", async () => {
       "proj.sqlite",
       "serve-meta.sqlite",
     ]);
+  });
+}, 30_000);
+
+const registryFile = "serve-meta.sqlite";
+const readerQuery =
+  "SELECT value FROM serve_meta WHERE key='min_reader_version'";
+
+function setReader(dir: string, value: string): void {
+  const db = new DatabaseSync(join(dir, registryFile));
+  try {
+    db.prepare(
+      "INSERT INTO serve_meta (key, value) VALUES ('min_reader_version', ?)",
+    ).run(value);
+  } finally {
+    db.close();
+  }
+}
+
+function directoryHashes(dir: string): Record<string, string> {
+  return Object.fromEntries(
+    readdirSync(dir).map((name) => {
+      const bytes = readFileSync(join(dir, name));
+      return [name, createHash("sha256").update(bytes).digest("hex")];
+    }),
+  );
+}
+
+test("a registry without a minimum reader opens without changing persistent data", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    await invoke("serve.init", { dataDir });
+    const persistentFiles = () => {
+      const files = directoryHashes(dataDir);
+      delete files[`${registryFile}-shm`];
+      return files;
+    };
+    const before = persistentFiles();
+    await invoke("serve.backup", { dataDir, out: join(root, "backup") });
+    expect(persistentFiles()).toEqual(before);
+    const db = new DatabaseSync(join(dataDir, registryFile));
+    try {
+      expect(db.prepare(readerQuery).get()).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
+}, 30_000);
+
+test("a supported reader opens and backup and restore preserve its exact value", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    const out = join(root, "backup");
+    const restored = join(root, "restored");
+    await invoke("serve.init", { dataDir });
+    setReader(dataDir, "2");
+    await invoke("serve.register", { dataDir, project: "proj" });
+    await invoke("serve.backup", { dataDir, out });
+    await invoke("serve.restore", { dataDir: restored, from: out });
+    for (const dir of [dataDir, out, restored]) {
+      const db = new DatabaseSync(join(dir, registryFile));
+      try {
+        expect(db.prepare(readerQuery).get()?.value).toBe("2");
+      } finally {
+        db.close();
+      }
+    }
+  });
+}, 30_000);
+
+function registryContents(dir: string) {
+  const db = new DatabaseSync(join(dir, registryFile));
+  try {
+    return {
+      schema: db.prepare("SELECT * FROM sqlite_schema ORDER BY name").all(),
+      meta: db.prepare("SELECT * FROM serve_meta ORDER BY key").all(),
+      projects: db.prepare("SELECT * FROM serve_projects").all(),
+      seals: db.prepare("SELECT * FROM serve_seals").all(),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+test("a newer reader is refused before switching DELETE journaling to WAL", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    await invoke("serve.init", { dataDir });
+    setReader(dataDir, "3");
+    const path = join(dataDir, registryFile);
+    const db = new DatabaseSync(path);
+    db.exec("PRAGMA journal_mode=DELETE");
+    db.close();
+    await expect(invoke("serve.init", { dataDir })).rejects.toThrow(
+      "newer Forge",
+    );
+    const reopened = new DatabaseSync(path);
+    try {
+      const mode = reopened.prepare("PRAGMA journal_mode").get();
+      expect(mode?.journal_mode).toBe("delete");
+    } finally {
+      reopened.close();
+    }
+  });
+}, 30_000);
+
+test("every Serve entry point refuses a newer reader without changing rows or schema", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    const out = join(root, "backup");
+    const restored = join(root, "restored");
+    await invoke("serve.init", { dataDir });
+    setReader(dataDir, "3");
+    const bytes = readFileSync(join(dataDir, registryFile));
+    const before = directoryHashes(dataDir);
+    const files = [
+      { name: registryFile, bytes: bytes.length, sha256: before[registryFile] },
+    ];
+    writeFileSync(
+      join(dataDir, "manifest.json"),
+      JSON.stringify({ version: 1, createdAt: 1, files }),
+    );
+    const snapshot = registryContents(dataDir);
+    const project = "proj";
+    const cases = {
+      "serve.init": { dataDir },
+      "serve.register": { dataDir, project },
+      "serve.start": { dataDir, port: 0 },
+      "serve.device-mint": {
+        dataDir,
+        project,
+        device: "laptop",
+        session: "s1",
+        ttlMs: 60_000,
+      },
+      "serve.device-revoke": { dataDir, project, id: "example" },
+      "serve.device-list": { dataDir, project },
+      "serve.device-requests": { dataDir, project },
+      "serve.device-approve": {
+        dataDir,
+        project,
+        id: "example",
+        fingerprint: "example",
+      },
+      "serve.device-deny": { dataDir, project, id: "example" },
+      "serve.backup": { dataDir, out },
+      "serve.restore": { dataDir: restored, from: dataDir },
+    };
+    expect(Object.keys(cases).sort()).toEqual([...foreground.keys()].sort());
+    for (const [op, input] of Object.entries(cases)) {
+      await expect(
+        invoke(op, input, { signal: AbortSignal.abort() }),
+      ).rejects.toThrow("newer Forge");
+      expect(registryContents(dataDir)).toEqual(snapshot);
+      expect(existsSync(out)).toBeFalse();
+      if (existsSync(restored))
+        expect(readdirSync(restored)).toEqual(["serve.lock.sqlite"]);
+    }
+  });
+}, 30_000);
+
+test("a minimum reader committed only in the WAL is seen with the writer open", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "data");
+    await invoke("serve.init", { dataDir });
+    const path = join(dataDir, registryFile);
+    const db = new DatabaseSync(path);
+    try {
+      db.exec("PRAGMA wal_autocheckpoint=0");
+      db.exec("INSERT INTO serve_meta VALUES ('min_reader_version', '3')");
+      const wal = readFileSync(path + "-wal");
+      expect(wal.length).toBeGreaterThan(0);
+      await expect(invoke("serve.init", { dataDir })).rejects.toThrow(
+        "newer Forge",
+      );
+      expect(db.prepare(readerQuery).get()?.value).toBe("3");
+    } finally {
+      db.close();
+    }
+  });
+}, 30_000);
+
+const retryMessage =
+  "Restore is incomplete. Restore again into a clean, empty directory.";
+const consequences =
+  "Changes made after the backup are lost. Issue, comment, note and decision numbers used since then may be given to different work, so older references can point to the wrong item. Refresh clients. Check writes sent just before the restore before sending them again.";
+
+const backupBytes = (dir: string) =>
+  readdirSync(dir)
+    .sort()
+    .map((name) => [name, readFileSync(join(dir, name))]);
+
+async function restoreCli(root: string, args: string[], preload?: string) {
+  mkdirSync(join(root, ".forge"));
+  writeFileSync(
+    join(root, ".forge", "config.yaml"),
+    JSON.stringify({
+      schemaVersion: "forge.config/1",
+      blocks: { serve: { source: { builtin: "forge/serve" } } },
+    }),
+  );
+  writeFileSync(
+    join(root, ".forge", "project.json"),
+    `${JSON.stringify({ schema: 1, id: PROJECT_ID })}\n`,
+  );
+  const home = mkdtempSync(join(root, "cli-"));
+  const folder = (name: string) => mkdtempSync(join(home, name));
+  return spawnCapture(
+    "node",
+    [
+      ...(preload
+        ? ["--import", "data:text/javascript," + encodeURIComponent(preload)]
+        : []),
+      join(import.meta.dirname, "../../dist/bin/forge.js"),
+      "serve",
+      "restore",
+      ...args,
+    ],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        HOME: folder("home"),
+        USERPROFILE: folder("profile"),
+        FORGE_HOME: folder("forge"),
+        FORGE_DEVICE_ROOT: folder("device"),
+        XDG_CONFIG_HOME: folder("config"),
+        FORGE_DAEMON: "0",
+      },
+      timeout: 15000,
+    },
+  );
+}
+
+for (const count of [1, 2, 3]) {
+  test(`restore interrupted after move ${count} blocks startup and administration until a fresh restore`, async () => {
+    await withTempDir(async (root) => {
+      const source = join(root, "source");
+      await seeded(source);
+      await invoke("serve.register", { dataDir: source, project: "second" });
+      await invoke("serve.device-mint", {
+        dataDir: source,
+        project: "second",
+        device: "laptop",
+        session: "s2",
+        ttlMs: 3600000,
+      });
+      const from = join(root, "backup");
+      await invoke("serve.backup", { dataDir: source, out: from });
+      const original = backupBytes(from);
+      const dataDir = join(root, "partial");
+      const interrupted = await restoreCli(
+        root,
+        ["--from", from, "--data-dir", dataDir],
+        `
+import fs from "node:fs";
+import {syncBuiltinESMExports} from "node:module";
+import {DatabaseSync} from "node:sqlite";
+const prepare=DatabaseSync.prototype.prepare;
+let checks=0;
+DatabaseSync.prototype.prepare=function(sql,...args){
+  if (sql === "PRAGMA integrity_check") checks++;
+  return prepare.call(this,sql,...args);
+};
+const rename=fs.renameSync;
+let moves=0;
+fs.renameSync=(from,to)=>{
+  const publishing = String(from).includes(".serve-restore-");
+  if (publishing && checks !== 3) throw Error("unchecked project");
+  rename(from, to);
+  if (publishing && ++moves === ${count}) {
+    fs.writeSync(1, "interrupted");
+    process.kill(process.pid, "SIGKILL");
+  }
+};
+syncBuiltinESMExports();
+`,
+      );
+      expect(interrupted.stdout).toBe("interrupted");
+      const published = readdirSync(dataDir).filter(
+        (name) => name.endsWith(".sqlite") && name !== "serve.lock.sqlite",
+      );
+      expect(published).toHaveLength(count);
+      const commands: [string, Record<string, unknown>][] = [
+        ["serve.start", {}],
+        ["serve.init", {}],
+        ["serve.register", { project: "third" }],
+        [
+          "serve.device-mint",
+          { project: "proj", device: "laptop", session: "s3", ttlMs: 3600000 },
+        ],
+        ["serve.device-revoke", { project: "proj", id: "one" }],
+        ["serve.device-list", { project: "proj" }],
+        ["serve.device-requests", { project: "proj" }],
+        [
+          "serve.device-approve",
+          { project: "proj", id: "one", fingerprint: "one" },
+        ],
+        ["serve.device-deny", { project: "proj", id: "one" }],
+        ["serve.backup", { out: join(root, "other") }],
+        ["serve.restore", { from }],
+      ];
+      for (const [op, args] of commands) {
+        await expect(
+          invoke(op, { dataDir, ...args }, { signal: AbortSignal.abort() }),
+        ).rejects.toThrow(retryMessage);
+      }
+      expect(published.includes("serve-meta.sqlite")).toBe(count === 3);
+      expect(existsSync(join(dataDir, "serve-meta.sqlite"))).toBe(count === 3);
+      const fresh = join(root, "fresh");
+      await invoke("serve.restore", { from, dataDir: fresh });
+      const server = await startServer(fresh);
+      await server.stop();
+      expect(backupBytes(from)).toEqual(original);
+    });
+  }, 30000);
+}
+
+for (const mode of ["--text", "--json"]) {
+  test(`restore explains the backup time and consequences in ${mode}`, async () => {
+    await withTempDir(async (root) => {
+      const dataDir = join(root, "source");
+      await seeded(dataDir);
+      await invoke("serve.register", { dataDir, project: "unused" });
+      const from = join(root, "backup");
+      await invoke("serve.backup", { dataDir, out: from });
+      const original = backupBytes(from);
+      const { createdAt } = JSON.parse(
+        readFileSync(join(from, "manifest.json"), "utf8"),
+      ) as { createdAt: number };
+      const fresh = join(root, "fresh");
+      const result = await restoreCli(root, [
+        "--from",
+        from,
+        "--data-dir",
+        fresh,
+        mode,
+      ]);
+      expect(result.status).toBe(0);
+      expect(backupBytes(from)).toEqual(original);
+      expect(readdirSync(fresh).sort()).toEqual([
+        "proj.sqlite",
+        "serve-meta.sqlite",
+        "serve.lock.sqlite",
+      ]);
+      const message = `Restored the backup from ${new Date(createdAt).toISOString()}. ${consequences}`;
+      if (mode === "--json")
+        expect(
+          (JSON.parse(result.stdout) as ResultEnvelope).warnings,
+        ).toContainEqual({ code: "RESTORE_ROLLBACK", message });
+      else expect(result.stdout).toContain(message);
+    });
+  }, 30000);
+}
+
+test("serve restore help and guide explain rollback and recovery", async () => {
+  await withTempDir(async (root) => {
+    const help = await restoreCli(root, ["--help"]);
+    expect(help.status).toBe(0);
+    for (const text of [
+      help.stdout,
+      readFileSync(join(import.meta.dirname, "../../docs/serve.md"), "utf8"),
+    ]) {
+      const normalized = text.replace(/\s+/g, " ");
+      expect(normalized).toContain(consequences);
+      expect(normalized).toContain("clean, empty directory");
+      expect(normalized).toContain("backup time");
+    }
+  });
+}, 30000);
+
+test("restore rejects an invalid backup time before publishing any database", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "source");
+    await seeded(dataDir);
+    const from = join(root, "backup");
+    await invoke("serve.backup", { dataDir, out: from });
+    const path = join(from, "manifest.json");
+    const manifest = JSON.parse(readFileSync(path, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    writeFileSync(path, JSON.stringify({ ...manifest, createdAt: 9e15 }));
+    const fresh = join(root, "fresh");
+    expect(
+      await codeOf(() => invoke("serve.restore", { from, dataDir: fresh })),
+    ).toBe("INPUT_INVALID");
+    expect(existsSync(join(fresh, "serve-meta.sqlite"))).toBeFalse();
+    expect(existsSync(join(fresh, "proj.sqlite"))).toBeFalse();
+  });
+}, 30000);
+
+test("restore leaves the backup untouched when a parent alias points into it", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "source");
+    await seeded(dataDir);
+    const from = join(root, "backup");
+    await invoke("serve.backup", { dataDir, out: from });
+    const original = backupBytes(from);
+    const alias = join(root, "alias");
+    symlinkSync(from, alias, "junction");
+    expect(
+      await codeOf(() =>
+        invoke("serve.restore", { from, dataDir: join(alias, "new", "data") }),
+      ),
+    ).toBe("INPUT_INVALID");
+    expect(backupBytes(from)).toEqual(original);
   });
 }, 30_000);

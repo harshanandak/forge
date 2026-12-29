@@ -105,7 +105,7 @@ function project(files) {
     writeFileSync(join(root, ".forge/config.yaml"), "blocks: {}\n");
     const revision = cli(["config", "show"]).result.revision;
     const inactive = cli(["issue", "list"], 3);
-    assert.equal(inactive.error.message, "Unknown operation: issue.list");
+    assert.equal(inactive.error.message, "Unknown command");
     assert.equal(
       inactive.error.hint.command,
       `forge template import delivery --expect-revision ${revision}`,
@@ -143,28 +143,6 @@ function project(files) {
   ])
     assert.equal(cli(["agent", "guard"], 0, detect).result.file, file);
   assert.equal(cli(["agent", "guard"], 6, {}).error.code, "INPUT_INVALID");
-  // Built-in blocks run only once admitted by digest and granted their effects.
-  cpSync(join(installed, "dist/src/blocks/check"), join(root, "check-bytes"), {
-    recursive: true,
-  });
-  const digest = cli(["block", "check", "./check-bytes"]).result.digest;
-  cli(["block", "admit", digest]);
-  cli([
-    "config",
-    "grant",
-    "--input",
-    JSON.stringify({
-      digest,
-      effects: [
-        "check:write",
-        "process:write",
-        "external:process",
-        "external:write",
-        "files:read",
-        "environment:read",
-      ],
-    }),
-  ]);
   // No environment config: check's default finds the project's own npm on PATH.
   return { root, device, cli };
 }

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/harshanandak/forge/main/src/core/config/schemas/doctor.input.json",
+  "type": "object",
+  "properties": {
+    "share": {
+      "type": "string",
+      "minLength": 1,
+      "description": "New private file for a redacted local report."
+    },
+    "host": {
+      "type": "array",
+      "x-cli-repeat": true,
+      "minItems": 1,
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "maxLength": 255,
+        "pattern": "^([A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9_.-]*$"
+      },
+      "description": "SSH destination (name or user@name). Repeat up to 16 times."
+    }
+  },
+  "additionalProperties": false
+}

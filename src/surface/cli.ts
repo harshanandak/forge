@@ -1,14 +1,17 @@
+import { catalogDeclarations } from "./catalog-dts.ts";
 import { cliOperation, type McpCandidate } from "../contract/mcp.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { inputError } from "../contract/input-error.ts";
+import { readGlobalFlags } from "../contract/command-line.ts";
 import { propertyFromFlag } from "../contract/naming.ts";
 import { pointerFragment } from "../contract/schema.ts";
-import type { SurfaceCatalog } from "./catalog.ts";
+import { formerTarget, warnFormer, type SurfaceCatalog } from "./catalog.ts";
 import {
   dispatch,
   notifyReportFailure,
   record,
   success,
+  unknownCommand,
   visible,
   withRetrySchema,
   type CallOptions,
@@ -65,6 +68,7 @@ function help(catalog: SurfaceCatalog, options: CallOptions, op?: string) {
   return {
     usage: "forge <noun> <verb> [arguments] [--input JSON|-] [--text]",
     options: [
+      ...(op === "catalog." ? ["--dts (emit TypeScript declarations)"] : []),
       "--help",
       "--json (full help contract; default for operation results)",
       "--text",
@@ -81,7 +85,9 @@ function argumentType(schema: unknown): unknown {
   const property = record(schema);
   return (
     property?.type ??
-    (property?.["x-cli-switch"] === true ? "boolean" : undefined)
+    (property?.const === true || property?.["x-cli-switch"] === true
+      ? "boolean"
+      : undefined)
   );
 }
 
@@ -130,7 +136,8 @@ function mapArguments(
         throw new Error(
           "Unknown argument. Use --help to see accepted arguments.",
         );
-      if (Object.hasOwn(result, key))
+      const repeat = record(properties[key])?.["x-cli-repeat"] === true;
+      if (!repeat && Object.hasOwn(result, key))
         throw new Error(`Duplicate argument ${key}.`);
       const type = argumentType(properties[key]);
       const next = tokens[i + 1];
@@ -142,7 +149,10 @@ function mapArguments(
           !["true", "false"].includes(next));
       const raw = inline ?? (booleanSwitch ? "true" : tokens[++i]);
       if (raw === undefined) throw new Error(`Missing value for --${key}.`);
-      result[key] = argumentValue(raw, properties[key]);
+      if (repeat) {
+        const values = (result[key] ??= []) as string[];
+        values.push(raw);
+      } else result[key] = argumentValue(raw, properties[key]);
     } else {
       const key = positions[position++];
       if (key === undefined) {
@@ -153,8 +163,7 @@ function mapArguments(
               {
                 pointer: `/arguments/${position - 1}`,
                 keyword: "false",
-                message:
-                  "Unexpected argument at this position. Use named flags or --input JSON.",
+                message: `Unexpected argument at position ${position}. Use named flags or --input JSON.`,
                 expected:
                   "declared flags or --input JSON; no positional argument at this position",
                 received: "[redacted]",
@@ -182,57 +191,26 @@ export async function runCli(
   coreHelpNouns?: readonly string[],
   rootHelpDescription?: string,
 ): Promise<SurfaceResponse> {
-  if (argv[0] === "help") argv = [...argv.slice(1), "--help"];
-  let text = false;
-  let helpRequested = false;
-  let jsonHelp = false;
-  let dryRun = options.dryRun;
-  let rawInput: string | undefined;
-  const outputFlags = new Set<string>();
-  const tokens: string[] = [];
-  let literal = false;
+  const flags = readGlobalFlags(argv);
+  const {
+    text,
+    json,
+    help: helpRequested,
+    input: rawInput,
+    outputFlags,
+  } = flags;
+  const dryRun = flags.dryRun || options.dryRun;
+  const tokens = [...flags.tokens];
+  const separator = tokens.indexOf("--");
+  const format = tokens.indexOf("--dts");
+  if (
+    tokens[0] === "catalog" &&
+    format > 0 &&
+    (separator < 0 || format < separator)
+  )
+    return catalogDeclarations(catalog, options, argv.length === 2 && !dryRun);
   try {
-    for (let i = 0; i < argv.length; i++) {
-      const token = argv[i];
-      if (token === undefined) continue;
-      if (literal) {
-        tokens.push(token);
-        continue;
-      }
-      if (token === "--") {
-        literal = true;
-        tokens.push(token);
-        continue;
-      }
-      if (token === "--text") {
-        outputFlags.add("text");
-        text = true;
-        jsonHelp = false;
-        continue;
-      }
-      if (token === "--json") {
-        outputFlags.add("json");
-        text = false;
-        jsonHelp = true;
-        continue;
-      }
-      if (token === "--help" || token === "-h") {
-        helpRequested = true;
-        continue;
-      }
-      if (token === "--dry-run") {
-        dryRun = true;
-        continue;
-      }
-      if (token === "--input" || token.startsWith("--input=")) {
-        if (rawInput !== undefined) throw new Error("Duplicate --input.");
-        rawInput = token === "--input" ? argv[++i] : token.slice(8);
-        if (rawInput === undefined)
-          throw new Error("Missing JSON for --input.");
-        continue;
-      }
-      tokens.push(token);
-    }
+    if (flags.problem !== undefined) throw new Error(flags.problem);
     const first = tokens.shift();
     let verb =
       first === undefined || first.includes(".") ? undefined : tokens.shift();
@@ -260,6 +238,8 @@ export async function runCli(
     const entries = catalog.list(
       typeof describedOp === "string" ? describedOp : op,
     );
+    const former = formerTarget(entries, op);
+    if (former) op = cliOperation(former);
     const commands = entries.map((entry) => ({
       ...entry,
       op: cliOperation(entry),
@@ -329,6 +309,7 @@ export async function runCli(
     const entry = [...discoveryOperations, ...commands].find(
       (c) => c.op === op,
     );
+    const textLines = catalog.textLines?.bind(catalog);
     const target = entries.find((c) => cliOperation(c) === op)?.op ?? op;
     if (
       helpRequested ||
@@ -355,12 +336,32 @@ export async function runCli(
         ...(source.diagnose === undefined
           ? {}
           : { diagnose: (name: string) => source.diagnose!(name) }),
+        ...(source.disabledBlockHint === undefined
+          ? {}
+          : {
+              disabledBlockHint: (noun: string) =>
+                source.disabledBlockHint!(noun),
+            }),
       };
     }
     if (helpRequested || op === undefined) {
       const result = help({ ...catalog, list: () => commands }, options, op);
-      const response = respond(success("catalog.list", result), text);
-      return jsonHelp
+      const noun = op?.split(".")[0];
+      const note =
+        noun === undefined ||
+        result.operations.length > 0 ||
+        commands.some((command) => command.op.split(".")[0] === noun)
+          ? undefined
+          : catalog.disabledBlockHint?.(noun);
+      const response = respond(
+        {
+          ...success("catalog.list", result),
+          warnings:
+            note === undefined ? [] : [{ code: "UNAVAILABLE", message: note }],
+        },
+        text,
+      );
+      return json
         ? response
         : {
             ...response,
@@ -369,6 +370,8 @@ export async function runCli(
               op,
               coreHelpNouns,
               rootHelpDescription,
+              note,
+              entries,
             ),
           };
     }
@@ -406,25 +409,23 @@ export async function runCli(
       const direct = entries.some(
         (c) => c.op === op && c.declaration.cli !== undefined,
       );
-      const message = `Unknown operation: ${op}`;
-      const result = direct
-        ? failure("UNKNOWN_COMMAND", message)
+      const unknown = direct ? unknownCommand(catalog, op) : undefined;
+      const result = unknown
+        ? failure("UNKNOWN_COMMAND", unknown.message)
         : await dispatch(
             catalog,
             op,
             {},
             dryRun === undefined ? options : { ...options, dryRun },
           );
-      const knownNoun =
-        direct && entries.some((c) => c.op.startsWith(`${op.split(".")[0]}.`));
-      if (direct)
+      if (unknown)
         notifyReportFailure(
           { ...options, ...(dryRun === undefined ? {} : { dryRun }) },
           {
-            op: knownNoun ? op : "unknown",
+            op: unknown.op,
             code: "UNKNOWN_COMMAND",
             kind: "missing",
-            message: knownNoun ? message : "Unknown operation",
+            message: unknown.message,
           },
         );
       return respond(result, text);
@@ -445,15 +446,42 @@ export async function runCli(
       }
       input = mapArguments(tokens, entry);
     }
-    const envelope = await dispatch(catalog, target ?? op, input, {
+    const dispatched = await dispatch(catalog, target ?? op, input, {
       ...options,
       foreground: true,
       cacheReplies: true,
       ...(dryRun === undefined ? {} : { dryRun }),
     });
-    const response = respond(envelope, text);
+    const envelope = warnFormer(
+      dispatched,
+      former,
+      former && cliOperation(former),
+    );
+    const response = {
+      ...respond(envelope, text),
+      ...(former ? { stderr: `${envelope.warnings[0]!.message}\n` } : {}),
+    };
+    if (
+      text &&
+      entry &&
+      envelope.ok &&
+      !dryRun &&
+      !dispatched.warnings.length
+    ) {
+      const lines = textLines?.(entry, input, envelope.result);
+      if (lines) {
+        const stdout = lines
+          .map((s) => s.replaceAll("\n", "\\n") + "\n")
+          .join("");
+        return { ...response, stdout: renderText(stdout) };
+      }
+    }
     const output = entry?.outputSchema?.["x-cli-output"];
-    if (!envelope.ok || (output !== "value" && output !== "pretty"))
+    if (
+      !envelope.ok ||
+      (output !== "value" && output !== "pretty") ||
+      (output === "value" && json)
+    )
       return response;
     const result = envelope.result;
     return {

@@ -1,5 +1,7 @@
+import { Database } from "bun:sqlite";
 import { afterAll, expect, test } from "bun:test";
 import type { ConformanceReport } from "@vercel/board/conformance";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -23,6 +25,7 @@ import type { BoardCaller } from "../../../src/assembly/board/routes.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import { bindingFor, PROJECT_ID } from "../cloud-fixture.ts";
 import { removeQuietly } from "../../spawn-budget.ts";
+import { projectTemp } from "../../support/project-temp.ts";
 import { comparePinnedBoardOutcomes } from "./conformance.ts";
 import outcomes from "./conformance-outcomes.json" with { type: "json" };
 
@@ -51,23 +54,14 @@ function enableBoard(root: string) {
   );
 }
 
-const ciWindowsOsDiskFlushCostTemp = "RUNNER_TEMP";
 const profileFixtureRoots: string[] = [];
 
 afterAll(() => {
   for (const profile of profileFixtureRoots) removeQuietly(profile);
 });
 
-function boardProjectTemp() {
-  return (
-    (process.platform === "win32"
-      ? process.env[ciWindowsOsDiskFlushCostTemp]
-      : undefined) || tmpdir()
-  );
-}
-
 function fixture() {
-  const root = mkdtempSync(join(boardProjectTemp(), "forge-board-serve-"));
+  const root = mkdtempSync(join(projectTemp(), "forge-board-serve-"));
   const profile = mkdtempSync(join(tmpdir(), "forge-board-profile-"));
   profileFixtureRoots.push(profile);
   enableBoard(root);
@@ -87,6 +81,66 @@ function fixture() {
   return { root, token, env, argv };
 }
 
+function authorityDiagnostic(root: string, lines: string[]): string[] {
+  const phase = lines.findLast((line) =>
+    line.includes(" project authority BEGIN "),
+  );
+  const start = phase?.match(/ BEGIN start (\d+)$/);
+  if (!start) return [];
+  const elapsed = Date.now() - Number(start[1]);
+  const label = `project authority BEGIN pending for ${elapsed} ms`;
+  try {
+    const probe = new Database(join(root, ".forge/authority.lock"), {
+      readwrite: true,
+      create: false,
+    });
+    try {
+      probe.run("PRAGMA busy_timeout=0");
+      probe.run("BEGIN IMMEDIATE");
+      return [label + " - free at probe"];
+    } finally {
+      probe.close();
+    }
+  } catch (error) {
+    return [
+      label +
+        (error instanceof Error &&
+        "code" in error &&
+        error.code === "SQLITE_BUSY"
+          ? " - busy at probe"
+          : " - probe unavailable"),
+    ];
+  }
+}
+
+interface BoardTraceContext {
+  readonly root: string;
+  serverOutput(): string;
+  readonly clientEvents: string[];
+}
+
+const boardTrace = new AsyncLocalStorage<BoardTraceContext>();
+
+function extractBoardTiming(output: string): string[] {
+  return output.match(/^BOARD_TIMING \d+ [a-zA-Z0-9 -]+$/gm) ?? [];
+}
+
+let boardRequests = 0;
+
+function classifyBoardTimeout(
+  serverLines: readonly string[],
+  requestId: string,
+): string {
+  const requestServerLines = serverLines.filter((line) =>
+    line.endsWith(` request ${requestId}`),
+  );
+  if (!requestServerLines.some((line) => / server received /.test(line)))
+    return "request never reached the server";
+  if (requestServerLines.some((line) => / response headers /.test(line)))
+    return "answer was written but not received";
+  return "server was slow";
+}
+
 async function withBoard(
   run: (origin: string, setup: ReturnType<typeof fixture>) => Promise<void>,
   args: string[] = [],
@@ -94,10 +148,15 @@ async function withBoard(
   checkFiles = expectOnlyConfig,
   reuse?: ReturnType<typeof fixture>,
   preload?: string,
-  timing = false,
+  timing = true,
 ) {
   const setup = reuse ?? fixture();
   const { root, token, env, argv } = setup;
+  if (process.platform === "win32" && checkFiles !== expectOnlyConfig) {
+    const device = LocalState.deviceRecords(env.FORGE_DEVICE_ROOT);
+    const lease = await device.acquire(true);
+    await lease.close();
+  }
   const timingPreload = new URL("./store-timing.fixture.mjs", import.meta.url);
   const server = spawn(
     "node",
@@ -133,13 +192,21 @@ async function withBoard(
         .replaceAll(root, "[checkout path]"),
     ).toMatch(/^http:\/\//);
     try {
-      await run(ready!.result!.origin, setup);
+      await boardTrace.run(
+        { root, serverOutput: () => output, clientEvents: [] },
+        () => run(ready!.result!.origin, setup),
+      );
     } catch (cause) {
-      if (!timing) throw cause;
-      const trace = output.match(/^BOARD_TIMING \d+ [a-zA-Z0-9 -]+$/gm);
-      throw new Error(trace?.join("\n") ?? "No Board timing markers", {
-        cause,
-      });
+      if (
+        !timing ||
+        (cause instanceof Error && /^Board .+ timed out \(/.test(cause.message))
+      )
+        throw cause;
+      const trace = extractBoardTiming(output);
+      throw new Error(
+        trace.length > 0 ? trace.join("\n") : "No Board timing markers",
+        { cause },
+      );
     }
     checkFiles(root);
     return ready!.result!.origin;
@@ -159,18 +226,47 @@ async function wire(
   method = "GET",
   requestBody?: string,
 ) {
+  const ctx = boardTrace.getStore();
+  const requestId = String((boardRequests += 1));
+  const operation = `${method} ${path.split("?")[0]}`;
+  const label = `${operation} request ${requestId}`;
+  ctx?.clientEvents.push(
+    `CLIENT_TIMING ${Math.round(performance.now())} start ${label}`,
+  );
   const response = await fetch(origin + path, {
     method,
-    ...(headers ? { headers } : {}),
+    headers: { ...headers, "x-board-trace": requestId },
     ...(requestBody === undefined ? {} : { body: requestBody }),
     signal: AbortSignal.timeout(3000),
   }).catch((cause: unknown) => {
-    if (cause instanceof Error && cause.name === "TimeoutError")
-      throw new Error(`Board ${method} ${path.split("?")[0]} timed out`, {
-        cause,
-      });
+    if (cause instanceof Error && cause.name === "TimeoutError") {
+      ctx?.clientEvents.push(
+        `CLIENT_TIMING ${Math.round(performance.now())} timeout ${label}`,
+      );
+      const afterLines = ctx ? extractBoardTiming(ctx.serverOutput()) : [];
+      const diagnosis = classifyBoardTimeout(afterLines, requestId);
+      const details = ctx
+        ? [
+            ...ctx.clientEvents,
+            ...authorityDiagnostic(ctx.root, afterLines),
+            ...(afterLines.length > 0
+              ? afterLines
+              : ["No Board timing markers"]),
+          ].join("\n")
+        : "";
+      throw new Error(
+        `Board ${operation} timed out (${diagnosis})${details ? `\n${details}` : ""}`,
+        { cause },
+      );
+    }
+    ctx?.clientEvents.push(
+      `CLIENT_TIMING ${Math.round(performance.now())} error ${label}`,
+    );
     throw cause;
   });
+  ctx?.clientEvents.push(
+    `CLIENT_TIMING ${Math.round(performance.now())} end ${label} ${response.status}`,
+  );
   const body: unknown = await response.json();
   return { status: response.status, body };
 }
@@ -1616,5 +1712,102 @@ test(
       code: "ECONNREFUSED",
     });
   },
+  timeout,
+);
+
+test(
+  "timeout classification separates never reached, slow server, and lost answer",
+  () => {
+    const lines = [
+      "BOARD_TIMING 10 server received POST request 1",
+      "BOARD_TIMING 11 server received POST request 11",
+      "BOARD_TIMING 15 device records open end",
+      "BOARD_TIMING 20 response headers 201 request 11",
+    ];
+    expect(classifyBoardTimeout(lines, "2")).toBe(
+      "request never reached the server",
+    );
+    expect(classifyBoardTimeout(lines, "1")).toBe("server was slow");
+    expect(classifyBoardTimeout(lines, "11")).toBe(
+      "answer was written but not received",
+    );
+  },
+  timeout,
+);
+
+test(
+  "a stalled POST reports server was slow with client and server timing markers",
+  () => {
+    const stall = `import { registerHooks } from "node:module";
+      registerHooks({
+        load(url, context, next) {
+          const loaded = next(url, context);
+          if (!url.endsWith("/state-families.js")) return loaded;
+          return {
+            ...loaded,
+            source: "await new Promise((resolve) => setTimeout(resolve, 3500).unref());\\n" + loaded.source,
+          };
+        },
+      });`;
+    const preload = `data:text/javascript,${encodeURIComponent(stall)}`;
+    return withBoard(
+      async (origin, { token }) => {
+        let caught: unknown;
+        try {
+          await channelRequest(origin, token, "slow");
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught).toBeInstanceOf(Error);
+        const message = (caught as Error).message;
+        expect(message).toContain(
+          "Board POST /channels timed out (server was slow)",
+        );
+        expect(message).toMatch(
+          /CLIENT_TIMING \d+ start POST \/channels request \d+/,
+        );
+        expect(message).toMatch(
+          /CLIENT_TIMING \d+ timeout POST \/channels request \d+/,
+        );
+        expect(message).toMatch(
+          /BOARD_TIMING \d+ server received POST request \d+/,
+        );
+      },
+      [],
+      "SIGTERM",
+      () => {},
+      undefined,
+      preload,
+    );
+  },
+  timeout,
+);
+
+test(
+  "a held project authority reports a pending BEGIN and contention at timeout",
+  () =>
+    withBoard(
+      async (origin, { root, token }) => {
+        const holder = new Database(join(root, ".forge/authority.lock"));
+        try {
+          holder.run("BEGIN IMMEDIATE");
+          await expect(
+            postMessage(origin, token, { channel: "ops", text: "posted" }),
+          ).rejects.toThrow(
+            /project authority BEGIN pending for \d+ ms - busy at probe/,
+          );
+        } finally {
+          holder.close();
+        }
+        expect(
+          authorityDiagnostic(root, [
+            "BOARD_TIMING 1 project authority BEGIN start 1",
+          ])[0],
+        ).toContain("free at probe");
+      },
+      [],
+      "SIGTERM",
+      () => {},
+    ),
   timeout,
 );

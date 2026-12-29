@@ -1,7 +1,13 @@
 import type { Tool } from "@modelcontextprotocol/server";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/server/validators/ajv";
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -15,6 +21,10 @@ import {
   type Assembly,
 } from "../../src/assembly/index.ts";
 import { assemblyMcp } from "../../src/assembly/mcp.ts";
+import { REPORT_SOURCE } from "../../src/assembly/reports.ts";
+import { isAgentCallable } from "../../src/contract/mcp.ts";
+import { mcpToolName } from "../../src/contract/naming.ts";
+import { parseProductRegistry } from "../../tools/product/model.ts";
 import { relay } from "../fixtures/owner-approval.ts";
 
 setDefaultTimeout(30_000);
@@ -247,6 +257,18 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
         expect(created).toMatchObject({ ok: true });
         expect(typeof created.result?.id).toBe("string");
         const issueInput = { id: created.result!.id };
+        const catalogInput = {
+          schemaVersion: "forge.invocation/1",
+          requestId: "catalog-call",
+          op: "sample.scalar",
+          input: exampleInput,
+          caller: "agent",
+          context: localContext(
+            running,
+            { kind: "agent", id: "fixture" },
+            "fixture",
+          ),
+        };
         const cases = [
           ["issue_create", createInput, created],
           ["issue_claim", issueInput, await call("issue_claim", issueInput)],
@@ -262,6 +284,11 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
             exampleInput,
             await call("sample_scalar", exampleInput),
           ],
+          [
+            "catalog_call",
+            catalogInput,
+            await call("catalog_call", catalogInput),
+          ],
         ] as const;
         for (const [name, , envelope] of cases) {
           expect(envelope, name).toMatchObject({ ok: true, status: "OK" });
@@ -269,6 +296,7 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
         }
         expect(cases[4][2]).toMatchObject({ result: ["abcdef"] });
         expect(cases[5][2]).toMatchObject({ result: "abcdef" });
+        expect(cases[6][2]).toMatchObject({ result: "abcdef" });
         const failures: string[] = [];
         for (const tool of tools) {
           for (const side of ["inputSchema", "outputSchema"] as const) {
@@ -300,6 +328,14 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
           });
           expect(customInput(args)).toMatchObject({ valid: false });
         }
+        for (const at of ["2026-07-28", "2026-07-28T00:00:00"]) {
+          const args = { ...exampleInput, at };
+          expect(await call("sample_scalar", args)).toMatchObject({
+            ok: false,
+            error: { code: "INPUT_INVALID" },
+          });
+          expect(customInput(args)).toMatchObject({ valid: false });
+        }
       });
     } finally {
       capture.mockRestore();
@@ -308,3 +344,185 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
     }
   });
 }
+
+test("every first-party MCP tool, listed by default or not, advertises an output schema that compiles offline", async () => {
+  const { createAssembly: createBuiltAssembly } =
+    await import("#built-assembly");
+  const registry = parseProductRegistry(
+    JSON.parse(
+      readFileSync(new URL("../../docs/product.json", import.meta.url), "utf8"),
+    ) as unknown,
+  );
+  const builtins = [
+    ...new Set([...Object.keys(firstPartyBlocks), REPORT_SOURCE.builtin]),
+  ];
+  const root = mkdtempSync(join(tmpdir(), "forge-mcp-first-party-"));
+  let assembly: Assembly | undefined;
+  try {
+    mkdirSync(join(root, ".forge"));
+    writeFileSync(
+      join(root, ".forge", "config.yaml"),
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: Object.fromEntries(
+          builtins.map((builtin) => [
+            builtin.slice("forge/".length),
+            {
+              source: { builtin },
+              ...(builtin === "forge/check"
+                ? { config: { commands: { test: "git --version" } } }
+                : {}),
+            },
+          ]),
+        ),
+        mcp: {
+          budget: 512,
+          expose: registry.features
+            .flatMap(({ operations }) => operations)
+            .filter(({ cli }) => cli !== "source-only")
+            .map(({ declaredOp }) => declaredOp),
+        },
+      }),
+    );
+    const running = await createBuiltAssembly({
+      root,
+      deviceRoot: join(root, "device"),
+      providers: { env: {} },
+    });
+    assembly = running;
+    expect(running.catalog.unavailable()).toEqual([]);
+    const callable = await running.withTrust(() =>
+      running
+        .mcpMetadata()
+        .candidates.filter(({ declaration }) => isAgentCallable(declaration))
+        .map(({ op }) => mcpToolName(op)),
+    );
+    await withWire(running, "2026-07-28", async (rpc) => {
+      const tools = (await rpc("tools/list")).result?.tools ?? [];
+      const names = tools.map(({ name }) => name);
+      expect(names).toContain("memory_rules");
+      expect(callable).toContain("memory_rules");
+      expect(callable.filter((name) => !names.includes(name!))).toEqual([]);
+      const failures: string[] = [];
+      for (const tool of tools) {
+        try {
+          compile(tool.outputSchema);
+        } catch (error) {
+          failures.push(`${tool.name}: ${String(error)}`);
+        }
+      }
+      expect(failures).toEqual([]);
+      const rules = await rpc("tools/call", {
+        name: "memory_rules",
+        arguments: { notes: true },
+      });
+      const envelope = rules.result?.structuredContent;
+      expect(envelope).toMatchObject({
+        ok: true,
+        op: "memory.rules",
+        status: "OK",
+      });
+      const advertised = tools.find(({ name }) => name === "memory_rules");
+      expect(compile(advertised?.outputSchema)(envelope)).toMatchObject({
+        valid: true,
+      });
+    });
+  } finally {
+    await assembly?.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function writeAnchorBlock(root: string) {
+  const write = (path: string, value: unknown) =>
+    writeFileSync(join(root, "dupe", path), JSON.stringify(value));
+  mkdirSync(join(root, "dupe", "schemas"), { recursive: true });
+  write("forge.block.json", {
+    schemaVersion: "forge.block/1",
+    id: "example.org/dupe",
+    version: "1.0.0",
+    authorAbi: "forge.author/v2",
+    profile: "trusted-action/v2",
+    entry: "entry.cjs",
+    docs: "docs.json",
+    files: ["schemas/a.json", "schemas/b.json"],
+    operations: {
+      "dupe.echo": {
+        input: "schemas/input.json",
+        output: "schemas/output.json",
+        context: "stateless",
+        effects: [],
+        idempotent: true,
+        callers: ["agent", "human"],
+        stability: "stable",
+        timeoutMs: 1000,
+      },
+    },
+  });
+  write("docs.json", {
+    operations: { "dupe.echo": { title: "dupe.echo", summary: "Echo." } },
+  });
+  write("schemas/input.json", {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    required: ["a", "b"],
+    properties: { a: { $ref: "a.json" }, b: { $ref: "b.json" } },
+    additionalProperties: false,
+  });
+  write("schemas/a.json", { type: "string", "x-note": { $anchor: "shared" } });
+  write("schemas/b.json", { type: "string", "x-note": { $anchor: "shared" } });
+  write("schemas/output.json", { type: "string" });
+  writeFileSync(
+    join(root, "dupe", "entry.cjs"),
+    `module.exports = { "dupe.echo": ({ input }) => input.a };`,
+  );
+}
+
+test("MCP tools/list refuses a duplicate extension anchor over the wire", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-mcp-anchor-"));
+  let assembly: Assembly | undefined;
+  try {
+    mkdirSync(join(root, ".forge"));
+    writeAnchorBlock(root);
+    writeFileSync(
+      join(root, ".forge", "config.yaml"),
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: { dupe: { source: { path: "./dupe" } } },
+        mcp: { expose: ["dupe.echo"] },
+      }),
+    );
+    const running = await createAssembly({
+      root,
+      deviceRoot: join(root, "device"),
+      providers: { env: {} },
+    });
+    assembly = running;
+    const invoke = (op: string, input: unknown) =>
+      running.catalog.invoke({
+        schemaVersion: "forge.invocation/1",
+        requestId: `anchor-${op}`,
+        op,
+        input,
+        caller: "human",
+        context: localContext(
+          running,
+          { kind: "human", id: "fixture" },
+          "fixture",
+        ),
+      });
+    const checked = await invoke("block.check", { path: "./dupe" });
+    expect(checked).toMatchObject({ ok: true });
+    if (!checked.ok) throw new Error(JSON.stringify(checked));
+    const { digest } = checked.result as { digest: string };
+    expect(await relay(invoke, "block.admit", { digest })).toMatchObject({
+      ok: true,
+    });
+    await expect(
+      withWire(running, "2026-07-28", async () => {}),
+    ).rejects.toThrow(/cannot publish its input schema.*\$anchor/);
+  } finally {
+    await assembly?.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);

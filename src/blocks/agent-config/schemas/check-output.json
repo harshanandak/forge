@@ -9,9 +9,25 @@
     "skills",
     "variables",
     "unsupported",
+    "blocks",
     "trust"
   ],
   "properties": {
+    "sync": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "unavailable",
+          "no upstream",
+          "ahead",
+          "behind",
+          "split",
+          "uncommitted",
+          "pulled, not applied",
+          "up to date"
+        ]
+      }
+    },
     "profile": {
       "type": "string"
     },
@@ -74,10 +90,36 @@
         "type": "string"
       }
     },
+    "excluded": { "type": "array", "items": { "type": "string" } },
     "unsupported": {
       "type": "array",
       "items": {
         "type": "string"
+      }
+    },
+    "blocks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "package",
+          "version",
+          "digest",
+          "state",
+          "missingEffects"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "package": { "type": "string" },
+          "version": { "type": "string" },
+          "digest": { "type": "string" },
+          "state": {
+            "enum": ["admission_required", "grants_required", "approved"]
+          },
+          "missingEffects": { "type": "array", "items": { "type": "string" } }
+        }
       }
     },
     "trust": {

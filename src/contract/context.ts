@@ -54,8 +54,8 @@ function missingError(
     code: "CONTEXT_MISSING",
     message: `this ${variant} operation needs ${missing.join(", ")}, which the request did not supply`,
     missing,
-    retry: "safe",
-    repair: `supply ${missing.join(", ")} in the request context and call again`,
+    retry: "never",
+    repair: `Run forge catalog describe <operation> and supply ${missing.join(", ")} in the request context and call again`,
   };
 }
 

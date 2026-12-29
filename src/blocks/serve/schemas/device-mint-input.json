@@ -25,6 +25,7 @@
     "harness": {
       "type": "string"
     },
+    "publicKey": { "type": "string" },
     "ttlMs": {
       "type": "integer",
       "minimum": 1

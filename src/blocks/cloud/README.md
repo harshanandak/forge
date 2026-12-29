@@ -31,8 +31,33 @@ self-hosted `forge serve` instead: it stores the resolved base URL and a device 
 `forge serve device mint` in the same private credential file and binding, read only from stdin or a
 file and never printed. URLs may be direct http(s) origins, `ssh://user@host[:port]` (a supervised
 SSH tunnel), `cloudflared://<serve-port>` (a supervised Cloudflare quick tunnel), or
-`tailscale://<machine>` (resolved through the tailscale CLI). `forge remote status` reports the
-connection and `forge remote disconnect` removes it and stops any tunnel supervisor.
+`tailscale://<machine>` (resolved through the tailscale CLI). Connect first reads the project
+once with the token. If the server refuses it, connect fails with the server's code and saves nothing.
+The server does not send the token's expiry, so none is stored or shown. `forge remote status` says
+`configured`: it reports what is saved on this device and does not contact the server. Run
+`forge issue list` to check the connection. `forge remote disconnect` removes it and stops any tunnel supervisor.
+
+Dump allows 12 days overall. If interrupted, the server is unchanged. Discard any folder marked `.incomplete` and retry in a new folder. Adjust `operationTimeouts["cloud.remote-dump"]` in milliseconds within `runtime.timeoutMs` if needed.
+
+Restore allows 12 days overall. An interruption leaves local pages unchanged. Check server status before restarting at page 0 because the last page may have committed. Adjust `operationTimeouts["cloud.remote-restore"]` in milliseconds within `runtime.timeoutMs` if needed.
+
+Run `forge remote dump <origin> --project <project> --admin-token-file <private-file> --out <new-folder>`
+to save v2 restore pages in filename order. A folder containing `.incomplete` is unusable.
+
+Run `forge remote restore <origin> --project <project> --admin-token-file <private-file> --from <folder>`
+on an empty v2 target. Retries restart at page 0. Keep the table totals and `stopWindow`.
+
+Owners can run `forge remote status <origin> --project <project> --admin-token-file <private-file>`
+outside a checkout to read v2 dump capacity or v3 checkpoint and restore state.
+
+`forge remote hold <url> --project <name> --admin-token-env <NAME>` shows whether
+the project is free, held or reserved for a named move. It works without a checkout.
+For a hold, it shows the host's time and the device the client reported, which is not verified.
+Holds placed by older versions say "not recorded".
+Use `--admin-token-file <path>` instead to read a private file. Upgrade older hosts first.
+For a plain hold, add `--release --confirm-stopped` only when certain the earlier move
+stopped. Releasing during a move can lose writes. If the move finished and the target
+may be accepting writes, keep the source held. This command cannot cancel a reservation.
 
 `forge remote migrate <url> --source-admin-token-file <p> --target-admin-token-file <p> [--project <name>]`
 moves the bound Forge Cloud project to an empty forge serve project. It holds the source, exports and
@@ -42,6 +67,8 @@ for the session that ran the command; another session gets `AUTH_DEVICE_MISMATCH
 printed. The source stays held as the rollback snapshot; a failure that can leave it held names the
 release call. A rerun uses `.forge/remote-migrate.json`, a local file without secrets, to finish an
 interrupted promotion instead of starting over. The journal is removed when migration succeeds.
+`--preview` only reads both hosts, in either direction, and changes no project data and nothing in this
+checkout. It reports blockers, steps, approvals and unknowns. A move to Forge Cloud can only be previewed.
 
 The block calls the `forge.cloud-login@1` service, which owns the HTTPS client, the private
 credential file and the binding file. It also opens the code link through the process adapter

@@ -1,10 +1,14 @@
 import { join } from "node:path";
 import type { SqlDatabase } from "../ports/store.ts";
 import { fail } from "./errors.ts";
-import type { Registry } from "./registry.ts";
+import type { ProjectRecord, Registry } from "./registry.ts";
 import { isServeProjectName } from "./project-name.ts";
+import { switchToWal } from "./wal.ts";
 
 export type OpenProjectDatabase = (path: string) => Promise<SqlDatabase>;
+export type OpenProjectReadOnly = (
+  path: string,
+) => Promise<SqlDatabase | undefined>;
 export type CloseProjectDatabase = (db: SqlDatabase) => Promise<void> | void;
 
 export interface ProjectHandle {
@@ -18,8 +22,10 @@ export class ProjectStore {
   readonly #registry: Registry;
   readonly #open: OpenProjectDatabase;
   readonly #closeDb: CloseProjectDatabase | undefined;
+  readonly #openReadOnly: OpenProjectReadOnly | undefined;
   readonly #dataDir: string;
   readonly #handles = new Map<string, Promise<ProjectHandle>>();
+  readonly #checks = new Set<Promise<unknown>>();
   #closing = false;
   #closePromise: Promise<void> | undefined;
 
@@ -28,11 +34,13 @@ export class ProjectStore {
     dataDir: string,
     open: OpenProjectDatabase,
     closeDb?: CloseProjectDatabase,
+    openReadOnly?: OpenProjectReadOnly,
   ) {
     this.#registry = registry;
     this.#dataDir = dataDir;
     this.#open = open;
     this.#closeDb = closeDb;
+    this.#openReadOnly = openReadOnly;
   }
 
   pathFor(projectId: string): string {
@@ -53,19 +61,60 @@ export class ProjectStore {
     (db as unknown as { close?: () => void }).close?.();
   }
 
+  assertOpen(): void {
+    if (this.#closing) throw fail("UNAVAILABLE", "Serve is shutting down");
+  }
+
+  opened(projectId: string): Promise<ProjectHandle> | undefined {
+    return this.#handles.get(projectId);
+  }
+
+  async inspect<T>(
+    projectId: string,
+    read: (db: SqlDatabase, seal: string) => Promise<T>,
+  ): Promise<T | undefined> {
+    const check = this.#inspect(projectId, read);
+    this.#checks.add(check);
+    try {
+      return await check;
+    } finally {
+      this.#checks.delete(check);
+    }
+  }
+
+  async #inspect<T>(
+    projectId: string,
+    read: (db: SqlDatabase, seal: string) => Promise<T>,
+  ): Promise<T | undefined> {
+    const record = this.#registry.project(projectId);
+    const seal = this.#registry.existingSeal(projectId);
+    if (record === undefined || seal === undefined) return undefined;
+    const db = await this.#openReadOnly?.(this.#pathOf(record));
+    if (db === undefined) return undefined;
+    try {
+      return await read(db, seal);
+    } finally {
+      await this.#closeDatabase(db);
+    }
+  }
+
+  #pathOf(record: ProjectRecord): string {
+    return record.path === "" ? this.pathFor(record.projectId) : record.path;
+  }
+
   async open(projectId: string): Promise<ProjectHandle> {
     if (!isServeProjectName(projectId))
       throw fail("INPUT_INVALID", "project must be a valid project name");
-    if (this.#closing) throw fail("UNAVAILABLE", "Serve is shutting down");
+    this.assertOpen();
     const cached = this.#handles.get(projectId);
     if (cached !== undefined) return cached;
     const record = this.#registry.project(projectId);
     if (record === undefined) throw fail("NOT_FOUND", "No such project");
     const pending = (async (): Promise<ProjectHandle> => {
-      const path = record.path === "" ? this.pathFor(projectId) : record.path;
+      const path = this.#pathOf(record);
       const db = await this.#open(path);
       try {
-        db.exec("PRAGMA journal_mode=WAL");
+        await switchToWal(db);
         return { projectId, path, db, seal: this.#registry.sealFor(projectId) };
       } catch (error) {
         try {
@@ -89,16 +138,21 @@ export class ProjectStore {
     handle.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   }
 
-  closeAll(): Promise<void> {
-    this.#closePromise ??= this.#closeAll().catch((error: unknown) => {
-      this.#closePromise = undefined;
-      throw error;
-    });
+  closeAll({
+    checkpoint = true,
+  }: { checkpoint?: boolean } = {}): Promise<void> {
+    this.#closePromise ??= this.#closeAll(checkpoint).catch(
+      (error: unknown) => {
+        this.#closePromise = undefined;
+        throw error;
+      },
+    );
     return this.#closePromise;
   }
 
-  async #closeAll(): Promise<void> {
+  async #closeAll(checkpoint: boolean): Promise<void> {
     this.#closing = true;
+    await Promise.allSettled(this.#checks);
     const pending = [...this.#handles.entries()];
     const handles = await Promise.allSettled(
       pending.map(([, promise]) => promise),
@@ -113,7 +167,7 @@ export class ProjectStore {
       }
       let failed = false;
       try {
-        this.checkpoint(settled.value);
+        if (checkpoint) this.checkpoint(settled.value);
       } catch (error) {
         failed = true;
         errors.push(error);

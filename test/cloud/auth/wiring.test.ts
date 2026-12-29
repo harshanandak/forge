@@ -1,3 +1,4 @@
+import { transactionalKv } from "../../../cloud/conformance/storage.ts";
 import { expect, mock, spyOn, test } from "bun:test";
 import {
   entries,
@@ -328,12 +329,8 @@ async function ownerFixture(
           return { toArray: () => rows };
         },
       },
-      transactionSync: (body) => db.transaction(body)(),
+      ...transactionalKv(values, (body) => db.transaction(body)()),
       get: (key) => Promise.resolve(values.get(key)),
-      put: (key, value) => {
-        values.set(key, value);
-        return Promise.resolve();
-      },
       delete: (key) => Promise.resolve(values.delete(key)),
     },
   });
@@ -1112,5 +1109,16 @@ test("configured metadata uses the configured issuer despite a mismatched Host",
         ? { authorization_servers: [issuer] }
         : { issuer },
     );
+    const mismatch = await f.worker.fetch(
+      new Request(`https://lookalike.example${path}`),
+      f.env,
+    );
+    expect(mismatch.status).toBe(503);
+    expect(await mismatch.json()).toMatchObject({
+      error: {
+        code: "AUTH_CONFIG_UNAVAILABLE",
+        variable: "CLERK_REDIRECT_URI",
+      },
+    });
   }
 }, 30_000);

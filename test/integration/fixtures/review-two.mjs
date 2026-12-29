@@ -160,6 +160,30 @@ function block(path, noun) {
   );
   return manifest;
 }
+const trackerOperations = (noun, operation) =>
+  Object.fromEntries(
+    [
+      ["create", "project", undefined, "write", false],
+      ["show", "project", undefined, "read", true],
+      ["list", "project", undefined, "read", true],
+      ["update", "leased", "held", "write", false],
+      ["comment", "project", undefined, "write", false],
+      ["claim", "leased", "acquire", "write", false],
+      ["renew", "leased", "held", "write", false],
+      ["release", "leased", "held", "write", false],
+      ["close", "leased", "held", "write", false],
+    ].map(([verb, context, leaseMode, access, idempotent]) => [
+      `${noun}.${verb}`,
+      {
+        ...operation,
+        args: undefined,
+        context,
+        leaseMode,
+        effects: access === "write" ? [`${noun}:write`] : [],
+        idempotent,
+      },
+    ]),
+  );
 const rewrite = (path, file, value) =>
   writeFileSync(join(path, file), JSON.stringify(value));
 const cases = [
@@ -573,16 +597,34 @@ try {
       mkdirSync(root);
       const consumer = block(join(root, "client"), "client");
       consumer.requires = [
-        { slot: "cache", interface: "example.cache@1", optional: true },
+        { slot: "cache", interface: "forge.tracker@1", optional: true },
       ];
       rewrite(join(root, "client"), "forge.block.json", consumer);
       const provider = block(join(root, "provider"), "provider");
       provider.provides = [
-        { interface: "example.cache@1.0.0", noun: "provider" },
+        { interface: "forge.tracker@1.0.0", noun: "provider" },
       ];
+      Object.assign(
+        provider.operations,
+        trackerOperations("provider", provider.operations["provider.echo"]),
+      );
+      rewrite(join(root, "provider"), "docs.json", {
+        operations: Object.fromEntries(
+          Object.keys(provider.operations).map((op) => [
+            op,
+            { title: "Echo", summary: "Echo." },
+          ]),
+        ),
+      });
       rewrite(join(root, "provider"), "forge.block.json", provider);
       const entries = [
-        ["client", { source: { path: "./client" } }],
+        [
+          "client",
+          {
+            source: { path: "./client" },
+            ...(order === "unbound" ? {} : { bind: { cache: "provider" } }),
+          },
+        ],
         ...(order === "unbound"
           ? []
           : [["provider", { source: { path: "./provider" } }]]),
@@ -671,7 +713,16 @@ try {
         `${name}: config show must retain readable invalid configuration`,
       );
       assert.equal(show.result.valid, false);
-      assert.equal(show.error.message, show.result.problems.join("\n"));
+      assert.equal(
+        show.error.message,
+        show.result.problems
+          .map((problem) =>
+            problem.startsWith(".forge/config.yaml")
+              ? `Project ${name}: ${problem}`
+              : problem,
+          )
+          .join("\n"),
+      );
       assert.equal(
         show.result.instances.find((entry) => entry.name === "bad").enabled,
         false,
@@ -943,7 +994,7 @@ try {
     const path = join(root, "probe");
     const manifest = block(path, "inspect");
     const legacy = "forge/report";
-    manifest.id = legacy;
+    manifest.id = "acme/report";
     manifest.requires = [{ slot: "records", interface: "forge.state@1" }];
     manifest.operations["inspect.echo"].context = "device";
     rewrite(path, "forge.block.json", manifest);

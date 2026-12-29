@@ -25,6 +25,7 @@ import type {
 } from "../../ports/config-codec.ts";
 import { atomicSource } from "./layers.ts";
 import {
+  canonicalJson,
   formatPointer,
   isObject,
   type JsonObject,
@@ -181,6 +182,21 @@ export function checkInstanceConfig(
   }
 }
 
+function withMovedItems(
+  before: readonly unknown[],
+  after: readonly unknown[],
+): unknown[] {
+  const was = before.map(canonicalJson);
+  const now = after.map(canonicalJson);
+  const left = new Set(was.filter((item, i) => item !== now[i]));
+  const moved = new Set(
+    now.filter((item, i) => item !== was[i] && left.has(item)),
+  );
+  return after.map((item, i) =>
+    moved.has(was[i]!) || moved.has(now[i]!) ? item : before[i],
+  );
+}
+
 /** The file bytes for a document, or null to remove the file because nothing is configured. */
 export function encodeDocument(
   document: JsonObject,
@@ -189,10 +205,11 @@ export function encodeDocument(
   before: JsonObject = emptyDocument(),
   warn?: (message: string) => void,
   limits: ParseLimits = DEFAULT_PARSE_LIMITS,
+  keepFile = false,
 ): Uint8Array | null {
   if (original !== undefined && jsonEqual(before, document))
     return new TextEncoder().encode(original);
-  if (configuresNothing(document)) return null;
+  if (!keepFile && configuresNothing(document)) return null;
   const valid = (text: string): boolean => {
     const parsed = codec.decode(text, limits);
     return (
@@ -219,6 +236,11 @@ export function encodeDocument(
         const instance = isObject(blocks) ? blocks[String(path[1])] : undefined;
         if (isObject(instance) && Object.hasOwn(instance, String(path[3])))
           edits.push({ path, from: [...path.slice(0, 2), path[3]!], value: a });
+      }
+      if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) {
+        const moved = withMovedItems(a, b);
+        if (!jsonEqual(a, moved)) edits.push({ path, value: moved });
+        a = moved;
       }
       if (
         (isObject(a) && isObject(b) && !atomicSource(path.map(String))) ||

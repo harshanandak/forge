@@ -1,0 +1,131 @@
+{
+  "schemaVersion": "forge.block/1",
+  "id": "forge/mesh",
+  "version": "0.1.0",
+  "authorAbi": "forge.author/v2",
+  "profile": "trusted-action/v2",
+  "entry": "entry.cjs",
+  "requires": [],
+  "operations": {
+    "mesh.key": {
+      "input": "schemas/key-input.json",
+      "output": "schemas/key-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "mesh.trust": {
+      "args": ["name"],
+      "input": "schemas/trust-input.json",
+      "output": "schemas/trust-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "mesh.untrust": {
+      "args": ["name"],
+      "input": "schemas/untrust-input.json",
+      "output": "schemas/untrust-input.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "mesh.listen": {
+      "input": "schemas/listen-input.json",
+      "output": "schemas/listen-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 2147483647,
+      "effects": ["external:network", "external:process"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "mesh.status": {
+      "args": ["name"],
+      "input": "schemas/status-input.json",
+      "output": "schemas/status-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["external:network", "external:process"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "mesh.files": {
+      "args": ["mode"],
+      "input": "schemas/files-input.json",
+      "output": "schemas/files-input.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "mesh.list": {
+      "args": ["name", "path"],
+      "input": "schemas/list-input.json",
+      "output": "schemas/list-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["external:network", "external:process"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "mesh.tools-add": {
+      "input": "schemas/tools-add.json",
+      "output": "schemas/tools-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental",
+      "cli": "mesh.tools.add",
+      "args": ["name"]
+    },
+    "mesh.tools-off": {
+      "input": "schemas/tools-empty.json",
+      "output": "schemas/tools-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental",
+      "cli": "mesh.tools.off"
+    },
+    "mesh.tools-on": {
+      "input": "schemas/tools-empty.json",
+      "output": "schemas/tools-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental",
+      "cli": "mesh.tools.on"
+    }
+  },
+  "docs": "docs.json"
+}

@@ -1,5 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { execFile, spawn } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -69,11 +70,11 @@ const targetFor = (op: string): McpCandidate => ({
   inputSchema: schemas[op]!,
 });
 
-function fixture() {
+function fixture(folder = "config") {
   const work = realpathSync.native(
     mkdtempSync(join(tmpdir(), "forge-agent-config-apply-")),
   );
-  const root = join(work, "config");
+  const root = join(work, folder);
   const home = join(work, "home");
   const deviceRoot = join(work, "device");
   mkdirSync(home);
@@ -358,9 +359,15 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
   f.write(join(f.home, ".hermes/SOUL.md"), "My own notes.\n");
 
   const checkV1 = f.cli(["setup", "check", "--json"]).envelope;
-  if (!checkV1.ok) throw new Error("check failed");
   const digestV1 = (checkV1.result as { digest: string }).digest;
-  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  expect(checkV1).toMatchObject({
+    ok: false,
+    status: "FAIL",
+    result: {
+      digest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) as string,
+    },
+  });
+  expect((await f.approveOp("setup.trust")).ok).toBe(false);
   f.config(
     PIN_PATH,
     JSON.stringify(signBundlePin("personal", 2, digestV1, privPem)),
@@ -441,7 +448,7 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
   const trustedSame = await f.approveOp("setup.trust", {});
   expect(trustedSame).toMatchObject({
     ok: true,
-    result: { profile: "personal", revision: 3 },
+    result: { profile: "personal", revision: 2 },
   });
   const rerun = f.cli(["setup", "apply", "--non-interactive", "--json"], {
     DOCS_TOKEN: "ok",
@@ -450,8 +457,8 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
   expect(rerun.envelope).toMatchObject({
     ok: true,
     result: {
-      revision: 3,
-      source: "local-pin",
+      revision: 2,
+      source: "signed-pin",
       changedSections: [],
       written: [],
     },
@@ -462,6 +469,7 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
   expect(rerunJournal.status).toBe("committed");
 
   f.config("instructions/shared/behavior.md", "Tampered.\n");
+  expect((await f.approveOp("setup.trust")).ok).toBe(false);
   const tampered = f.cli(["setup", "apply", "--non-interactive", "--json"], {
     DOCS_TOKEN: "ok",
   });
@@ -485,25 +493,35 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
     error: { code: "INPUT_CONFLICT" },
   });
   expect(rollbackPrompts).toBe(0);
+  expect((await f.approveOp("setup.trust")).ok).toBe(false);
+  const otherKey = generateKeyPairSync("ed25519")
+    .privateKey.export({ type: "pkcs8", format: "pem" })
+    .toString();
+  f.config(
+    PIN_PATH,
+    JSON.stringify(signBundlePin("personal", 2, digestV1, otherKey)),
+  );
+  expect((await f.approveOp("setup.trust")).ok).toBe(false);
+  expect(
+    f.cli(["setup", "apply", "--non-interactive", "--json"], {
+      DOCS_TOKEN: "ok",
+    }).envelope.ok,
+  ).toBe(false);
 
   rmSync(join(f.root, PIN_PATH));
-  f.config("instructions/shared/behavior.md", "Be direct and brief.\n");
-  const trustedAfterSigned = await f.approveOp("setup.trust", {});
-  expect(trustedAfterSigned).toMatchObject({
-    ok: true,
-    result: { profile: "personal", revision: 4 },
-  });
-  const appliedLocal = f.cli(
-    ["setup", "apply", "--non-interactive", "--json"],
-    {
+  expect((await f.approveOp("setup.trust")).ok).toBe(false);
+  expect(
+    f.cli(["setup", "apply", "--non-interactive", "--json"], {
       DOCS_TOKEN: "ok",
-    },
+    }).envelope.ok,
+  ).toBe(false);
+  expect((await f.nodeApply({}, { DOCS_TOKEN: "ok" }).done).envelope.ok).toBe(
+    false,
   );
-  expect(appliedLocal.exitCode).toBe(0);
-  expect(appliedLocal.envelope).toMatchObject({
-    ok: true,
-    result: { revision: 4, source: "local-pin" },
-  });
+  f.config(
+    PIN_PATH,
+    JSON.stringify(signBundlePin("personal", 2, digestV1, privPem)),
+  );
 
   writeFileSync(
     join(f.deviceRoot, "agent-config-journal.json"),
@@ -522,7 +540,7 @@ test("setup apply journals writes, projects files cleanly, verifies signed pins 
     readFileSync(join(f.deviceRoot, "agent-config-journal.json"), "utf8"),
   ) as { status: string };
   expect(committedJournal.status).toBe("committed");
-});
+}, 60000);
 
 test("a committed journal without backup metadata remains readable", async () => {
   using f = fixture();
@@ -1015,6 +1033,44 @@ function configureRoute(f: ReturnType<typeof fixture>) {
   return { first, second, options, manifest, policy };
 }
 
+test("a legacy scope accepts an unused denied placement but never routes to it", async () => {
+  using f = fixture();
+  const { manifest, first, second, options } = configureRoute(f);
+  manifest.profile.routingScope.placements.foreign = {
+    provider: "opencode",
+    model: "gamma",
+    zoneOrOrg: "personal",
+  };
+  f.config("agent-config.yaml", JSON.stringify(manifest));
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  expect(
+    f.cli(["setup", "apply", "--non-interactive", "--json"]).exitCode,
+  ).toBe(0);
+  expect(
+    f.cli(
+      [
+        "setup",
+        "route",
+        "--role",
+        "build",
+        "--explicit",
+        '["foreign"]',
+        "--json",
+      ],
+      {
+        FORGE_QUOTA_SNAPSHOT: undefined,
+      },
+    ).envelope,
+  ).toMatchObject({
+    ok: true,
+    result: {
+      primary: { ...first, options },
+      fallbacks: [{ ...second, options: {} }],
+    },
+  });
+}, 60_000);
+
 test("setup route accepts USERPROFILE without HOME on Windows and requires HOME on POSIX", async () => {
   using f = fixture();
   configureRoute(f);
@@ -1077,6 +1133,7 @@ test("setup route verifies committed ownership and returns only trusted placemen
     fallbacks: [{ ...second, options: {} }],
     quota: {
       size: "normal",
+      chosenWithoutUsage: true,
       candidates: [
         {
           provider: "codex",
@@ -1107,7 +1164,7 @@ test("setup route verifies committed ownership and returns only trusted placemen
     route(4);
   }
   writeFileSync(journal, original);
-  const installed = join(f.home, ".agent-state/routing-policy.json");
+  const installed = join(f.home, ".agent-state/forge-routing-policy.json");
   writeFileSync(installed, policy + " ");
   route(4);
   renameSync(installed, installed + ".missing");
@@ -1128,6 +1185,130 @@ test("setup route verifies committed ownership and returns only trusted placemen
   f.config("agent-config.yaml", JSON.stringify(manifest));
   expect((await f.approveOp("setup.trust")).ok).toBe(false);
   route(4);
+});
+
+const ownPolicy = ".agent-state/forge-routing-policy.json";
+const formerPolicy = ".agent-state/routing-policy.json";
+const otherToolPolicy = JSON.stringify({
+  schemaVersion: "forge.routing-policy/2",
+  managedBy: "other-tool",
+  projects: {},
+  reviews: {},
+});
+
+async function appliedRoute(f: ReturnType<typeof fixture>) {
+  const { policy } = configureRoute(f);
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  const apply = () => f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  const routeExit = () =>
+    f.cli(["setup", "route", "--role", "build", "--json"]).exitCode;
+  return { policy, apply, routeExit };
+}
+
+function rollback(f: ReturnType<typeof fixture>) {
+  const { stdout } = Bun.spawnSync(
+    [
+      Bun.which("node")!,
+      resolve(import.meta.dirname, "operation-driver.mjs"),
+      JSON.stringify({
+        root: f.root,
+        deviceRoot: f.deviceRoot,
+        op: "setup.rollback",
+        input: {},
+        schema: "src/blocks/agent-config/schemas/rollback-input.json",
+      }),
+    ],
+    {
+      cwd: f.root,
+      env: {
+        ...process.env,
+        HOME: f.home,
+        USERPROFILE: f.home,
+        FORGE_DEVICE_ROOT: f.deviceRoot,
+        FORGE_DAEMON: "0",
+      },
+      windowsHide: true,
+    },
+  );
+  return (JSON.parse(stdout.toString()) as { envelope: ResultEnvelope })
+    .envelope;
+}
+
+function moveToFormerPath(f: ReturnType<typeof fixture>, policy: string) {
+  rmSync(join(f.home, ownPolicy), { force: true });
+  f.write(join(f.home, formerPolicy), policy);
+  for (const name of ["agent-config-applied.json", "agent-config-journal.json"])
+    writeFileSync(
+      join(f.deviceRoot, name),
+      readFileSync(join(f.deviceRoot, name), "utf8").replaceAll(
+        ownPolicy,
+        formerPolicy,
+      ),
+    );
+}
+
+test("setup apply leaves another tool's routing file alone and setup route still works", async () => {
+  using f = fixture();
+  const other = join(f.home, formerPolicy);
+  f.write(other, otherToolPolicy);
+  const { policy, apply, routeExit } = await appliedRoute(f);
+  expect(apply().exitCode).toBe(0);
+  expect(readFileSync(other, "utf8")).toBe(otherToolPolicy);
+  expect(readFileSync(join(f.home, ownPolicy), "utf8")).toBe(policy);
+  expect(routeExit()).toBe(0);
+});
+
+test("setup apply moves an applied routing policy off the former path and rollback restores it", async () => {
+  using f = fixture();
+  const { policy, apply, routeExit } = await appliedRoute(f);
+  expect(apply().exitCode).toBe(0);
+  moveToFormerPath(f, policy);
+  expect(routeExit()).toBe(0);
+
+  expect(apply().exitCode).toBe(0);
+  expect(readFileSync(join(f.home, ownPolicy), "utf8")).toBe(policy);
+  expect(existsSync(join(f.home, formerPolicy))).toBe(false);
+  expect(routeExit()).toBe(0);
+
+  expect(rollback(f).ok).toBe(true);
+  expect(readFileSync(join(f.home, formerPolicy), "utf8")).toBe(policy);
+  expect(existsSync(join(f.home, ownPolicy))).toBe(false);
+  expect(routeExit()).toBe(0);
+});
+
+test("setup apply refuses to remove a former routing file that changed after apply", async () => {
+  using f = fixture();
+  const { policy, apply, routeExit } = await appliedRoute(f);
+  expect(apply().exitCode).toBe(0);
+  moveToFormerPath(f, policy);
+  const other = join(f.home, formerPolicy);
+  writeFileSync(other, otherToolPolicy);
+
+  const refused = apply();
+  expect(refused.exitCode).toBe(4);
+  expect(refused.envelope).toMatchObject({
+    error: {
+      observed: {
+        refusals: [
+          {
+            code: "DRIFT_LOCAL_EDIT",
+            path: formerPolicy,
+            message: "Local file has unowned edits; reconcile before removing.",
+          },
+        ],
+      },
+    },
+  });
+  expect(readFileSync(other, "utf8")).toBe(otherToolPolicy);
+  expect(existsSync(join(f.home, ownPolicy))).toBe(false);
+
+  renameSync(other, `${other}.aside`);
+  expect(apply().exitCode).toBe(0);
+  renameSync(`${other}.aside`, other);
+  expect(apply().exitCode).toBe(0);
+  expect(readFileSync(other, "utf8")).toBe(otherToolPolicy);
+  expect(routeExit()).toBe(0);
 });
 
 test("setup route paces by FORGE_QUOTA_SNAPSHOT and honors explicit targets", async () => {
@@ -1624,3 +1805,254 @@ profile:
     kind: "standalone",
   });
 }, 60_000);
+
+test("setup route verifies the whole bundle before choosing independent project chains", async () => {
+  using f = fixture();
+  const { manifest, policy, first, second, options } = configureRoute(f);
+  const { user, zoneOrOrg, placements } = manifest.profile.routingScope;
+  const foreign = { provider: "pi", model: "gamma" };
+  const backup = { provider: "codex", model: "delta" };
+  const projects = {
+    demo: {
+      placements: { first: placements.first, second: placements.second },
+    },
+    tools: {
+      placements: {
+        foreign: { ...foreign, zoneOrOrg },
+        backup: { ...backup, zoneOrOrg },
+        second: placements.second,
+      },
+    },
+  };
+  const save = () =>
+    f.config(
+      "agent-config.yaml",
+      JSON.stringify({
+        ...manifest,
+        profile: {
+          ...manifest.profile,
+          routingScope: { user, zoneOrOrg, projects },
+        },
+      }),
+    );
+  save();
+  const parsed = JSON.parse(policy) as { targets: Record<string, object> };
+  parsed.targets.backup = backup;
+  parsed.targets.foreign = { ...foreign, fallbacks: ["backup", "second"] };
+  f.config(
+    "routing/policy.json",
+    JSON.stringify({
+      ...parsed,
+      temporary: [
+        {
+          id: "switch",
+          role: "build",
+          scope: { project: "tools" },
+          target: "foreign",
+          until: "2099-01-01T00:00:00Z",
+        },
+        {
+          id: "outside",
+          role: "build",
+          scope: { project: "elsewhere" },
+          target: "second",
+          until: "2099-01-01T00:00:00Z",
+        },
+      ],
+    }),
+  );
+  const route = (...args: string[]) =>
+    f.cli(["setup", "route", "--role", "build", "--json", ...args], {
+      FORGE_QUOTA_SNAPSHOT: undefined,
+    }).envelope;
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  expect((await f.approveOp("setup.trust")).ok).toBe(true);
+  expect(
+    f.cli(["setup", "apply", "--non-interactive", "--json"]).exitCode,
+  ).toBe(0);
+  for (const args of [
+    [],
+    ["--project", "absent"],
+    ["--project", "constructor"],
+  ])
+    expect(route(...args)).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_INVALID" },
+    });
+  expect(route("--project", "demo", "--explicit", '["foreign"]')).toMatchObject(
+    {
+      ok: true,
+      result: {
+        primary: { ...first, options },
+        fallbacks: [{ ...second, options: {} }],
+      },
+    },
+  );
+  expect(route("--project", "tools")).toMatchObject({
+    ok: true,
+    result: {
+      primary: { ...foreign, options: {} },
+      fallbacks: [
+        { ...backup, options: {} },
+        { ...second, options: {} },
+      ],
+    },
+  });
+  projects.tools.placements.foreign.model = "changed";
+  save();
+  for (const args of [[], ["--project", "absent"], ["--project", "demo"]])
+    expect(route(...args)).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_CONFLICT" },
+    });
+}, 60_000);
+
+function recordingBlock(f: ReturnType<typeof fixture>) {
+  const node = Bun.which("node");
+  if (!node) throw new Error("Node is required");
+  const driver = resolve(import.meta.dirname, "routing-source-driver.mjs");
+  const recorded: unknown[] = [];
+  return {
+    recorded,
+    async read(replacement = false) {
+      const { stdout } = await promisify(execFile)(
+        node,
+        [
+          driver,
+          JSON.stringify({
+            root: f.root,
+            deviceRoot: f.deviceRoot,
+            home: f.home,
+            replacement,
+          }),
+        ],
+        {
+          cwd: f.root,
+          env: { ...process.env, HOME: f.root, USERPROFILE: f.root },
+          encoding: "utf8",
+          windowsHide: true,
+        },
+      );
+      const raw = JSON.parse(stdout) as ReturnType<
+        typeof import("../../../src/assembly/agent-config/commands.ts").routingSource
+      >;
+      recorded.push(raw);
+      return raw;
+    },
+  };
+}
+
+test("the recording block receives no policy before apply or after trust, file, manifest or journal changes", async () => {
+  using f = fixture("demo");
+  const { apply, policy } = await appliedRoute(f);
+  const block = recordingBlock(f);
+  expect(await block.read()).toBe("untrusted");
+  expect(apply().exitCode).toBe(0);
+  expect(await block.read()).toHaveProperty("policy");
+  block.recorded.length = 0;
+  const trust = join(f.deviceRoot, "agent-config-trust.json");
+  renameSync(trust, trust + ".saved");
+  expect(await block.read()).toBe("untrusted");
+  renameSync(trust + ".saved", trust);
+  const installed = join(f.home, ownPolicy);
+  writeFileSync(installed, policy + " ");
+  expect(await block.read()).toBe("untrusted");
+  writeFileSync(installed, policy);
+  const manifestPath = join(f.root, "agent-config.yaml");
+  const original = readFileSync(manifestPath, "utf8");
+  writeFileSync(manifestPath, original.replace('"demo"', '"other"'));
+  expect(await block.read()).toBe("untrusted");
+  writeFileSync(manifestPath, original);
+  const journal = join(f.deviceRoot, "agent-config-journal.json");
+  const record = JSON.parse(readFileSync(journal, "utf8")) as Record<
+    string,
+    unknown
+  >;
+  writeFileSync(journal, JSON.stringify({ ...record, status: "pending" }));
+  expect(await block.read()).toBe("untrusted");
+  expect(block.recorded).toEqual(Array(4).fill("untrusted"));
+}, 60_000);
+
+for (const legacy of [true, false]) {
+  test(
+    legacy
+      ? "a recording block sees neither denied nor foreign legacy placements"
+      : "a recording block sees only the invocation project's placements",
+    async () => {
+      using f = fixture("demo");
+      const { manifest, policy } = configureRoute(f);
+      f.config(
+        "routing/policy.json",
+        policy.replace('"zoneOrOrg":"work"', '"project":"other"'),
+      );
+      const { user, zoneOrOrg, project, placements } =
+        manifest.profile.routingScope;
+      const allowed = { first: placements.first };
+      const routingScope = legacy
+        ? {
+            user,
+            zoneOrOrg,
+            project,
+            placements: {
+              ...allowed,
+              foreign: placements.foreign,
+              denied: { provider: "opencode", model: "hidden", zoneOrOrg },
+            },
+          }
+        : {
+            user,
+            zoneOrOrg,
+            projects: {
+              demo: { placements: allowed },
+              other: { placements: { second: placements.second } },
+            },
+          };
+      f.config(
+        "agent-config.yaml",
+        JSON.stringify({
+          ...manifest,
+          profile: { ...manifest.profile, routingScope },
+        }),
+      );
+      expect((await f.approveOp("setup.init")).ok).toBe(true);
+      expect((await f.approveOp("setup.trust")).ok).toBe(true);
+      expect(
+        f.cli(["setup", "apply", "--non-interactive", "--json"]).exitCode,
+      ).toBe(0);
+      const block = recordingBlock(f);
+      const raw = await block.read();
+      if (typeof raw === "string") throw new Error(raw);
+      expect<unknown>(raw.scope).toEqual({
+        user,
+        zoneOrOrg,
+        project,
+        placements: allowed,
+        restrictions: { user: {}, zoneOrOrg: {}, project: {} },
+      });
+      expect(Object.keys(raw.policy.roles).sort()).toEqual(["build"]);
+      expect(JSON.stringify(raw)).not.toMatch(
+        /other|second|beta|foreign|gamma/,
+      );
+      expect(block.recorded).toEqual([raw]);
+    },
+    60_000,
+  );
+}
+
+test("an admitted replacement cannot bind the shipped routing source", async () => {
+  using f = fixture("demo");
+  expect(await recordingBlock(f).read(true)).toMatchObject({
+    code: "PROVIDER_MISSING",
+    message: "Routing input is reserved for the shipped forge/routing block.",
+  });
+}, 30000);
+
+test("routing refuses an installed policy through a directory link within home", async () => {
+  using f = fixture("demo");
+  const { apply } = await appliedRoute(f);
+  expect(apply().exitCode).toBe(0);
+  const folder = dirname(join(f.home, ownPolicy));
+  renameSync(folder, folder + "-moved");
+  linkDir(folder + "-moved", folder);
+  await expect(recordingBlock(f).read()).rejects.toThrow("INPUT_CONFLICT");
+}, 60000);

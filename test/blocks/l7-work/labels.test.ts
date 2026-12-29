@@ -25,7 +25,12 @@ type Handler = (call: {
   input: Record<string, unknown>;
   config?: unknown;
   services: unknown;
-}) => { items: { id: string }[]; truncated: boolean };
+}) => {
+  items: { id: string }[];
+  truncated: boolean;
+  next?: string;
+  skipped?: string[];
+};
 
 const root = resolve(import.meta.dirname, "../../../src/blocks/work");
 let operations: Record<string, Handler>;
@@ -61,6 +66,10 @@ function services(
     },
   }));
   return {
+    crypto: {
+      sha256: (s: string) =>
+        new Bun.CryptoHasher("sha256").update(s).digest("hex"),
+    },
     state: {
       count: (prefix: string) =>
         records.filter((row) => row.key.startsWith(prefix)).length,
@@ -388,3 +397,91 @@ test("issue.lint has its own input schema that refuses labels", () => {
   expect(validate({ status: "open", limit: 5 })).toEqual([]);
   expect(validate({ labels: ["p0"] })).not.toEqual([]);
 });
+
+test("issue.list continues byte and count pages and binds after to the filters", () => {
+  const rows = dated.slice(1, 4).map((row) => ({
+    ...row,
+    actualFiles: Array.from({ length: 743 }, (_, i) =>
+      String(i).padStart(1000, "é").slice(-500),
+    ),
+  }));
+  const first = listed(rows, { status: "open" });
+  expect(first.items).toHaveLength(1);
+  expect(validateListItemsOutput(first).ok).toBe(true);
+  expect(first.next).toBeString();
+  expect(() => listed(rows, { after: first.next })).toThrow("INPUT_INVALID");
+  expect(() => listed(rows, { after: "bad" })).toThrow("INPUT_INVALID");
+  const second = listed(rows, { after: first.next, status: "open", limit: 1 });
+  expect(second.items[0]?.id).toBe(rows[1]!.id);
+  expect(Buffer.byteLength(JSON.stringify(second))).toBeLessThanOrEqual(
+    1048576,
+  );
+  const last = listed(rows, { status: "open", after: second.next });
+  expect(last.items.map((row) => row.id)).toEqual([rows[2]!.id]);
+  expect(last.next).toBeUndefined();
+  expect(last.truncated).toBe(false);
+}, 5000);
+
+test("issue.list walks filtered stored order across count pages", () => {
+  const input = { labels: ["odd"], ready: true, limit: 150 };
+  const ids: string[] = [];
+  let after: string | undefined;
+  do {
+    const page = listed(dated, { ...input, after });
+    ids.push(...page.items.map((row) => row.id));
+    after = page.next;
+  } while (after && ids.length < dated.length);
+  expect(ids).toEqual(
+    dated.filter((row) => row.labels.includes("odd")).map((row) => row.id),
+  );
+}, 5000);
+
+test("an oversized first record cannot strand the next issue", () => {
+  const rows = [{ ...dated[1]!, body: "é".repeat(524288) }, dated[2]!];
+  const page = listed(rows);
+  expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(1048576);
+  expect(page.items.map((row) => row.id)).toEqual([rows[1]!.id]);
+  expect(page.skipped).toEqual([rows[0]!.id]);
+  expect(validateListItemsOutput(page).ok).toBe(true);
+}, 5000);
+
+test("issue.list reserves space for next even when both items alone fit", () => {
+  const rows = dated.slice(1, 4).map((row) => ({ ...row, body: "" }));
+  const empty = listed(rows, { limit: 2 });
+  const size =
+    Math.floor((1048577 - Buffer.byteLength(JSON.stringify(empty))) / 2) + 1;
+  for (const row of rows) row.body = "x".repeat(size);
+  const page = listed(rows);
+  expect(page.items).toHaveLength(1);
+  expect(page.next).toBeString();
+  expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(1048576);
+}, 5000);
+
+test("issue.list pages dense path arrays before the runtime node limit", () => {
+  const actualFiles = Array.from({ length: 120 }, (_, i) => String(i));
+  const rows = dated.slice(0, 1000).map((row) => ({ ...row, actualFiles }));
+  const first = listed(rows);
+  expect(first.truncated).toBe(true);
+  expect(first.items.length * actualFiles.length).toBeLessThan(100000);
+  expect(
+    listed(rows, { after: first.next }).items.length + first.items.length,
+  ).toBe(1000);
+}, 5000);
+
+test("oversized issues are named once across bounded pages", () => {
+  const rows = dated
+    .slice(1, 6)
+    .map((row) => ({ ...row, body: "é".repeat(524288) }));
+  const seen: string[] = [];
+  let after: string | undefined;
+  do {
+    const page = listed(rows, { limit: 2, after });
+    expect(page.items).toEqual([]);
+    expect(page.skipped!.length).toBeLessThanOrEqual(2);
+    seen.push(...page.skipped!);
+    expect(seen.length).toBeLessThanOrEqual(rows.length);
+    expect(page.truncated).toBe(Boolean(page.next));
+    after = page.next;
+  } while (after);
+  expect(seen).toEqual(rows.map((row) => row.id));
+}, 5000);

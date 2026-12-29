@@ -46,9 +46,13 @@ function summarize(result: SearchResult) {
   };
 }
 
-const deviceCursor = (cursor: string) =>
+const deviceCursor = (
+  cursor: string,
+  wanted: readonly string[],
+  scope: string | null = null,
+) =>
   `${createHash("sha256")
-    .update(JSON.stringify([null, "device"]))
+    .update(JSON.stringify([null, wanted, scope, null, null, "device"]))
     .digest("hex")
     .slice(0, 16)}:${cursor}`;
 
@@ -210,7 +214,7 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
     matched: 8,
     scanned: 10,
     truncated: true,
-    next: deviceCursor("13:3"),
+    next: deviceCursor("13:3", ["forge", "search"]),
   });
 
   const p1 = await search({
@@ -239,7 +243,7 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
     matched: 6,
     scanned: 8,
     truncated: true,
-    next: deviceCursor("13:2"),
+    next: deviceCursor("13:2", ["forge", "search"], "forge"),
   });
 
   const p2 = await search({
@@ -261,7 +265,7 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
     matched: 6,
     scanned: 8,
     truncated: true,
-    next: deviceCursor("13:4"),
+    next: deviceCursor("13:4", ["forge", "search"], "forge"),
   });
 
   const p3 = await search({
@@ -291,7 +295,7 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
     matched: 6,
     scanned: 8,
     truncated: true,
-    next: deviceCursor("13:6"),
+    next: deviceCursor("13:6", ["forge", "search"], "forge"),
   });
 
   expect(
@@ -488,7 +492,7 @@ test("memory.search skips non-query term entries and avoids redundant replacer r
       query: "nonexistenttermxyz",
       scope: "forge",
       limit: 5,
-      cursor: deviceCursor("1201:5"),
+      cursor: deviceCursor("1201:5", ["nonexistenttermxyz"], "forge"),
     },
     services,
   })) as SearchResult;
@@ -534,10 +538,224 @@ test("memory.search still hides a scored note replaced by a newer out-of-window 
 
   resetCounts(state.counts);
   const oldWindow = (await entry["memory.search"]!({
-    input: { query: "rareneedle", scope: "forge", cursor: deviceCursor("6:0") },
+    input: {
+      query: "rareneedle",
+      scope: "forge",
+      cursor: deviceCursor("6:0", ["rareneedle"], "forge"),
+    },
     services,
   })) as SearchResult;
   expect(oldWindow.hits).toEqual([]);
   expect(oldWindow.matched).toBe(0);
   expect(state.counts.get).toBe(1);
 }, 60_000);
+
+test("memory.search orders equal scores across stores by creation time, source prefix, then note number", async () => {
+  const entry = loadEntry("memory");
+  const crypto = {
+    randomUUID: () => "00000000-0000-4000-8000-000000000000",
+    sha256: (text: string) => createHash("sha256").update(text).digest("hex"),
+  };
+  const putNote = (
+    store: ReturnType<typeof memoryState>,
+    number: number,
+    text: string,
+    createdAt: string,
+  ) => {
+    store.put(
+      `note/${String(number).padStart(9, "0")}`,
+      { text, tags: ["fact"], links: [], previous: [], createdAt },
+      { expectRevision: 0 },
+    );
+  };
+  const device = memoryState();
+  const alpha = memoryState();
+  const beta = memoryState();
+  putNote(device, 1, "tiebreak shared term", "2026-10-20T12:00:00Z");
+  putNote(alpha, 5, "tiebreak shared term", "2026-10-20T06:00:00.000Z");
+  putNote(beta, 2, "tiebreak shared term", "2026-10-20T17:30:00+05:30");
+
+  const stores = new Map([
+    ["alpha", { id: "aaaaaaaaaaaaaaaa", name: "alpha", state: alpha }],
+    ["beta", { id: "bbbbbbbbbbbbbbbb", name: "beta", state: beta }],
+  ]);
+  const levels = {
+    inProject: false,
+    caller: "agent" as const,
+    project: () => Promise.resolve(undefined),
+    peer: (ref: string) => {
+      const found = stores.get(ref);
+      return Promise.resolve(
+        found
+          ? {
+              status: "found" as const,
+              identity: { id: found.id, name: found.name },
+              state: found.state,
+            }
+          : { status: "not_found" as const },
+      );
+    },
+  };
+  const search = (input: Record<string, unknown>) =>
+    entry["memory.search"]!({
+      input,
+      services: { state: device, levels, crypto },
+    }) as Promise<SearchResult>;
+
+  const expected = [
+    "device/note-1",
+    "project/bbbbbbbbbbbbbbbb/note-2",
+    "project/aaaaaaaaaaaaaaaa/note-5",
+  ];
+  const forward = await search({
+    query: "tiebreak",
+    projects: ["alpha", "beta"],
+  });
+  const reversed = await search({
+    query: "tiebreak",
+    projects: ["beta", "alpha"],
+  });
+  expect(forward.hits.map((hit) => hit.id)).toEqual(expected);
+  expect(reversed.hits.map((hit) => hit.id)).toEqual(expected);
+  expect(new Set(forward.hits.map((hit) => hit.score)).size).toBe(1);
+
+  const page1 = await search({
+    query: "tiebreak",
+    projects: ["alpha", "beta"],
+    limit: 1,
+  });
+  const page2 = await search({
+    query: "tiebreak",
+    projects: ["alpha", "beta"],
+    limit: 1,
+    cursor: page1.next,
+  });
+  expect(page1.hits.map((hit) => hit.id)).toEqual(expected.slice(0, 1));
+  expect(page2.hits.map((hit) => hit.id)).toEqual(expected.slice(1, 2));
+}, 30_000);
+test("deleting the first hit invalidates the next offset", async () => {
+  const state = memoryState();
+  const entry = loadEntry("memory");
+  const services = {
+    state: { ...state, namespaceRevision: () => state.counts.puttedRecords },
+    levels: state,
+  };
+  const query = { query: "marble", level: "device", limit: 1 };
+  const search = async (cursor?: string) =>
+    (await entry["memory.search"]!({
+      input: { ...query, cursor },
+      config: {},
+      services,
+    })) as { hits: { id: string }[]; next: string };
+  for (let i = 1; i <= 3; i++)
+    state.put(
+      "note/00000000" + i,
+      { text: "marble", tags: ["fact"], links: [], previous: [] },
+      { expectRevision: 0 },
+    );
+  const first = await search();
+  expect(first.next).toBeDefined();
+  const number = first.hits[0]!.id.split("-").at(-1);
+  state.put(
+    "note/00000000" + number,
+    { text: "", tags: [], links: [], previous: [], deleted: true },
+    { expectRevision: 1 },
+  );
+  await expect(search(first.next)).rejects.toMatchObject({
+    error: { code: "INPUT_INVALID" },
+  });
+}, 30000);
+
+test("an edit between FTS lookup and rehydration retries the search", async () => {
+  const state = memoryState();
+  const entry = loadEntry("memory");
+  const write = (text: string, expectRevision: number) =>
+    state.put(
+      "note/000000001",
+      { text, tags: ["fact"], links: [], previous: [] },
+      { expectRevision },
+    );
+  write("marble", 0);
+  let reads = 0;
+  const searchIndex = {
+    query() {
+      reads++;
+      if (reads === 1) write("granite", 1);
+      return Promise.resolve({
+        status: "ok",
+        hits:
+          reads === 1
+            ? [{ number: 1, score: 1, current: true, pending: false }]
+            : [],
+        maxNumber: 1,
+        hasMore: false,
+      });
+    },
+  };
+  const result = await entry["memory.search"]!({
+    input: { level: "device", query: "marble" },
+    config: {},
+    services: {
+      state: { ...state, namespaceRevision: () => state.counts.puttedRecords },
+      levels: state,
+      searchIndex,
+    },
+  });
+  expect(result).toMatchObject({ hits: [] });
+  expect(reads).toBe(2);
+}, 30000);
+test("an FTS offset expires with the earliest matching note", async () => {
+  const state = memoryState();
+  let now = 100;
+  const entry = loadEntry("memory", undefined, {
+    Date: class extends Date {
+      static override now() {
+        return now;
+      }
+    },
+  });
+  const hits = [3, 2, 1].map((number) => ({
+    number,
+    score: 1,
+    current: true,
+    pending: false,
+  }));
+  for (const { number } of hits)
+    state.put(
+      "note/00000000" + number,
+      {
+        text: "marble",
+        tags: ["fact"],
+        links: [],
+        previous: [],
+        ...(number === 3 ? { validTo: new Date(200).toISOString() } : {}),
+      },
+      { expectRevision: 0 },
+    );
+  let available = true;
+  const searchIndex = {
+    query: () =>
+      Promise.resolve(
+        !available
+          ? { status: "unavailable" }
+          : { status: "ok", hits, maxNumber: 3, hasMore: false },
+      ),
+  };
+  const search = async (cursor?: string) =>
+    (await entry["memory.search"]!({
+      input: { query: "marble", level: "device", limit: 1, cursor },
+      services: { state, levels: state, searchIndex },
+      config: {},
+    })) as { next: string };
+  const page = await search();
+  expect(page.next).toBeDefined();
+  available = false;
+  await expect(search(page.next)).rejects.toMatchObject({
+    error: { code: "INPUT_INVALID" },
+  });
+  available = true;
+  now = 200;
+  await expect(search(page.next)).rejects.toMatchObject({
+    error: { code: "INPUT_INVALID" },
+  });
+}, 30000);

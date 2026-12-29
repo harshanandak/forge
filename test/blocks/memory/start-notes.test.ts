@@ -39,6 +39,9 @@ test("startup notes include only live rule text in scope order, with the legacy 
   put(device, 4, "ordinary text", "general", { tags: [] });
   put(device, 5, "forgotten rule", "general", { deleted: true });
   put(device, 6, "general second", "general");
+  put(device, 7, "pending rule", "general", { status: "proposed" });
+  put(device, 8, "declined rule", "general", { status: "rejected" });
+  put(device, 9, "withdrawn rule", "general", { status: "withdrawn" });
   put(project, 1, "project second");
   const services = { state: device, levels: device };
   const read = async (input: object) =>
@@ -205,4 +208,92 @@ test("editing an old rule does not move it behind newer rules", async () => {
   expect(result.text.text).toStartWith(
     "- [general] device/note-1 (created 2020-01-01, updated 2026-01-01) older edited rule\n- [general] device/note-2 (created 2021-01-01) newer rule\n",
   );
+}, 30_000);
+
+test("startup groups exact rules across levels and preserves each selected revision", async () => {
+  const project = memoryState();
+  const projectId = "0123456789abcdef";
+  const device = memoryState(undefined, {
+    inProject: true,
+    defaultScope: "resolved",
+    project: () =>
+      Promise.resolve({
+        identity: { id: projectId, name: "project" },
+        projectId,
+        state: project,
+      }),
+  });
+  const rule =
+    "Require replicas >= 3 for note-1 " + "during rollout ".repeat(8);
+  const variants = [
+    rule.replace(">=", "<="),
+    rule.toLowerCase(),
+    rule.replace(" ", "  "),
+    "Never " + rule,
+    rule.replace("note-1", "note-2"),
+  ];
+  const put = (state: typeof device, n: number, text: string) =>
+    state.put(
+      `note/${String(n).padStart(9, "0")}`,
+      { text, scope: "resolved", tags: ["rule"], links: [], previous: [] },
+      { expectRevision: 0 },
+    );
+  for (let n = 1; n <= 10; n++) {
+    put(device, n, rule);
+    put(project, n, rule);
+  }
+  variants.forEach((text, i) => put(project, 11 + i, text));
+  const read = async () =>
+    (await loadEntry("memory")["memory.rules"]!({
+      input: { notes: true },
+      services: { state: device, levels: device },
+    })) as {
+      text: { text: string };
+      receipt: {
+        selected: { id: string; revision: number; scope: string }[];
+        packet: { utf8Bytes: number };
+      };
+    };
+  const result = await read();
+  expect(await read()).toEqual(result);
+  const packet = result.text.text;
+  expect(result.receipt.selected).toHaveLength(25);
+  expect(
+    packet.split("\n").filter((line) => line.startsWith("- [resolved]")),
+  ).toHaveLength(6);
+  for (const level of ["device", `project/${projectId}`]) {
+    for (let n = 1; n <= 10; n++) {
+      const id = `${level}/note-${n}`;
+      expect(packet).toContain(`${id}@1`);
+      expect(result.receipt.selected).toContainEqual({
+        id,
+        revision: 1,
+        scope: "resolved",
+      });
+    }
+  }
+  for (const text of [rule, ...variants])
+    expect(packet).toContain(text.replace(/ +/gu, " ").trim());
+}, 30_000);
+
+test("startup omits a replaced rule when rules are replaceable", async () => {
+  const state = memoryState();
+  const entry = loadEntry("memory");
+  const services = { state, levels: state };
+  const config = { approval: { ownerTags: ["decision"] } };
+  const add = (input: object) =>
+    entry["memory.add"]!({
+      services,
+      config,
+      input: { level: "device", tags: ["rule"], ...input },
+    });
+  const old = (await add({ text: "obsolete guidance" })) as { id: string };
+  await add({ text: "current guidance", replaces: [old.id] });
+  const result = (await entry["memory.rules"]!({
+    services,
+    config,
+    input: { notes: true },
+  })) as { text: { text: string } };
+  expect(result.text.text).toContain("current guidance");
+  expect(result.text.text).not.toContain("obsolete guidance");
 }, 30_000);

@@ -11,6 +11,7 @@ import {
   type ObservationValidation,
 } from "./bundle.ts";
 import type { ReportKind } from "./fingerprint.ts";
+import { detailKeys } from "./types.ts";
 
 const positive = (n: unknown): n is number =>
   typeof n === "number" && Number.isSafeInteger(n) && n > 0;
@@ -96,7 +97,9 @@ export function showReport(
   runtimeKeys: readonly string[],
   observations: (value: unknown) => ObservationValidation | undefined,
 ): object {
-  const keys: Parameters<StateOwner["getBounded"]> = [[ns, fingerprint, 4096]];
+  const keys: Parameters<StateOwner["getBounded"]> = [
+    [ns, fingerprint, 104 * 1024],
+  ];
   const journal = "~builtin/forge-report-posting-v1";
   if (requested)
     keys.push(
@@ -106,8 +109,17 @@ export function showReport(
     );
   const [saved, diagnostic, ...receipts] = owner?.getBounded(...keys) ?? [];
   if (saved === undefined) refuse("NOT_FOUND", "Device report was not found.");
-  const report = reportFields(saved?.value, fingerprint);
-  if (!saved || !report) refuse("UNAVAILABLE", "Stored report is invalid.");
+  const summary = reportFields(saved?.value, fingerprint);
+  if (!saved || !summary) refuse("UNAVAILABLE", "Stored report is invalid.");
+  const fields = record(saved.value)!;
+  const report = {
+    ...summary,
+    ...Object.fromEntries(
+      detailKeys
+        .filter((key) => typeof fields[key] === "string")
+        .map((key) => [key, fields[key]]),
+    ),
+  };
   if (!requested) return { report };
 
   const bundle = diagnostic?.value;

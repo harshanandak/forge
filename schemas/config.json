@@ -97,11 +97,15 @@
       "additionalProperties": false
     },
     "RuntimeBudget": {
-      "description": "Optional host ceiling, or the fallback budget for operations without timeoutMs.",
+      "description": "Optional host limits. timeoutMs is a ceiling, or the fallback budget for operations without timeoutMs. sharedInlineBytes is the size limit for one block namespace's inline record bodies in UTF-8 bytes, 65536 when absent.",
       "type": "object",
-      "required": ["timeoutMs"],
       "properties": {
-        "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+        "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "sharedInlineBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
       },
       "additionalProperties": false
     },
@@ -177,7 +181,14 @@
       "required": ["package"],
       "properties": {
         "package": { "type": "string", "minLength": 1, "maxLength": 214 },
-        "version": { "$ref": "common.json#/$defs/SemVer" }
+        "version": {
+          "description": "The installed package.json version must match exactly, including build metadata.",
+          "$ref": "common.json#/$defs/SemVer"
+        },
+        "digest": {
+          "description": "The exact captured block this source must resolve to; a different one is refused.",
+          "$ref": "common.json#/$defs/Digest"
+        }
       },
       "additionalProperties": false
     },
@@ -198,7 +209,12 @@
           "minimum": 0,
           "maximum": 512
         },
-        "toolPrefix": { "$ref": "common.json#/$defs/Segment" }
+        "toolPrefix": { "$ref": "common.json#/$defs/Segment" },
+        "profile": {
+          "description": "Tool list profile for local forge --mcp; legacy when omitted.",
+          "type": "string",
+          "enum": ["legacy", "compact"]
+        }
       },
       "additionalProperties": false
     },

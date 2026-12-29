@@ -24,13 +24,14 @@ A zero exit without verified MERGED readback at the pin, or an interrupted write
 Reconcile with `gh pr view <n> --json state,mergeCommit,headRefOid`: require MERGED, headRefOid equal to the printed gate head (`result.head`) and a valid `mergeCommit.oid`;
 otherwise the merge is not verified: stop. No automatic retry, admin override, merge queue or branch deletion is requested.
 This destructive, non-idempotent operation declares external process, network and write effects.
-Path or package copies need a human grant for those bytes and effects.
+Path or package copies need their own block id and a human grant for those bytes and effects.
 
 `forge pr state <n> [--since <token>]` reads GitHub through `gh`: PR metadata,
 all and required checks, paged threads, projected remarks, then a final head/state check.
 It prints one JSON line with `ready`, `waiting`, `blocked` or `gone`, reasons, news,
 `end` and an opaque repository/PR-scoped `next` token. Unchanged reads with `--since`
-print nothing. Read failures exit nonzero. The caller carries the token; no state is stored.
+print nothing; pass `--json` for the common `{ok, op, status, result, warnings}` envelope
+instead (with `"result": null` when unchanged). Read failures exit nonzero. The caller carries the token; no state is stored.
 Readiness requires CLEAN or HAS_HOOKS and complete nonempty check evidence; BLOCKED
 cannot distinguish missing checks from missing approvals. The receipt-based gate still decides merge.
 
@@ -89,8 +90,12 @@ It reads the base and head again after collecting evidence and refuses if either
 REFUSED exits 1 with the complete result and refusal reasons retained. Missing, malformed,
 truncated or failed CLI evidence refuses. The operation writes no state.
 
-The gate also refuses when the branch does not contain the current tip of its base branch (`BASE_NOT_UPDATED`: the
-compare status of the base tip against the head is not `ahead` or `identical`) and when a
+The gate requires the base tip in the head (`ahead` or `identical`, otherwise
+`BASE_NOT_UPDATED`). For `behind` or `diverged` only, it also accepts an OPEN, CLEAN,
+MERGEABLE PR when live classic required status checks have `strict: false` and the
+effective branch rules are empty. It rechecks both policies and pins the PR URL,
+base name, base SHA and head SHA through the final read. Missing policy access blocks
+this exception. The gate also refuses when a
 configured head reviewer has no completed review on the exact head (`HEAD_REVIEW_MISSING`,
 detail `head review missing: <login>`). `gate.headReviewers` defaults to
 `["chatgpt-codex-connector[bot]"]`; for each login the gate reads every
@@ -116,6 +121,18 @@ Leading `/` or `./`, braces, backslashes and control characters are rejected by 
 The gate selects the configured environment plus `GH_TOKEN`, `GITHUB_TOKEN`,
 `GH_HOST`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `GH_CONFIG_DIR` and
 `XDG_CONFIG_HOME` for `gh`; values are never included in the result.
+
+### GitHub merge receipts
+
+Set `gate.githubReceipts: { "workflow": ".github/workflows/ci.yml" }` only when every required job guarantees the configured receipt checks.
+Turn this on only after every installed Forge that reads this config supports it, because older versions refuse unknown settings.
+Without a covering local PASS, Forge verifies each accepted Actions job and its successful pull request run against the workflow, repository, head SHA, branch and PR number.
+The run must come from this PR’s head repository and must have been created at or after this PR opened, even for a rerun. The PR must target the repository’s default branch. Forge requires a local PASS if GitHub lists another PR from the same owner and branch, even a closed or merged PR with a different final commit. Reusing a branch name that already had a PR therefore needs a local result. Any base or stack event, or history Forge cannot verify, also requires a local PASS.
+Commit statuses cannot substitute. Changes to `.github`, `tools/ci`, `.forge`, `tools/git-executable.ts` or their contents, including case variants and rename sources, need a local PASS.
+A local FAIL still blocks, while incomplete or dirty evidence alone does not block ordinary changes. Results include `receiptKind` and, for Actions, `runUrl`.
+Both local and hosted checks trust the PR’s scripts, dependencies, `bunfig.toml` and TypeScript configuration, so reviewers must catch changes that bypass checks.
+
+### Check results
 
 `forge check run` derives its envelope from the accepted receipt: PASS is `ok:true`
 and exit 0; FAIL is `ok:false` and exit 1; INCOMPLETE and NOT_EXECUTED are `ok:false`
@@ -163,7 +180,7 @@ engine is available to native embeddings through `createCheck`; it is not a seco
 The shared process service enforces `external:process`. The run declaration also names
 `external:write`, `process:write`, `files:read`, `environment:read`, and `check:write`.
 Loaded from its built-in source, the block needs no admission or grants (installing Forge
-is the trust step); a path or package copy needs human admission and grants. The runtime scopes and revokes
+is the trust step); a path or package copy needs its own block id, human admission and grants. The runtime scopes and revokes
 services, owns cancellation, and drains the process tree before returning. The block
 starts no timer, supervisor, cache or persistent process.
 
@@ -231,6 +248,9 @@ untracked selected inputs) and HEAD. It refuses escapes, unsafe file types and o
 snapshots rather than returning partial evidence. Select inputs deliberately: command
 outputs and Forge state should not be inputs unless a changed-input result is intended.
 Tracked changes keep run status; TRACKED_INPUTS_DIRTY marks head ineligibility and paths for gate and close.
+Forge compares tracked file size, nanosecond mtime and ctime, and inode across the run.
+Even an identical rewrite can disqualify a run. On Windows, file IDs and timestamps
+depend on the filesystem. Restored bytes with unchanged metadata can escape detection.
 Forge's own config is excluded unless declared as an input.
 Internal HEAD lookups reserve 66 output bytes for a complete 64-character object id and
 CRLF, independently of the declared command output cap.

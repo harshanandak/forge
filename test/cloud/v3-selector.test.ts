@@ -1,7 +1,9 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { REPORT_UNTIL } from "../../cloud/src/report-app.ts";
+import { isAdminRoute } from "../../cloud/src/worker.ts";
 import {
   admittedProjects,
+  idPrefixOf,
   isAdmitted,
   parseV3Projects,
 } from "../../cloud/src/v3-selector.ts";
@@ -61,6 +63,22 @@ test("admittedProjects admits the parsed list, falls back only on an empty selec
     expect(admittedProjects(env)).toEqual([]);
     expect(isAdmitted(env, "alpha")).toBe(false);
   }
+});
+
+test("a listed project gets its own id prefix, others keep the shared one, and a malformed list gives none", () => {
+  const listed = {
+    FORGE_CLOUD_ID_PREFIX: "forge",
+    FORGE_CLOUD_ID_PREFIXES: "alpha=one,beta=two",
+  };
+  expect(idPrefixOf(listed, "alpha")).toBe("one");
+  expect(idPrefixOf(listed, "beta")).toBe("two");
+  expect(idPrefixOf(listed, "gamma")).toBe("forge");
+  expect(idPrefixOf(listed, undefined)).toBe("forge");
+  expect(idPrefixOf({ FORGE_CLOUD_ID_PREFIX: "forge" }, "alpha")).toBe("forge");
+  for (const bad of [7, "alpha", "alpha=one=two", "alpha=one,alpha=two"])
+    expect(
+      idPrefixOf({ ...listed, FORGE_CLOUD_ID_PREFIXES: bad }, "alpha"),
+    ).toBeUndefined();
 });
 
 test("the selector matrix keeps fresh objects on v2, serves selected v3, and fails closed after deselection", async () => {
@@ -245,6 +263,38 @@ test("a forged well-formed bearer on a state or command route of a deselected v3
       reply.status,
       (reply.body as { error: { code: string } }).error.code,
     ]).toEqual([401, "AUTH_INVALID"]);
+  }
+});
+
+test("every admin route including hold gets the same refusal on an unselected v3 root", async () => {
+  const routes = [
+    "devices",
+    "revoke",
+    "status",
+    "dump",
+    "export",
+    "restore",
+    "restore/verify",
+    "upgrade",
+    "invites",
+    "members",
+    "invites/revoke",
+    "members/revoke",
+    "provision",
+    "hold",
+  ];
+  const f = guardFixture(env);
+  using _db = f.db;
+  expect((await f.send(probe, {})).status).toBe(200);
+  f.restart(false);
+  for (const route of routes) {
+    expect(isAdminRoute(route)).toBe(true);
+    const reply = await f.send(route, {});
+    expect({ route, status: reply.status, body: reply.body }).toMatchObject({
+      route,
+      status: 409,
+      body: { ok: false, error: conflict },
+    });
   }
 });
 

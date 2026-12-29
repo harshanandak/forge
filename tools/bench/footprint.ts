@@ -20,7 +20,8 @@ import { pathToFileURL } from "node:url";
 const root = resolve(import.meta.dirname, "../..");
 const folder = mkdtempSync(join(tmpdir(), "forge-footprint-"));
 const project = join(folder, "project");
-const copies: string[] = [];
+mkdirSync(join(root, "tmp"), { recursive: true });
+const copies = mkdtempSync(join(root, "tmp/forge-footprint-"));
 /** Variant patches that did not match the build; reported in the output and by the exit code. */
 const patchFailures: string[] = [];
 mkdirSync(join(project, ".forge"), { recursive: true });
@@ -127,17 +128,16 @@ function run(
 const median = (values: readonly number[]): number =>
   [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
 
-/** A copy of the shipped dist beside it (the package's own node_modules still resolve), changed by `edit`. */
 function variantBin(
   name: string,
   edit: (dir: string) => void,
   source: string = join(root, "dist"),
 ): string | undefined {
-  // A new, uniquely named folder beside dist (the package's own node_modules still resolve from
-  // there). Only folders made here are recorded, so cleanup never touches one that already existed.
-  const dir = mkdtempSync(join(root, `${name}-`));
-  copies.push(dir);
+  const packageCopy = join(copies, name);
+  const dir = join(packageCopy, "dist");
   cpSync(source, dir, { recursive: true });
+  for (const entry of ["package.json", "templates"])
+    cpSync(join(root, entry), join(packageCopy, entry), { recursive: true });
   try {
     edit(dir);
   } catch (error) {
@@ -269,6 +269,7 @@ function profileSummary(path: string): string[] {
 }
 
 const lines: string[] = [];
+const cleanupFailures: string[] = [];
 try {
   const bin = join(root, "dist/bin/forge.js");
   const created = JSON.parse(
@@ -367,7 +368,7 @@ try {
     { label: "shipped", bin, ms: [] as number[], peak: [] as number[] },
     {
       label: "yaml package files instead of the bundle",
-      bin: variantBin("dist-no-yaml-bundle", (dir) =>
+      bin: variantBin("no-yaml-bundle", (dir) =>
         writeFileSync(
           join(dir, "src/adapters/config-yaml/yaml.js"),
           'export { isMap, isNode, isScalar, parseDocument, stringify } from "yaml";\n',
@@ -378,7 +379,7 @@ try {
     },
     {
       label: "no young-generation cap",
-      bin: variantBin("dist-no-cap", (dir) => {
+      bin: variantBin("no-cap", (dir) => {
         const file = join(dir, "bin/forge.js");
         const source = readFileSync(file, "utf8");
         const stripped = source.replace(
@@ -401,13 +402,13 @@ try {
   )
     variants.splice(1, 0, {
       label: "origin/main build (the base of this branch)",
-      bin: variantBin("dist-base", () => {}, resolve(baseDist)),
+      bin: variantBin("base", () => {}, resolve(baseDist)),
       ms: [] as number[],
       peak: [] as number[],
     });
   variants.push({
     label: "block capture resolving paths in JavaScript (as before)",
-    bin: variantBin("dist-js-realpath", (dir) => {
+    bin: variantBin("js-realpath", (dir) => {
       // The native resolver is the default of the port's second parameter; the JavaScript one
       // replaces it, so the first root picks it and every file follows.
       const file = join(dir, "src/adapters/node-runtime/capture.js");
@@ -427,7 +428,7 @@ try {
   });
   variants.push({
     label: "config and detection reuse within one command switched off",
-    bin: variantBin("dist-no-reuse", (dir) => {
+    bin: variantBin("no-reuse", (dir) => {
       const file = join(dir, "bin/forge.js");
       const source = readFileSync(file, "utf8");
       const changed = source.replace(
@@ -526,7 +527,7 @@ try {
 
   // Memory by phase of one `issue show`: marks written by a patched copy of the build, so the growth
   // is charged to what Forge was doing (importing, reading blocks, waiting on git, the call itself).
-  const phaseDir = variantBin("dist-phases", (dir) => {
+  const phaseDir = variantBin("phases", (dir) => {
     const mark = (label: string): string =>
       `process.stderr.write("MARK|${label}|" + [process.memoryUsage.rss(), process.memoryUsage().heapUsed, process.memoryUsage().heapTotal, process.memoryUsage().external].map((n) => (n / 1048576).toFixed(1)).join("|") + String.fromCharCode(10));`;
     const patch = (
@@ -609,7 +610,7 @@ try {
   );
   if (phaseDir && (phased.status !== 0 || !dispatchObserved))
     patchFailures.push(
-      "dist-phases: issue show did not complete the instrumented dispatch",
+      "phases: issue show did not complete the instrumented dispatch",
     );
   if (phased.status === 0 && dispatchObserved)
     lines.push(
@@ -774,10 +775,21 @@ try {
   if (profiled.status === 0 && profile !== undefined)
     lines.push(...profileSummary(join(profiles, profile)));
 } finally {
-  for (const copy of copies)
-    rmSync(copy, { recursive: true, force: true, maxRetries: 5 });
-  rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+  for (const [label, target] of [
+    ["build copies", copies],
+    ["scratch project", folder],
+  ] as const) {
+    try {
+      rmSync(target, { recursive: true, force: true, maxRetries: 5 });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
+      cleanupFailures.push(`${label} (${code})`);
+      console.error(`::warning::footprint cleanup failed: ${label} (${code})`);
+    }
+  }
 }
+if (cleanupFailures.length > 0)
+  throw new Error(`footprint cleanup failed: ${cleanupFailures.join(", ")}`);
 if (patchFailures.length > 0)
   lines.push(
     "",

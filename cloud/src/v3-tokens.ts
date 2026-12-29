@@ -14,11 +14,30 @@ import * as store from "./v3-store.ts";
 import {
   type Seal,
   signToken,
+  signRenewal,
+  verifyRenewal,
   type TokenFields,
   verifyToken,
 } from "./v3-seal.ts";
 
 const { fail, readV3Root, V3_TOKENS } = store;
+const RENEWALS = "serve_renewals";
+export function renewal(db: SqlDatabase, seal: Seal, id: string) {
+  const row =
+    db.get(TABLE_PROBE, [RENEWALS]) &&
+    db.get(
+      `SELECT body,mac FROM ${RENEWALS} WHERE id=? AND length(CAST(body AS BLOB))<=512 AND length(mac)=81`,
+      [id],
+    );
+  return typeof row?.body === "string" &&
+    verifyRenewal(seal, id, row.body, row.mac)
+    ? row.body
+    : undefined;
+}
+function forgetRenewal(db: SqlDatabase, id: string) {
+  if (db.get(TABLE_PROBE, [RENEWALS]))
+    db.run(`DELETE FROM ${RENEWALS} WHERE id=?`, [id]);
+}
 const TEXT_BYTES = 8192;
 const DEVICE_CHARS = 256;
 const LABEL_CHARS = 200;
@@ -140,12 +159,18 @@ function stored(db: SqlDatabase, id: string) {
   return readStored(db, id, true);
 }
 
+function storedReadOnly(db: SqlDatabase, id: string) {
+  if (db.get(TABLE_PROBE, [V3_TOKENS]) === undefined) return undefined;
+  return readStored(db, id, db.get(APPROVER_COLUMN) !== undefined);
+}
+
 export function authenticV3Token(
   db: SqlDatabase,
   seal: Seal,
   id: string,
+  read: typeof stored = stored,
 ): TokenFields | undefined {
-  const found = stored(db, id);
+  const found = read(db, id);
   if (found && !verifyToken(seal, found.fields, found.mac)) throw unavailable();
   return found?.fields;
 }
@@ -244,10 +269,13 @@ export function tokenRetentionPlan(
   return { due, kept: rows.length - due.length, next };
 }
 
+export type RetireTokens = (hashes: readonly string[], now: number) => void;
+
 export function purgeExpiredTokens(
   db: SqlDatabase,
   seal: Seal,
   now: number,
+  retire?: RetireTokens,
 ): { purged: number; kept: number; next: number | null } {
   return db.transaction(() => {
     readV3Root(db, seal);
@@ -258,7 +286,13 @@ export function purgeExpiredTokens(
         [fields.id, mac],
       );
       if (changes !== 1) throw unavailable();
+      forgetRenewal(db, fields.id);
     }
+    if (due.length)
+      retire?.(
+        due.map(({ fields }) => fields.hash),
+        now,
+      );
     return { purged: due.length, kept, next };
   });
 }
@@ -269,10 +303,11 @@ export function liveV3Token(
   id: string,
   now: number,
   hash: string,
+  read: typeof stored = stored,
 ) {
   let token: TokenFields | undefined;
   try {
-    token = authenticV3Token(db, seal, id);
+    token = authenticV3Token(db, seal, id, read);
   } catch (error) {
     if (error instanceof ForgeFailure && error.error.code === "UNAVAILABLE")
       audit({
@@ -313,11 +348,19 @@ export function authorizeV3Token(
   seal: Seal,
   parts: { id: string; hash: string },
   now: number,
+  read: typeof stored = stored,
 ) {
   const { id, device, session, agent, harness, expiresAt, approver } =
-    liveV3Token(db, seal, parts.id, now, parts.hash);
+    liveV3Token(db, seal, parts.id, now, parts.hash, read);
   return { id, device, session, agent, harness, expiresAt, approver };
 }
+
+export const authorizeV3TokenReadOnly = (
+  db: SqlDatabase,
+  seal: Seal,
+  parts: { id: string; hash: string },
+  now: number,
+) => authorizeV3Token(db, seal, parts, now, storedReadOnly);
 
 const requiredApprover = (value: unknown) => {
   if (typeof value !== "string" || !HASH.test(value))
@@ -325,14 +368,14 @@ const requiredApprover = (value: unknown) => {
   return value;
 };
 
-export async function issueV3Token(
-  db: SqlDatabase,
-  seal: Seal,
+export async function prepareV3Token() {
+  const { id, secret } = mint();
+  return { id, secret, hash: await sha256(secret) };
+}
+
+export function admitV3TokenInput(
   input: DeviceInput,
-  now: number,
-  approver: string | null = null,
-): Promise<Record<string, unknown>> {
-  const approverDigest = approver === null ? null : requiredApprover(approver);
+): asserts input is DeviceInput & { session: string } {
   if (input.ttlMs > V3_MAX_TTL_MS)
     throw fail("INPUT_INVALID", "ttlMs is over 7 days");
   const { device, session, agent, harness } = input;
@@ -350,10 +393,25 @@ export async function issueV3Token(
       throw fail("INPUT_INVALID", "device labels must be well-formed text");
   if (isReservedDevice(device))
     throw fail("INPUT_INVALID", "device label is reserved");
-  const { id, secret } = mint();
+}
+
+export function insertV3Token(
+  db: SqlDatabase,
+  seal: Seal,
+  prepared: Awaited<ReturnType<typeof prepareV3Token>>,
+  input: DeviceInput,
+  now: number,
+  approver: string | null = null,
+  retire?: RetireTokens,
+  binding?: () => string,
+): Record<string, string> & { id: string; token: string } {
+  const approverDigest = approver === null ? null : requiredApprover(approver);
+  admitV3TokenInput(input);
+  const { device, session, agent, harness } = input;
+  const { id, secret, hash } = prepared;
   const fields: TokenFields = {
     id,
-    hash: await sha256(secret),
+    hash,
     device,
     session,
     agent,
@@ -370,8 +428,19 @@ export async function issueV3Token(
         "STORAGE_LIMIT_EXCEEDED",
         "This project keeps at most 64 device tokens. A row can be removed during a later issue only when both its expiry and any revoke are at least 7 days old.",
       );
-    purgeExpiredTokens(db, seal, now);
+    purgeExpiredTokens(db, seal, now, retire);
     if (!openTokenTable(db)) db.exec(CREATE);
+    if (binding) {
+      const body = binding();
+      db.exec(
+        `CREATE TABLE IF NOT EXISTS ${RENEWALS} (id TEXT PRIMARY KEY, body TEXT NOT NULL, mac TEXT NOT NULL) WITHOUT ROWID`,
+      );
+      db.run(`INSERT INTO ${RENEWALS} VALUES (?,?,?)`, [
+        id,
+        body,
+        signRenewal(seal, id, body),
+      ]);
+    }
     db.run(
       `INSERT INTO ${V3_TOKENS} (id, hash, device, session, agent, harness, expires_at, revoked_at, mac, approver) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
       [
@@ -390,6 +459,37 @@ export async function issueV3Token(
   return { id, token: `fct_${id}.${secret}`, ...holder(fields) };
 }
 
+export async function issueV3Token(
+  db: SqlDatabase,
+  seal: Seal,
+  input: DeviceInput,
+  now: number,
+  approver: string | null = null,
+  retire?: RetireTokens,
+): Promise<Record<string, unknown>> {
+  const prepared = await prepareV3Token();
+  return insertV3Token(db, seal, prepared, input, now, approver, retire);
+}
+
+function siblingExpiry(
+  rows: ReturnType<typeof tokenInventory>,
+  token: TokenFields,
+  excluded: ReadonlySet<string>,
+  now: number,
+) {
+  let until = now;
+  for (const { fields } of rows) {
+    if (
+      fields.device === token.device &&
+      fields.session === token.session &&
+      fields.revokedAt === null &&
+      !excluded.has(fields.id)
+    )
+      until = Math.max(until, fields.expiresAt);
+  }
+  return until;
+}
+
 export function revokeV3Token(
   db: SqlDatabase,
   seal: Seal,
@@ -397,6 +497,7 @@ export function revokeV3Token(
   now: number,
   loadImage: () => store.V3Image,
   gone?: (device: string, session: string) => void,
+  retire?: RetireTokens,
 ) {
   let image: store.V3Image | undefined;
   let left: readonly [string, string] | undefined;
@@ -410,15 +511,18 @@ export function revokeV3Token(
       !activationDigest && token.revokedAt === null
         ? tokenInventory(db, seal)
         : [];
-    const sibling = peers.some(({ fields: f }) => {
-      if (f.id === id || f.device !== device || f.session !== session)
-        return false;
-      return f.revokedAt === null && f.expiresAt > now;
-    });
+    const coveredUntil = siblingExpiry(peers, token, new Set([id]), now);
+    const sibling = coveredUntil > now;
     if (token.revokedAt === null && !sibling) left = [device, session];
     const released =
-      !activationDigest && !sibling
-        ? store.revokeV3Leases(db, seal, (image = loadImage()), token, now)
+      !activationDigest && (!sibling || coveredUntil < token.expiresAt)
+        ? store.revokeV3Leases(
+            db,
+            seal,
+            (image = loadImage()),
+            { ...token, coveredUntil },
+            now,
+          )
         : [];
     if (token.revokedAt === null) {
       token = { ...token, revokedAt: now };
@@ -428,6 +532,8 @@ export function revokeV3Token(
       );
       if (changes !== 1) throw unavailable();
     }
+    forgetRenewal(db, token.id);
+    retire?.([token.hash], now);
     const value = { ...holder(token), leasesReleased: released.length > 0 };
     return released.length ? { ...value, released } : value;
   });
@@ -443,6 +549,7 @@ export function revokeV3TokensByApprover(
   now: number,
   loadImage: () => store.V3Image,
   gone?: (device: string, session: string) => void,
+  retire?: RetireTokens,
 ) {
   const wanted = requiredApprover(approver);
   let image: store.V3Image | undefined;
@@ -455,25 +562,28 @@ export function revokeV3TokensByApprover(
     );
     if (targets.length === 0) return [];
     const targetIds = new Set(targets.map(({ fields }) => fields.id));
-    const releasing = new Map<string, TokenFields>();
+    const releasing = new Map<string, TokenFields & { coveredUntil: number }>();
     for (const { fields: found } of targets) {
       let token = authenticV3Token(db, seal, found.id);
       if (token === undefined) throw unavailable();
       const { device, session } = token;
-      const sibling = rows.some(({ fields: f }) => {
-        if (targetIds.has(f.id) || f.device !== device || f.session !== session)
-          return false;
-        return f.revokedAt === null && f.expiresAt > now;
-      });
+      const coveredUntil = siblingExpiry(rows, token, targetIds, now);
+      const sibling = coveredUntil > now;
       const key = JSON.stringify([device, session]);
       if (!sibling) leaving.set(key, [device, session]);
-      if (!activationDigest && !sibling) releasing.set(key, token);
+      if (
+        !activationDigest &&
+        token.expiresAt >
+          (releasing.get(key)?.expiresAt ?? (sibling ? coveredUntil : 0))
+      )
+        releasing.set(key, { ...token, coveredUntil });
       token = { ...token, revokedAt: now };
       const { changes } = db.run(
         `UPDATE ${V3_TOKENS} SET revoked_at=?, mac=? WHERE id=? AND revoked_at IS NULL`,
         [now, signToken(seal, token), token.id],
       );
       if (changes !== 1) throw unavailable();
+      forgetRenewal(db, token.id);
     }
     if (releasing.size)
       store.revokeV3LeasesForTokens(
@@ -483,6 +593,10 @@ export function revokeV3TokensByApprover(
         [...releasing.values()],
         now,
       );
+    retire?.(
+      targets.map(({ fields }) => fields.hash),
+      now,
+    );
     return targets.map(({ fields }) => fields.id).sort();
   });
   if (image?.staged.length) store.publishV3(image);

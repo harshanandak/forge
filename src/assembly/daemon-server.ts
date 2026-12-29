@@ -16,6 +16,7 @@ import {
 } from "./daemon-protocol.ts";
 import {
   entryIdentity,
+  errorCode,
   removePrivateTextIf,
   removeSameEntry,
   writePrivateTextAtomic,
@@ -23,6 +24,20 @@ import {
 import { createForgeEngine, type ForgeEngine } from "./engine.ts";
 import { clearDaemonLaunchMarker } from "./daemon-files.ts";
 import { openPrivateDeviceRoot } from "./state.ts";
+
+import { MissingDeviceRoot } from "../adapters/store-sqlite/index.ts";
+import { UnsafeDeviceAncestor } from "../adapters/store-sqlite/windows-device-path.ts";
+import { NonPrivateDeviceFolder } from "../adapters/store-sqlite/private-files.ts";
+
+export function daemonStartFailure(error: unknown): string {
+  if (error instanceof MissingDeviceRoot)
+    return `The device folder is missing. Let Forge create it by saving a note, then start the daemon. In PowerShell or sh, run: echo '{"text":"Device initialized","level":"device"}' | forge memory add --input -`;
+  if (error instanceof UnsafeDeviceAncestor)
+    return error.description() + "; " + error.remedy;
+  if (error instanceof NonPrivateDeviceFolder)
+    return "The device folder does not have a private access list. Choose a new folder under your user folder and let Forge create it with a device write before starting the daemon.";
+  return "Check that the Forge device folder exists and is private to your account.";
+}
 
 export interface DaemonServer {
   close(): Promise<void>;
@@ -158,11 +173,17 @@ export async function startDaemonServer(
         active += 1;
         busy.add(socket);
         clearTimeout(idle);
-        return options.engine.run({ argv, cwd, env }).finally(() => {
-          active -= 1;
-          busy.delete(socket);
-          rearm();
-        });
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        socket.once("close", cancel);
+        return options.engine
+          .run({ argv, cwd, env, signal: controller.signal })
+          .finally(() => {
+            socket.off("close", cancel);
+            active -= 1;
+            busy.delete(socket);
+            rearm();
+          });
       },
       () => !closing,
     );
@@ -203,14 +224,15 @@ export async function runDaemon(
   const engine = createForgeEngine();
   let server: DaemonServer | undefined;
   let stopping = false;
-  const stop = (): void => {
-    if (stopping) return;
+  const release = async (): Promise<void> => {
     stopping = true;
     if (server !== undefined) removeDaemonKey(keyPath, key);
-    void Promise.allSettled([server?.close(), engine.close()]).finally(() => {
-      device.close();
-      process.exit(0);
-    });
+    await Promise.allSettled([server?.close(), engine.close()]);
+    device.close();
+  };
+  const stop = (): void => {
+    if (stopping) return;
+    void release().finally(() => process.exit(0));
   };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
@@ -218,7 +240,10 @@ export async function runDaemon(
     server = await startDaemonServer({ address, key, engine, onIdle: stop });
     publishDaemonKey(keyPath, key);
     clearDaemonLaunchMarker(keyPath);
-  } catch {
-    stop();
+  } catch (error) {
+    if (stopping) return;
+    if (errorCode(error) === "EADDRINUSE") return stop();
+    await release();
+    throw error;
   }
 }

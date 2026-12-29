@@ -1,7 +1,12 @@
 import type { BatchEntry } from "../../ports/state.ts";
 import { FINGERPRINT_VERSION, reportFingerprint } from "./fingerprint.ts";
 import { redactReport } from "./redact.ts";
-import type { ReportInput, ReportServices } from "./types.ts";
+import {
+  detailKeys,
+  type ReportDetail,
+  type ReportInput,
+  type ReportServices,
+} from "./types.ts";
 
 const SUMMARY_LIMIT = 300;
 const UNKNOWN = "unknown";
@@ -41,6 +46,7 @@ export const CORE_ERROR_CODES: ReadonlySet<string> = new Set([
   "PROCESS_LIMIT_EXCEEDED",
   "EFFECT_UNCERTAIN",
   "LIMIT_EXCEEDED",
+  "STORE_NEWER",
   "UNAVAILABLE",
   "INTERNAL",
 ]);
@@ -51,17 +57,23 @@ function validTimestamp(value: unknown): value is string {
   return Number.isFinite(at) && new Date(at).toISOString() === value;
 }
 
-function previousOccurrence(value: unknown): {
+function previousOccurrence(
+  value: unknown,
+  expectedFingerprint: string,
+): {
   count: number;
   firstSeen: string;
   lastSeen: string;
 } {
   const fields = value as {
+    fingerprint?: unknown;
     count?: unknown;
     firstSeen?: unknown;
     lastSeen?: unknown;
   } | null;
-  const { count, firstSeen, lastSeen } = fields ?? {};
+  const { fingerprint, count, firstSeen, lastSeen } = fields ?? {};
+  if (fingerprint !== undefined && fingerprint !== expectedFingerprint)
+    throw new Error("Report fingerprint does not match key");
   if (
     typeof count !== "number" ||
     !Number.isSafeInteger(count) ||
@@ -76,19 +88,64 @@ function previousOccurrence(value: unknown): {
 }
 
 export interface PreparedOccurrence extends BatchEntry {
-  value: ReturnType<typeof previousOccurrence> & {
-    v: 1;
-    fingerprintVersion: typeof FINGERPRINT_VERSION;
-    fingerprint: string;
-    kind: NonNullable<ReportInput["kind"]>;
-    op: string;
-    code: string;
-    summary: string;
-    context: Record<"forgeVersion" | "os" | "harness", string>;
-  };
+  value: ReturnType<typeof previousOccurrence> &
+    ReportDetail & {
+      v: 1;
+      fingerprintVersion: typeof FINGERPRINT_VERSION;
+      fingerprint: string;
+      kind: NonNullable<ReportInput["kind"]>;
+      op: string;
+      code: string;
+      summary: string;
+      context: Record<"forgeVersion" | "os" | "harness", string>;
+    };
 }
 
 type PreparedCapture = PreparedOccurrence & { readonly capped: boolean };
+
+export class DetailLimit extends Error {}
+
+function privateFields(
+  input: ReportInput,
+  state: ReportServices["state"],
+  fingerprint: string,
+  saved: unknown,
+) {
+  const fields: ReportDetail = {};
+  if (!detailKeys.some((key) => input[key] !== undefined)) {
+    for (const key of detailKeys) {
+      const value = (saved as ReportDetail | null)?.[key];
+      if (typeof value === "string") fields[key] = value;
+    }
+    return fields;
+  }
+  let total = 0;
+  let rawTotal = 0;
+  for (const key of detailKeys) {
+    const raw = input[key];
+    if (raw === undefined) continue;
+    if (!raw.isWellFormed() || Array.from(raw).length > 8192)
+      throw new DetailLimit();
+    const masked = redactReport(raw, state.host.labels, true);
+    rawTotal += Array.from(raw).length;
+    const size = Array.from(masked).length;
+    total += size;
+    if (size > 8192 || rawTotal > 16384 || total > 16384)
+      throw new DetailLimit();
+    fields[key] = masked;
+  }
+  if (total) {
+    for (const row of state.list!("fp1:")) {
+      if (row.key === fingerprint) continue;
+      for (const key of detailKeys) {
+        const value = (row.value as ReportDetail | null)?.[key];
+        if (typeof value === "string") total += Array.from(value).length;
+      }
+      if (total > 1_048_576) throw new DetailLimit();
+    }
+  }
+  return fields;
+}
 
 function prepareOccurrence(
   input: ReportInput,
@@ -121,7 +178,7 @@ function prepareOccurrence(
   const at = new Date(now).toISOString();
   if (!TIMESTAMP.test(at)) throw new Error("Report timestamp is invalid");
   const previous = state.get(fingerprint);
-  const validated = previous && previousOccurrence(previous.value);
+  const validated = previous && previousOccurrence(previous.value, fingerprint);
   const capped =
     input.auto === true &&
     validated !== undefined &&
@@ -136,6 +193,7 @@ function prepareOccurrence(
       kind,
       op,
       code,
+      ...privateFields(input, state, fingerprint, validated && previous?.value),
       summary: Array.from(redacted).slice(0, SUMMARY_LIMIT).join(""),
       context: {
         forgeVersion: VERSION.test(forgeVersion) ? forgeVersion : UNKNOWN,

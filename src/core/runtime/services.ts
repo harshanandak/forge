@@ -1,3 +1,4 @@
+import { boundWarnings, MAX_WARNINGS } from "../../contract/warnings.ts";
 import { DEFAULT_PARSE_LIMITS } from "../../contract/untrusted.ts";
 import type { ParseLimits } from "../../generated/types.ts";
 import type { ClockPort } from "../../ports/clock.ts";
@@ -37,7 +38,7 @@ function processSnapshot(result: ProcessResult): string {
       if (typeof field === "string") {
         shortened ||= field.length > cap;
         // A bounded prefix keeps JSON escaping and UTF-8 encoding work bounded too.
-        copy[key] = key === "tail" ? field.slice(-cap) : field.slice(0, cap);
+        copy[key] = field.slice(0, cap);
       } else if (
         field === null ||
         typeof field === "boolean" ||
@@ -64,11 +65,7 @@ function processSnapshot(result: ProcessResult): string {
     for (const stream of ["stdout", "stderr"]) {
       const value = data(evidence, stream);
       if (value === undefined) continue;
-      const preview = fields(
-        value,
-        ["head", "tail", "encoding", "totalBytes", "complete"],
-        128,
-      );
+      const preview = fields(value, ["totalBytes", "complete"], 0);
       const digest = data(value, "digest");
       // A partial digest must never look like a digest of the complete stream.
       if (typeof digest === "string" && digest.length <= 128)
@@ -94,10 +91,15 @@ export class InvocationServices {
   readonly #monotonic: () => number;
   #monotonicBound: number;
   #active = true;
+  #serviceAccessed = false;
+  get serviceAccessed(): boolean {
+    return this.#serviceAccessed;
+  }
   readonly #cleanupErrors: unknown[] = [];
   readonly #authorize: () => void;
   readonly #strict: boolean;
   readonly #reports: ProcessSupervisionReport[] = [];
+  #omittedReports = 0;
   readonly #results: string[] = [];
   // Reserve room for the array, field names and the saturated omission counter.
   #resultBytes = 128;
@@ -219,7 +221,7 @@ export class InvocationServices {
     if (this.#cleanupErrors.length)
       throw new AggregateError(this.#cleanupErrors, "Process cleanup failed");
   }
-  async prepare(value: unknown): Promise<void> {
+  async prepare(value: unknown, strictFilesVerified = false): Promise<void> {
     if (!this.#strict) return;
     const seen = new Set<object>();
     const ports: ProcessPort[] = [];
@@ -246,7 +248,7 @@ export class InvocationServices {
       for (const child of Object.values(entry)) visit(child, depth + 1);
     };
     visit(value, 0);
-    if (!ports.length)
+    if (!ports.length && !strictFilesVerified)
       refuse(
         "CONTAINMENT_UNAVAILABLE",
         "Operation requires a containment-capable process provider",
@@ -264,7 +266,7 @@ export class InvocationServices {
     }
   }
   warnings(): readonly { readonly code: string; readonly message: string }[] {
-    return this.#reports.map((report) => ({
+    const rows = this.#reports.map((report) => ({
       code: "PROCESS_SUPERVISION",
       message: JSON.stringify({
         ...report,
@@ -272,6 +274,7 @@ export class InvocationServices {
         stoppedPids: report.stoppedPids.slice(0, 32),
       }),
     }));
+    return boundWarnings(rows, this.#omittedReports);
   }
   diagnostics():
     | { readonly results: readonly unknown[]; readonly omittedResults: number }
@@ -434,6 +437,7 @@ export class InvocationServices {
       const target =
         typeof entry === "function" ? (..._args: unknown[]) => undefined : {};
       const read = (key: string | symbol): unknown => {
+        this.#serviceAccessed = true;
         this.check();
         if (stateClient && key === "put")
           return (...args: Parameters<DeletableStateClient["put"]>) => {
@@ -499,6 +503,8 @@ export class InvocationServices {
               .run(executable, args, {
                 ...options,
                 signal,
+                tunnel: false,
+                toolServer: false,
                 containment: this.#strict ? "strict" : "supervised",
                 timeoutMs: Math.min(
                   options.timeoutMs,
@@ -530,8 +536,11 @@ export class InvocationServices {
                 if (result.supervision?.confirmed !== false)
                   this.#unconfirmedProcesses--;
                 this.#capture(result, options);
-                if (result.supervision && this.#reports.length < 32)
-                  this.#reports.push(result.supervision);
+                if (result.supervision) {
+                  if (this.#reports.length < MAX_WARNINGS)
+                    this.#reports.push(result.supervision);
+                  else this.#omittedReports++;
+                }
               },
               (error: unknown) => {
                 this.#pending.delete(pending);
@@ -571,6 +580,7 @@ export class InvocationServices {
           };
         },
         apply: (_target, _this, args: unknown[]) => {
+          this.#serviceAccessed = true;
           this.check();
           const output: unknown = Reflect.apply(
             entry as (...args: unknown[]) => unknown,

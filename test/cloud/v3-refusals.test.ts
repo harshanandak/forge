@@ -140,7 +140,7 @@ test(
       refusal(never("INPUT_INVALID", "Unknown issue id prefix")),
     );
     expect(decide(basis("forge-9"))).toEqual(
-      refusal(never("NOT_FOUND", "Issue was not found")),
+      refusal(never("NOT_FOUND", "Issue forge-9 was not found")),
     );
     expect(decide(basis("forge-4"))).toEqual(
       leased("LEASE_NOT_HELD", "issue:work-4 has no lease", {
@@ -256,6 +256,10 @@ test(
     const overBudget =
       "File declarations and issue fields exceed the 80 KiB JSON budget";
     expect(m.INPUT_REFUSALS).toEqual({
+      "issue.apply": [
+        never("INPUT_INVALID", "Invalid issue batch"),
+        never("INPUT_CONFLICT", "Issue batch conflicts with stored records"),
+      ],
       "issue.create": list(
         "Parent and dependencies are not supported in cloud yet",
         "input must be a valid issue.create input",
@@ -290,6 +294,7 @@ test(
         "issue.close with a receipt is not supported in cloud yet",
         "Invalid issue id",
       ),
+      "issue.dep": [],
       "issue.link": list(
         "input must be { id, relation, url } with a valid issue id, relation and URL",
         "Invalid issue id",
@@ -454,7 +459,11 @@ const notHeldError = lease(
 );
 const updateKinds: [object, number, Err][] = [
   [{ ...upd, id: "other-1" }, time, prefixError],
-  [{ ...upd, id: "forge-9" }, time, never("NOT_FOUND", "Issue was not found")],
+  [
+    { ...upd, id: "forge-9" },
+    time,
+    never("NOT_FOUND", "Issue forge-9 was not found"),
+  ],
   [
     { ...upd, id: "forge-4" },
     time,
@@ -708,6 +717,32 @@ test(
       const claim = frameOf("issue.claim", claimBasis("forge-1"), gone);
       expect(check(update, broken)).toBeUndefined();
       expect(check(claim, broken)).toBeUndefined();
+    }),
+  timeout,
+);
+
+test(
+  "old comment and update receipts retain the exact generic refusal",
+  () =>
+    verdict((check) => {
+      const legacy = never("NOT_FOUND", "Issue was not found");
+      const ref = { stage: "state", id: "forge-9", prefix: "forge" };
+      for (const [op, basis] of [
+        ["issue.comment", ref],
+        ["issue.update", { ...upd, ...ref }],
+      ] as const) {
+        expect(check(frameOf(op, basis, legacy))).toEqual(legacy);
+        expect(check(frameOf(op, basis, gone))).toEqual(gone);
+        expect(
+          check(
+            frameOf(
+              op,
+              basis,
+              never("NOT_FOUND", "Issue forge-8 was not found"),
+            ),
+          ),
+        ).toBeUndefined();
+      }
     }),
   timeout,
 );

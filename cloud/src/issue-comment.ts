@@ -8,7 +8,7 @@ import CommentInput from "../../src/blocks/work/schemas/CommentInput.json" with 
 import CommentOutput from "../../src/blocks/work/schemas/CommentOutput.json" with { type: "json" };
 import type { StateOwner } from "../../src/core/state/index.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
-import { fail, holds, minted, schemas, storedId } from "./issue-read.ts";
+import { fail, holds, minted, schemas, gone, storedId } from "./issue-read.ts";
 import { receipted, type WriteCall } from "./issue-write.ts";
 
 const NAMESPACE = "forge/work";
@@ -43,8 +43,7 @@ export function commentIssue(
         );
       const { id: given, body } = input as { id: string; body: string };
       const id = storedId(given, prefix, minted(db));
-      if (owner.get(NAMESPACE, `issue:${id}`) === undefined)
-        throw fail("NOT_FOUND", "Issue was not found");
+      if (owner.get(NAMESPACE, `issue:${id}`) === undefined) throw gone(given);
       return { id, body };
     },
     ({ id, body }, actor, prefix) => {

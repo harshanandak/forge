@@ -110,7 +110,17 @@ export async function prepareMergeProof(input: {
     },
     ports,
   );
-  if (!observed.ok) throw fail(observed.code, observed.reason);
+  if (!observed.ok)
+    throw new ForgeFailure(
+      { code: observed.code, message: observed.reason, retry: "never" },
+      observed.code === "INPUT_CONFLICT" &&
+        observed.reason.endsWith("(it is open)")
+        ? "receipt.pr_open"
+        : observed.code === "INPUT_CONFLICT" &&
+            observed.reason.endsWith("(it was closed without merging)")
+          ? "receipt.pr_closed_unmerged"
+          : undefined,
+    );
   const evaluated = evaluateMergeEvidence(
     policy,
     observed.value.binding,

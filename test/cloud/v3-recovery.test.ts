@@ -1,3 +1,4 @@
+import { STAMPED_GUARD_COST } from "./format-guard-reads.ts";
 import type { Database } from "bun:sqlite";
 import {
   afterEach,
@@ -569,7 +570,12 @@ test(
       expect(records).toEqual(expected);
       console.log("v3 cold record recovery reads", reads);
       expect(reads.rows).toBe(
-        COLD_QUERY_ROWS + STANDARD_PAGES + 1 + TAIL_ROWS + CHECK_PAGE_READS,
+        COLD_QUERY_ROWS +
+          STANDARD_PAGES +
+          1 +
+          TAIL_ROWS +
+          CHECK_PAGE_READS +
+          STAMPED_GUARD_COST.rows,
       );
       expect(reads.rows).toBeLessThanOrEqual(COLD_ROWS);
       expect(reads.bytes).toBeGreaterThan(directoryBytes + TAIL_BYTES);
@@ -798,7 +804,7 @@ test(
         expect((await write()).status).toBe(status);
         f.reads.rows = 0;
         const warm = await f.send(probe);
-        expect(f.reads.rows).toBe(0);
+        expect(f.reads.rows).toBe(STAMPED_GUARD_COST.rows);
         f.restart();
         expect(await f.send(probe)).toEqual(warm);
       }
@@ -822,7 +828,7 @@ test(
       expect(f.snapshot()).toEqual(stored);
       f.reads.rows = 0;
       const warm = await f.send(probe);
-      expect(f.reads.rows).toBeGreaterThan(0);
+      expect(f.reads.rows).toBeGreaterThan(STAMPED_GUARD_COST.rows);
       expect(image(warm)).toMatchObject({ head: 2, eventWatermark: 1 });
       f.restart();
       expect(await f.send(probe)).toEqual(warm);
@@ -858,10 +864,10 @@ test(
       expect(f.snapshot()).toEqual(stored);
       f.reads.rows = 0;
       expect(await f.send(probe)).toEqual(before);
-      expect(f.reads.rows).toBeGreaterThan(0);
+      expect(f.reads.rows).toBeGreaterThan(STAMPED_GUARD_COST.rows);
       f.reads.rows = 0;
       expect(await f.send(probe)).toEqual(before);
-      expect(f.reads.rows).toBe(0);
+      expect(f.reads.rows).toBe(STAMPED_GUARD_COST.rows);
       expect(await commit(f, note)).toMatchObject({
         status: 200,
         body: { value: { head: 2 } },
@@ -1076,7 +1082,10 @@ test(
                   (rows === 3 && collection === "witness"))),
           )
           .reduce((sum, { length }) => sum + length, 0);
-        expect(f.reads).toEqual({ rows, bytes });
+        expect(f.reads).toEqual({
+          rows: rows + STAMPED_GUARD_COST.rows,
+          bytes: bytes + STAMPED_GUARD_COST.bytes,
+        });
         expect(f.snapshot()).toEqual(before);
       }
     } finally {

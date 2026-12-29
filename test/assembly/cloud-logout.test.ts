@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   createCloudLogin,
@@ -12,6 +12,8 @@ import {
   parseFanoutCredential,
   PROJECT_CREDENTIAL_FILE,
 } from "../../src/assembly/cloud-profile.ts";
+import { LocalState } from "../../src/assembly/state.ts";
+import { writeBoundLane } from "../../src/blocks/work/bound-lane-state.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   approved,
@@ -23,6 +25,7 @@ import {
   json,
   network,
   ORIGIN,
+  OTHER_ORIGIN,
   OTHER_PROJECT_ID,
   PROJECT,
   PROJECT_ID,
@@ -95,20 +98,182 @@ test("logout removes this project's credential and the binding, keeps other proj
   }
 });
 
-test("a second logout, and a logout with no binding, change nothing", async () => {
+test("a logout with nothing saved for this project, and a second logout, change nothing", async () => {
   const sb = sandbox();
   try {
-    await store(sb).save(other());
-    await store(sb).save(entry(now));
-    const before = read(sb.credentials);
     const expected = { status: "not-bound", tokenRevoked: false } as const;
     expect(await logoutFor(sb)({})).toEqual(expected);
+    expect(existsSync(dirname(sb.credentials))).toBe(false);
+    await store(sb).save(other());
+    const before = read(sb.credentials);
+    expect(await logoutFor(sb)({})).toEqual(expected);
     expect(read(sb.credentials)).toBe(before);
+    await store(sb).save(entry(now));
     bind(sb);
     await logoutFor(sb)({});
     const after = read(sb.credentials);
     expect(await logoutFor(sb)({})).toEqual(expected);
     expect(read(sb.credentials)).toBe(after);
+  } finally {
+    sb.close();
+  }
+});
+
+const loginTo = (sb: Sandbox, origin: string, project: string) => {
+  const clk = clock();
+  const net = network(
+    () => json(startBody({ project })),
+    () => approved(credentialJson(clk.now())),
+  );
+  return serviceFor(sb, {
+    env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
+    fetch: net.fetch,
+    now: clk.now,
+    wait: (ms, signal) => clk.wait(ms, signal),
+    progress: () => {},
+  }).login({ origin, project });
+};
+
+test.each(["bound", "half-finished login", "stale second credential"] as const)(
+  "logout then login moves the project to another server: %s",
+  async (start) => {
+    const sb = sandbox();
+    try {
+      await store(sb).save(other());
+      await store(sb).save(entry(now));
+      if (start !== "half-finished login") bind(sb);
+      if (start === "stale second credential") {
+        const file = JSON.parse(read(sb.credentials)!) as {
+          entries: Record<string, unknown>;
+        };
+        file.entries[`https://stale.example.test|${PROJECT_ID}|${PROJECT}`] =
+          entry(now, { origin: "https://stale.example.test" });
+        writeFileSync(sb.credentials, JSON.stringify(file));
+      }
+      await expect(loginTo(sb, OTHER_ORIGIN, "moved")).rejects.toMatchObject({
+        error: {
+          code: "INPUT_CONFLICT",
+          repair: expect.stringContaining(
+            "run forge auth logout, then forge auth login --origin <https-origin> --project <project>. Shared work stays on the old server. Logout removes every saved login of this project on this device. Other projects keep theirs,",
+          ) as string,
+        },
+      });
+      expect(await logoutFor(sb)({})).toMatchObject({
+        status: start === "half-finished login" ? "not-bound" : "logged-out",
+        tokenId: "aaaaaaaaaaaaaaaa",
+      });
+      expect(store(sb).associations(PROJECT_ID)).toEqual([]);
+      await loginTo(sb, OTHER_ORIGIN, "moved");
+      expect(JSON.parse(read(sb.binding)!)).toEqual(
+        bindingFor({ origin: OTHER_ORIGIN, project: "moved" }),
+      );
+      expect(store(sb).associations(OTHER_PROJECT_ID)).toHaveLength(1);
+    } finally {
+      sb.close();
+    }
+  },
+);
+
+test("an unbound logout keeps a login that binds the checkout while logout waits for the lock", async () => {
+  const sb = sandbox();
+  try {
+    await store(sb).save(entry(now));
+    const held = openCloudFiles(sb.home).lock();
+    const result = logoutFor(sb)({});
+    bind(sb);
+    held.release();
+    expect(await result).toEqual({ status: "not-bound", tokenRevoked: false });
+    expect(store(sb).associations(PROJECT_ID)).toHaveLength(1);
+  } finally {
+    sb.close();
+  }
+});
+
+test("a binding of another project identity is not told to log out, because logout refuses it", async () => {
+  const sb = sandbox();
+  try {
+    writeFileSync(
+      sb.binding,
+      JSON.stringify(bindingFor({ identity: OTHER_PROJECT_ID })),
+    );
+    const refused = loginTo(sb, ORIGIN, PROJECT);
+    await expect(refused).rejects.toMatchObject({
+      error: {
+        code: "INPUT_CONFLICT",
+        repair: expect.stringMatching(/^Restore the \.forge/) as string,
+      },
+    });
+  } finally {
+    sb.close();
+  }
+});
+
+const lane = (number: number, released: boolean) => ({
+  version: 1 as const,
+  id: `work-${number}`,
+  cloudId: `forge-${number}`,
+  lane: {
+    issue: `work-${number}`,
+    worktree: "/lane",
+    branch: "feat/one",
+    brief: "brief.md",
+  },
+  grant: {
+    subject: `issue:work-${number}`,
+    generation: 1,
+    holder: {
+      actor: { kind: "agent" as const, id: "agent-1" },
+      session: { id: "session-1", device: "dev-1" },
+    },
+    expiresAt: "2026-11-11T01:00:00.000Z",
+  },
+  active: !released,
+  releaseNeeded: false,
+});
+
+test("logout names the unreleased lane leases this device recorded for that server, and no others", async () => {
+  const sb = sandbox();
+  const device = LocalState.deviceRecords(sb.deviceRoot);
+  try {
+    const client = (await device.open(true))!.client("forge/work", {
+      kind: "agent",
+      id: "agent-1",
+    });
+    writeBoundLane(client, bindingFor(), lane(1, false), 0);
+    writeBoundLane(client, bindingFor(), lane(2, true), 0);
+    writeBoundLane(
+      client,
+      bindingFor({ origin: OTHER_ORIGIN }),
+      lane(3, false),
+      0,
+    );
+    await device.close();
+    await store(sb).save(entry(now));
+    bind(sb);
+    const lines: string[] = [];
+    const progress = (line: string) => lines.push(line);
+    await serviceFor(sb, { progress }).logout({});
+    expect(lines).toEqual([
+      `Warning: this device may still hold leases on ${ORIGIN}: forge-1 (recorded until 2026-11-11T01:00:00.000Z). Logout did not release them. They end when they expire, or log in there again and run forge lane release.`,
+    ]);
+  } finally {
+    await device.close();
+    sb.close();
+  }
+});
+
+test("logout still unbinds, and says so, when the device lane records cannot be read", async () => {
+  const sb = sandbox();
+  try {
+    mkdirSync(sb.deviceRoot, { mode: 0o700 });
+    writeFileSync(join(sb.deviceRoot, "records.sqlite"), "not a database");
+    await store(sb).save(entry(now));
+    bind(sb);
+    const lines: string[] = [];
+    const progress = (line: string) => lines.push(line);
+    await serviceFor(sb, { progress }).logout({});
+    expect(lines.join()).toContain("could not read this device's lane records");
+    expect(read(sb.binding)).toBeNull();
   } finally {
     sb.close();
   }
@@ -177,6 +342,7 @@ test.each(["login", "logout"] as const)(
         wait: (ms, signal) => clk.wait(ms, signal),
         progress: () => {},
         security: {
+          parent: () => undefined,
           directory: () => {},
           file(path) {
             if (basename(path) !== CREDENTIAL_FILE || read(path) === before)
@@ -216,27 +382,30 @@ test.each(["login", "logout"] as const)(
   },
 );
 
-test("logout cancelled while waiting for the credential lock changes neither file", async () => {
-  const sb = sandbox();
-  try {
-    await store(sb).save(entry(now));
-    bind(sb);
-    const credentials = read(sb.credentials);
-    const binding = read(sb.binding);
-    const abort = new AbortController();
-    const held = openCloudFiles(sb.home).lock();
-    const result = serviceFor(sb, { signal: abort.signal }).logout({});
-    abort.abort();
-    held.release();
-    await expect(result).rejects.toMatchObject({
-      error: { code: "INVOCATION_CANCELLED" },
-    });
-    expect(read(sb.credentials)).toBe(credentials);
-    expect(read(sb.binding)).toBe(binding);
-  } finally {
-    sb.close();
-  }
-});
+test.each(["bound", "unbound"])(
+  "logout cancelled while waiting for the credential lock changes neither file: %s",
+  async (state) => {
+    const sb = sandbox();
+    try {
+      await store(sb).save(entry(now));
+      if (state === "bound") bind(sb);
+      const credentials = read(sb.credentials);
+      const binding = read(sb.binding);
+      const abort = new AbortController();
+      const held = openCloudFiles(sb.home).lock();
+      const result = serviceFor(sb, { signal: abort.signal }).logout({});
+      abort.abort();
+      held.release();
+      await expect(result).rejects.toMatchObject({
+        error: { code: "INVOCATION_CANCELLED" },
+      });
+      expect(read(sb.credentials)).toBe(credentials);
+      expect(read(sb.binding)).toBe(binding);
+    } finally {
+      sb.close();
+    }
+  },
+);
 
 test.each(["binding change", "cancellation"] as const)(
   "logout restores its credential when %s interrupts binding removal",
@@ -253,6 +422,7 @@ test.each(["binding change", "cancellation"] as const)(
       const result = serviceFor(sb, {
         signal: abort.signal,
         security: {
+          parent: () => undefined,
           directory: () => {},
           file(path) {
             if (

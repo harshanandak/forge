@@ -408,6 +408,7 @@ export function verifySource(
   source: SqlDatabase,
   manifest: SourceManifest,
   schema: SqlDatabase,
+  retainWork = false,
 ) {
   try {
     if (
@@ -453,7 +454,16 @@ export function verifySource(
       source.get("SELECT COUNT(*) AS n FROM state_records")!.n,
     );
     let imported = 0;
-    for (const _record of workRecords(source, repaired)) imported++;
+    let retained: StateRecord[] | undefined = retainWork ? [] : undefined;
+    let remaining = 32 * 1024 * 1024;
+    for (const record of workRecords(source, repaired)) {
+      imported++;
+      if (retained) {
+        remaining -= Buffer.byteLength(JSON.stringify(record));
+        if (remaining < 0) retained = undefined;
+        else retained.push(record);
+      }
+    }
     if (records !== manifest.records)
       invalid(
         {
@@ -468,7 +478,13 @@ export function verifySource(
       undefined,
       numbered,
     )!;
-    return { ...found, imported, repaired, floors: [...floorValues(found)] };
+    return {
+      ...found,
+      imported,
+      repaired,
+      retained,
+      floors: [...floorValues(found)],
+    };
   } catch (error) {
     if (error instanceof ForgeFailure && error.error.code === "INPUT_INVALID")
       throw error;
@@ -545,6 +561,15 @@ export function currentState(
   manifest: SourceManifest,
   limits: Limits,
 ) {
+  return projectSource(source, scratch, manifest, limits).summary;
+}
+
+export function projectSource(
+  source: SqlDatabase,
+  scratch: SqlDatabase,
+  manifest: SourceManifest,
+  limits: Limits,
+) {
   return scratch.transaction(() => {
     const nonempty = [
       "state_records",
@@ -555,7 +580,7 @@ export function currentState(
       ...Object.keys(checkpointTables),
     ].some((table) => scratch.get(`SELECT 1 FROM ${table} LIMIT 1`));
     if (nonempty) invalid();
-    const found = verifySource(source, manifest, scratch);
+    const found = verifySource(source, manifest, scratch, true);
     const cloud = durableStore({
       sql: {
         exec: (sql, ...bindings) => {
@@ -570,6 +595,7 @@ export function currentState(
       },
       transactionSync: (body) => scratch.transaction(body),
       get: () => invalid(),
+      kv: { put: () => invalid() },
       put: () => invalid(),
       delete: () => invalid(),
     });
@@ -579,7 +605,7 @@ export function currentState(
     owner.initialize([domain]);
     let records = 0,
       floors = 0;
-    for (const record of workRecords(source)) {
+    for (const record of found.retained ?? workRecords(source)) {
       owner.put(namespace, record.key, record.value, actor, {
         expectRevision: 0,
       });
@@ -600,7 +626,7 @@ export function currentState(
     }
     const events = records + floors;
     verifyEventDerivedState(scratch, events);
-    for (const record of workRecords(source))
+    for (const record of found.retained ?? workRecords(source))
       if (
         canonicalJson(owner.get(namespace, record.key)?.value) !==
         canonicalJson(record.value)
@@ -616,7 +642,7 @@ export function currentState(
         message: "Current-state projection exceeds configured caps",
         retry: "never",
       });
-    return {
+    const summary = {
       records,
       floors,
       events,
@@ -624,6 +650,7 @@ export function currentState(
       usage,
       leftBehind: leftBehind(source, manifest),
     };
+    return { summary, numberFloors: found.floors, retained: found.retained };
   });
 }
 

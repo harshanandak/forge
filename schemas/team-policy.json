@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/harshanandak/forge/main/schemas/team-policy.json",
+  "title": "TeamPolicy",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "enforcement",
+    "epoch",
+    "quorum",
+    "recoveryKit",
+    "hardDeny",
+    "roles",
+    "stateEnrollment",
+    "remoteExecution",
+    "quotas",
+    "signatures"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "forge.team-policy/1" },
+    "enforcement": { "enum": ["off", "audit", "enforce"], "default": "off" },
+    "epoch": { "type": "integer", "minimum": 1 },
+    "quorum": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threshold", "adminKeys"],
+      "properties": {
+        "threshold": { "type": "integer", "minimum": 2 },
+        "adminKeys": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "algorithm", "publicKeyPemOrRaw", "active"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "algorithm": { "const": "ed25519" },
+              "publicKeyPemOrRaw": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "active": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    "recoveryKit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["keyCommitment", "enabled"],
+      "properties": {
+        "keyCommitment": { "$ref": "common.json#/$defs/Digest" },
+        "enabled": { "type": "boolean" }
+      }
+    },
+    "hardDeny": { "$ref": "#/$defs/PolicyRules" },
+    "roles": {
+      "type": "object",
+      "minProperties": 5,
+      "propertyNames": {
+        "enum": ["owner", "admin", "member", "agent", "viewer"]
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["allow", "deny"],
+        "properties": {
+          "allow": { "$ref": "#/$defs/PolicyRules" },
+          "deny": { "$ref": "#/$defs/PolicyRules" }
+        }
+      }
+    },
+    "stateEnrollment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["allowedRoles", "requireDeviceApproval"],
+      "properties": {
+        "allowedRoles": { "$ref": "#/$defs/PolicyRoles" },
+        "requireDeviceApproval": { "type": "boolean" }
+      }
+    },
+    "remoteExecution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["allowedRoles", "enabled"],
+      "properties": {
+        "allowedRoles": { "$ref": "#/$defs/PolicyRoles" },
+        "enabled": { "type": "boolean" }
+      }
+    },
+    "quotas": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9~][a-z0-9._:/-]{0,131}$" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["maxBytes", "maxRecords", "maxDailyWrites"],
+        "properties": {
+          "maxBytes": { "type": "integer", "minimum": 1 },
+          "maxRecords": { "type": "integer", "minimum": 1 },
+          "maxDailyWrites": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "signatures": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["keyId", "signature"],
+        "properties": {
+          "keyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "signature": { "type": "string", "minLength": 1, "maxLength": 256 }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "PolicyRoles": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["owner", "admin", "member", "agent", "viewer"] }
+    },
+    "PolicyRules": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9._:/-]{0,127}$" }
+    }
+  }
+}

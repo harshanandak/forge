@@ -17,6 +17,8 @@ import { localIdentityResolver } from "../../../src/assembly/identity.ts";
 import { createMcpHandlers } from "../../../src/surface/mcp.ts";
 import { dispatch, record } from "../../../src/surface/dispatch.ts";
 import { decideLease } from "../../../src/contract/lease.ts";
+import { ForgeFailure } from "../../../src/contract/failure.ts";
+import { validateForgeError } from "../../../src/generated/validators.ts";
 import type { SurfaceCatalog } from "../../../src/surface/catalog.ts";
 import type {
   AmbientContext,
@@ -346,6 +348,34 @@ test("CLI and MCP share fallback refusal; explicit catalog context is deliberate
       ok: true,
       result: { session: { id: "supplied", device: "supplied-device" } },
     });
+  } finally {
+    f.cleanup();
+  }
+}, 10000);
+
+test("a missing session and an unusable device each name the missing field in a schema-valid error", () => {
+  const f = fixture();
+  const refusal = (env: Record<string, string>) => {
+    try {
+      localIdentityResolver(f.device, env, false)(declaration, context);
+    } catch (error) {
+      if (error instanceof ForgeFailure) return error.error;
+      throw error;
+    }
+    throw new Error("Expected an identity refusal");
+  };
+  try {
+    for (const [env, missing] of [
+      [{}, "session"],
+      [{ FORGE_SESSION: "s", FORGE_DEVICE_ID: "not/readable" }, "device"],
+    ] as const) {
+      const error = refusal(env);
+      expect(error).toMatchObject({
+        code: "CONTEXT_MISSING",
+        missing: [missing],
+      });
+      expect(validateForgeError(error)).toMatchObject({ ok: true });
+    }
   } finally {
     f.cleanup();
   }

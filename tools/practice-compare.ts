@@ -104,7 +104,12 @@ function firstMismatch(
           reason: order < 0 ? "missing row" : "unexpected row",
         };
     }
-    return { table, key: keyOf(table, left), reason: "different row content" };
+    const columns = COLUMNS[table].filter((name) => left[name] !== right[name]);
+    return {
+      table,
+      key: keyOf(table, left),
+      reason: "different row content: " + columns.join(", "),
+    };
   }
 }
 function observeStop(

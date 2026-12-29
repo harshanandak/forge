@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { storageLimitReporter } from "../../cloud/src/v3-maintenance.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import {
   BUCKET_FILL_BYTES,
@@ -87,7 +88,7 @@ test("a 32-bucket image admits exactly its four mebibytes and refuses one byte m
   );
   expect(refusal).toEqual({
     message:
-      "This project's history is full: snapshot 4,194,305 of 4,194,304 bytes (32 buckets x 131,072 bytes). Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
+      "This project's history is full: snapshot 4,194,305 of 4,194,304 bytes (32 buckets x 131,072 bytes). Ordinary writes are refused to keep room to release leases, stop lanes and restore. Ask the person running the server to check the storage limit.",
     observed: {
       dimension: "snapshot",
       usedBytes: 4 * MiB + 1,
@@ -680,7 +681,7 @@ test("a checkpoint grows to the smallest sufficient buckets under the opt-in cap
     ),
   ).toEqual({
     message:
-      "This project's history is full: snapshot 524,289 of 524,288 bytes (64 buckets x 8,192 bytes). Ordinary writes are refused to keep room to release leases, stop lanes and restore.",
+      "This project's history is full: snapshot 524,289 of 524,288 bytes (64 buckets x 8,192 bytes). Ordinary writes are refused to keep room to release leases, stop lanes and restore. Ask the person running the server to check the storage limit.",
     observed: {
       dimension: "snapshot",
       usedBytes: 64 * fillBytes + 1,
@@ -899,3 +900,39 @@ test("the verified value cache stays byte bounded and returns identical values w
   expect(image.valueCacheBytes).toBe(cachedBytes(image));
   expect(readV3Value(db, image, "record", keys[0]!)).toEqual(freshPad);
 });
+
+test("only configurable limits log settings once per burst per dimension", () => {
+  const lines: string[] = [];
+  const report = storageLimitReporter((line) => lines.push(line));
+  report("snapshot", 4 * MiB, 0);
+  report("snapshot", 4 * MiB, 50_000);
+  report("snapshot", 4 * MiB, 70_000);
+  report("transcript", MiB, 70_000);
+  report("directory", 4 * MiB, 70_000);
+  report("snapshot", 4 * MiB, 140_000);
+  report("directory", DIRECTORY_BYTES, 200_000);
+  report("bucket", PAGE_BYTES, 200_000);
+  report("rows", 1024, 200_000);
+  const snapshot = {
+    event: "forge.v3.maintenance",
+    dimension: "snapshot",
+    settings: [
+      "FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX",
+      "FORGE_CLOUD_V3_BUCKET_FILL_BYTES",
+    ],
+  };
+  expect(lines.map((line): unknown => JSON.parse(line))).toEqual([
+    snapshot,
+    {
+      event: "forge.v3.maintenance",
+      dimension: "transcript",
+      settings: ["FORGE_CLOUD_V3_TRANSCRIPT_PAGES"],
+    },
+    {
+      event: "forge.v3.maintenance",
+      dimension: "directory",
+      settings: ["FORGE_CLOUD_V3_CHECKPOINT_BUCKETS_MAX"],
+    },
+    snapshot,
+  ]);
+}, 1000);
