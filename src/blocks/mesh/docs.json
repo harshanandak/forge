@@ -34,6 +34,16 @@
       "title": "Ask a trusted device for its status",
       "summary": "Ask a trusted device directly whether it is up, which Forge build it runs and how loaded it is.",
       "examples": [{ "input": { "name": "desk" } }]
+    },
+    "mesh.files": {
+      "title": "Control folder listing",
+      "summary": "Turn listing of all accessible folders on or off for trusted devices. Confirm at a terminal.",
+      "examples": [{ "input": { "mode": "on" } }]
+    },
+    "mesh.list": {
+      "title": "List a folder on a trusted device",
+      "summary": "List names, kinds, sizes and modification times. Paths start at the remote home folder.",
+      "examples": [{ "input": { "name": "desk" } }]
     }
   }
 }

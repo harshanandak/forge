@@ -54,3 +54,16 @@ that port to 127.0.0.1. Forge keeps an existing entry unless you add
 If the other device cannot be reached, the error lists the routes tried.
 `PEER_IDENTITY_MISMATCH` means another key answered: compare both keys.
 `AUTH_FORBIDDEN` means the other device does not trust this one.
+
+## List folders on another device
+
+Upgrade Forge and restart the listener on every device before turning this on.
+On the desk, confirm `forge mesh files on` in a terminal. All trusted devices
+can then see names, kinds, sizes and modification times in **any folder your
+account can access**. Listing starts off. Check it with `forge mesh key`.
+
+From the laptop, run `forge mesh list desk` for the desk's home folder or
+`forge mesh list desk "My Documents"` for a folder under it. An entry without a
+size is one the desk could not read. Quote `~` to
+expand it on the desk. Absolute paths use the desk's path conventions.
+Confirm `forge mesh files off` on the desk to stop listing immediately.

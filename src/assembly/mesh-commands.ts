@@ -18,6 +18,7 @@ import { agentSession, consumeOwnerApproval } from "./approval.ts";
 import type { ForegroundHandler } from "./first-party.ts";
 import type { DeviceConnection } from "./artifact-transfer/connect.ts";
 import { FORMAT, MESSAGE_BYTES, PIECE_MS } from "./artifact-transfer/format.ts";
+import { answerList, gatherList, listPrefix } from "./mesh-list.ts";
 import { answerByStart } from "./mesh-answer.ts";
 import {
   hasMeshNodeConfig,
@@ -126,6 +127,7 @@ const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
     name: config.nodeId,
     role: config.role,
     key: text,
+    files: config.files === true,
     trustCommand: `forge mesh trust ${config.nodeId} --role ${config.role} --key ${text}`,
   };
 };
@@ -188,7 +190,7 @@ const trust: Run = async (args, { request, paths }) => {
   if (route.kind !== "none" && usable.length === 0)
     refuse(
       "INPUT_INVALID",
-      "This route cannot be used. For --ssh give user@host with a plain host name or address, and a --known-hosts path without spaces.",
+      "This route cannot be used. For --ssh give user@host with a plain host name or address, and pass --known-hosts <file> pointing to a known_hosts file without spaces in its path.",
     );
   const result = { name, role, route: route.kind };
   if (before && isDeepStrictEqual(before, next.peers.at(-1)))
@@ -199,7 +201,7 @@ const trust: Run = async (args, { request, paths }) => {
       `${before.nodeId} is already trusted with other details. Nothing was changed. Add --replace to replace them.`,
     );
   const ask = (format: (text: string) => string) =>
-    `${before ? "Replace the trusted device" : "Trust the device"} ${format(String(name))} with role ${String(role)} and key ${key}. ${route.words ? `This device reaches it by ${route.kind}: ${format(route.words)}. ` : ""}It can ask this device for its status and copy the files you offer it while this device listens.`;
+    `${before ? "Replace the trusted device" : "Trust the device"} ${format(String(name))} with role ${String(role)} and key ${key}. ${route.words ? `This device reaches it by ${route.kind}: ${format(route.words)}. ` : ""}It can ask this device for its status and copy the files you offer it while this device listens. When file listing is on it can also list any folder you can access.`;
   const approval = await paths.attendedApproval?.(
     ask(String),
     ask(quoteDisplayText),
@@ -254,6 +256,24 @@ const untrust: Run = async ({ name }, { request, paths }) => {
     });
   });
   return { name };
+};
+
+const files: Run = async ({ mode }, { paths, request }) => {
+  const ask =
+    mode === "on"
+      ? "Let all trusted devices list names and metadata in any folder you can access while listening."
+      : "Stop trusted devices listing folders on this device.";
+  const approval = await paths.attendedApproval?.(ask, ask);
+  if (!approval || !consumeOwnerApproval(approval, request.op, request.input))
+    refuse(
+      "APPROVAL_REQUIRED",
+      "Run forge mesh files on or off yourself in a terminal and confirm it.",
+    );
+  await withMeshLock(paths.deviceRoot, () => {
+    const config = readMeshNodeConfig(paths.deviceRoot);
+    writeMeshNodeConfig(paths.deviceRoot, { ...config, files: mode === "on" });
+  });
+  return { mode };
 };
 
 const stopSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -315,6 +335,7 @@ const pieceLimits = {
 export const listenLimits: MeshLimits = {
   ...pieceLimits,
   requestBytes: meshStatusBytes,
+  extendedRequest: { prefix: listPrefix, bytes: 256 * 1024 },
 };
 export const connectTrusted =
   (
@@ -348,6 +369,7 @@ export async function answerDevices(
   const handle = answerByStart({
     [meshStatusRequest]: answerMeshStatus(deviceRoot),
     [FORMAT]: artifacts.handle,
+    [listPrefix.trimEnd()]: answerList(deviceRoot),
   });
   try {
     const listener = await listenMesh(
@@ -425,5 +447,20 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["mesh.trust", handler(trust)],
   ["mesh.untrust", handler(untrust)],
   ["mesh.listen", handler(listen)],
+  ["mesh.files", handler(files)],
+  [
+    "mesh.list",
+    handler(async ({ name, path = "" }, { paths, signal }) =>
+      untilStopped(signal, async (cancel) => {
+        const result = await connectTrusted(paths.deviceRoot)(
+          String(name),
+          cancel,
+          (channel) => gatherList(channel, cancel, String(path)),
+        );
+        if ("error" in result) refuse("UNAVAILABLE", result.error);
+        return result;
+      }),
+    ),
+  ],
   ["mesh.status", handler(status)],
 ]);

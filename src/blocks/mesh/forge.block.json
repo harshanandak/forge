@@ -64,6 +64,30 @@
       "idempotent": true,
       "callers": ["human"],
       "stability": "experimental"
+    },
+    "mesh.files": {
+      "args": ["mode"],
+      "input": "schemas/files-input.json",
+      "output": "schemas/files-input.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "mesh.list": {
+      "args": ["name", "path"],
+      "input": "schemas/list-input.json",
+      "output": "schemas/list-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["external:network", "external:process"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
     }
   },
   "docs": "docs.json"

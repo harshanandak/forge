@@ -134,6 +134,7 @@ export function validateMeshNodeConfig(raw: unknown): MeshNodeConfig {
   const {
     v,
     enabled: e,
+    files,
     role: r = "off",
     nodeId: id,
     transports: t = {},
@@ -141,6 +142,7 @@ export function validateMeshNodeConfig(raw: unknown): MeshNodeConfig {
     peers: list = [],
   } = fields(raw, [
     "v",
+    "files",
     "enabled",
     "role",
     "nodeId",
@@ -168,6 +170,7 @@ export function validateMeshNodeConfig(raw: unknown): MeshNodeConfig {
     v: 1 as const,
     enabled,
     role: localRole,
+    ...(flag(files) && { files: true as const }),
     ...(nodeId && { nodeId }),
     transports: {
       lan: transport(lan),
@@ -208,6 +211,7 @@ interface Peer {
 }
 export interface MeshNodeConfig {
   v: 1;
+  files?: true;
   enabled: boolean;
   role: "off" | Peer["role"];
   nodeId?: string;

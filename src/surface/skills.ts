@@ -76,11 +76,13 @@ function section(
     ...(deprecated === undefined ? [] : [`Deprecated: use \`${deprecated}\`.`]),
     docs.summary,
     "",
-    ...(command === op
-      ? []
-      : [
-          `- CLI: \`forge ${(cliWords(command) ?? [command]).join(" ")} --input '<json>'\``,
-        ]),
+    ...(declaration.foregroundOnly
+      ? ["- CLI only"]
+      : command === op
+        ? []
+        : [
+            `- CLI: \`forge ${(cliWords(command) ?? [command]).join(" ")} --input '<json>'\``,
+          ]),
     ...(mcpToolName(op, prefix) === undefined ? ["- MCP: `catalog_call`"] : []),
     `- Input: ${fields(candidate.argumentSchema ?? candidate.inputSchema)}`,
     `- Effects: ${effects}; ${declaration.idempotent ? "idempotent" : "not idempotent"}`,
@@ -95,7 +97,24 @@ function section(
 
 function describe(noun: string, agent: readonly McpCandidate[]): string {
   const verbs = agent.map((c) => parseOperationName(c.op)?.verb).join(", ");
-  return `Forge ${noun}: ${verbs}. CLI or MCP.`;
+  const surface = agent.every((c) => c.declaration.foregroundOnly)
+    ? "CLI only"
+    : "CLI or MCP";
+  return `Forge ${noun}: ${verbs}. ${surface}.`;
+}
+
+function inSkill(c: McpCandidate) {
+  const d = c.declaration;
+  return (
+    isAgentCallable(d) ||
+    (c.builtin &&
+      c.blockId === "forge/mesh" &&
+      d.foregroundOnly &&
+      d.idempotent &&
+      d.effects.includes("external:process") &&
+      d.effects.includes("external:network") &&
+      d.effects.length === 2)
+  );
 }
 
 function skill(
@@ -103,8 +122,8 @@ function skill(
   entries: readonly McpCandidate[],
   prefix: string | undefined,
 ): string {
-  const agent = entries.filter((c) => isAgentCallable(c.declaration));
-  const human = entries.filter((c) => !isAgentCallable(c.declaration));
+  const agent = entries.filter((c) => inSkill(c));
+  const human = entries.filter((c) => !inSkill(c));
   const block = entries[0]?.blockId;
   return [
     "---",
@@ -156,9 +175,7 @@ export function renderSkills(
     byNoun.set(noun, [...(byNoun.get(noun) ?? []), candidate]);
   }
   return [...byNoun]
-    .filter(([, entries]) =>
-      entries.some((c) => isAgentCallable(c.declaration)),
-    )
+    .filter(([, entries]) => entries.some((c) => inSkill(c)))
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .flatMap(([noun, entries]) => [
       {
@@ -175,7 +192,7 @@ export function renderSkills(
           `# ${noun} reference`,
           "",
           ...entries
-            .filter((c) => isAgentCallable(c.declaration))
+            .filter((c) => inSkill(c))
             .map((c) => section(c, prefix, true)),
         ].join("\n"),
       },
