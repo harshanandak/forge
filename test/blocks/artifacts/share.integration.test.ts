@@ -24,6 +24,12 @@ import { StateOwner } from "../../../src/core/state/index.ts";
 import { artifactDevice, FETCH, printed, SHARE } from "./artifact-device.ts";
 
 setDefaultTimeout(60_000);
+const deviceKeys = new Map(
+  ["laptop", "phone"].map((id) => {
+    const { publicKey } = generateKeyPairSync("ed25519");
+    return [id, publicKey] as const;
+  }),
+);
 const digestOf = (body: string) =>
   `sha256:${createHash("sha256").update(body).digest("hex")}`;
 let base: string;
@@ -50,8 +56,7 @@ async function receiver(body: string, connectDevice = serving(body)) {
 async function holder(effects = both, id = randomUUID()) {
   const device = artifactDevice(base, { id });
   await device.install(effects);
-  const peers = ["laptop", "phone"].map((nodeId) => {
-    const { publicKey } = generateKeyPairSync("ed25519");
+  const peers = [...deviceKeys].map(([nodeId, publicKey]) => {
     const publicKeyPem = publicKey.export({ format: "pem", type: "spki" });
     return { nodeId, role: "worker", publicKeyPem };
   });
@@ -72,7 +77,8 @@ test("a file moves between two installed blocks, survives a cut, and stops when 
       use({
         async exchange(request) {
           if (++pieces === cutAt) throw new Error("cut");
-          const peer = { nodeId, role: "worker" } as const;
+          const publicKey = deviceKeys.get(nodeId)!;
+          const peer = { nodeId, role: "worker", publicKey } as const;
           return await requests.handle(request, peer, signal);
         },
       });
