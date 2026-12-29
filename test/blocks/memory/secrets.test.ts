@@ -384,3 +384,30 @@ test("export and undo refuse stored secrets without changing the note", async ()
   ).rejects.toThrow("variable name");
   expect(forgotten.read(1)?.revision).toBe(1);
 }, 5000);
+test("accept checks corrected content independently of retained history", async () => {
+  const f = legacyMoves([
+    {
+      status: "proposed",
+      tags: ["rule"],
+      previous: [{ revision: 1, text: token }],
+      rejectedProposals: [{ text: token, tags: [], links: [] }],
+    },
+  ]);
+  await f.call(
+    {
+      items: [{ id: single.id, revision: 1, text: "clean 0" }],
+      approval: ownerApproval,
+    },
+    "memory.accept",
+  );
+  expect(f.read(1)?.revision).toBe(2);
+}, 5000);
+
+test("export excludes private approval fields from the secret check", async () => {
+  const f = legacyMoves([
+    { approval: { reason: token }, versionApproval: { quote: token } },
+  ]);
+  const bundle = await f.call({ level: "device" }, "memory.export");
+  expect(bundle).toMatchObject({ count: 1 });
+  expect(JSON.stringify(bundle)).not.toContain(token);
+}, 5000);

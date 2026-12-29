@@ -1728,7 +1728,9 @@ async function decide(
       continue;
     }
     if (decision === "accept") {
-      const problem = services.levels.memoryProblem?.(old.proposal ?? old);
+      const problem = services.levels.memoryProblem?.(
+        old.proposal ?? { ...old, previous: [], rejectedProposals: [] },
+      );
       if (problem) fail("INPUT_INVALID", problem);
     }
     const proposed = old.proposal?.text ?? old.text;
@@ -4091,12 +4093,6 @@ module.exports = {
           stopped = true;
           break;
         }
-        const problem = services.levels.memoryProblem?.({
-          ...note.value,
-          previous: [],
-          links: qualifiedLinks(note.value.links),
-        });
-        if (problem) fail("INPUT_INVALID", note.id + ": " + problem);
         chosen.push(note);
         chars += weight;
       }
@@ -4156,7 +4152,7 @@ module.exports = {
             },
           }),
     });
-    return {
+    const bundle = {
       format: waiting
         ? ("forge.memory.export/3" as const)
         : ("forge.memory.export/2" as const),
@@ -4201,6 +4197,11 @@ module.exports = {
           : {}),
       })),
     };
+    for (const note of bundle.notes) {
+      const problem = services.levels.memoryProblem?.(note);
+      if (problem) fail("INPUT_INVALID", note.id + ": " + problem);
+    }
+    return bundle;
   },
 
   "memory.restore": async ({
