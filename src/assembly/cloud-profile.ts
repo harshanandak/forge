@@ -1686,21 +1686,20 @@ export function credentialStore(
           let savedRenewal = renewal;
           if (expected !== undefined) {
             const states = renewals(saved, true, renewal !== undefined);
-            const self = states[keyOf(entry)];
-            const kept =
-              self?.pending !== undefined && self.sent !== undefined
-                ? self
-                : matching(saved, entry)
-                    .map(([name]) => states[name])
-                    .find(
-                      (s) => s?.pending !== undefined && s.sent !== undefined,
-                    );
-            if (kept?.pending !== undefined && kept.sent !== undefined)
+            const self = keyOf(entry);
+            let best = -Infinity;
+            for (const [name] of matching(saved, entry)) {
+              const s = states[name];
+              if (s?.pending === undefined || s.sent === undefined) continue;
+              const rank = name === self ? Infinity : s.sent;
+              if (rank <= best) continue;
+              best = rank;
               savedRenewal = {
-                ...(renewal ?? { since: kept.since }),
-                pending: kept.pending,
-                sent: kept.sent,
+                ...(renewal ?? { since: s.since }),
+                pending: s.pending,
+                sent: s.sent,
               };
+            }
           }
           writeRenewal(
             next,

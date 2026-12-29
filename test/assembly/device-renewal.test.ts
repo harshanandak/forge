@@ -13,7 +13,13 @@ import { resolveCredential } from "../../src/assembly/cloud-credential.ts";
 import { createCloudLeaseClient } from "../../src/assembly/cloud-state-client.ts";
 import { createCloudHttp } from "../../src/adapters/http/index.ts";
 import type { CloudFetch } from "../../src/ports/cloud-http.ts";
-import { entry, sandbox, DAY, OTHER_PROJECT_ID } from "./cloud-fixture.ts";
+import {
+  entry,
+  sandbox,
+  DAY,
+  OTHER_PROJECT_ID,
+  tokenFor,
+} from "./cloud-fixture.ts";
 import { createV3Host } from "../../cloud/src/serve-bridge.ts";
 import { makeDatabase } from "../serve/support.ts";
 
@@ -1608,7 +1614,7 @@ for (const mode of ["file", "handles"]) {
             root: f.root,
             home: f.home,
             deviceRoot: f.deviceRoot,
-            env: {},
+            env: { FORGE_DEVICE_ID: f.initial.device },
             signal: new AbortController().signal,
             now: () => f.state.time,
             healthCheck: () => Promise.resolve(true),
@@ -1727,6 +1733,201 @@ for (const mode of ["file", "handles"]) {
         expect(
           f.store().lookup(nextEntry, f.state.time)?.renewal?.pending,
         ).toBeUndefined();
+      } finally {
+        f.close();
+      }
+    },
+  );
+}
+
+for (const mode of ["file", "handles"]) {
+  for (const withExpiry of [false, true]) {
+    test(
+      "connect with another token id drops the old waiting renewal and keeps another project's renewal in " +
+        mode +
+        (withExpiry ? " with expiry" : ""),
+      async () => {
+        const secrets =
+          mode === "handles" ? new Map<string, string>() : undefined;
+        const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+        try {
+          const other = entry(start, {
+            origin: "http://127.0.0.1:4202",
+            identity: OTHER_PROJECT_ID,
+            project: "other",
+            id: "bbbbbbbbbbbbbbbb",
+            token: tokenFor("bbbbbbbbbbbbbbbb", "B".repeat(43)),
+            renewal: { since: start },
+          });
+          await f.store().save(other);
+          f.state.fault = "lost";
+          await f.resolve();
+          f.state.fault = "";
+          const pendingBefore = f.store().lookup(f.initial, half)
+            ?.renewal?.pending;
+          expect(pendingBefore).toBeDefined();
+          const replacementId = "cccccccccccccccc";
+          const replacement = tokenFor(replacementId, "C".repeat(43));
+          const handles = secrets
+            ? {
+                backend: "memory" as const,
+                get: (name: string) => Promise.resolve(secrets.get(name)),
+                set: (name: string, value: string) => {
+                  secrets.set(name, value);
+                  return Promise.resolve(true as const);
+                },
+                delete: (name: string) => {
+                  secrets.delete(name);
+                  return Promise.resolve(true as const);
+                },
+              }
+            : {
+                kind: "unavailable" as const,
+                reason: "none",
+                remedy: "none",
+              };
+          if (withExpiry) {
+            const before = await f.store().snapshot!(
+              f.initial,
+              f.initial.device,
+              replacementId,
+            );
+            await f.store().save(
+              {
+                ...f.initial,
+                id: replacementId,
+                token: replacement,
+                renewal: { since: f.state.time },
+              },
+              () => "unchanged",
+              undefined,
+              undefined,
+              undefined,
+              false,
+              undefined,
+              false,
+              before,
+            );
+          } else {
+            const remote = createRemote({
+              root: f.root,
+              home: f.home,
+              deviceRoot: f.deviceRoot,
+              env: { FORGE_DEVICE_ID: f.initial.device },
+              signal: new AbortController().signal,
+              now: () => f.state.time,
+              healthCheck: () => Promise.resolve(true),
+              readStdin: () => Promise.resolve(`${replacement}\n`),
+              handles,
+              fetch: () => Promise.resolve(success()),
+            });
+            await remote.connect({
+              url: f.initial.origin,
+              project: f.initial.project,
+              tokenStdin: true,
+            });
+          }
+          const rawRenewals = JSON.parse(f.files.read("renewals.json")!) as {
+            entries: Record<
+              string,
+              { id: string; since: number; pending?: string; sent?: number }
+            >;
+          };
+          const replaced = Object.values(rawRenewals.entries).find(
+            (r) => r.id === replacementId,
+          );
+          if (withExpiry) expect(replaced).toBeDefined();
+          else expect(replaced).toBeUndefined();
+          expect(replaced?.pending).toBeUndefined();
+          expect(replaced?.sent).toBeUndefined();
+          expect(f.store().lookup(f.initial, -Infinity)?.id).toBe(
+            replacementId,
+          );
+          expect(
+            f.store().lookup(f.initial, -Infinity)?.renewal?.pending,
+          ).toBeUndefined();
+          expect(f.store().lookup(other, -Infinity)?.renewal?.since).toBe(
+            start,
+          );
+          expect(
+            f.warnings.some((w) =>
+              w.includes("Device renewal state unavailable"),
+            ),
+          ).toBe(false);
+        } finally {
+          f.close();
+        }
+      },
+    );
+  }
+}
+
+for (const mode of ["file", "handles"]) {
+  test(
+    "connect carries the newest waiting renewal among matching siblings in " +
+      mode,
+    async () => {
+      const secrets =
+        mode === "handles" ? new Map<string, string>() : undefined;
+      const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+      try {
+        const second = { ...f.initial, origin: "http://127.0.0.1:4202" };
+        const { renewal: _r2, ...secondPlain } = second;
+        await f.store().save(secondPlain);
+        const third = { ...f.initial, origin: "http://127.0.0.1:4203" };
+        const { renewal: _r3, ...thirdPlain } = third;
+        const rawCreds = JSON.parse(f.files.read(CREDENTIAL_FILE)!) as {
+          entries: Record<string, CredentialEntry>;
+        };
+        const firstKey = Object.keys(rawCreds.entries).find(
+          (k) => rawCreds.entries[k]!.origin === f.initial.origin,
+        )!;
+        const secondKey = Object.keys(rawCreds.entries).find(
+          (k) => rawCreds.entries[k]!.origin === second.origin,
+        )!;
+        const olderPending = tokenFor(f.initial.id, "P".repeat(43));
+        const newerPending = tokenFor(f.initial.id, "Q".repeat(43));
+        const olderSent = half;
+        const newerSent = half + 1000;
+        f.files.write(
+          "renewals.json",
+          JSON.stringify({
+            schema: 1,
+            entries: {
+              [firstKey]: {
+                id: f.initial.id,
+                since: start,
+                pending: olderPending,
+                sent: olderSent,
+              },
+              [secondKey]: {
+                id: f.initial.id,
+                since: start,
+                pending: newerPending,
+                sent: newerSent,
+              },
+            },
+          }),
+        );
+        const snapshot = await f.store().snapshot!(
+          thirdPlain,
+          thirdPlain.device,
+          thirdPlain.id,
+        );
+        await f.store().save(
+          thirdPlain,
+          () => "created",
+          undefined,
+          () => false,
+          undefined,
+          false,
+          undefined,
+          false,
+          snapshot,
+        );
+        const after = f.store().lookup(thirdPlain, -Infinity)?.renewal;
+        expect(after?.pending).toBe(newerPending);
+        expect(after?.sent).toBe(newerSent);
       } finally {
         f.close();
       }
