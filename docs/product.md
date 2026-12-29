@@ -81,6 +81,7 @@ Discover block operations over the CLI, expose them to MCP clients over stdio, a
 - Support limitation: Outside the supported release.
 - Main witness `57f825a3ffb4e6778f43d2277fe4df31b2771091` · source `src/assembly/mcp.ts` · tests `test/assembly/first-run/mcp.test.ts`
 - Docs `README.md`
+- `forge/core` / `catalog.batch` · CLI `forge catalog batch` · MCP conditional `catalog_batch`
 - `forge/core` / `catalog.call` · CLI `forge catalog call` · MCP tool `catalog_call`
 - `forge/core` / `catalog.describe` · CLI `forge catalog describe` · MCP tool `catalog_describe`
 - `forge/core` / `catalog.list` · CLI `forge catalog list` · MCP tool `catalog_list`
@@ -206,6 +207,7 @@ Record and search scoped notes, review proposed changes, and adopt decisions.
 - `forge/memory` / `memory.add` · CLI `forge memory add` · MCP tool `memory_add`
 - `forge/memory` / `memory.attach` · CLI `forge memory attach` · MCP tool `memory_attach`
 - `forge/memory` / `memory.blame` · CLI `forge memory blame` · MCP tool `memory_blame`
+- `forge/memory` / `memory.convert` · CLI `forge memory convert` · MCP tool `memory_convert`
 - `forge/memory` / `memory.diff` · CLI `forge memory diff` · MCP tool `memory_diff`
 - `forge/memory` / `memory.export` · CLI `forge memory export` · MCP tool `memory_export`
 - `forge/memory` / `memory.forget` · CLI `forge memory forget` · MCP tool `memory_forget`
@@ -246,6 +248,8 @@ Name and trust your own devices, listen, ask one for its status and copy the fil
 - Main witness `6c7a7bdbac7f5c4f32bd074bb87172ac184f69be` · source `src/assembly/mesh-node.ts` · tests `test/assembly/mesh-node.integration.test.ts`
 - Docs `docs/mesh.md`
 - `forge/mesh` / `mesh.files` · CLI `forge mesh files` · MCP human-only
+- `forge/mesh` / `mesh.invite` · CLI `forge mesh invite` · MCP human-only
+- `forge/mesh` / `mesh.join` · CLI `forge join` · MCP human-only
 - `forge/mesh` / `mesh.key` · CLI `forge mesh key` · MCP human-only
 - `forge/mesh` / `mesh.list` · CLI `forge mesh list` · MCP human-only
 - `forge/mesh` / `mesh.listen` · CLI `forge mesh listen` · MCP human-only

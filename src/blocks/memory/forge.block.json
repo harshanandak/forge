@@ -8,6 +8,16 @@
   "files": ["schemas/defs.json"],
   "configSchema": "schemas/config.json",
   "operations": {
+    "memory.convert": {
+      "input": "schemas/convert.input.json",
+      "output": "schemas/convert.output.json",
+      "context": "device",
+      "effects": ["memory:write"],
+      "idempotent": true,
+      "callers": ["agent", "human"],
+      "stability": "stable",
+      "timeoutMs": 300000
+    },
     "memory.projects": {
       "input": "schemas/projects.input.json",
       "output": "schemas/projects.output.json",

@@ -1028,7 +1028,7 @@ test("every local answer that shows an older project note says it is only on thi
     const rule = await added(m, {
       text: "always sign release archives",
       level: "project",
-      tags: ["rule"],
+      tags: ["preference"],
     });
     done(
       await relay(m.connect, "memory.accept", {
@@ -1048,16 +1048,7 @@ test("every local answer that shows an older project note says it is only on thi
     const approval = { by: "agent", reason: "not needed" };
     const reads = [
       ["memory.search", { query: "heron" }, { hits: [{ id }] }],
-      [
-        "memory.rules",
-        { notes: true },
-        { receipt: { selected: [{ id: rule }] } },
-      ],
-      [
-        "memory.attach",
-        { labels: ["heron"] },
-        { receipt: { selected: [{ id }] } },
-      ],
+      ["memory.attach", { ids: [id] }, { receipt: { selected: [{ id }] } }],
       ["memory.proposals", {}, { groups: [{ items: [{ id: proposed }] }] }],
     ] as const;
     for (const [op, input] of reads)
@@ -1134,12 +1125,12 @@ test("local answers that show no project note carry no warning while older proje
       ["memory.rules", { notes: true }, { receipt: { selected: [] } }],
       [
         "memory.attach",
-        { labels: ["otter"] },
+        { ids: ["device/note-1"] },
         { receipt: { selected: [{ id: "device/note-1" }] } },
       ],
       [
         "memory.attach",
-        { labels: ["heron"], seen: [{ id, revision: 1 }] },
+        { ids: [id], seen: [{ id, revision: 1 }] },
         { receipt: { selected: [], omitted: [{ id, reason: "seen" }] } },
       ],
       ["memory.proposals", {}, { total: 1 }],

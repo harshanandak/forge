@@ -37,11 +37,23 @@ async function bounded<T>(deadline: number, work: () => Promise<T>) {
   }
 }
 
+async function settle<T extends readonly unknown[]>(tasks: readonly [...T]) {
+  try {
+    return await Promise.all(tasks);
+  } catch (first) {
+    await Promise.allSettled(tasks);
+    throw first;
+  }
+}
+
 function profile(
   dir: string,
   name: string,
   blocks: string[],
-  command: <T>(run: (timeout: number) => Promise<T>) => Promise<T>,
+  command: <T>(
+    label: string,
+    run: (timeout: number) => Promise<T>,
+  ) => Promise<T>,
 ) {
   const cwd = join(dir, name);
   const home = join(dir, name + "-home");
@@ -73,8 +85,8 @@ function profile(
     FORGE_DAEMON: "0",
     FORGE_CLOUD_REPLY_REFRESH_DISABLE: "1",
   };
-  async function run(args: string[], input?: string) {
-    return command(async (timeout) => {
+  async function run(label: string, args: string[], input?: string) {
+    return command(label, async (timeout) => {
       const out = await spawnCapture("node", [bin, ...args], {
         timeout,
         cwd,
@@ -84,8 +96,8 @@ function profile(
       return commandReply(args, out);
     });
   }
-  async function call(args: string[], input?: string) {
-    const reply = await run(args, input);
+  async function call(label: string, args: string[], input?: string) {
+    const reply = await run(label, args, input);
     if (!reply.ok) throw new Error("Command failed: " + reply.error.code);
     return reply.result as Record<string, unknown>;
   }
@@ -95,8 +107,8 @@ function profile(
     home,
     run,
     call,
-    issue: (verb: string, input: object = {}) =>
-      call(["issue", verb, "--input", JSON.stringify(input)]),
+    issue: (label: string, verb: string, input: object = {}) =>
+      call(label, ["issue", verb, "--input", JSON.stringify(input)]),
   };
 }
 
@@ -144,26 +156,27 @@ test(
       phase = label;
       since = performance.now();
     }
-    const steps = [
-      "initialize host",
-      "register project",
-      "mint alpha",
-      "connect alpha",
-      "mint bravo",
-      "connect bravo",
-      "create first",
-      "create second",
-      "claim second",
-      "claim first",
-      "revoke bravo",
-      "update first",
-      "verify denial",
-      "claim released lease",
-    ];
-    let index = 0;
-    async function command<T>(run: (timeout: number) => Promise<T>) {
-      begin("commands " + (steps[index++] ?? "unknown"));
-      return bounded(deadline, () => run(remaining(deadline)));
+    async function command<T>(
+      label: string,
+      run: (timeout: number) => Promise<T>,
+    ) {
+      const started = performance.now();
+      let failed = false;
+      try {
+        return await bounded(deadline, () => run(remaining(deadline)));
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        const entry =
+          "commands " +
+          label +
+          " " +
+          Math.round(performance.now() - started) +
+          "ms";
+        if (failed) failures.push(entry);
+        else timings.push(entry);
+      }
     }
     const observers: ReturnType<typeof observe>[] = [];
     let dir: string | undefined;
@@ -180,10 +193,11 @@ test(
       const port = await bounded(deadline, freePort);
       const origin = "http://127.0.0.1:" + port;
       const data = ["--data-dir", join(dir, "data")];
-      const admin = (...args: string[]) => h.call(["serve", ...args, ...data]);
-      await admin("init");
-      await admin("register", "--project", project);
-      {
+      const admin = (label: string, ...args: string[]) =>
+        h.call(label, ["serve", ...args, ...data]);
+      await admin("initialize host", "init");
+      await admin("register project", "register", "--project", project);
+      const startHost = async () => {
         begin("health");
         remaining(deadline);
         const child = spawn(
@@ -212,10 +226,10 @@ test(
             ),
           remaining(healthDeadline),
         );
-      }
-      let tokenId = "";
-      for (const c of [a, b]) {
-        const minted = await admin(
+      };
+      const mint = (c: typeof a, label: string) =>
+        admin(
+          label,
           "device",
           "mint",
           "--project",
@@ -227,26 +241,54 @@ test(
           "--ttl-ms",
           "7200000",
         );
-        if (typeof minted["token"] !== "string")
-          throw new Error("Missing device credential");
-        begin(c === a ? "sockets alpha open" : "sockets bravo open");
-        const observer = observe(origin, minted["token"]);
-        observers.push(observer);
-        expect(await bounded(deadline, () => observer.opened)).toBe(true);
-        if (c === b) tokenId = String(minted["id"]);
-        await c.call(
+      const [, mintedA, mintedB] = await settle([
+        startHost(),
+        mint(a, "mint alpha"),
+        mint(b, "mint bravo"),
+      ]);
+      const tokenA = mintedA["token"];
+      const tokenB = mintedB["token"];
+      if (typeof tokenA !== "string" || typeof tokenB !== "string")
+        throw new Error("Missing device credential");
+      const tokenId = String(mintedB["id"]);
+      begin("sockets open");
+      const kept = observe(origin, tokenA);
+      const removed = observe(origin, tokenB);
+      observers.push(kept, removed);
+      const [openedA, openedB] = await settle([
+        bounded(deadline, () => kept.opened),
+        bounded(deadline, () => removed.opened),
+        a.call(
+          "connect alpha",
           ["remote", "connect", origin, "--token-stdin", "--project", project],
-          minted["token"],
-        );
-      }
-      const id = String((await a.issue("create", { title: "First" }))["id"]);
-      const other = String(
-        (await b.issue("create", { title: "Second" }))["id"],
-      );
-      await b.issue("claim", { id: other });
-      await a.issue("claim", { id });
-      const kept = observers[0]!;
-      const removed = observers[1]!;
+          tokenA,
+        ),
+        b.call(
+          "connect bravo",
+          ["remote", "connect", origin, "--token-stdin", "--project", project],
+          tokenB,
+        ),
+      ]);
+      expect(openedA).toBe(true);
+      expect(openedB).toBe(true);
+      const [id, other] = await settle([
+        (async () => {
+          const created = String(
+            (await a.issue("create first", "create", { title: "First" }))["id"],
+          );
+          await a.issue("claim first", "claim", { id: created });
+          return created;
+        })(),
+        (async () => {
+          const created = String(
+            (await b.issue("create second", "create", { title: "Second" }))[
+              "id"
+            ],
+          );
+          await b.issue("claim second", "claim", { id: created });
+          return created;
+        })(),
+      ]);
       begin("notifications both");
       await until(
         "both devices receive changes",
@@ -259,8 +301,23 @@ test(
       const before = kept.changes();
       begin("sockets before revoke");
       expect(removed.socket.readyState).toBe(WebSocket.OPEN);
-      await admin("device", "revoke", "--project", project, "--id", tokenId);
-      await a.issue("update", { id, title: "Changed", expectRevision: 1 });
+      await admin(
+        "revoke bravo",
+        "device",
+        "revoke",
+        "--project",
+        project,
+        "--id",
+        tokenId,
+      );
+      const [, denied] = await settle([
+        a.issue("update first", "update", {
+          id,
+          title: "Changed",
+          expectRevision: 1,
+        }),
+        b.run("verify denial", ["issue", "create", "--title", "Denied"]),
+      ]);
       begin("notifications alpha");
       await until(
         "remaining device receives update",
@@ -276,9 +333,8 @@ test(
       begin("sockets alpha close");
       kept.socket.close();
       expect(await bounded(deadline, () => kept.closed)).not.toBe(-1);
-      const denied = await b.run(["issue", "create", "--title", "Denied"]);
       expect(denied.ok ? "accepted" : denied.error.code).toBe("AUTH_REVOKED");
-      await a.issue("claim", { id: other });
+      await a.issue("claim released lease", "claim", { id: other });
     } catch (error) {
       firstError ??= error;
       record(true);

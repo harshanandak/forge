@@ -457,12 +457,12 @@ test("startup counts applicable scopes without text or ids in JSON or --text; co
   harness = await openHarness(["memory"], { "memory.scope": "forge" });
   for (const [level, scope, tags] of [
     ["device", undefined, []],
-    ["device", "general", ["rule"]],
+    ["device", "general", ["preference"]],
     ["device", "forge", []],
-    ["device", "another-project", ["rule"]],
+    ["device", "another-project", ["preference"]],
     ["project", undefined, []],
     ["project", "general", []],
-    ["project", "forge", ["rule"]],
+    ["project", "forge", ["preference"]],
     ["project", "another-project", []],
   ] as const) {
     const added = done(

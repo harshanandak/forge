@@ -973,6 +973,12 @@
         },
         {
           "blockId": "forge/memory",
+          "declaredOp": "memory.convert",
+          "cli": "forge memory convert",
+          "mcp": { "exposure": "tool", "name": "memory_convert" }
+        },
+        {
+          "blockId": "forge/memory",
           "declaredOp": "memory.add",
           "cli": "forge memory add",
           "mcp": { "exposure": "tool", "name": "memory_add" }
@@ -1445,6 +1451,18 @@
       "status": "beta",
       "docs": ["docs/mesh.md"],
       "operations": [
+        {
+          "blockId": "forge/mesh",
+          "declaredOp": "mesh.invite",
+          "cli": "forge mesh invite",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
+          "declaredOp": "mesh.join",
+          "cli": "forge join",
+          "mcp": { "exposure": "human-only" }
+        },
         {
           "blockId": "forge/mesh",
           "declaredOp": "mesh.key",

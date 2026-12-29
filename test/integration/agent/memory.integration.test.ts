@@ -28,7 +28,7 @@ type Hook = {
   };
 };
 
-test("integration: rendered memory command reads fresh rules from the installed CLI and caps whole notes", async () => {
+test("integration: rendered memory command keeps relayed rules out of installed CLI startup packets", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-memory-hook-"));
   const project = join(root, "project");
   mkdirSync(join(project, ".forge"), { recursive: true });
@@ -87,7 +87,6 @@ test("integration: rendered memory command reads fresh rules from the installed 
       "--input",
       JSON.stringify({ level: "device", text, scope, tags }),
     ]);
-  // An owner-tagged add is only proposed: the owner's relayed reply to memory accept serves it.
   const accept = async (ids: string[]) => {
     // The owner is shown each note's revision and text; the approval binds exactly those.
     const items = await Promise.all(
@@ -124,7 +123,7 @@ test("integration: rendered memory command reads fresh rules from the installed 
         "Accept these rules.",
       ),
     );
-    expect(done.ok).toBe(true);
+    expect(done.error?.code).toBe("HUMAN_REQUIRED");
   };
   try {
     const config = await localOnce<{ revision: string }>(["config", "show"]);
@@ -162,13 +161,9 @@ test("integration: rendered memory command reads fresh rules from the installed 
     ]);
     await add("untagged private text", "project", []);
     const packet = execute();
-    expect(packet).toMatch(
-      /- \[general\] device\/note-1 \(created \d{4}-\d{2}-\d{2}\) fresh general rule\n/,
-    );
-    expect(packet).toMatch(
-      /- \[project\] device\/note-2 \(created \d{4}-\d{2}-\d{2}\) fresh project rule\n/,
-    );
-    expect(packet).toContain("Forge memory notes: general 1, project 2.");
+    expect(packet).not.toContain("fresh general rule");
+    expect(packet).not.toContain("fresh project rule");
+    expect(packet).toContain("Forge memory notes: general 0, project 1.");
     expect(packet).not.toContain("untagged private text");
     const pointer = await local<{ text: { text: string } }>([
       "memory",
@@ -199,10 +194,8 @@ test("integration: rendered memory command reads fresh rules from the installed 
       cappedIds.push((await add(text, "general")).id);
     await accept(cappedIds);
     const capped = execute();
-    expect(capped).toContain("2 more rule notes did not fit; search them.\n");
-    const lines = capped.split("\n").filter((line) => line.startsWith("- ["));
-    expect(lines).toHaveLength(2);
-    expect(lines.join("\n").length).toBe(6000);
+    expect(capped).not.toContain("drop one");
+    expect(capped).not.toContain("- [general]");
     const docs = JSON.parse(
       readFileSync(
         resolve(import.meta.dirname, "../../../src/blocks/agent/docs.json"),

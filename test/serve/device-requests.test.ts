@@ -415,11 +415,18 @@ for (const [kind, open] of Object.entries(databases)) {
   );
 
   check("16 waiting requests free up after one expiry window", async (db) => {
-    for (let i = 0; i < 16; i++) ask(db);
+    const fill = (now: number) => {
+      const write = () => {
+        for (let i = 0; i < 16; i++) ask(db, now);
+      };
+      if (kind === "production file") db.transaction(write);
+      else write();
+    };
+    fill(start);
     expect(await failure(() => ask(db, start + 10 * minute - 1))).toEqual(
       refused,
     );
-    for (let i = 0; i < 16; i++) ask(db, start + 10 * minute);
+    fill(start + 10 * minute);
     expect(history(db)).toHaveLength(16);
   });
 

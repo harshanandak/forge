@@ -12,6 +12,11 @@ the name, role, public key and a `trustCommand` for your other devices. Later,
 
 For renewable access, run the returned `mintCommand` on the home after adjusting the data directory, project, device and session. It passes the public coordinate (`publicKey`) to `forge serve device mint --public-key`. Connect with the issued token and `--expires-at` set to its ISO expiry. Once renewal is due, any writing command renews access. Reads, checks and dry runs only warn.
 
+## Pair two devices
+
+If the connection drops just after the inviting device finishes, start a fresh
+invite to repair the pairing.
+
 ## Choose a local tool server
 
 Run `forge mesh tools add desktop-commander --program /opt/bin/desktop-commander`
@@ -28,6 +33,11 @@ removes them. Add the server again before enabling it.
 **These commands only save settings for now.** Forge starts no program and
 sends no tool requests. Once remote use is available, enabling tools gives
 every paired device the full power of your OS account here. Forge is not a sandbox.
+
+The device that runs a command will check it with Forge’s local guard, using
+its own home folder and operating system. Owners can add stricter rules.
+The guard catches ordinary mistakes and can miss hidden commands, encoded
+commands and commands built from variables.
 
 ## Listen
 

@@ -560,6 +560,7 @@ export const ONLY: Readonly<
         "memory_accept",
         "memory_attach",
         "memory_blame",
+        "memory_convert",
         "memory_diff",
         "memory_projects",
         "memory_export",

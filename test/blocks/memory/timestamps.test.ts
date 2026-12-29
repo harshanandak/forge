@@ -169,6 +169,11 @@ test("rule lines carry ids and UTC creation/change dates while ignoring metadata
     text: "changed rule",
     tags: ["rule", "new"],
   });
+  expect(await line()).toContain("updated 2026-10-04");
+  await call("memory.accept", {
+    items: await decisionItems(call, ["device/note-1"]),
+    approval: ownerApproval,
+  });
   expect(await line()).toContain("updated 2026-10-05");
   setDay(6);
   await call("memory.add", {

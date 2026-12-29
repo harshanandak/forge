@@ -143,7 +143,7 @@ function admitFields(
     tags?: readonly string[];
     links?: readonly string[];
   };
-  const owned = tags.find((tag) => ownerTags.includes(tag));
+  const owned = tags.find((tag) => tag === "rule" || ownerTags.includes(tag));
   if (owned !== undefined)
     throw refused(
       `The tag ${owned} needs the owner's review, which shared notes do not have yet. Nothing was sent; use level=device or another tag.`,
