@@ -18,13 +18,13 @@
       "type": "object"
     },
     "inputSchema": {
-      "type": "object"
+      "type": ["object", "boolean"]
     },
     "argumentSchema": {
-      "type": "object"
+      "type": ["object", "boolean"]
     },
     "outputSchema": {
-      "type": "object"
+      "type": ["object", "boolean"]
     },
     "rename": {
       "type": "object",

@@ -78,11 +78,12 @@ async function withWire(
     tool: (name: string) => Tool,
     call: (name: string, args: object) => Promise<unknown>,
   ) => Promise<void> | void,
+  source = catalog,
 ) {
   const input = new PassThrough();
   const output = new PassThrough();
   const opened = await createMcpTransport().open({
-    handlers: createMcpHandlers(catalog, { expose: ["sample"] }),
+    handlers: createMcpHandlers(source, { expose: ["sample"] }),
     serverName: "contracts",
     serverVersion: "0.0.0",
     input: Readable.toWeb(input),
@@ -207,5 +208,97 @@ for (const era of ["2025-11-25", "2026-07-28"]) {
         summary: expect.any(String) as string,
       });
     });
+  });
+
+  test(`MCP ${era} catalog list and describe accept boolean schema fields`, async () => {
+    const boolEntry = (
+      op: string,
+      inputSchema: boolean,
+      argumentSchema: boolean,
+      outputSchema: boolean,
+      builtin?: boolean,
+    ) => ({
+      ...candidate(op),
+      blockId: "example.org/sample",
+      declaredOp: op,
+      ...(builtin === undefined ? {} : { builtin }),
+      inputSchema: inputSchema as unknown as Readonly<Record<string, unknown>>,
+      argumentSchema: argumentSchema as unknown as Readonly<
+        Record<string, unknown>
+      >,
+      outputSchema: outputSchema as unknown as Readonly<
+        Record<string, unknown>
+      >,
+      projectSchema: (side: "input" | "output") => ({
+        allOf: [side === "input" ? inputSchema : outputSchema],
+      }),
+    });
+    const boolCatalog = fakeCatalog([
+      boolEntry("sample.allow", true, true, true, true),
+      boolEntry("sample.deny", false, false, false),
+    ]);
+    await withWire(
+      era,
+      async (tool, call) => {
+        const checkDescribe = offline(tool("catalog_describe").outputSchema);
+        const checkList = offline(tool("catalog_list").outputSchema);
+        for (const [op, expected, builtin] of [
+          ["sample.allow", true, true],
+          ["sample.deny", false, undefined],
+        ] as const) {
+          const envelope = (await call("catalog_describe", { op })) as {
+            ok: true;
+            status: "OK";
+            result: {
+              inputSchema: unknown;
+              argumentSchema: unknown;
+              outputSchema: unknown;
+              builtin?: unknown;
+            };
+          };
+          expect(envelope, op).toMatchObject({ ok: true, status: "OK" });
+          expect(envelope.result.inputSchema).toBe(expected);
+          expect(envelope.result.argumentSchema).toBe(expected);
+          expect(envelope.result.outputSchema).toBe(expected);
+          expect(envelope.result.builtin).toBe(builtin);
+          expect(checkDescribe(envelope), op).toMatchObject({ valid: true });
+        }
+        const listed = (await call("catalog_list", { full: true })) as {
+          ok: true;
+          status: "OK";
+          result: readonly Record<string, unknown>[];
+        };
+        expect(listed).toMatchObject({ ok: true, status: "OK" });
+        expect(checkList(listed)).toMatchObject({ valid: true });
+        const sample = (await call("catalog_describe", {
+          op: "sample.allow",
+        })) as {
+          result: Record<string, unknown>;
+          [key: string]: unknown;
+        };
+        for (const field of [
+          "inputSchema",
+          "argumentSchema",
+          "outputSchema",
+        ] as const) {
+          for (const bad of ["string", 1, null, []]) {
+            expect(
+              checkDescribe({
+                ...sample,
+                result: { ...sample.result, [field]: bad },
+              }),
+              `${field}=${JSON.stringify(bad)}`,
+            ).toMatchObject({ valid: false });
+          }
+        }
+        expect(
+          checkDescribe({
+            ...sample,
+            result: { ...sample.result, builtin: "yes" },
+          }),
+        ).toMatchObject({ valid: false });
+      },
+      boolCatalog,
+    );
   });
 }
