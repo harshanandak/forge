@@ -148,6 +148,8 @@ export function readJoinLine(line: string): OpenJoinInvite {
   };
 }
 
+export { peer as canonicalJoinPeer };
+
 export function joinTranscript(
   binding: string,
   inviter: JoinPeer,
