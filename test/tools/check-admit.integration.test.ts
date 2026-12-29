@@ -70,6 +70,9 @@ function fixture(mode = "pass") {
         check: {
           config: {
             commands: { guard: { argv: ["node", "check.cjs"] } },
+            ...(mode === "tiny"
+              ? { outputHeadBytes: 8, outputTailBytes: 8 }
+              : {}),
             report: mode === "zero" ? "auto" : "exit-code",
             timeoutMs: mode === "timeout" ? 1500 : 10000,
           },
@@ -749,6 +752,26 @@ test("setup failure is inconclusive and removes the disposable checkout", async 
     f.remove();
   }
 });
+test("a successful rev-parse with cut stdout refuses admission and cleans up", async () => {
+  const admit = await load(),
+    f = fixture("tiny");
+  try {
+    const result = await admit(f.input, { platform: "win32", setup });
+    rows(result);
+    expect(result).toMatchObject({
+      verdict: "refuse",
+      firstFailingRow: "clean",
+      exitCode: 2,
+    });
+    expect(result.rows[0]?.result).toBe("inconclusive");
+    expect(result.rows[0]?.nextStep).toContain(
+      "git rev-parse failed: exit 0; stdout cut",
+    );
+    f.clean();
+  } finally {
+    f.remove();
+  }
+});
 test("an invalid patch cannot prove the break was caught and leaves no worktree", async () => {
   const admit = await load(),
     f = fixture();
@@ -762,6 +785,9 @@ test("an invalid patch cannot prove the break was caught and leaves no worktree"
       exitCode: 2,
     });
     expect(result.rows[1]?.result).toBe("inconclusive");
+    expect(result.rows[1]?.nextStep).toMatch(
+      /^git apply failed: exit [1-9]\d*\b/,
+    );
     f.clean();
   } finally {
     f.remove();
