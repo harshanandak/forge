@@ -5461,7 +5461,7 @@ async function assemble(
                       Object.assign(opened.levels, {
                         confirmRule: async (ask: string) => {
                           const { stdin, stderr } = tty();
-                          if (!attendedTerminal(process.env, stdin, stderr))
+                          if (!attendedTerminal(env, stdin, stderr))
                             return false;
                           if (!scope.duringPrompt) return false;
                           const interrupt = new AbortController();
