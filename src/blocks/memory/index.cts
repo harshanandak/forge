@@ -2544,6 +2544,7 @@ module.exports = {
           const problem = services.levels.memoryProblem?.({
             ...next,
             previous: [],
+            rejectedProposals: [],
           });
           if (problem) fail("INPUT_INVALID", problem);
         }
@@ -2724,13 +2725,17 @@ module.exports = {
       return {
         status: "updated" as const,
         id: editing,
-        note: present(
-          source,
-          editing,
-          record,
-          record.value as NoteValue,
-          nextText,
-        ),
+        note: services.levels.memoryProblem?.({
+          rejectedProposals: value.rejectedProposals,
+        })
+          ? undefined
+          : present(
+              source,
+              editing,
+              record,
+              record.value as NoteValue,
+              nextText,
+            ),
         ...(resubmitted || hint.notice !== undefined
           ? {
               notice: [

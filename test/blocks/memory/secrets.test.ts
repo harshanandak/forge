@@ -256,6 +256,19 @@ test("owner edits can replace legacy secrets without echoing them", async () => 
   }
 }, 5000);
 
+test("rejected legacy proposals do not block or leak through clean edits", async () => {
+  const f = legacyMoves([
+    { rejectedProposals: [{ text: token, tags: [], links: [] }] },
+  ]);
+  const result = await f.call(
+    { id: single.id, expectRevision: 1, text: "clean replacement" },
+    "memory.add",
+  );
+  expect(result).toMatchObject({ status: "updated" });
+  expect(JSON.stringify(result)).not.toContain(token);
+  expect(f.read(1)?.value).toMatchObject({ text: "clean replacement" });
+}, 5000);
+
 test("edits check the proposal that will remain on the note", async () => {
   const proposal = { text: token, tags: ["rule"], links: [] };
   const rule = legacyMoves([{ tags: ["rule"], proposal }]);
