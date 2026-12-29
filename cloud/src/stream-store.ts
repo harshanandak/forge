@@ -54,6 +54,9 @@ export function initializeStreams(db: SqlDatabase) {
 const label = (s: string) =>
   typeof s === "string" && s.length > 0 && s.length <= 256;
 
+export class StreamInputError extends Error {}
+export class StreamBehind extends Error {}
+
 function validate(item: StreamItem) {
   if (
     !["user", "project"].includes(item.scope) ||
@@ -71,16 +74,16 @@ function validate(item: StreamItem) {
         item.base < 0 ||
         (item.deleted !== undefined && typeof item.deleted !== "boolean")))
   )
-    throw new Error("Invalid stream item");
+    throw new StreamInputError("Invalid stream item");
   if (
     typeof item.body !== "string" ||
     Buffer.byteLength(item.body) > BODY_BYTES
   )
-    throw new Error("Stream body byte limit");
+    throw new StreamInputError("Stream body byte limit");
   try {
     JSON.parse(item.body);
   } catch {
-    throw new Error("Invalid stream JSON");
+    throw new StreamInputError("Invalid stream JSON");
   }
 }
 
@@ -108,14 +111,20 @@ function recordRevision(
     const current = head?.item
       ? (JSON.parse(String(head.item)) as StreamItem)
       : null;
-    throw new RevisionConflict(revision, current?.body ?? null);
+    throw new RevisionConflict(
+      revision,
+      item.scope === "user" && current?.author !== item.author
+        ? null
+        : (current?.body ?? null),
+    );
   }
   if (!item.deleted && (!head || head.deleted)) {
     const live = db.get(
       "SELECT count(*) AS n FROM stream_heads WHERE stream=? AND deleted=0",
       [stream],
     );
-    if (Number(live?.n) >= LIVE_KEYS) throw new Error("Stream live key limit");
+    if (Number(live?.n) >= LIVE_KEYS)
+      throw new StreamInputError("Stream live key limit");
   }
   return revision + 1;
 }
@@ -129,7 +138,8 @@ function append(db: SqlDatabase, item: StreamItem, epoch: string) {
     id,
   );
   if (prior) {
-    if (prior.digest !== digest) throw new Error("Stream request id reused");
+    if (prior.digest !== digest)
+      throw new StreamInputError("Stream request id reused");
     return {
       epoch: String(prior.epoch ?? epoch),
       txSeq: Number(prior.txSeq),
@@ -137,12 +147,13 @@ function append(db: SqlDatabase, item: StreamItem, epoch: string) {
     };
   }
   if (db.get("SELECT 1 FROM stream_requests WHERE device=? AND sequence>?", id))
-    throw new Error("Stream sequence must increase");
+    throw new StreamInputError("Stream sequence must increase");
   const stream = JSON.stringify([item.scope, item.block, item.name]);
   const kind = db.get("SELECT kind FROM stream_kinds WHERE stream=?", [stream]);
   if (!kind)
     db.run("INSERT INTO stream_kinds VALUES (?,?)", [stream, item.kind]);
-  else if (kind.kind !== item.kind) throw new Error("Stream kind mismatch");
+  else if (kind.kind !== item.kind)
+    throw new StreamInputError("Stream kind mismatch");
   const revision =
     item.kind === "record" ? recordRevision(db, stream, item) : 0;
   db.run("UPDATE stream_home SET txSeq=txSeq+1");
@@ -177,7 +188,7 @@ export function appendStreams(
 ) {
   enabled(env);
   if (!items.length || items.length > BATCH_SIZE)
-    throw new Error("Stream batch size limit");
+    throw new StreamInputError("Stream batch size limit");
   return db.transaction(() => {
     initializeStreams(db);
     const epoch = String(db.get("SELECT epoch FROM stream_home")?.epoch);
@@ -209,6 +220,7 @@ export function readStreams(
   db: SqlDatabase,
   since?: Position & { rebuildingFrom?: number },
   bytes = PAGE_BYTES,
+  requiredTxSeq = 0,
 ) {
   if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > PAGE_BYTES)
     throw new Error("Stream page byte limit");
@@ -217,6 +229,7 @@ export function readStreams(
     const epoch = String(home?.epoch ?? "");
     const floor = Number(home?.floor ?? 0);
     const end = Number(home?.txSeq ?? 0);
+    if (end < requiredTxSeq) throw new StreamBehind();
     let txSeq = since?.txSeq ?? 0;
     const changes: { txSeq: number; revision: number; item: StreamItem }[] = [];
     if (

@@ -71,11 +71,19 @@ const BROWSER: ReadonlySet<string> = new Set([
 
 export function bodyLimitFor(route: string, state: boolean): number {
   if (route === "restore") return MAX_RESTORE_BODY;
-  if (route === "command" || route === "mcp" || state) return MAX_COMMAND_BODY;
+  if (isStreamRoute(route) || route === "command" || route === "mcp" || state)
+    return MAX_COMMAND_BODY;
   return MAX_LEASE_BODY;
 }
 
-export function parseRoute(method: string, pathname: string): Route {
+export const isStreamRoute = (route: string): boolean =>
+  route === "streams/append" || route === "streams/read";
+
+export function parseRoute(
+  method: string,
+  pathname: string,
+  streams = false,
+): Route {
   if (pathname === "/healthz")
     return method === "GET"
       ? { kind: "healthz" }
@@ -96,6 +104,7 @@ export function parseRoute(method: string, pathname: string): Route {
     return { kind: "unknown", state };
   if (
     match[3] !== undefined &&
+    !(streams && method === "POST" && isStreamRoute(route)) &&
     !ADMIN_ROUTES.has(route) &&
     !DIRECTORY_ROUTES.has(route) &&
     !state

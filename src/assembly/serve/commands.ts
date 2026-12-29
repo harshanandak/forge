@@ -562,6 +562,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
           registry: meta.registry,
           projects: stores,
           handler: host.handler,
+          streams: host.streams,
           ...(deviceProject !== undefined
             ? {
                 deviceRequests: {

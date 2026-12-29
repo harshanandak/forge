@@ -11,7 +11,14 @@ import {
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson, digestValue } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
-import { fail, statusOf, type ServeReply } from "../../src/serve/errors.ts";
+import { isStreamRoute } from "../../src/serve/router.ts";
+import { streamReply } from "./stream-route.ts";
+import {
+  unknownCommand,
+  fail,
+  statusOf,
+  type ServeReply,
+} from "../../src/serve/errors.ts";
 import type {
   DeviceIdentity,
   DeviceTokenIssuer,
@@ -230,6 +237,7 @@ export interface V3Sync {
 }
 
 export interface V3Host {
+  readonly streams: boolean;
   readonly handler: (call: V3Call) => Promise<ServeReply>;
   readonly tokens: DeviceTokenIssuer;
   readonly sync: V3Sync;
@@ -1336,8 +1344,11 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     },
   };
 
+  const streams = env.FORGE_HOME_STREAMS === "1";
   const handler = async (call: V3Call): Promise<ServeReply> => {
     const { route, body, now } = call;
+    if (isStreamRoute(route) && (!streams || call.method !== "POST"))
+      return unknownCommand();
     const seal = sealFor(call.seal);
     if (!call.state && route === "hold" && call.method === "GET") {
       if (call.auth.kind !== "admin")
@@ -1352,6 +1363,23 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     const db = state.db;
     if (call.state)
       throw fail("UNKNOWN_COMMAND", "Routes are /p/<projectId>/<route>");
+    if (isStreamRoute(route)) {
+      const token = await freshToken(call, db, seal, now);
+      const role = await assertApproverCurrent(
+        state,
+        call.project,
+        token.approver,
+      );
+      if (
+        route === "streams/append" &&
+        role !== undefined &&
+        !roleAllows(role, "write")
+      )
+        throw fail("AUTH_FORBIDDEN", "Viewer role is read-only");
+      const owner =
+        token.approver !== null && (await configuredOwner(token.approver));
+      return streamReply(db, route, body, token, owner);
+    }
     if (route === "sync")
       throw fail("INPUT_INVALID", "Sync requires a WebSocket upgrade");
     if (route === "mcp") {
@@ -1960,6 +1988,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
 
   return {
     handler,
+    streams,
     tokens,
     sync,
     checkpoint: async (db, sealText) => {
