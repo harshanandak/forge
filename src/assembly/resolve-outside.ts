@@ -1,7 +1,7 @@
 import { nodeProjectPathProbe } from "../adapters/fs/project-files.ts";
-import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, relative, sep } from "node:path";
 import {
+  resolutionTemp,
   outsideRepository,
   realFileProbe,
 } from "../adapters/process/resolve.ts";
@@ -52,7 +52,7 @@ export function resolveOutside(
   const admitsDirectories = (...paths: string[]) =>
     !options?.rejectRepositories ||
     paths.every((path) => outsideRepository(path, env));
-  const temps = [tmpdir()];
+  const temps = [resolutionTemp()];
   for (const key of Object.keys(env))
     if (["TEMP", "TMP", "TMPDIR"].includes(key.toUpperCase()))
       temps.push(env[key]!);
@@ -76,7 +76,7 @@ export function resolveOutside(
         continue;
       }
     } catch {
-      reason = `Cannot canonicalize Git PATH entry ${directory}`;
+      reason = "Cannot canonicalize Git PATH entry";
       continue;
     }
     if (
@@ -86,7 +86,8 @@ export function resolveOutside(
           /[\\/]node_modules[\\/]\.bin(?:[\\/]|$)/i.test(candidate),
       )
     ) {
-      reason = `Rejected Git PATH entry ${directory}: inside a scoped root, temporary directory or node_modules/.bin`;
+      reason =
+        "Rejected Git PATH entry: inside a scoped root, temporary directory or node_modules/.bin";
       continue;
     }
     const found = executor.resolve(name, { ...env, [pathKey]: directory });
@@ -102,7 +103,7 @@ export function resolveOutside(
         continue;
       }
     } catch {
-      reason = `Cannot canonicalize Git candidate ${found.path}`;
+      reason = "Cannot canonicalize Git candidate";
       continue;
     }
     if (
@@ -112,7 +113,8 @@ export function resolveOutside(
           /[\\/]node_modules[\\/]\.bin[\\/]/i.test(candidate),
       )
     ) {
-      reason = `Rejected Git candidate ${found.path} (canonical ${canonical}): inside a scoped root, temporary directory or node_modules/.bin`;
+      reason =
+        "Rejected Git candidate: inside a scoped root, temporary directory or node_modules/.bin";
       continue;
     }
     options?.selected?.(found.path);

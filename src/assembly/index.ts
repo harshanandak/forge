@@ -3065,8 +3065,8 @@ async function assemble(
       );
       if (
         !result.ok &&
-        process.env.T3CODE_CLI_PATH &&
-        !process.env.FORGE_SESSION?.trim() &&
+        env.T3CODE_CLI_PATH &&
+        !env.FORGE_SESSION?.trim() &&
         result.error.lease?.holder?.session.id.startsWith("t3:") &&
         (result.error.code === "LEASE_HELD" ||
           result.error.code === "LEASE_NOT_HELD")
@@ -3401,7 +3401,7 @@ async function assemble(
               (process.stdin.isTTY !== true ||
                 process.stdin.destroyed ||
                 process.stdin.readableEnded ||
-                agentSession(process.env))
+                agentSession(env))
             )
               throw new ForgeFailure({
                 ...foregroundRequired,
@@ -4453,7 +4453,7 @@ async function assemble(
               stateRoot,
               deviceRoot,
               scope: ownContext,
-              env: options.providers?.env ?? process.env,
+              env,
               cloud: options.providers?.cloudLogin,
               ...(cloudSignal === undefined ? {} : { signal: cloudSignal }),
               localState: () => projectState.acquire(false, signal),
@@ -6018,6 +6018,7 @@ async function assemble(
             );
           const noted = await deviceNoteWarnings(
             {
+              env,
               root,
               stateRoot,
               localState: () => projectState.acquire(false, signal),
@@ -6347,6 +6348,7 @@ export function localContext(
   assembly: Assembly,
   actor: Actor,
   session?: string,
+  env: NodeJS.ProcessEnv = process.env,
 ): AmbientContext {
   return {
     actor,
@@ -6357,8 +6359,8 @@ export function localContext(
       : {
           session: {
             id: session.trim(),
-            harness: localHarness(),
-            agent: process.env.FORGE_AGENT?.trim() || localHarness(),
+            harness: harnessIdentity(env),
+            agent: env.FORGE_AGENT?.trim() || harnessIdentity(env),
           },
         }),
   };
@@ -6591,9 +6593,6 @@ function terminalReply(
     }
   });
 }
-function localHarness(): string {
-  return harnessIdentity(process.env);
-}
 export const localDevices =
   (deviceRoot: string): DeviceConnection =>
   async (...asked) => {
@@ -6625,6 +6624,7 @@ export async function withLocalCommandAssembly<T>(
 export function localCall(
   assembly: Assembly,
   capture = true,
+  env: NodeJS.ProcessEnv = process.env,
 ): import("../surface/dispatch.ts").CallOptions {
   if (capture) void assembly.reportCapture.ingest();
   return {
@@ -6635,7 +6635,7 @@ export function localCall(
         process.stdin.isTTY !== true ||
         process.stdin.destroyed ||
         process.stdin.readableEnded ||
-        agentSession(process.env)
+        agentSession(env)
       )
         return Promise.resolve(false);
       return typedConfirmation(op);
@@ -6648,11 +6648,12 @@ export function localCall(
     context: localContext(
       assembly,
       { kind: "human", id: "local-cli" },
-      localSession("local-cli"),
+      sessionIdentity(env, "local-cli"),
+      env,
     ),
     resolveContext: localIdentityResolver(
       assembly.deviceRoot,
-      { ...process.env },
+      { ...env },
       process.stdin.isTTY === true,
     ),
   };

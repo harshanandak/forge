@@ -7,14 +7,15 @@ import { runCommand } from "../surface/command.ts";
 import { inputStdinIndex } from "../surface/stdin-input.ts";
 import { formerTarget, type SurfaceCatalog } from "../surface/catalog.ts";
 import { localCommandOptions } from "./command.ts";
-import { daemonDeviceRoot } from "./daemon-protocol.ts";
+import { createHash } from "node:crypto";
+import { entryKind } from "../adapters/fs/index.ts";
+import { join, resolve } from "node:path";
+import { deviceRootOverride } from "../adapters/fs/private-location.ts";
+import { fullyAbsolute } from "./resolve-outside.ts";
+import { storeCaller } from "../adapters/store-sqlite/caller.ts";
+import { withCallerResolution } from "../adapters/process/resolve.ts";
 import { ForgeFailure } from "../contract/failure.ts";
-import {
-  assemblyEnvironment,
-  createAssembly,
-  localCall,
-  type Assembly,
-} from "./index.ts";
+import { createAssembly, type Assembly } from "./index.ts";
 
 export interface EngineCall {
   readonly argv: readonly string[];
@@ -45,32 +46,6 @@ export function servesWarm(declaration: OperationDeclaration): boolean {
     declaration.context !== "leased" &&
     declaration.foregroundOnly !== true
   );
-}
-
-function replaceEnvironment(next: Readonly<Record<string, string>>): void {
-  for (const name of Object.keys(process.env))
-    if (!Object.hasOwn(next, name)) Reflect.deleteProperty(process.env, name);
-  for (const [name, value] of Object.entries(next))
-    if (process.env[name] !== value) process.env[name] = value;
-}
-
-async function asClient<T>(
-  env: Readonly<Record<string, string>>,
-  cwd: string,
-  run: () => Promise<T>,
-): Promise<T> {
-  const ownEnv: Record<string, string> = {};
-  for (const [name, value] of Object.entries(process.env))
-    if (value !== undefined) ownEnv[name] = value;
-  const ownCwd = process.cwd();
-  replaceEnvironment(env);
-  try {
-    process.chdir(cwd);
-    return await run();
-  } finally {
-    replaceEnvironment(ownEnv);
-    process.chdir(ownCwd);
-  }
 }
 
 function capture(): { readonly stream: Writable; text(): string } {
@@ -111,8 +86,14 @@ export function readOnlyCatalog(
         listed.get(request.op) ??
         catalog.list(request.op).find((entry) => entry.op === request.op)
           ?.declaration;
-      if (declaration === undefined || !servesWarm(declaration)) {
-        declined(`writes:${request.op}`);
+      const watch =
+        request.op === "project.status" &&
+        typeof request.input === "object" &&
+        request.input !== null &&
+        "watch" in request.input &&
+        request.input.watch === true;
+      if (watch || declaration === undefined || !servesWarm(declaration)) {
+        declined(watch ? "foreground" : `writes:${request.op}`);
         return Promise.resolve({
           ok: false,
           op: request.op,
@@ -135,12 +116,18 @@ export function engineWorkspaceKey(
   deviceRoot: string,
   env: Readonly<Record<string, string>>,
 ): string {
-  return JSON.stringify([
-    root,
-    deviceRoot,
-    checkoutLayout(root),
-    assemblyEnvironment(env),
-  ]);
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        root,
+        deviceRoot,
+        checkoutLayout(root),
+        Object.keys(env)
+          .sort()
+          .map((name) => [name, env[name]]),
+      ]),
+    )
+    .digest("hex");
 }
 
 function shippedOperations() {
@@ -196,7 +183,12 @@ export function createForgeEngine(
     let opened = workspaces.get(key);
     workspaces.delete(key);
     if (opened === undefined) {
-      const created = createAssembly({ root, deviceRoot, singleFlight: true });
+      const created = createAssembly({
+        root,
+        deviceRoot,
+        providers: { env },
+        singleFlight: true,
+      });
       created.catch(() => {
         if (workspaces.get(key) === created) workspaces.delete(key);
       });
@@ -220,8 +212,10 @@ export function createForgeEngine(
       const options = localCommandOptions(
         assembly,
         readOnlyCatalog(assembly.catalog, decline),
+        true,
+        caller,
       );
-      const local = localCall(assembly);
+      const local = options.call!;
       const resolve = local.resolveContext;
       const output = capture();
       const exitCode = await runCommand(call.argv, {
@@ -248,23 +242,48 @@ export function createForgeEngine(
         return { v: 1, kind: "decline", reason: declined };
       return { v: 1, kind: "done", exitCode, stdout: output.text() };
     };
-    return await asClient(call.env, call.cwd, async () => {
-      const assembly = await workspace(
-        call.cwd,
-        daemonDeviceRoot(call.env),
-        call.env,
-      );
-      return await assembly.warmCall(() => command(assembly));
-    });
+    const { cwd, env } = call;
+    if (!fullyAbsolute(cwd) || entryKind(cwd, ".") !== "directory")
+      return { v: 1, kind: "decline", reason: "error" };
+    const home = process.platform === "win32" ? env.USERPROFILE : env.HOME;
+    const override = deviceRootOverride(env);
+    if (!home || !fullyAbsolute(home) || (env.HOME && !fullyAbsolute(env.HOME)))
+      return { v: 1, kind: "decline", reason: "home" };
+    const deviceRoot = override ? resolve(cwd, override) : join(home, ".forge");
+    const caller = override ? { ...env, FORGE_DEVICE_ROOT: deviceRoot } : env;
+    const temp = resolve(
+      cwd,
+      process.platform === "win32"
+        ? env.TEMP ||
+            env.TMP ||
+            join(env.SYSTEMROOT || env.WINDIR || "C:\\Windows", "temp")
+        : env.TMPDIR || env.TMP || env.TEMP || "/tmp",
+    );
+    return storeCaller.run({ cwd, env: caller, temp }, () =>
+      withCallerResolution(home, temp, env.SYSTEMROOT, async () => {
+        const assembly = await workspace(cwd, deviceRoot, caller);
+        return await assembly.warmCall(() => command(assembly));
+      }),
+    );
   }
 
   return {
     run(call) {
       const reason = declineReason(call.argv);
       if (reason) return Promise.resolve({ v: 1, kind: "decline", reason });
+      const env = { ...call.env };
+      if (process.platform === "win32") {
+        for (const name of Object.keys(env).sort()) {
+          const upper = name.toUpperCase();
+          if (upper === name) continue;
+          if (!Object.hasOwn(env, upper)) env[upper] = env[name]!;
+          delete env[name];
+        }
+      }
+      const snapshot = { ...call, env };
       const next = queue.then(
-        () => serve(call),
-        () => serve(call),
+        () => serve(snapshot),
+        () => serve(snapshot),
       );
       queue = next.catch(() => undefined);
       return next.catch((): EngineReply => ({

@@ -1,3 +1,4 @@
+import { resolutionSystemRoot } from "./resolve.ts";
 import { win32 } from "node:path";
 import { ProcessSpawnError } from "./errors.ts";
 import type { SpawnPlan } from "./plan.ts";
@@ -341,7 +342,7 @@ function upperName(name: string): string {
 }
 
 function minimalHostEnvironment(): Record<string, string> {
-  return { SystemRoot: process.env.SystemRoot ?? "C:/Windows" };
+  return { SystemRoot: resolutionSystemRoot() ?? "C:/Windows" };
 }
 
 export function buildWindowsEnvironmentBlock(
