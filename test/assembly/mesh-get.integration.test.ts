@@ -2,13 +2,19 @@ import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { destination, safeName } from "../../src/adapters/fs/durable-io.ts";
+import {
+  destination,
+  safeName,
+  windowsDevice,
+  removeDurable,
+} from "../../src/adapters/fs/durable-io.ts";
 import type { DeviceConnection } from "../../src/assembly/artifact-transfer/connect.ts";
 import { writeMeshNodeConfig } from "../../src/assembly/mesh-config.ts";
 import { answerGet, getFile, getPrefix } from "../../src/assembly/mesh-get.ts";
 import {
   devices,
   appendFileSync,
+  linkSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -41,6 +47,8 @@ function setup() {
     replace = false,
     start: (session: number) => void = () => {},
     piece: (attempt: number) => void = () => {},
+    prepare = destination,
+    warn: (message: string) => void = () => {},
   ) {
     const connect: DeviceConnection = async (_device, _signal, use) => {
       start(++sessions);
@@ -64,6 +72,8 @@ function setup() {
         pauses.push(ms);
         return Promise.resolve();
       },
+      warn,
+      prepare,
     );
   }
   return {
@@ -90,6 +100,7 @@ test("a broken connection resumes at the first unwritten byte", async () => {
       }),
     ).toEqual({ path: f.target, bytes: data.length, grew: false });
     expect(f.sessions()).toBe(2);
+    expect(f.offsets.filter((offset) => offset === 0)).toHaveLength(1);
     expect(f.offsets[1]).toBeGreaterThan(0);
     expect(f.offsets[2]).toBe(f.offsets[1]);
     expect(readFileSync(f.target).equals(data)).toBe(true);
@@ -142,7 +153,14 @@ test("exclusive publication preserves a file created mid-copy", async () => {
     f.remove();
   }
 }, 15000);
-for (const action of ["shrink", "replace", "rewrite", "off", "cancel"]) {
+for (const action of [
+  "shrink",
+  "replace",
+  "rewrite",
+  "longer rewrite",
+  "off",
+  "cancel",
+]) {
   test(
     action + " during transfer leaves no temporary or final file",
     async () => {
@@ -154,6 +172,8 @@ for (const action of ["shrink", "replace", "rewrite", "off", "cancel"]) {
             writeMeshNodeConfig(f.root, { v: 1, files: false });
           if (action === "cancel") f.controller.abort(new Error("cancelled"));
           if (action === "shrink") truncateSync(f.source, 1);
+          if (action === "longer rewrite")
+            writeFileSync(f.source, Buffer.alloc(2100001, 1));
           if (action === "rewrite") {
             writeFileSync(f.source, Buffer.alloc(2100000, 1));
             utimesSync(f.source, 10, 10);
@@ -274,33 +294,159 @@ test("six consecutive drops abandon the temporary file", async () => {
 }, 15000);
 for (const race of [false, true])
   test(
-    "a disk without hard links preserves exclusive creation, race=" +
-      String(race),
-    () => {
+    "unsupported hard links stop before downloading, race=" + String(race),
+    async () => {
       const f = setup();
       try {
-        const out = destination(
-          f.target,
-          "data",
-          false,
-          () => {},
-          () => {
+        writeFileSync(f.source, "copy");
+        const prepare: typeof destination = (
+          local,
+          replace,
+          protect,
+          retry,
+          warn,
+        ) =>
+          destination(local, replace, protect, retry, warn, () => {
             if (race) writeFileSync(f.target, "mine");
-            throw Object.assign(new Error("unsupported"), { code: "EPERM" });
-          },
-        );
-        try {
-          out.write(Buffer.from("copy"));
-          if (race) expect(() => out.finish()).toThrow(/EEXIST/);
-          else out.finish();
-        } finally {
-          out.dispose();
-        }
-        expect(readFileSync(f.target, "utf8")).toBe(race ? "mine" : "copy");
+            throw Object.assign(new Error(), { code: "EPERM" });
+          });
+        await expect(
+          f.copy(undefined, false, undefined, undefined, prepare),
+        ).rejects.toThrow("Use --replace");
+        expect(f.offsets).toEqual([]);
+        if (race) expect(readFileSync(f.target, "utf8")).toBe("mine");
+        expect(readdirSync(f.folder)).toEqual(race ? ["data"] : []);
+        await f.copy(undefined, true, undefined, undefined, prepare);
+        expect(readFileSync(f.target, "utf8")).toBe("copy");
         expect(readdirSync(f.folder)).toEqual(["data"]);
       } finally {
         f.remove();
       }
     },
-    5000,
+    10000,
   );
+for (const failed of [false, true])
+  test(
+    "cleanup only warns after a " +
+      (failed ? "failed" : "successful") +
+      " copy",
+    async () => {
+      const f = setup();
+      try {
+        writeFileSync(f.source, Buffer.alloc(2100000));
+        const warnings: string[] = [];
+        const prepare: typeof destination = (
+          local,
+          replace,
+          protect,
+          retry,
+          warn,
+          link,
+          remove,
+        ) =>
+          destination(local, replace, protect, retry, warn, link, (file) => {
+            if (file.endsWith(".tmp"))
+              throw Object.assign(new Error(), { code: "EPERM" });
+            (remove ?? removeDurable)(file);
+          });
+        const pending = f.copy(
+          () => {
+            if (failed) truncateSync(f.source, 1);
+          },
+          false,
+          undefined,
+          undefined,
+          prepare,
+          (message) => warnings.push(message),
+        );
+        if (failed) await expect(pending).rejects.toThrow("changed");
+        else {
+          await pending;
+          expect(readFileSync(f.target).length).toBe(2100000);
+        }
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain(".tmp");
+      } finally {
+        f.remove();
+      }
+    },
+    10000,
+  );
+test("Windows devices and pipe shares are rejected before opening", () => {
+  for (const path of [
+    String.raw`C:\dir\NUL`,
+    "CON",
+    String.raw`\\.\PhysicalDrive0`,
+    String.raw`\\.\pipe\x`,
+    String.raw`\\?\pipe\x`,
+    String.raw`\\localhost\pipe\x`,
+    String.raw`\\?\UNC\host\PIPE\x`,
+  ])
+    expect(windowsDevice(path)).toBe(true);
+  for (const path of [
+    String.raw`\\host\share\file`,
+    String.raw`\\?\UNC\host\share\file`,
+  ])
+    expect(windowsDevice(path)).toBe(false);
+}, 5000);
+
+test.if(process.platform === "win32")(
+  "a transient Windows link lock is retried before refusing the disk",
+  async () => {
+    const f = setup();
+    try {
+      writeFileSync(f.source, "copy");
+      let attempts = 0;
+      const prepare: typeof destination = (
+        local,
+        replace,
+        protect,
+        retry,
+        warn,
+      ) =>
+        destination(local, replace, protect, retry, warn, (from, to) => {
+          if (++attempts === 1)
+            throw Object.assign(new Error(), { code: "EPERM" });
+          linkSync(from, to);
+        });
+      await f.copy(undefined, false, undefined, undefined, prepare);
+      expect(attempts).toBe(3);
+      expect(readFileSync(f.target, "utf8")).toBe("copy");
+    } finally {
+      f.remove();
+    }
+  },
+  10000,
+);
+test.if(process.platform === "win32")(
+  "Windows requires private access lists before downloading even with replace",
+  async () => {
+    const f = setup();
+    try {
+      const prepare: typeof destination = (
+        local,
+        replace,
+        _protect,
+        retry,
+        warn,
+      ) =>
+        destination(
+          local,
+          replace,
+          () => {
+            throw new Error();
+          },
+          retry,
+          warn,
+        );
+      await expect(
+        f.copy(undefined, true, undefined, undefined, prepare),
+      ).rejects.toThrow("access lists");
+      expect(f.offsets).toEqual([]);
+      expect(readdirSync(f.folder)).toEqual([]);
+    } finally {
+      f.remove();
+    }
+  },
+  5000,
+);

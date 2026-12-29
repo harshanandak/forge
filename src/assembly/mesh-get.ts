@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
 import { meshPath } from "./mesh-list.ts";
 import { posix, win32 } from "node:path";
@@ -52,6 +53,13 @@ export function answerGet(root: string): MeshAnswer["handle"] {
 }
 type Info = Record<"name" | "id" | "modified", string> &
   Record<"size" | "end", number>;
+function failureMessage(error: unknown) {
+  return error instanceof Error &&
+    !io.errorCode(error) &&
+    !(error instanceof SyntaxError)
+    ? error.message
+    : message(io.errorCode(error) ?? "failed");
+}
 function protect(temp: string) {
   const acl = windowsPrivateFiles();
   acl.protect(temp, `D:P(A;;FA;;;${acl.sid})`);
@@ -62,11 +70,26 @@ export async function getFile(
   args: Record<string, unknown>,
   pause: (ms: number) => Promise<void> = (ms) =>
     sleep(ms, undefined, { signal }),
+  warn: (message: string) => void = () => {},
+  prepare: typeof io.destination = io.destination,
 ): Promise<{ path: string; bytes: number; grew: boolean }> {
   const path = String(args.path);
   const local = args.local as string | undefined;
   const network = ["TRANSPORT_UNREACHABLE", "UNAVAILABLE"];
-  let output: ReturnType<typeof io.destination> | undefined;
+  let output: ReturnType<typeof io.destination>;
+  const copied = createHash("sha256");
+  let verification: ReturnType<typeof createHash> | undefined;
+  try {
+    output = prepare(
+      local,
+      args.replace === true,
+      protect,
+      retryOpenFile,
+      warn,
+    );
+  } catch (error) {
+    refuse("UNAVAILABLE", failureMessage(error));
+  }
   let last: Info | undefined;
   let bytes = 0,
     limit = 0,
@@ -95,12 +118,23 @@ export async function getFile(
       throw new Error(messages.changed);
     if (!last) {
       limit = info.size;
-      output = io.destination(local, info.name, args.replace === true, protect);
+      output.select(info.name);
     }
     const data = reply.subarray(newline + 1, newline + 1 + limit - bytes);
     if (!data.length && bytes < limit) throw new Error(messages.changed);
-    output!.write(data);
+    if (verification) verification.update(data);
+    else {
+      copied.update(data);
+      output.write(data);
+    }
     bytes += data.length;
+    if (bytes === limit && info.end > limit) {
+      if (!verification) {
+        verification = createHash("sha256");
+        bytes = 0;
+      } else if (!copied.digest().equals(verification.digest()))
+        throw new Error(messages.changed);
+    }
     last = info;
     retries = 0;
   }
@@ -120,11 +154,7 @@ export async function getFile(
               signal.throwIfAborted();
               append(Buffer.from(reply));
             } catch (error) {
-              return error instanceof Error &&
-                !io.errorCode(error) &&
-                !(error instanceof SyntaxError)
-                ? error.message
-                : message(io.errorCode(error) ?? "failed");
+              return failureMessage(error);
             }
           } while (bytes < limit);
           return undefined;
@@ -132,7 +162,7 @@ export async function getFile(
       } catch (error) {
         const delay = [1000, 2000, 4000, 8000, 8000][retries++];
         if (
-          !bytes ||
+          (!bytes && !verification) ||
           !delay ||
           signal.aborted ||
           io.errorCode(error) ||
@@ -147,12 +177,11 @@ export async function getFile(
     }
     signal.throwIfAborted();
     try {
-      retryOpenFile(() => output!.finish());
+      return { path: output.finish(), bytes, grew: last!.end > limit };
     } catch (error) {
-      refuse("UNAVAILABLE", message(io.errorCode(error) ?? "failed"));
+      refuse("UNAVAILABLE", failureMessage(error));
     }
-    return { path: output!.path, bytes, grew: last!.end > limit };
   } finally {
-    output?.dispose();
+    output.dispose();
   }
 }
