@@ -11,7 +11,12 @@ import {
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson, digestValue } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
-import { fail, statusOf, type ServeReply } from "../../src/serve/errors.ts";
+import {
+  RenewalUnavailable,
+  fail,
+  statusOf,
+  type ServeReply,
+} from "../../src/serve/errors.ts";
 import type {
   DeviceIdentity,
   DeviceTokenIssuer,
@@ -127,6 +132,7 @@ import {
   insertV3Token,
   authorizeV3TokenReadOnly,
   liveV3Token,
+  renewal,
   issueV3Token,
   prepareV3Token,
   type RetireTokens,
@@ -1040,14 +1046,14 @@ async function freshToken(
   return authorizeV3Token(db, seal, parts, now);
 }
 
-function deviceRows(db: SqlDatabase, seal: Seal) {
-  return hasV3Root(db) ? tokenInventoryReadOnly(db, seal) : [];
-}
-export function listDevices(db: SqlDatabase, seal: string) {
-  return deviceRows(db, sealFor(seal)).map(({ fields: t }) => ({
+export function listDevices(raw: SqlDatabase, text: string) {
+  const db = savepointTransactions(raw);
+  const seal = sealFor(text);
+  if (!hasV3Root(db)) return [];
+  return tokenInventoryReadOnly(db, seal).map(({ fields: t }) => ({
     id: t.id,
     name: t.device,
-    created: t.renewal ? object(t.renewal).created : null,
+    created: object(renewal(db, seal, t.id) ?? "{}").created ?? null,
     expires: t.expiresAt,
     revoked: t.revokedAt,
   }));
@@ -1183,12 +1189,14 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         now,
         null,
         retireFor(state.db, seal),
-        () =>
-          JSON.stringify({
-            publicKey: input.publicKey,
-            created: now,
-            epoch: epochFor(state, imageFor(state.db, seal, state)),
-          }),
+        input.publicKey === undefined
+          ? undefined
+          : () =>
+              JSON.stringify({
+                publicKey: input.publicKey,
+                created: now,
+                epoch: epochFor(state, imageFor(state.db, seal, state)),
+              }),
       );
       return {
         id: String(issued.id),
@@ -1409,8 +1417,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         const expiresAt = now + V3_MAX_TTL_MS;
         db.transaction(() => {
           const token = liveV3Token(db, seal, id, now, hash);
-          if (!token.renewal) throw invalid();
-          const binding = object(token.renewal);
+          const binding = object(renewal(db, seal, id) ?? "{}");
           if (
             !strongKey(binding.publicKey) ||
             binding.epoch !== epochFor(state, imageFor(db, seal, state))
@@ -1447,8 +1454,14 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           replaced: true,
         });
         return okReply(200, { id, expiresAt });
-      } catch {
-        throw invalid();
+      } catch (error) {
+        if (
+          error instanceof ForgeFailure &&
+          (error.error.code.startsWith("AUTH_") ||
+            error.error.code === "INPUT_INVALID")
+        )
+          throw invalid();
+        throw new RenewalUnavailable();
       }
     }
     if (route === "sync")
@@ -1793,7 +1806,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
     }
     if (route === "devices") {
       if (call.method === "GET") {
-        const rows = deviceRows(db, seal);
+        const rows = hasV3Root(db) ? tokenInventoryReadOnly(db, seal) : [];
         return {
           status: 200,
           body: {
