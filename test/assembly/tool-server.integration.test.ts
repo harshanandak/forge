@@ -524,6 +524,13 @@ test("local rules refuse approval and malformed rules before a tool sees input",
     );
     writeFileSync(path, "{");
     expect((await d.ask("count")).error).toContain("mesh-guard.json");
+    writeFileSync(
+      path,
+      '[{"field":"any","words":["secretword"],"words":["other"],"result":"block","message":"blocked"}]',
+    );
+    expect((await d.ask("count", { text: "secretword" })).error).toContain(
+      "mesh-guard.json",
+    );
     writeFileSync(path, "[]");
     expect((await d.ask("count")).result?.count).toBe(1);
   } finally {

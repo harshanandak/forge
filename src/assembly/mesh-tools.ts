@@ -5,11 +5,11 @@ import * as io from "../adapters/fs/durable-io.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { parseUntrustedJson } from "../contract/untrusted.ts";
 import { resolvePinnedPeer } from "../contract/mesh-config.ts";
-import { readMeshTools } from "./mesh-config.ts";
+import { readGuard, readMeshTools } from "./mesh-config.ts";
 import { access, isKillFailure, launch } from "./mesh-tool-server.ts";
 import { toolsPrefix, toolBytes } from "./mesh-tool-request.ts";
 import type { MeshAnswer } from "./mesh-exchange.ts";
-import { checkCall, validateRules } from "./tool-guard.ts";
+import { checkCall } from "./tool-guard.ts";
 import { validToolName } from "./tool-server.ts";
 
 const encode = (value: object) => Buffer.from(JSON.stringify(value));
@@ -124,8 +124,7 @@ export function answerTools(
     function guard(server: string) {
       if (!validToolName(tool)) return;
       try {
-        const raw = read(root, "mesh-guard.json", 65536);
-        const rules = validateRules(JSON.parse(raw ?? "[]"));
+        const rules = readGuard(root);
         const { platform } = process;
         const location = { homeDir: homedir(), forgeDir: root, platform };
         const input = args as Record<string, unknown>;
