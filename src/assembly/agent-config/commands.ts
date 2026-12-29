@@ -812,7 +812,7 @@ async function apply(
   signal: AbortSignal | undefined,
   openBlockTrust: OpenBlockTrust | undefined,
   approvedUnderLock?: string,
-): Promise<object> {
+) {
   const execute = async () => {
     const nonInteractive = args.nonInteractive === true;
     const prepare = (recoverPending: boolean) => {
@@ -1588,29 +1588,45 @@ async function pullApply(
         "INPUT_CONFLICT",
         "Trust revision exceeds the maximum allowed revision.",
       );
-    if (trust.pinnedDigest !== digest || revision !== trust.revision)
-      writeDeviceTrust(device, {
-        ...trust,
-        revision,
-        pinnedDigest: digest,
-        updatedAt: new Date().toISOString(),
-      });
-    signal?.throwIfAborted();
-    tree.acceptLocked(commit);
-    signal?.throwIfAborted();
-    await apply(
-      root,
-      device,
-      { nonInteractive: true },
-      approve,
-      signal,
-      blocks,
-      digest,
-    );
-    return {
-      result: { ...shown.result, after: commit, changed: before !== commit },
-      warnings: [],
-    };
+    let step = "saving trust";
+    try {
+      if (trust.pinnedDigest !== digest || revision !== trust.revision)
+        writeDeviceTrust(device, {
+          ...trust,
+          revision,
+          pinnedDigest: digest,
+          updatedAt: new Date().toISOString(),
+        });
+      step = "saving the accepted commit";
+      signal?.throwIfAborted();
+      tree.acceptLocked(commit);
+      step = "applying settings";
+      signal?.throwIfAborted();
+      const { notices } = await apply(
+        root,
+        device,
+        { nonInteractive: true },
+        approve,
+        signal,
+        blocks,
+        digest,
+      );
+      return {
+        result: {
+          ...shown.result,
+          notices,
+          after: commit,
+          changed: before !== commit,
+        },
+        warnings: [],
+      };
+    } catch (error) {
+      if (before === commit) throw error;
+      refuse(
+        error instanceof ForgeFailure ? error.error.code : "UNAVAILABLE",
+        `Setup pull moved the folder from ${before} to ${commit}, but ${step} failed. Run forge setup pull --apply again to finish.`,
+      );
+    }
   });
 }
 

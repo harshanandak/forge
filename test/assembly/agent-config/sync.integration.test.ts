@@ -1637,6 +1637,38 @@ for (const [kind, reason] of [
 const behavior = "instructions/shared/behavior.md";
 const receive = { apply: true };
 
+test("pull apply reports the moved folder on interruption and returns manual steps on retry", async () => {
+  using w = previewWorld("", true);
+  const { a, b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  expect(await b.run("setup.init", {}, approve)).toMatchObject({ ok: true });
+  a.writeConfig("agent-config.yaml", MANIFEST + "  skills: [skills/*]\n");
+  a.writeConfig(
+    "skills/external.json",
+    JSON.stringify({ skills: ["ext-alpha"] }),
+  );
+  w.publish();
+  const signal = new AbortController().signal;
+  Object.defineProperty(signal, "throwIfAborted", {
+    value: () => {
+      if (readDeviceTrust(b.deviceRoot)?.pinnedDigest)
+        throw new Error("interrupted");
+    },
+  });
+  const failed = await b.run("setup.pull", receive, approve, signal);
+  expect(failed).toMatchObject({
+    ok: false,
+    error: {
+      message: `Setup pull moved the folder from ${w.seedSha} to ${a.head()}, but saving the accepted commit failed. Run forge setup pull --apply again to finish.`,
+    },
+  });
+  expect(b.head()).toBe(a.head());
+  expect(await b.run("setup.pull", receive, approve)).toMatchObject({
+    ok: true,
+    result: { notices: [{ code: "MANUAL_STEP", flag: "externalSkills" }] },
+  });
+});
+
 test("pull apply binds one prompt to preview, repairs an interrupted apply and reapplies after rollback", async () => {
   using w = previewWorld("settings", true);
   const { a, b } = w;
