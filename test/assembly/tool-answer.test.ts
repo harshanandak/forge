@@ -1,4 +1,5 @@
-import { test, expect, afterEach, setDefaultTimeout } from "bun:test";
+import * as fs from "node:fs";
+import { spyOn, test, expect, afterEach, setDefaultTimeout } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
@@ -198,24 +199,62 @@ test("only expired private save remnants in the answer folder are removed", () =
   );
 });
 test.skipIf(process.platform === "win32")(
-  "a link in a writable folder resolves before missing folders are created",
+  "a replaceable link cannot redirect a save",
   () => {
     const parent = device();
     const target = device();
     const link = join(parent, "link");
     symlinkSync(target, link);
     chmodSync(parent, 0o777);
-    const info = saved(join(link, "missing", "root"));
-    expect(
-      realpathSync(info.path).startsWith(
-        join(target, "missing", "root", "tool-answers") + "/",
-      ),
-    ).toBe(true);
+    expect(saved(join(link, "missing", "root")).path).toBeUndefined();
+    expect(fs.readdirSync(target)).toEqual([]);
     const unsafe = join(parent, "missing");
     expect(saved(unsafe).path).toBeUndefined();
     expect(existsSync(unsafe)).toBe(false);
   },
 );
+for (const kind of ["owner", "root", "foreign", "nested foreign"]) {
+  test.skipIf(process.platform === "win32")(
+    "device link owned by " + kind,
+    () => {
+      const parent = device();
+      const target = device();
+      const link = join(parent, "link");
+      const alias = join(parent, "alias");
+      symlinkSync(target, link);
+      symlinkSync("link", alias);
+      chmodSync(parent, 0o1777);
+      const lstat = fs.lstatSync;
+      const owner = spyOn(fs, "lstatSync").mockImplementation(((
+        ...args: Parameters<typeof lstat>
+      ) => {
+        const stat = lstat(...args);
+        if (args[0] === link && kind !== "owner")
+          Object.assign(stat!, {
+            uid: kind === "root" ? 0n : BigInt(process.geteuid!()) + 1n,
+          });
+        return stat;
+      }) as typeof lstat);
+      try {
+        const info = saved(
+          join(kind === "nested foreign" ? alias : link, "missing", "root"),
+        );
+        if (kind.endsWith("foreign")) {
+          expect(info.path).toBeUndefined();
+          expect(info.message).toContain("Another account");
+          expect(fs.readdirSync(target)).toEqual([]);
+        } else
+          expect(
+            realpathSync(info.path).startsWith(
+              join(target, "missing", "root", "tool-answers") + "/",
+            ),
+          ).toBe(true);
+      } finally {
+        owner.mockRestore();
+      }
+    },
+  );
+}
 test("an expired answer held open does not prevent saving", () => {
   const root = device();
   const old = saved(root).path;

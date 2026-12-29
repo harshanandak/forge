@@ -1,14 +1,13 @@
 import { Buffer } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
-import {
-  canonicalPath,
-  onlyOwnerCanReplaceEntries,
-} from "../adapters/store-sqlite/file-ops.ts";
-import { basename, dirname, join, resolve } from "node:path";
+import { onlyOwnerCanReplaceEntries } from "../adapters/store-sqlite/file-ops.ts";
+import { followLinks } from "../adapters/fs/index.ts";
+import { dirname, join, resolve } from "node:path";
 import {
   createPrivateDirectory,
   inspect,
   privateNames,
+  sameFile,
   removeSameEntry,
   removePrivateDirectory,
   writePrivateTextAtomic,
@@ -36,11 +35,7 @@ function cleanStage(path: string, cutoff: bigint, guard: Guard) {
     return;
   const unchanged = () => {
     const current = inspect(path);
-    return (
-      current?.isDirectory() &&
-      current.ino === stage.ino &&
-      current.dev === stage.dev
-    );
+    return current?.isDirectory() && sameFile(current, stage);
   };
   const release = guard.holdDirectory(path);
   try {
@@ -105,44 +100,43 @@ function makeRoom(folder: string, bytes: number, guard?: Guard) {
 class UnsafeParent extends Error {}
 
 function ensure(path: string) {
+  if (privateEntry(path, true)) return;
   try {
     createPrivateDirectory(path);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
+  if (!privateEntry(path, true)) throw new UnsafeParent();
 }
 function save(input: string, json: string, bytes: number) {
-  const missing: string[] = [];
-  let path = resolve(input);
-  while (!inspect(path) && dirname(path) !== path) {
-    missing.unshift(basename(path));
-    path = dirname(path);
-  }
-  const base = canonicalPath(path);
-  const root = join(base, ...missing);
-  const folder = join(root, "tool-answers");
   const guard =
     process.platform === "win32"
       ? privateFileGuard(windowsPrivateFiles(), { requireOwner: true })
       : undefined;
+  const folder = join(resolve(input), "tool-answers");
   const held = guard
     ? prepareWindowsDevicePath(folder, guard, false)
     : undefined;
   try {
-    const directory = held?.root ?? folder;
-    if (guard) guard.directory(directory);
+    let directory = held?.root;
+    if (directory && guard) guard.directory(directory);
     else {
       const uid = BigInt(process.geteuid!());
-      if (
-        !onlyOwnerCanReplaceEntries(missing.length ? base : dirname(root), uid)
-      )
-        throw new UnsafeParent();
-      let current = base;
-      for (const part of missing) {
-        current = join(current, part);
-        ensure(current);
-        if (!privateEntry(current, true)) throw new UnsafeParent();
+      const safe = (path: string) => onlyOwnerCanReplaceEntries(path, uid);
+      const root = followLinks(input, (link) => {
+        const owner = inspect(link)?.uid;
+        if ((owner !== uid && owner !== 0n) || !safe(dirname(link)))
+          throw new UnsafeParent();
+      });
+      const missing: string[] = [];
+      let base = root;
+      while (!inspect(base) && dirname(base) !== base) {
+        missing.unshift(base);
+        base = dirname(base);
       }
+      if (!safe(missing.length ? base : dirname(root)))
+        throw new UnsafeParent();
+      for (const path of missing) ensure(path);
       const parent = inspect(root);
       if (
         !parent?.isDirectory() ||
@@ -150,8 +144,8 @@ function save(input: string, json: string, bytes: number) {
         (parent.mode & 0o022n) !== 0n
       )
         throw new UnsafeParent();
-      if (!privateEntry(directory, true)) ensure(directory);
-      if (!privateEntry(directory, true)) throw new Error("Missing folder");
+      directory = join(root, "tool-answers");
+      ensure(directory);
     }
     makeRoom(directory, bytes, guard);
     const name = "answer-" + randomUUID() + ".json";
