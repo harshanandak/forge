@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
 import { LocalState } from "../../src/assembly/state.ts";
@@ -180,3 +180,58 @@ for (const [verb, mode] of attendedCases)
       note: { status: "proposed", revision: item.revision },
     });
   }, 30_000);
+
+for (const delays of [
+  [20000],
+  [61000],
+  [20000, 20000, 20000],
+  [20000, 61000],
+]) {
+  test(`each rule has its own minute for replies after ${delays.join(", ")} ms`, async () => {
+    let elapsed = 0;
+    const asks: string[] = [];
+    const code = (ask: string, answer: string) => {
+      elapsed += delays[asks.length]!;
+      asks.push(ask);
+      return Promise.resolve(answer);
+    };
+    h = await openHarness(
+      ["memory"],
+      {},
+      { terminal: { ...terminal(true, true), code } },
+    );
+    const items = [];
+    for (const i of delays.keys())
+      items.push(await pendingItem(h, `Rule number ${i}`));
+    const start = Date.now();
+    const wall = spyOn(Date, "now").mockImplementation(() => start + elapsed);
+    const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
+    try {
+      live.on = true;
+      const reply = await h.call("memory.accept", { items });
+      expect(asks).toHaveLength(items.length);
+      for (const i of delays.keys())
+        expect(asks[i]).toContain(`Rule number ${i}`);
+      if (delays.includes(61000)) {
+        expect(reply).toMatchObject({
+          ok: false,
+          error: { code: "HUMAN_REQUIRED" },
+        });
+        for (const { id } of items)
+          expect(done(await h.call("memory.show", { id }))).toMatchObject({
+            note: { status: "proposed" },
+          });
+      } else {
+        expect(reply).toMatchObject({
+          ok: true,
+          result: {
+            results: items.map(({ id }) => ({ id, status: "accepted" })),
+          },
+        });
+      }
+    } finally {
+      clock.mockRestore();
+      wall.mockRestore();
+    }
+  }, 30000);
+}
