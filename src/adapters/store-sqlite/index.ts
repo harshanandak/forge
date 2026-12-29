@@ -1,3 +1,5 @@
+import { envValue } from "../../contract/env-value.ts";
+import { storeRoot, storeEnvironment, storeTemp } from "./caller.ts";
 import {
   prepareWindowsDevicePath,
   UnsafeDeviceAncestor,
@@ -20,7 +22,6 @@ import {
   type BigIntStats,
   type Stats,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -1008,7 +1009,7 @@ function inspectExisting(
   let directory: string | undefined;
   let failure: unknown;
   try {
-    const tempDir = tmpdir();
+    const tempDir = storeTemp();
     cleanupInspectLeftovers(tempDir);
     directory = makePrivateTempDirectory(
       join(tempDir, `.forge-inspect-${process.pid}-`),
@@ -1045,6 +1046,7 @@ function assertStoreFilesystem(
   basePath?: string,
   deviceRecords = false,
 ): void {
+  const env = storeEnvironment();
   assertFilesystem(
     {
       path,
@@ -1053,15 +1055,13 @@ function assertStoreFilesystem(
         ? {}
         : probeFilesystem(dirname(path), filesystem, deviceRecords)),
       cloudRoots: [
-        process.env.OneDrive,
-        process.env.OneDriveConsumer,
-        process.env.OneDriveCommercial,
-        process.env.Dropbox,
+        envValue(env, "OneDrive", process.platform),
+        envValue(env, "OneDriveConsumer", process.platform),
+        envValue(env, "OneDriveCommercial", process.platform),
+        envValue(env, "Dropbox", process.platform),
       ]
         .filter((value): value is string => Boolean(value))
-        .map((root) =>
-          realStorePath(basePath ? resolve(basePath, root) : resolve(root)),
-        ),
+        .map((root) => realStorePath(resolve(basePath ?? storeRoot(), root))),
     },
     (message) => {
       process.stderr.write(
@@ -1517,7 +1517,7 @@ export function createSqliteStore(
             if (active || snapshotActive)
               throw new Error("Cannot export during a transaction");
             const directory = makePrivateTempDirectory(
-              join(tmpdir(), ".forge-export-"),
+              join(storeTemp(), ".forge-export-"),
               hooks.fs,
             );
             const destination = join(directory, "snapshot.db");
@@ -1558,7 +1558,7 @@ export function createSqliteStore(
             const memory = path === ":memory:";
             const directory = memory
               ? makePrivateTempDirectory(
-                  join(tmpdir(), ".forge-restore-"),
+                  join(storeTemp(), ".forge-restore-"),
                   hooks.fs,
                 )
               : dirname(path);
@@ -1940,6 +1940,6 @@ export function createSqliteStore(
 /** Both runtime and OS access stay at this boundary. */
 export const sqliteStore: StorePort = {
   open(options) {
-    return createSqliteStore(process.cwd()).open(options);
+    return createSqliteStore(storeRoot()).open(options);
   },
 };

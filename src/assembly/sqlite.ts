@@ -1,3 +1,4 @@
+import { storeRoot } from "../adapters/store-sqlite/caller.ts";
 import {
   createSqliteStore as createStore,
   type RestoreHooks,
@@ -23,6 +24,6 @@ export function createSqliteStore(
 
 export const sqliteStore: StorePort = {
   open(options) {
-    return createSqliteStore(process.cwd()).open(options);
+    return createSqliteStore(storeRoot()).open(options);
   },
 };
