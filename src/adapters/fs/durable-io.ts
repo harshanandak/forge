@@ -1035,13 +1035,15 @@ export type CopyEnd = {
   digest: string;
   state: "same" | "changed";
 };
-const copyError = (code: string) => Object.assign(new Error(), { code });
+export function copyError(code: string): Error & { code: string } {
+  return Object.assign(new Error(), { code });
+}
 export function openSource(
   path: string,
   inspectSize: (info: BigIntStats) => bigint = (info) => info.size,
 ): {
   name: string;
-  next(): Buffer | undefined;
+  next(limit?: number): Buffer | undefined;
   end(): CopyEnd;
   close(): void;
 } {
@@ -1061,9 +1063,8 @@ export function openSource(
     let bytes = 0;
     return {
       name: basename(path),
-      next() {
+      next(limit = 1048575) {
         const remaining = size - BigInt(bytes);
-        const limit = 1048575;
         if (size && !remaining) return;
         const data = Buffer.alloc(
           size && remaining < BigInt(limit) ? Number(remaining) : limit,
@@ -1101,7 +1102,7 @@ export function destination(
 ): {
   select(name: string): void;
   write(data: Buffer): void;
-  finish(bytes: number, digest: string): string;
+  finish(bytes: number, digest: string, check?: () => void): string;
   dispose(): void;
 } {
   const hash = createHash("sha256");
@@ -1137,15 +1138,25 @@ export function destination(
       cleanup(temp);
     }
   }
-  function publish(to: string) {
+  function publish(to: string, check?: () => void) {
     try {
-      retry(() => linkSync(temp, to));
+      retry(() => {
+        check?.();
+        linkSync(temp, to);
+      });
     } catch (error) {
-      const unsupported = /^(EPERM|ENOTSUP|EOPNOTSUPP|ENOSYS|EINVAL|EMLINK)$/;
-      if (!unsupported.test(errorCode(error) ?? "")) throw error;
-      throw new Error(
-        "This disk cannot protect an existing file. Use --replace to copy anyway.",
-        { cause: error },
+      if (
+        !/^(EPERM|ENOTSUP|EOPNOTSUPP|ENOSYS|EINVAL|EMLINK)$/.test(
+          errorCode(error) ?? "",
+        )
+      )
+        throw error;
+      throw Object.assign(
+        new Error(
+          "This disk cannot protect an existing file. Use --replace to copy anyway.",
+          { cause: error },
+        ),
+        { code: "links" },
       );
     }
   }
@@ -1154,8 +1165,11 @@ export function destination(
       try {
         protect(temp);
       } catch {
-        throw new Error(
-          "Cannot make a private file. Choose a disk that supports Windows access lists.",
+        throw Object.assign(
+          new Error(
+            "Cannot make a private file. Choose a disk that supports Windows access lists.",
+          ),
+          { code: "acl" },
         );
       }
     }
@@ -1185,17 +1199,22 @@ export function destination(
       hash.update(data);
       written += data.length;
     },
-    finish(bytes, digest) {
+    finish(bytes, digest, check) {
       if (bytes !== written || hash.digest("hex") !== digest)
-        throw new Error("Copy verification failed.");
+        throw Object.assign(new Error("Copy verification failed."), {
+          code: "digest",
+        });
       fsyncSync(fd);
       closed = true;
       closeSync(fd);
       if (replace) {
-        retry(() => renameSync(temp, path));
+        retry(() => {
+          check?.();
+          renameSync(temp, path);
+        });
         moved = true;
       } else {
-        publish(path);
+        publish(path, check);
         dispose();
       }
       try {

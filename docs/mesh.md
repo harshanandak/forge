@@ -60,7 +60,7 @@ If the other device cannot be reached, the error lists the routes tried.
 Upgrade Forge and restart the listener on every device before turning this on.
 On the desk, confirm `forge mesh files on` in a terminal. All trusted devices
 can then see names, kinds, sizes and modification times in **any folder your
-account can access**. They can also copy any readable file. Sharing starts off.
+account can access**. They can read, create and replace files anywhere your account can. Sharing starts off.
 Check it with `forge mesh key`.
 
 From the laptop, run `forge mesh list desk` for the desk's home folder or
@@ -78,3 +78,9 @@ before saving. Changes in size or modification time stop the copy. Replacing
 the path leaves the opened file in use. Coarse clocks, restored timestamps,
 memory maps or cached network metadata can hide same-size edits. Generated
 files under `/proc` can mix moments.
+
+You or your agent can run `forge mesh put desk notes.txt "My Documents/notes.txt"`
+to send a file. Give a file name under the remote home or an absolute path.
+The parent folder must exist. The same verification and disk rules apply.
+Use `--replace` to overwrite an existing file. If the final reply is lost,
+the file may already be saved. Check the destination before trying again.
