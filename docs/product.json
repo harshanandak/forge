@@ -1480,7 +1480,7 @@
         "commit": "6c7a7bdbac7f5c4f32bd074bb87172ac184f69be",
         "sourcePaths": ["src/assembly/mesh-node.ts"],
         "testPaths": ["test/assembly/mesh-node.integration.test.ts"],
-        "supportLimitation": "The commands require a human caller and are outside the supported release."
+        "supportLimitation": "Agents can run mesh list and mesh get from the CLI. Changing file sharing and trust requires a person. Mesh is outside the supported release."
       }
     }
   ],
