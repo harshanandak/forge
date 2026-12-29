@@ -1,6 +1,6 @@
 import { basename, isAbsolute, join, relative } from "node:path";
-import { writePrivateTextIfAbsent } from "../adapters/fs/durable-io.ts";
-import { existsSync, realpathSync } from "node:fs";
+import { writePrivateTextAtomic } from "../adapters/fs/durable-io.ts";
+import { realpathSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import type { StateOwner } from "../core/state/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
@@ -415,11 +415,13 @@ export function openLevels(options: {
     signal?.throwIfAborted();
     options.beforeRegistration?.();
     const directory = options.deviceState.storeDirectory;
-    if (!known && directory !== undefined) {
+    if (
+      directory !== undefined &&
+      (!known || relative(known.root, where) !== "")
+    ) {
       const file = projectRulesFile(directory, id);
       try {
-        if (!existsSync(file) && !existsSync(file + ".strict"))
-          writePrivateTextIfAbsent(file, "{}");
+        writePrivateTextAtomic(file, "{}");
       } catch {
         refuse(
           "UNAVAILABLE",
@@ -516,7 +518,10 @@ export function openLevels(options: {
       const known = registered(
         device?.get(REGISTRY_NAMESPACE, REGISTRY_PREFIX + id)?.value,
       );
-      options.registrationStatus(!!known);
+      options.registrationStatus(
+        !!known &&
+          relative(known.root, canonicalRoot(options.stateRoot)) === "",
+      );
     }
     if (options.write && owner) {
       await register(id, name);

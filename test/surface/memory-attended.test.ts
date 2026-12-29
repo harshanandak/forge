@@ -430,3 +430,124 @@ test("the same project store at another path keeps its strict decision", async (
     await moved.close();
   }
 }, 30000);
+
+test("conversion uses the terminal caller's supplied environment", async () => {
+  h = await openHarness(
+    ["memory"],
+    {},
+    { terminal: terminal(true, true), providers: { env: {} } },
+  );
+  live.on = true;
+  process.env.FORGE_AGENT = "1";
+  expect(await h.call("memory.convert", { confirmRules: true })).toMatchObject({
+    ok: true,
+  });
+}, 30000);
+
+test("conversion presents foreign project stamps and remembers only kept rules under strict loading", async () => {
+  const asks: string[] = [];
+  h = await openHarness(
+    ["memory"],
+    {},
+    {
+      terminal: {
+        ...terminal(true, true),
+        code: (ask, code) => {
+          asks.push(ask);
+          return Promise.resolve(code);
+        },
+      },
+    },
+  );
+  const store = new LocalState(join(h.root, ".forge", "state.sqlite"));
+  const actor = { kind: "agent" as const, id: "fixture" };
+  const id = "0123456789abcdef";
+  try {
+    const owner = (await store.open(true))!;
+    owner.put("forge/core-project", "identity", { id }, actor, {
+      expectRevision: 0,
+    });
+    for (const [i, text] of ["keep foreign", "omit foreign"].entries()) {
+      owner.put(
+        "forge/memory",
+        "note/00000000" + (i + 1),
+        {
+          text,
+          tags: ["rule"],
+          scope: "general",
+          links: [],
+          previous: [],
+          ruleStamp: JSON.stringify([text, ["rule"], "general", null]),
+        },
+        actor,
+        { expectRevision: 0 },
+      );
+    }
+  } finally {
+    await store.close();
+  }
+  const preview = () =>
+    h!.call("memory.convert", { level: "project", preview: true });
+  expect(done(await preview())).toMatchObject({ counts: { rules: 2 } });
+  live.on = true;
+  done(
+    await h.call("memory.convert", {
+      level: "project",
+      confirmRules: true,
+      leaveOut: ["project/" + id + "/note-2"],
+    }),
+  );
+  expect(asks[0]).toMatch(
+    /keep foreign[\s\S]*will stop loading[\s\S]*omit foreign/,
+  );
+  const file = join(h.deviceRoot, "memory-rules-" + id);
+  expect(existsSync(file + ".strict")).toBe(true);
+  expect(
+    Object.keys(
+      JSON.parse(readFileSync(file, "utf8")) as Record<string, string>,
+    ),
+  ).toEqual(["note/000000001"]);
+  const packet = JSON.stringify(
+    done(await h.call("memory.rules", { notes: true })),
+  );
+  expect(packet).toContain("keep foreign");
+  expect(packet).not.toContain("omit foreign");
+  expect(done(await preview())).toMatchObject({ counts: { rules: 1 } });
+}, 30000);
+
+test("typed project accept, undo and move persist device digests", async () => {
+  h = await openHarness(["memory"], {}, { terminal: terminal(true, true) });
+  const item = await pendingItem(h, "project rule alpha", "project");
+  const file = join(h.deviceRoot, "memory-rules-" + item.id.split("/")[1]);
+  const check = async (count: number) => {
+    const saved = JSON.parse(readFileSync(file, "utf8")) as Record<
+      string,
+      string
+    >;
+    expect(Object.keys(saved)).toHaveLength(count);
+    for (const hash of Object.values(saved))
+      expect(hash).toMatch(/^[a-f0-9]{64}$/);
+    const packet = JSON.stringify(
+      done(await h!.call("memory.rules", { notes: true })),
+    );
+    expect(packet).toContain("project rule alpha");
+    if (count === 2) expect(packet).toContain("device beta");
+  };
+  live.on = true;
+  done(await h.call("memory.accept", { items: [item] }));
+  await check(1);
+  done(await h.call("memory.forget", { id: item.id }));
+  writeFileSync(file, "{}");
+  done(await h.call("memory.forget", { id: item.id, undo: true }));
+  await check(1);
+  const other = await pendingItem(h, "device beta");
+  done(await h.call("memory.accept", { items: [other] }));
+  done(
+    await h.call("memory.move", {
+      id: other.id,
+      to: "project",
+      expectRevision: 2,
+    }),
+  );
+  await check(2);
+}, 30000);

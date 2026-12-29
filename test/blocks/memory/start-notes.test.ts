@@ -56,6 +56,7 @@ test("startup notes include only live rule text in scope order, with the legacy 
   put(device, 8, "declined rule", "general", { status: "rejected" });
   put(device, 9, "withdrawn rule", "general", { status: "withdrawn" });
   put(project, 1, "project second");
+  device.remember("note/000000001", stamp("project second"));
   const services = { state: device, levels: device };
   const read = async (input: object) =>
     (await entry["memory.rules"]!({ input, services })) as {
@@ -128,6 +129,7 @@ test("startup notes merge device and project by recorded timestamp within each s
     },
     { expectRevision: 0 },
   );
+  state.remember("note/000000001", stamp("older project", "general"));
   const project = {
     ...own,
     listRange: (options: Parameters<typeof own.listRange>[0]) =>
@@ -275,6 +277,8 @@ test("startup groups exact rules across levels and preserves each selected revis
     put(project, n, rule);
   }
   variants.forEach((text, i) => put(project, 11 + i, text));
+  for (const { key, value } of project.list("note/"))
+    device.remember(key, stamp((value as { text: string }).text, "resolved"));
   const read = async () =>
     (await loadEntry("memory")["memory.rules"]!({
       input: { notes: true },

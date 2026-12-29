@@ -413,15 +413,22 @@ function memoryUpgrade(root: string, registration: { known: boolean }) {
       )
         continue;
       const stamp = JSON.stringify([v.text, v.tags, v.scope, v.validTo]);
-      if (stamp !== v.ruleStamp) rules[key] = digest(stamp);
+      rules[key] = digest(stamp);
     }
     writePrivateTextIfAbsent(file, JSON.stringify(rules));
   }
   function legacy(local: boolean, key: string, stamp: string) {
     const file = paths[Number(local)]!;
-    if (existsSync(file + ".strict")) return false;
+    if (local && !registration.known) return false;
+    const strict = existsSync(file + ".strict");
+    if (!local && strict) return false;
+    if (!cached.has(file) && !existsSync(file))
+      return strict ? false : "baseline";
+    const rules = readRules(file);
+    return rules ? rules[key] === digest(stamp) : "damaged";
+  }
+  function readRules(file: string) {
     if (!cached.has(file)) {
-      if (!existsSync(file)) return !local || registration.known;
       try {
         const rules = record(JSON.parse(readFileSync(file, "utf8")));
         cached.set(
@@ -437,14 +444,29 @@ function memoryUpgrade(root: string, registration: { known: boolean }) {
         cached.set(file, null);
       }
     }
-    const rules = cached.get(file);
-    return rules ? rules[key] === digest(stamp) : "damaged";
+    return cached.get(file);
   }
-  function seal(local: boolean) {
+  function remember(key: string, stamp: string) {
+    const file = paths[1]!;
+    cached.delete(file);
+    const rules = { ...readRules(file), [key]: digest(stamp) };
+    writePrivateTextAtomic(file, JSON.stringify(rules));
+    cached.set(file, rules);
+  }
+  function seal(local: boolean, kept: Record<string, string>) {
+    if (local)
+      writePrivateTextAtomic(
+        paths[1]!,
+        JSON.stringify(
+          Object.fromEntries(
+            Object.entries(kept).map(([key, stamp]) => [key, digest(stamp)]),
+          ),
+        ),
+      );
     const file = paths[Number(local)]! + ".strict";
     if (!existsSync(file)) writePrivateTextIfAbsent(file, "");
   }
-  return { capture, legacy, seal };
+  return { capture, legacy, seal, remember };
 }
 
 const APPROVALS_NAMESPACE = "forge/core-approvals";
@@ -5204,7 +5226,7 @@ async function assemble(
               if (
                 mcp ||
                 request.caller !== "human" ||
-                !attendedTerminal(process.env, stdin, stderr)
+                !attendedTerminal(env, stdin, stderr)
               )
                 refuse(
                   "HUMAN_REQUIRED",
@@ -5519,6 +5541,7 @@ async function assemble(
                       !scope.checking
                     ) {
                       Object.assign(opened.levels, {
+                        remember: upgrade.remember,
                         confirmRule: async (ask: string) => {
                           const { stdin, stderr } = tty();
                           if (!attendedTerminal(env, stdin, stderr))

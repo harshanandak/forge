@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,8 +22,18 @@ test("a competing first publisher keeps its memory record", async () => {
   expect(readFileSync(file, "utf8")).toBe("winner");
 }, 30000);
 
-for (const path of ["memory", "known", "board", "interrupted", "recovery"]) {
-  const known = path === "known";
+for (const path of [
+  "memory",
+  "known",
+  "known stamped",
+  "stamped",
+  "other root",
+  "other root with digest",
+  "board",
+  "interrupted",
+  "recovery",
+]) {
+  const known = path.startsWith("known");
   test(`project rule before and after registration through ${path}`, async () => {
     h = await openHarness(["memory"]);
     const id = "0123456789abcdef";
@@ -38,6 +49,14 @@ for (const path of ["memory", "known", "board", "interrupted", "recovery"]) {
         "note/000000009",
         {
           text: "project-only-rule",
+          ...(path.endsWith("stamped") && {
+            ruleStamp: JSON.stringify([
+              "project-only-rule",
+              ["rule"],
+              "general",
+              null,
+            ]),
+          }),
           tags: ["rule"],
           scope: "general",
           links: [],
@@ -49,14 +68,14 @@ for (const path of ["memory", "known", "board", "interrupted", "recovery"]) {
     } finally {
       await store.close();
     }
-    if (known) {
+    if (known || path.startsWith("other root")) {
       const device = LocalState.deviceRecords(h.deviceRoot);
       try {
         const owner = (await device.open(true))!;
         owner.put(
           "forge/core-projects",
           "project/" + id,
-          { name: "project", root: h.root },
+          { name: "project", root: known ? h.root : h.work },
           actor,
           { expectRevision: 0 },
         );
@@ -71,9 +90,23 @@ for (const path of ["memory", "known", "board", "interrupted", "recovery"]) {
       expect(packet.includes("project-only-rule")).toBe(known);
       if (!known) expect(packet).toContain("1 rules await owner confirmation");
     };
-    await check();
     const file = join(h.deviceRoot, "memory-rules-" + id);
-    expect(existsSync(file)).toBe(false);
+    if (path === "other root with digest") {
+      const stamp = JSON.stringify([
+        "project-only-rule",
+        ["rule"],
+        "general",
+        null,
+      ]);
+      writeFileSync(
+        file,
+        JSON.stringify({
+          "note/000000009": createHash("sha256").update(stamp).digest("hex"),
+        }),
+      );
+    }
+    await check();
+    expect(existsSync(file)).toBe(path === "other root with digest");
     const deviceState = LocalState.deviceRecords(h.deviceRoot);
     const options = {
       root: h.root,

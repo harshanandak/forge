@@ -164,7 +164,7 @@ test("refused notes leave no note or approval and restore keeps the two clean no
   }
 }, 30000);
 
-test("legacy text can expire or be removed but cannot survive a content edit", async () => {
+test("legacy text must be cleaned before changing its expiry", async () => {
   const entry = loadEntry("memory");
   const state = memoryState();
   Object.assign(state, { memoryProblem });
@@ -189,11 +189,14 @@ test("legacy text can expire or be removed but cannot survive a content edit", a
     "variable name",
   );
   expect(state.get(key)?.revision).toBe(1);
-  const expired = await edit({ validTo });
-  expect(expired).toMatchObject({ status: "updated" });
-  expect(expired).not.toHaveProperty("note");
-  expect(JSON.stringify(expired)).not.toContain(token);
-  await edit({ text: "GITHUB_TOKEN" });
+  expect(
+    await edit({ validTo }).then(
+      () => "written",
+      () => "refused",
+    ),
+  ).toBe("refused");
+  expect(state.get(key)?.revision).toBe(1);
+  await edit({ text: "GITHUB_TOKEN", validTo });
   expect(state.get(key)?.value).toMatchObject({
     text: "GITHUB_TOKEN",
     validTo,
@@ -540,3 +543,27 @@ test("runtime encodes a clean edit without rejected secret history", async () =>
     await h.close();
   }
 }, 30000);
+
+for (const status of [undefined, "rejected", "withdrawn"]) {
+  test(`expiry alone cannot propose saved private text from a ${status ?? "live"} owner note`, async () => {
+    const f = legacyMoves([{ tags: ["rule"], text: token, status }]);
+    const result = await f
+      .call(
+        {
+          id: "device/note-1",
+          expectRevision: 1,
+          validTo: "2099-01-01T00:00:00.000Z",
+        },
+        "memory.add",
+      )
+      .then(
+        () => "written",
+        (error: unknown) =>
+          error instanceof Error &&
+          error.message.includes("variable name") &&
+          !error.message.includes(token),
+      );
+    expect(result).toBe(true);
+    expect(f.read(1)?.revision).toBe(1);
+  }, 5000);
+}

@@ -103,6 +103,10 @@ test("receipt names every selected device and project rule with its current revi
   put(state, 1, "edited", {}, 1);
   put(state, 2, "scoped", { scope: "resolved" });
   put(project, 1, "project");
+  state.remember(
+    "note/000000001",
+    fixtureRuleStamp({ text: "project", tags: ["rule"] }),
+  );
   put(state, 3, "foreign", { scope: "other" });
   put(state, 4, "ordinary", { tags: [] });
   put(state, 5, "deleted", { deleted: true });
