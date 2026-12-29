@@ -1,4 +1,9 @@
 import {
+  validateListItemsOutput,
+  validateTrackerItem,
+} from "../generated/validators.ts";
+import type { ListItemsOutput, TrackerItem } from "../generated/types.ts";
+import {
   type PrivateLocation,
   homeOrDeviceRoot,
   privateLocation,
@@ -14,6 +19,8 @@ import { BOUND_LANES } from "../blocks/work/bound-lane-ops.ts";
 import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
 import { canonicalJson } from "../core/config/pointer.ts";
 import {
+  DEFAULT_RUNTIME_LIMITS,
+  encodeOutput,
   failureEnvelope,
   refuseDryRun,
   type Runtime,
@@ -158,6 +165,8 @@ const CLOUD_SERVED: ReadonlySet<string> = new Set([
   "issue.comments",
   "issue.links",
   "issue.list",
+  "issue.tree",
+  "issue.lint",
   "issue.preflight",
   "issue.ready",
   "issue.blocked",
@@ -665,28 +674,63 @@ export async function selectCloud(
         },
         signal,
       });
-      result = await Promise.race([
-        client.command(
-          {
-            ...(issueWrite && pending?.recovered
-              ? { replayOnly: true as const }
-              : {}),
-            requestId: pending?.requestId ?? request.requestId,
-            op: declared,
-            ...(ranked ? { labelOrder } : {}),
-            input: memory ? memory.input : isPreflight ? {} : request.input,
-            ...(request.dryRun === true ? { dryRun: true } : {}),
-            context: {
-              ...(isMemory || isDispatch(blockId, declared)
-                ? withoutGeneration
-                : request.context),
-              device: { id: device },
+      if (declared === "issue.tree" || declared === "issue.lint") {
+        if (!block.shipped) throw notServed(declared);
+        const { homeIssues } = await import("./home-issues.ts");
+        result = await Promise.race([
+          homeIssues(
+            declared,
+            request.input,
+            flight.config,
+            async (input) =>
+              (await client.command(
+                {
+                  requestId: request.requestId,
+                  op: "issue.list",
+                  input,
+                  context: { ...request.context, device: { id: device } },
+                },
+                (value) => validateListItemsOutput(value).ok,
+              )) as unknown as ListItemsOutput,
+            async (id) =>
+              (await client.command(
+                {
+                  requestId: request.requestId,
+                  op: "issue.show",
+                  input: { id },
+                  context: { ...request.context, device: { id: device } },
+                },
+                (value) => validateTrackerItem(value).ok,
+              )) as unknown as TrackerItem,
+          ),
+          expired,
+        ]);
+        if (!valid(result))
+          throw fail("OUTPUT_INVALID", "Invalid issue analysis result.");
+        encodeOutput(result, DEFAULT_RUNTIME_LIMITS);
+      } else
+        result = await Promise.race([
+          client.command(
+            {
+              ...(issueWrite && pending?.recovered
+                ? { replayOnly: true as const }
+                : {}),
+              requestId: pending?.requestId ?? request.requestId,
+              op: declared,
+              ...(ranked ? { labelOrder } : {}),
+              input: memory ? memory.input : isPreflight ? {} : request.input,
+              ...(request.dryRun === true ? { dryRun: true } : {}),
+              context: {
+                ...(isMemory || isDispatch(blockId, declared)
+                  ? withoutGeneration
+                  : request.context),
+                device: { id: device },
+              },
             },
-          },
-          valid,
-        ),
-        expired,
-      ]);
+            valid,
+          ),
+          expired,
+        ]);
       budget.remaining();
     } catch (error) {
       if (
