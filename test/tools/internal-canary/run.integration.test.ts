@@ -750,3 +750,55 @@ test.if(process.platform !== "win32")(
   },
   TIMEOUT,
 );
+
+test(
+  "trust removal tolerates only one unavailable status and never retries a fetch",
+  () => {
+    const preload = `
+    import timers from "node:timers/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    const delay = timers.setTimeout;
+    timers.setTimeout = (ms, ...args) => delay(ms === 5000 ? 5 : ms, ...args);
+    syncBuiltinESMExports();
+  `;
+    const source = `
+    import assert from "node:assert/strict";
+    import { pairProofs, runProofs } from ${JSON.stringify(pathToFileURL(script).href)};
+    const proof = pairProofs.find(([id]) => id === "trust-removal");
+    const denied = "AUTH_FORBIDDEN", down = "UNAVAILABLE";
+    async function check(replies, status, sentence, fetches, abort = false) {
+      const stop = new AbortController();
+      const calls = [];
+      const ask = async op => {
+        calls.push(op);
+        if (abort) setImmediate(() => stop.abort());
+        return { code: replies[calls.length - 1] };
+      };
+      const context = { ask, stop, copiedLarge: true, code: "0123456789ab", label: file => file };
+      const [result] = await runProofs([proof], context);
+      assert.equal(result.status, status);
+      assert.match(result.sentence, sentence);
+      assert.deepEqual(calls, replies.map((_, i) => i < replies.length - fetches ? "mesh status" : "artifact fetch"));
+    }
+    await check([down, denied, denied], "PASS", /UNAVAILABLE/, 1);
+    await check([down, down], "FAIL", /status answered UNAVAILABLE/, 0);
+    await check([down, "OK", down], "FAIL", /status answered UNAVAILABLE/, 0);
+    await check([denied, down], "FAIL", /fetch answered UNAVAILABLE/, 1);
+    await check([down], "NOT_EXECUTED", /five minutes/, 0, true);
+  `;
+    const result = spawnSync(
+      node,
+      [
+        "--import",
+        `data:text/javascript,${encodeURIComponent(preload)}`,
+        "--input-type=module",
+        "-e",
+        source,
+      ],
+      { encoding: "utf8", timeout: TIMEOUT },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.match(/restore trust/g)).toHaveLength(5);
+  },
+  TIMEOUT,
+);

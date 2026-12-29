@@ -608,6 +608,7 @@ async function trustRemoval(asking: Asking) {
   console.log(
     `On the answering device, keep mesh listen and offer running. In another terminal, type and confirm:\n  ${forge} mesh untrust ${self}\nI will check for up to five minutes.`,
   );
+  let unavailable = false;
   try {
     while (!signal.aborted) {
       const { code } = await ask("mesh status", { name: peer }, "ANY", signal);
@@ -624,12 +625,19 @@ async function trustRemoval(asking: Asking) {
           fetch.code === "AUTH_FORBIDDEN",
           `forge artifact fetch answered ${fetch.code}, not AUTH_FORBIDDEN.`,
         );
-        return "The running listener refused status and the offered file after trust was removed.";
+        const note = unavailable
+          ? " One UNAVAILABLE status reply was tolerated."
+          : "";
+        return (
+          "The running listener refused status and the offered file after trust was removed." +
+          note
+        );
       }
       must(
-        code === "OK",
+        code === "OK" || (code === "UNAVAILABLE" && !unavailable),
         `forge mesh status answered ${code}. That does not prove removal.`,
       );
+      if (code === "UNAVAILABLE") unavailable = true;
       await delay(5000, undefined, { signal }).catch(() => undefined);
     }
     return skip("Trust removal was not seen within five minutes.");
