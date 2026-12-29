@@ -296,6 +296,7 @@ test("lane fetch uses its own ref despite another fetch replacing FETCH_HEAD", a
       (call: unknown) => Promise<{ base: string }>
     >;
     const recorded: string[][] = [];
+    const branches = new Map<string, string>();
     let held = false,
       pinned: string | undefined,
       checkout: string | undefined;
@@ -342,8 +343,14 @@ test("lane fetch uses its own ref despite another fetch replacing FETCH_HEAD", a
                 : "b".repeat(40);
           if (args[0] === "worktree" && args[1] === "list")
             stdout = "worktree /project\0branch refs/heads/main\0\0";
+          if (args[0] === "branch") {
+            const [name, start] = args
+              .slice(1)
+              .filter((arg) => !arg.startsWith("-"));
+            if (name && start) branches.set(name, start);
+          }
           if (args[0] === "worktree" && args[1] === "add")
-            checkout = args.at(-1);
+            checkout = args.map((arg) => branches.get(arg)).find(Boolean);
           return Promise.resolve({
             exitCode: 0,
             stdout,
