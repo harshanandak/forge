@@ -35,7 +35,6 @@ test("all memory operations are accounted for when adding a new writer", () => {
     "decision.supersede",
   ];
   const others = [
-    "memory.convert",
     "memory.projects",
     "memory.scope",
     "memory.rules",

@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import { copyFileSync, existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
-import { LocalState } from "../../src/assembly/state.ts";
+import { LocalState, storeSecurity } from "../../src/assembly/state.ts";
+import {
+  securedFileOps,
+  writePrivateFile,
+} from "../../src/adapters/store-sqlite/file-ops.ts";
 import { record } from "../../src/surface/dispatch.ts";
 import { exitCode } from "../../src/surface/result.ts";
 import {
@@ -411,9 +415,11 @@ test("the same project store at another path keeps its strict decision", async (
     { deviceRoot: h.deviceRoot, project: "moved" },
   );
   try {
-    copyFileSync(
-      result.snapshot.path,
+    const security = storeSecurity();
+    writePrivateFile(
       join(moved.root, ".forge", "state.sqlite"),
+      readFileSync(result.snapshot.path),
+      security ? securedFileOps(security) : undefined,
     );
     const packet = done(await moved.call("memory.rules", { notes: true })) as {
       text: { text: string };
