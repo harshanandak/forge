@@ -1199,7 +1199,7 @@ function reopenForClaim(state: Call, seal: Seal, fingerprint: string) {
       key,
       prefix,
       expectRevision: slot.revision,
-      closedAt: slot.updatedAt,
+      lastChangedAt: slot.updatedAt,
       ...closeHistory(
         current,
         store.readV3Value(db, image, "lease", "issue:" + id)?.holder,

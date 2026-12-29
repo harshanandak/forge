@@ -570,7 +570,7 @@ export function reopenEffect(
     expectRevision: number;
     actor: Actor;
     reason: string;
-    closedAt: string;
+    lastChangedAt: string;
   } & ReturnType<typeof closeHistory>,
   current: Record<string, unknown>,
   time: number,
@@ -631,7 +631,7 @@ export function verifyRecordFrame(
   if (frame.operation === "issue.reopen") {
     const event = frame.events[0];
     if (!isObject(event) || frame.outcome?.status !== "ok") throw refuse();
-    const { key, prefix, expectRevision, reason, closedAt } = event;
+    const { key, prefix, expectRevision, reason, lastChangedAt } = event;
     const actor = validateActor(event.actor);
     if (
       typeof key !== "string" ||
@@ -643,7 +643,7 @@ export function verifyRecordFrame(
       !reason.trim() ||
       reason !== reason.trim() ||
       [...reason].length > 65536 ||
-      typeof closedAt !== "string"
+      typeof lastChangedAt !== "string"
     )
       throw refuse();
     const prior = read(key),
@@ -652,7 +652,7 @@ export function verifyRecordFrame(
       !prior ||
       prior.revision !== expectRevision ||
       !("updatedAt" in prior) ||
-      prior.updatedAt !== closedAt ||
+      prior.updatedAt !== lastChangedAt ||
       !isObject(current) ||
       current.status !== "closed"
     )
@@ -668,7 +668,7 @@ export function verifyRecordFrame(
         prefix,
         expectRevision,
         reason,
-        closedAt,
+        lastChangedAt,
         actor: actor.value,
         ...closeHistory(current, closer?.value),
       },

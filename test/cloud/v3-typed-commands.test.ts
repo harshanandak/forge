@@ -2948,6 +2948,37 @@ test.each(modes)(
 
 const reopenEnv = { ...env, FORGE_HOME_REOPEN: "1" };
 test.each(modes)(
+  "reopen history dates the last edit after closing (%s)",
+  async (mode) => {
+    const f = guardFixture(reopenEnv);
+    using _db = f.db;
+    await closedFixture(f, mode, false);
+    setSystemTime(time + 1000);
+    expect(
+      (
+        await send(f, {
+          ...update,
+          input: { ...update.input, expectRevision: 2 },
+        })
+      ).status,
+    ).toBe(200);
+    setSystemTime(time + 2000);
+    expect((await send(f, reopenCall)).status).toBe(200);
+    const history = await send(f, {
+      op: "issue.comments",
+      context: { actor },
+      input: { id: "forge-1" },
+      requestId: "edited-history",
+    });
+    expect(JSON.stringify(history.body)).toContain(
+      JSON.stringify(
+        '"lastChangedAt":"' + new Date(time + 1000).toISOString() + '"',
+      ).slice(1, -1),
+    );
+  },
+  timeout,
+);
+test.each(modes)(
   "reopen after an interrupted claim resumes once and blocks dependent work (%s)",
   async (mode) => {
     const f = guardFixture(reopenEnv);
@@ -3007,7 +3038,7 @@ test.each(modes)(
       "wrong issue",
       "manual",
       "completed",
-      "closedAt",
+      "lastChangedAt",
       "closedBy",
       "reopenedAt",
       "fixture",
