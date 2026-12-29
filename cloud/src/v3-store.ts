@@ -2350,7 +2350,7 @@ export function activateV3(
   if (portable === undefined) {
     if ("stageTable" in published)
       db.run(
-        `INSERT INTO ${PAGES} SELECT id, body FROM ${published.stageTable}`,
+        `INSERT INTO ${PAGES} SELECT id, body FROM ${published.stageTable} WHERE id NOT LIKE 'stream:%'`,
       );
     else
       for (const [id, page] of published)

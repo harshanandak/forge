@@ -216,6 +216,7 @@ export function issueManifest(
       .sort((a, b) => a - b);
   const directories = arrange("directory");
   const snapshots = arrange("snapshot");
+  const streams = arrange("stream");
   const transcriptOrdinals = arrange("transcript");
   const transcripts = members.filter(({ id }) => id.startsWith("transcript:"));
   const contiguous = (ordinals: readonly number[]) =>
@@ -224,6 +225,7 @@ export function issueManifest(
     ...directories.map((value) => `directory:${value}`),
     ...snapshots.map((value) => `snapshot:${value}`),
     ...transcriptOrdinals.map((value) => `transcript:${value}`),
+    ...streams.map((value) => `stream:${value}`),
   ];
   const rows = members.map(({ id }) => id);
   const buckets =
@@ -238,6 +240,7 @@ export function issueManifest(
           snapshot.format === "forge-portable/6") &&
         transcripts.length > 0 &&
         contiguous(transcriptOrdinals) &&
+        (!streams.length || contiguous(streams)) &&
         buckets;
   if (
     !format ||
