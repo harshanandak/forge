@@ -845,8 +845,44 @@ test("unwritable log before a call sends nothing and fails", async () => {
   );
   try {
     d.access(true);
-    await expect(d.ask("count")).rejects.toThrow("ENOSPC");
+    const failed = await d.ask("count");
+    expect(failed.code).toBe("UNAVAILABLE");
+    expect(failed.error).toContain("Nothing was sent");
+    expect(failed.error).not.toMatch(/result unknown/i);
     expect(writes).toBe(1);
+    const connect = async (
+      _device: string,
+      _signal: AbortSignal,
+      use: (channel: {
+        exchange: (request: Uint8Array) => Promise<Uint8Array>;
+      }) => Promise<Uint8Array>,
+    ) =>
+      use({
+        exchange: (request) => {
+          const { id } = JSON.parse(
+            Buffer.from(request).subarray(toolsPrefix.length).toString(),
+          ) as { id: string };
+          return Promise.resolve(
+            Buffer.from(JSON.stringify({ ...failed, id })),
+          );
+        },
+      });
+    const refused = await askTools(
+      connect as Parameters<typeof askTools>[0],
+      "desk",
+      "count",
+      {},
+      new AbortController().signal,
+    ).catch((cause: unknown) => cause);
+    expect(refused).toMatchObject({
+      error: {
+        code: "UNAVAILABLE",
+        message: expect.stringContaining("Nothing was sent") as string,
+      },
+    });
+    expect(
+      String((refused as { error?: { message?: string } }).error?.message),
+    ).not.toMatch(/result unknown/i);
     block = false;
     expect((await d.ask("count")).result?.count).toBe(1);
   } finally {

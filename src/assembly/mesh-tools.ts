@@ -120,7 +120,17 @@ export function answerTools(
       !pinned.publicKey.equals(peer.publicKey)
     )
       return encode({ id, error: "Tool access is off or device is unpaired." });
-    if (tool) record(root, { ...base, result: "requested" });
+    if (tool)
+      try {
+        record(root, { ...base, result: "requested" });
+      } catch {
+        return encode({
+          id,
+          error:
+            "Could not record the request. Nothing was sent; it is safe to ask again.",
+          code: "UNAVAILABLE",
+        });
+      }
     function guard(server: string) {
       if (!validToolName(tool)) return;
       try {
