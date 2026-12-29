@@ -12,6 +12,8 @@ test("command and path guards agree on credential files", () => {
 for (const [rule, commands] of Object.entries({
   "secret-file": [
     powerShellGuardCases.read,
+    powerShellGuardCases.execPrefix,
+    powerShellGuardCases.execPrefixMixedCase,
     powerShellGuardCases.pipeline,
     'cmd /c "type "C:\\my files\\.env""',
     'cmd /c "echo \\"hello\\" && type .env"',
@@ -59,6 +61,7 @@ for (const [rule, commands] of Object.entries({
   unreadable: ["cmd /k pwsh -c cmd /c pwsh -c type .env"],
   allow: [
     powerShellGuardCases.file,
+    powerShellGuardCases.fileExecPrefix,
     'cmd /c echo "a & type .env"',
     'powershell -c "Write-Host \\"a; type .env\\""',
     'cmd /c "git commit -m \\"fix: a; type .env; b\\""',
