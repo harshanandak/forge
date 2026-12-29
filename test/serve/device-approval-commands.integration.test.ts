@@ -694,6 +694,7 @@ check("agents and MCP clients can't list or decide requests", async (forge) => {
   const call = localCall(assembly);
   const where = { dataDir: forge.dataDir, project };
   const inputs = {
+    "serve.up": where,
     "serve.device-requests": where,
     "serve.device-approve": { ...where, id, fingerprint },
     "serve.device-deny": { ...where, id },
@@ -702,7 +703,7 @@ check("agents and MCP clients can't list or decide requests", async (forge) => {
   try {
     const tools = JSON.stringify(mcp.listTools());
     expect(tools).toContain("catalog_call");
-    expect(tools).not.toMatch(/serve[._]device/);
+    expect(tools).not.toMatch(/serve[._](?:device|up)/);
     for (const [op, input] of Object.entries(inputs)) {
       expect(await mcp.callTool(op.replace(".", "_"), input)).toBeUndefined();
       const agent = { ...call, caller: "agent" as const };
@@ -942,6 +943,8 @@ check(
         const [winner, loser] = (await Promise.all([redeem(), redeem()])).sort(
           (a, b) => a.status - b.status,
         );
+        if (!winner || !loser)
+          throw new Error("Expected both redemption responses");
         expect(loser).toEqual(refused);
         expect(await redeem()).toEqual(refused);
         expect(winner.status).toBe(200);

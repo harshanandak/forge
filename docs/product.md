@@ -327,6 +327,7 @@ Run the foreground Forge serve commands when the serve block is enabled. Use ser
 - `forge/serve` / `serve.init` · CLI `forge serve init` · MCP human-only
 - `forge/serve` / `serve.register` · CLI `forge serve register` · MCP human-only
 - `forge/serve` / `serve.restore` · CLI `forge serve restore` · MCP human-only
+- `forge/serve` / `serve.up` · CLI `forge serve up` · MCP human-only
 - `forge/serve` / `serve.start` · CLI `forge serve start` · MCP human-only
 
 ### Local store export

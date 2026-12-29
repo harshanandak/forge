@@ -356,6 +356,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches the Node Serve CLI and interrupts a committed write before acknowledgement.",
   "test/serve/reader.integration.test.ts":
     "Launches Node to check SQLite reader versions containing an embedded NUL.",
+  "test/serve/up.integration.test.ts":
+    "Launches the built Node CLI to create and restart a home.",
   "test/spawn-budget.test.ts":
     "Conservatively retains Node command literals passed to a fake spawn.",
   "test/structure/ci-tiers.integration.test.ts":
