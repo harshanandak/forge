@@ -112,7 +112,7 @@ function inSkill(c: McpCandidate) {
     (c.builtin &&
       c.blockId === "forge/mesh" &&
       d.foregroundOnly &&
-      d.idempotent &&
+      (d.idempotent || d.callers.includes("agent")) &&
       d.effects.includes("external:process") &&
       d.effects.includes("external:network") &&
       d.effects.length === 2)

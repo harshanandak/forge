@@ -80,7 +80,7 @@ test("mesh reads are CLI only and attended commands stay human only", () => {
   const previous = entries.filter(
     (entry) => !entry.op.startsWith("mesh.tools-"),
   );
-  expect(entries.length - previous.length).toBe(3);
+  expect(entries.length - previous.length).toBe(5);
   expect(JSON.stringify(selectMcpTools(entries))).toBe(
     JSON.stringify(selectMcpTools(previous)),
   );
@@ -95,6 +95,8 @@ test("mesh reads are CLI only and attended commands stay human only", () => {
   const [cli, human] = text.split("## Human only");
   expect(cli).toContain("`mesh.list`");
   expect(cli).toContain("CLI only");
+  expect(cli).toContain("mesh.tools-call");
+  expect(cli).toContain("mesh.tools-list");
   expect(human).toContain("mesh.files");
   expect(human).toContain("mesh.trust");
   expect(human).not.toContain("mesh.list`");

@@ -1459,6 +1459,18 @@
         },
         {
           "blockId": "forge/mesh",
+          "declaredOp": "mesh.tools-call",
+          "cli": "forge mesh tools call",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
+          "declaredOp": "mesh.tools-list",
+          "cli": "forge mesh tools list",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
           "declaredOp": "mesh.tools-off",
           "cli": "forge mesh tools off",
           "mcp": { "exposure": "human-only" }
