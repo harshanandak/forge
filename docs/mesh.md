@@ -110,3 +110,36 @@ From the laptop, run `forge mesh list desk` for the desk's home folder or
 size is one the desk could not read. Quote `~` to
 expand it on the desk. Absolute paths use the desk's path conventions.
 Confirm `forge mesh files off` on the desk to stop listing immediately.
+
+### Extra command rules
+
+For optional Git approvals, run `forge mesh guard set templates/mesh-guard-git.json`
+from the Forge package directory. The starter covers force pushes (including
+`-f` and `--force-with-lease`) and commits or pushes with `--no-verify`.
+It stays off until you confirm the replacement.
+
+On the answering device, save this JSON array as `rules.json` to refuse
+commands containing both words in one command segment.
+
+```json
+[
+  {
+    "field": "command",
+    "words": ["npm", "publish"],
+    "result": "block",
+    "message": "Publish through CI."
+  }
+]
+```
+
+Run `forge mesh guard set rules.json` and confirm the additions and removals
+in a local terminal. To clear extra rules, set a file containing `[]`.
+Only a person can confirm either change. Built-in restrictions always apply.
+
+`forge mesh guard check --shell bash --command "npm publish" --json`
+returns `{"decision":"refused","rule":"user-1"}` in `result`. It checks
+Desktop Commander's `start_process` without running or echoing the command.
+Shells are `bash`, `powershell` and `cmd`. An allowed command has a null rule.
+A `require_approval` match reports `needs approval`.
+If private `mesh-guard.json` is unreadable or damaged, checks fail until you
+repair it locally. This stops honest mistakes and is not a sandbox.

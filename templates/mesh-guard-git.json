@@ -1,0 +1,32 @@
+[
+  {
+    "field": "command",
+    "words": ["git", "push", "--force"],
+    "result": "require_approval",
+    "message": "Ask before git push --force."
+  },
+  {
+    "field": "command",
+    "words": ["git", "push", "-f"],
+    "result": "require_approval",
+    "message": "Ask before git push -f."
+  },
+  {
+    "field": "command",
+    "words": ["git", "push", "--force-with-lease"],
+    "result": "require_approval",
+    "message": "Ask before git push --force-with-lease."
+  },
+  {
+    "field": "command",
+    "words": ["git", "commit", "--no-verify"],
+    "result": "require_approval",
+    "message": "Ask before git commit --no-verify."
+  },
+  {
+    "field": "command",
+    "words": ["git", "push", "--no-verify"],
+    "result": "require_approval",
+    "message": "Ask before git push --no-verify."
+  }
+]
