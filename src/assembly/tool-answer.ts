@@ -14,7 +14,10 @@ import {
   privateEntry,
   privateFileGuard,
 } from "../adapters/store-sqlite/private-files.ts";
-import { prepareWindowsDevicePath } from "../adapters/store-sqlite/windows-device-path.ts";
+import {
+  prepareWindowsDevicePath,
+  UnsafeDeviceAncestor,
+} from "../adapters/store-sqlite/windows-device-path.ts";
 import { writeToken } from "./private-token.ts";
 
 const uuid =
@@ -84,6 +87,8 @@ function makeRoom(folder: string, bytes: number, guard?: Guard) {
   }
 }
 
+class UnsafeParent extends Error {}
+
 function save(root: string, json: string, bytes: number) {
   const folder = join(root, "tool-answers");
   const guard =
@@ -104,15 +109,16 @@ function save(root: string, json: string, bytes: number) {
         parent.uid !== BigInt(process.geteuid!()) ||
         (parent.mode & 0o022n) !== 0n
       )
-        throw new Error("Unsafe device folder");
+        throw new UnsafeParent();
       if (!privateEntry(directory, true)) createPrivateDirectory(directory);
       if (!privateEntry(directory, true)) throw new Error("Missing folder");
     }
     makeRoom(directory, bytes, guard);
-    const path = join(directory, "answer-" + randomUUID() + ".json");
+    const name = "answer-" + randomUUID() + ".json";
+    const path = join(directory, name);
     if (guard) writeToken(directory, path, Buffer.from(json)).release();
     else writePrivateTextAtomic(path, json, undefined, "exclusive");
-    return path;
+    return join("tool-answers", name);
   } finally {
     held?.close();
   }
@@ -147,14 +153,22 @@ export function toolAnswer(result: Fields, root: string): Fields {
   if (bytes <= 262144) return result;
   const sha256 = createHash("sha256").update(json).digest("hex");
   let path: string | undefined;
+  let reason = "";
   try {
     path = save(root, json, bytes);
-  } catch {
-    path = undefined;
+  } catch (error) {
+    if (error instanceof UnsafeDeviceAncestor)
+      reason = " " + error.description();
+    if (error instanceof UnsafeParent)
+      reason = " Another account may be able to write to the parent folder.";
   }
   const message =
     "The tool did run. " +
-    (path ? "Full result on this device: " + path : "The rest was not kept.");
+    (path
+      ? "On this device, open " +
+        path +
+        " under FORGE_DEVICE_ROOT for the full result."
+      : "The rest was not kept." + reason);
   const text = preview(result, json);
   return {
     content: [

@@ -1,6 +1,7 @@
 import { test, expect, afterEach, setDefaultTimeout } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  chmodSync,
   mkdtempSync,
   mkdirSync,
   realpathSync,
@@ -52,14 +53,33 @@ const sized = (size: number) => ({
 const large = sized(262145);
 function saved(root: string, result: object = large) {
   const answer = toolAnswer({ ...result }, root);
-  return answer.structuredContent as {
+  expect(JSON.stringify(answer)).not.toContain(
+    JSON.stringify(root).slice(1, -1),
+  );
+  const info = answer.structuredContent as {
     path: string;
     bytes: number;
     sha256: string;
     preview: string;
     message: string;
   };
+  if (!info.path) return info;
+  expect(info.message).toContain("FORGE_DEVICE_ROOT");
+  expect(info.path).toBe(
+    join("tool-answers", info.path.split(/[\\/]/).at(-1)!),
+  );
+  return { ...info, path: join(root, info.path) };
 }
+test.skipIf(process.platform === "win32")(
+  "explains a writable parent without exposing its path",
+  () => {
+    const root = device();
+    chmodSync(root, 0o770);
+    const info = saved(root);
+    expect(info.path).toBeUndefined();
+    expect(info.message).toContain("Another account");
+  },
+);
 test("256 KiB stays inline and one extra byte is kept intact", () => {
   const root = device();
   const exact = sized(262144);
