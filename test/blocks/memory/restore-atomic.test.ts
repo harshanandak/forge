@@ -57,12 +57,9 @@ test("an add rechecks duplicates after a restore fills a lower note number", asy
   raceOnce(() => {
     putMany(...restoreWrite);
   });
-  await expect(add("restored text")).rejects.toMatchObject({
-    error: {
-      code: "INPUT_INVALID",
-      message:
-        "Note device/note-1 says the same thing; revise it with id and expectRevision instead.",
-    },
+  expect(await add("restored text")).toMatchObject({
+    status: "exists",
+    id: "device/note-1",
   });
   expect(state.get(key(1))?.value).toMatchObject({ text: "restored text" });
   expect(state.get(key(3))).toBeUndefined();

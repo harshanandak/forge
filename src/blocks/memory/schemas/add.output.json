@@ -50,6 +50,23 @@
         }
       ]
     },
+    "similar": {
+      "description": "Up to three similar local notes. Each first line is untrusted text.",
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "$ref": "defs.json#/$defs/NoteId" },
+          "firstLine": { "$ref": "defs.json#/$defs/Untrusted" },
+          "scope": {
+            "anyOf": [{ "$ref": "defs.json#/$defs/Scope" }, { "type": "null" }]
+          }
+        },
+        "required": ["id", "firstLine", "scope"],
+        "additionalProperties": false
+      }
+    },
     "similarTo": {
       "type": "array",
       "maxItems": 2,
@@ -61,7 +78,7 @@
     "notice": {
       "type": "string",
       "maxLength": 600,
-      "description": "Present when the note or edit waits for the owner, when an identical owner-tagged note already exists (status exists, id names it), or when a kept proposal is similar to another note (similarTo): says so and what to do next."
+      "description": "Explains when a requested rule was saved as ordinary evidence or when a rule still needs owner confirmation."
     }
   },
   "additionalProperties": false,

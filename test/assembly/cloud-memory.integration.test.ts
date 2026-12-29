@@ -41,15 +41,8 @@ import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { runCli } from "../../src/surface/cli.ts";
 import { dispatch } from "../../src/surface/dispatch.ts";
 import { createMcpHandlers } from "../../src/surface/mcp.ts";
-import {
-  decisionItems,
-  done,
-  ownerApproval,
-  stageBlock,
-  stateRows,
-} from "../blocks/memory/lib.ts";
+import { done, stageBlock, stateRows } from "../blocks/memory/lib.ts";
 import { guardFixture, newKey, probe } from "../cloud/v3-project.fixture.ts";
-import { relay } from "../fixtures/owner-approval.ts";
 import {
   makeDatabase,
   makeOpener,
@@ -913,6 +906,9 @@ async function unconnected(run: (m: Machine) => Promise<void>) {
 const added = async (m: Machine, input: object) =>
   (done(await m.call("memory.add", input)) as { id: string }).id;
 
+const proposedRule = async (m: Machine, input: object) =>
+  (done(await m.connect("memory.add", input)) as { id: string }).id;
+
 const forgetApproval = { by: "agent", reason: "remove fixture" };
 async function memoryCli(m: Machine, ...args: string[]) {
   return (
@@ -1030,16 +1026,10 @@ test("every local answer that shows an older project note says it is only on thi
       level: "project",
       tags: ["preference"],
     });
-    done(
-      await relay(m.connect, "memory.accept", {
-        items: await decisionItems(
-          async (op, input) => done(await m.call(op, input)),
-          [rule],
-        ),
-        approval: ownerApproval,
-      }),
-    );
-    const proposed = await added(m, {
+    expect(done(await m.call("memory.show", { id: rule }))).toMatchObject({
+      note: { revision: 1, tags: ["preference"] },
+    });
+    const proposed = await proposedRule(m, {
       text: "prefer short branch names",
       level: "project",
       tags: ["rule"],
@@ -1111,7 +1101,7 @@ test("local answers that show no project note carry no warning while older proje
       scope: "general",
       tags: ["on:otter"],
     });
-    await added(m, {
+    await proposedRule(m, {
       text: "always sign archives",
       level: "device",
       tags: ["rule"],
