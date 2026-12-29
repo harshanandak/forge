@@ -189,16 +189,20 @@ if (!process.versions.bun) {
       expect(Date.now()).toBeLessThan(Date.parse(dead.until));
       const deadline = Math.max(Date.parse(old.until), Date.parse(dead.until));
       while (Date.now() < deadline) await delay(deadline - Date.now());
+      const expectClaimLost = async () => {
+        for (const op of ["renew", "complete", "fail", "release"] as const) {
+          expect(await first.send({ op, id: expiring })).toEqual({
+            status: 409,
+            code: "claim_lost",
+            issued: false,
+          });
+        }
+      };
+      await expectClaimLost();
       const next = success(await second.send({ op: "claim", id: expiring }));
       expect(next.issued).toBe(true);
       expect(next.epoch).toBeGreaterThan(old.epoch);
-      for (const op of ["renew", "complete", "fail", "release"] as const) {
-        expect(await first.send({ op, id: expiring })).toEqual({
-          status: 409,
-          code: "claim_lost",
-          issued: false,
-        });
-      }
+      await expectClaimLost();
       const survivor = await race(abandoned);
       expect(survivor.epoch).toBeGreaterThan(dead.epoch);
       expect(await Promise.all([first.stop(), second.stop()])).toEqual([0, 0]);
