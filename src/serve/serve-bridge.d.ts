@@ -93,6 +93,7 @@ export interface V3Sync {
 }
 
 export interface V3Host {
+  readonly streams: boolean;
   readonly handler: (call: V3Call) => Promise<ServeReply>;
   readonly tokens: DeviceTokenIssuer;
   readonly sync: V3Sync;
