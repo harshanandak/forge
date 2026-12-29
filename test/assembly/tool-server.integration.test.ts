@@ -1,18 +1,30 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { basename, join } from "node:path";
-import { createProcessPort } from "../../src/adapters/process/index.ts";
+import {
+  createProcessPort,
+  ProcessSpawnError,
+} from "../../src/adapters/process/index.ts";
 import { open, type ToolServer } from "../../src/assembly/tool-server.ts";
 import { waitUntilGone } from "../node-fixtures/process/liveness.ts";
 
 setDefaultTimeout(20000);
+const port = createProcessPort({
+  supervision: {
+    cleanupTimeoutMs: 4000,
+    pollIntervalMs: 25,
+    drainTimeoutMs: 250,
+    maxConcurrent: 1,
+  },
+});
 const program = Bun.which("node")!;
 const env = { SystemRoot: process.env.SystemRoot ?? "" };
-const start = () =>
+const start = (adapter?: typeof port) =>
   open(
     program,
     [join(import.meta.dirname, "tool-server.fixture.ts")],
     env,
     AbortSignal.timeout(15000),
+    adapter,
   );
 async function usingServer(
   run: (
@@ -49,7 +61,9 @@ test("reverse replies and an oversized result stay isolated by id", () =>
       { second: true },
     ]);
     const first = call("hold");
-    await expect(call("large")).rejects.toThrow("did run");
+    const large = call("large");
+    await Promise.allSettled([first, large]);
+    await expect(large).rejects.toThrow("did run");
     expect(await first).toEqual({ first: true });
     expect((await call("count")).count).toBe(1);
   }));
@@ -89,14 +103,6 @@ test("one server leaves command and tunnel slots free and close reaps it", () =>
   usingServer(async (call, server) => {
     const { pid } = await call("count");
     await expect(start()).rejects.toThrow("PROCESS_LIMIT_EXCEEDED");
-    const port = createProcessPort({
-      supervision: {
-        cleanupTimeoutMs: 4000,
-        pollIntervalMs: 25,
-        drainTimeoutMs: 250,
-        maxConcurrent: 1,
-      },
-    });
     const run = (tunnel: boolean) =>
       port.run({ kind: "resolved", path: program }, ["-e", ""], {
         cwd: ".",
@@ -110,3 +116,21 @@ test("one server leaves command and tunnel slots free and close reaps it", () =>
     await server.close();
     expect(await waitUntilGone([Number(pid)])).toBe(true);
   }));
+
+test("close reports the same tree kill failure after releasing pending calls", async () => {
+  const failure = new ProcessSpawnError("TREE_KILL_FAILED", "still running");
+  const server = await start({
+    ...port,
+    async run(...args) {
+      await port.run(...args);
+      throw failure;
+    },
+  });
+  const pending = server.call("hold", {}, new AbortController().signal);
+  const [call, close] = await Promise.allSettled([pending, server.close()]);
+  expect(call.status).toBe("rejected");
+  await server.closed;
+  expect(close.status).toBe("rejected");
+  if (close.status === "rejected") expect(close.reason).toBe(failure);
+  await expect(server.close()).rejects.toBe(failure);
+});

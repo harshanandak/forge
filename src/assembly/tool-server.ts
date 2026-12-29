@@ -12,7 +12,7 @@ import {
 } from "../contract/untrusted.ts";
 import { classify } from "../core/classify/index.ts";
 import { hello, MCP_VERSIONS } from "../core/runtime/mcp-hello.ts";
-import type { ProcessInput } from "../ports/process.ts";
+import type { ProcessInput, ProcessPort } from "../ports/process.ts";
 
 type Fields = Readonly<Record<string, unknown>>;
 export type ServerTool = Fields & {
@@ -35,7 +35,7 @@ const bounds = {
 };
 const object = (v: unknown): v is Fields =>
   typeof v === "object" && v !== null && !Array.isArray(v);
-const port = createProcessPort({
+const defaultPort = createProcessPort({
   supervision: {
     cleanupTimeoutMs: 4000,
     pollIntervalMs: 25,
@@ -49,6 +49,7 @@ export async function open(
   args: readonly string[],
   env: Readonly<Record<string, string>>,
   signal: AbortSignal,
+  port: ProcessPort = defaultPort,
 ): Promise<ToolServer> {
   const failure = (message: string, code = "BLOCK_EXECUTION_FAILED") =>
     new ForgeFailure({
@@ -177,6 +178,7 @@ export async function open(
   }
   let ready = false;
   const started = Promise.withResolvers<Fields>();
+  let cleanupFailure: ProcessSpawnError | undefined;
   const closed = port
     .run(executable, args, {
       cwd: ".",
@@ -194,10 +196,9 @@ export async function open(
     .then(
       () => undefined,
       (cause: unknown) => {
-        if (
-          cause instanceof ProcessSpawnError &&
-          cause.code === "PROCESS_LIMIT_EXCEEDED"
-        )
+        if (!(cause instanceof ProcessSpawnError)) return;
+        if (cause.code === "TREE_KILL_FAILED") cleanupFailure = cause;
+        if (cause.code === "PROCESS_LIMIT_EXCEEDED")
           reason = failure("tool server slot is occupied", cause.code);
       },
     )
@@ -214,9 +215,10 @@ export async function open(
       end(error);
       started.reject(error);
     });
-  function close() {
+  async function close() {
     end(failure("closed"));
-    return closed;
+    await closed;
+    if (cleanupFailure) throw cleanupFailure;
   }
   try {
     const { protocolVersion } = await started.promise;
