@@ -1,3 +1,5 @@
+import { checkCall, validateRules } from "../../src/assembly/tool-guard.ts";
+import starter from "../../templates/mesh-guard-git.json" with { type: "json" };
 import { expect, spyOn, test } from "bun:test";
 import * as io from "../../src/adapters/fs/durable-io.ts";
 import { generateKeyPairSync } from "node:crypto";
@@ -78,9 +80,9 @@ test("mesh reads are CLI only and attended commands stay human only", () => {
     blockId: manifest.id,
   }));
   const previous = entries.filter(
-    (entry) => !entry.op.startsWith("mesh.tools-"),
+    (entry) => !/^mesh\.(tools|guard)-/.test(entry.op),
   );
-  expect(entries.length - previous.length).toBe(3);
+  expect(entries.length - previous.length).toBe(5);
   expect(JSON.stringify(selectMcpTools(entries))).toBe(
     JSON.stringify(selectMcpTools(previous)),
   );
@@ -95,6 +97,8 @@ test("mesh reads are CLI only and attended commands stay human only", () => {
   const [cli, human] = text.split("## Human only");
   expect(cli).toContain("`mesh.list`");
   expect(cli).toContain("CLI only");
+  expect(cli).toContain("mesh.guard-check");
+  expect(human).toContain("mesh.guard-set");
   expect(human).toContain("mesh.files");
   expect(human).toContain("mesh.trust");
   expect(human).not.toContain("mesh.list`");
@@ -269,5 +273,27 @@ test("tool settings record the supplied clock and fail closed on damage", () => 
     expect(existsSync(join(root, "mesh-tools.json"))).toBe(false);
   } finally {
     fleet.remove();
+  }
+}, 5000);
+
+test("the Git starter requests approval only when loaded", () => {
+  const rules = validateRules(starter);
+  for (const command of [
+    "git push --force",
+    "git push -f",
+    "git push --force-with-lease",
+    "git commit --no-verify",
+    "git push --no-verify",
+  ]) {
+    const call = {
+      server: "desktop-commander",
+      tool: "start_process",
+      arguments: { shell: "bash", command },
+      homeDir: "/home/owner",
+      forgeDir: "/home/owner/.forge",
+      platform: "linux",
+    };
+    expect(checkCall(call).result).toBe("run");
+    expect(checkCall(call, rules).result).toBe("require_approval");
   }
 }, 5000);

@@ -126,6 +126,31 @@
       "stability": "experimental",
       "cli": "mesh.tools.on"
     },
+    "mesh.guard-set": {
+      "input": "schemas/guard-set.json",
+      "output": "schemas/guard-set-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental",
+      "cli": "mesh.guard.set",
+      "args": ["file"]
+    },
+    "mesh.guard-check": {
+      "input": "schemas/guard-check.json",
+      "output": "schemas/guard-check-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental",
+      "cli": "mesh.guard.check"
+    },
     "mesh.invite": {
       "input": "schemas/tools-empty.json",
       "output": "schemas/listen-output.json",

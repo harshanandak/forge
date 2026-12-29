@@ -257,7 +257,7 @@ function nestedWindows(cmd, text, device, depth) {
   const prefix =
     cmd === "cmd"
       ? /^(?:\/\S+\s+)*?\/[ck]\s+/i
-      : /^(?:-(?!(?:c|command)\s)(?:(?:executionpolicy|ep|ex|windowstyle|w|version|v|inputformat|if|outputformat|of|workingdirectory|wd|configurationname|settingsfile)\s+(?:"[^"]*"|'[^']*'|\S+)|\S+)\s+)*(?:-(?:c|command)\s+)?/i;
+      : /^(?:-(?!(?:c|command)\s)(?:(?:ep|ex(?:e(?:c(?:u(?:t(?:i(?:o(?:n(?:p(?:o(?:l(?:i(?:c(?:y)?)?)?)?)?)?)?)?)?)?)?)?)?|windowstyle|w|version|v|inputformat|if|outputformat|of|workingdirectory|wd|configurationname|settingsfile)\s+(?:"[^"]*"|'[^']*'|\S+)|\S+)\s+)*(?:-(?:c|command)\s+)?/i;
   const match = prefix.exec(args);
   if (!match) return;
   const rest = args.slice(match[0].length);
