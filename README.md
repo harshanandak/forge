@@ -176,6 +176,8 @@ copy a catalog by hand: use `forge catalog list` and
 [product record](docs/product.md), or the per-noun `reference.md` files that
 `forge skills sync` writes under `.agents/skills/<noun>/`.
 
+[Use your PC and laptop together](docs/two-computers.md) for remote files, tools, settings and shared issues.
+
 ## How Forge works
 
 A template sets up blocks in `.forge/config.yaml`. The same block definitions

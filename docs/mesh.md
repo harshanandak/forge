@@ -1,10 +1,10 @@
 # Connect your own devices
 
-[Try one Home with two devices](try-sync.md).
+[Use your PC and laptop together](two-computers.md) or [try one Home with two devices](try-sync.md).
 
 One of your devices can ask another whether it is up, which Forge build it
-runs and how loaded it is, and can copy the files you offer it. They talk
-directly, with no cloud. The commands work in any folder.
+runs and how loaded it is, and can list your folders once you allow it. They talk
+directly, with no cloud. Mesh commands work in an empty folder.
 
 ## Check all devices
 
@@ -24,6 +24,13 @@ the name, role, public key and a `trustCommand` for your other devices. Later,
 For renewable access, run the returned `mintCommand` on the home after adjusting the data directory, project, device and session. It passes the public coordinate (`publicKey`) to `forge serve device mint --public-key`. Connect with the issued token and `--expires-at` set to its ISO expiry. Once renewal is due, any writing command renews access. Reads, checks and dry runs only warn.
 
 ## Pair two devices
+
+For two local profiles, run `forge mesh invite` on one and `forge join` on the
+other. Paste the invite at the prompt within five minutes. Compare the device
+details and type the joining device's code on the inviting device. Both use
+loopback. Start the printed listener after pairing. For separate computers
+use the manual trust steps below or an existing port forward. Turn off files,
+tools and settings before pairing a new device.
 
 If the connection drops just after the inviting device finishes, start a fresh
 invite to repair the pairing.
@@ -52,7 +59,7 @@ answers only on 127.0.0.1. `trust`, `tools add`,
 agent session; `list` and `call` work for agents. Each device saves one
 server. Repeat `--arg` in order (`--arg=--json` for flags), keep secrets out of
 arguments, and use `--replace` to swap the saved server (leaving tools off).
-Check status with `forge mesh key`.
+Check status with `forge mesh key`. Use `key` for trust and `publicKey` only for Home renewal.
 
 **Enabling tools gives every paired device the power of your OS account.**
 The listener shares one server started in your home folder. Turning tools or
@@ -168,7 +175,8 @@ The laptop's own settings stay unchanged.
 
 ## Files
 
-While `forge mesh listen` runs, a trusted device can copy a file that a block
+There is no general copy or move command. While `forge mesh listen` runs, a trusted device can
+copy a file that a block
 on this device offered to it by name. Nothing else can be copied. Copying needs
 the same block and the same Forge project on both devices, and a file of at
 most 16 MiB. It ends when you withdraw the offer, run `forge mesh untrust`,
@@ -215,7 +223,8 @@ From the laptop, run `forge mesh list desk` for the desk's home folder or
 `forge mesh list desk "My Documents"` for a folder under it. An entry without a
 size is one the desk could not read. Quote `~` to
 expand it on the desk. Absolute paths use the desk's path conventions.
-Confirm `forge mesh files off` on the desk to stop listing and file access immediately.
+Confirm `forge mesh files off` on the desk to stop mesh listing and file access. Separately
+run `forge mesh tools off` to stop tool access.
 
 On Linux and Windows, `forge mesh listen --copy` asks separately for permission to read
 and create files. Approval lasts only until that listener stops. Created files are readable only by you. The file
@@ -274,5 +283,7 @@ beside the new file. This stops honest mistakes and is not a sandbox.
 ## Share settings with another device
 
 Confirm `forge mesh settings on` in your settings folder (or `--path <dir>`) to
-share committed bundles (at most 8 MiB, secret-free) while listening. Starts off
-and blocks pairing new devices. Run `forge mesh settings off` to stop.
+offer committed bundles (at most 8 MiB) while listening. Choose the root of a dedicated Git
+repository and inspect its history for secrets first. Sharing starts off and, when enabled,
+blocks pairing new devices. The CLI has no mesh settings pull command.
+Run `forge mesh settings off` to stop.

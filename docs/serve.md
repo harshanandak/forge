@@ -1,6 +1,6 @@
 # Forge serve
 
-[Try one Home with two devices](try-sync.md).
+[Use your PC and laptop together](two-computers.md) or [try one Home with two devices](try-sync.md).
 
 ## Start your first home
 
@@ -18,7 +18,9 @@ From that folder, run `forge serve up --data-dir ../my-home --project my-project
 Wait for **Forge ready**. Forge checks health and project access on
 `127.0.0.1:8787`. Press Ctrl+C to stop. Run the same command to restart
 or finish interrupted setup. Use `--port` to change ports. Set `--host`
-to one address of this device. Use `forge serve start` to listen on all addresses.
+to one address of this device. Both commands default to loopback. For all IPv4 addresses, use
+`forge serve start --data-dir ../my-home --bind 0.0.0.0` only where you intend to expose Home
+on every interface.
 
 Stop the running server before switching Forge builds on the host.
 Older builds take only a shared lock, so both builds could serve the same home at once.
@@ -247,7 +249,7 @@ forge remote status
 forge remote disconnect
 ```
 
-The token is read only from stdin or a file: never pass it on a command
+The token is read only with `--token-stdin` or `--token-file <path>`: never pass it on a command
 line, and connect never prints it. Mint the token with the client's device
 id (`serve device mint --device <id>`); `forge remote status` reports the
 device id this machine uses once one exists, and `FORGE_DEVICE_ID=<id>`

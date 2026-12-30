@@ -1,5 +1,8 @@
 # Try one Home with two devices
 
+Start with [two computers](two-computers.md) for a quick remote folder listing. This lab tests Home,
+including claims, offline retries and project notes, then calls a tiny local tool.
+
 Use Bash, Node 24.15+ in the 24 series or Node 26+, and a disposable project. The packed CLI was tested on one Linux computer. Issues and project notes travel through Home. Mesh tools talk directly. Two limits matter here: an offline edit needs a manual retry, and the shipped CLI has no file offer or download command.
 
 ## Prepare three terminals
