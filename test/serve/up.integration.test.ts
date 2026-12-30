@@ -497,3 +497,23 @@ for (const mode of [0o2700, 0o1700, 0o4700])
     },
     30000,
   );
+test("another process cannot start the same home on a different port", async () => {
+  const f = fixture();
+  try {
+    const server = f.run(0);
+    await server.wait();
+    const other = f.run(0);
+    await other.wait().then(
+      () => other.stop(),
+      () => undefined,
+    );
+    await server.stop();
+    const result = await other.closed;
+    expect(result.output).toContain(
+      "A start is already in progress for this home.",
+    );
+    expect(result.code).toBe(1);
+  } finally {
+    await f.cleanup();
+  }
+}, 30000);

@@ -182,7 +182,7 @@ export interface SqliteLockHandle {
 
 export async function acquireSqliteLock(
   path: string,
-  mode: "shared" | "exclusive",
+  mode: "shared" | "exclusive" | "reserved",
 ): Promise<SqliteLockHandle> {
   ensurePrivateDirectory(dirname(path));
   try {
@@ -203,7 +203,13 @@ export async function acquireSqliteLock(
     } finally {
       journal.finalize?.();
     }
-    binding.exec(mode === "exclusive" ? "BEGIN EXCLUSIVE" : "BEGIN");
+    binding.exec(
+      mode === "exclusive"
+        ? "BEGIN EXCLUSIVE"
+        : mode === "reserved"
+          ? "BEGIN IMMEDIATE"
+          : "BEGIN",
+    );
     if (mode === "shared") {
       const probe = binding.prepare("PRAGMA schema_version");
       try {

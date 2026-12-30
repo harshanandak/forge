@@ -48,6 +48,7 @@ import { SYNC_WS_MAX_PAYLOAD } from "../../serve/sync.ts";
 import { createServeServer } from "../../serve/server.ts";
 import {
   acquireServeSharedLock,
+  acquireServeUpLock,
   backupServeData,
   restoreServeData,
   type OpenServeDatabase,
@@ -637,7 +638,9 @@ const handler =
       requireServeHomeFolder(dataDir);
       if (process.platform === "win32") await secureServeUpHome(dataDir);
     }
-    const lock = await acquireServeSharedLock(dataDir);
+    const lock = await (
+      op === "serve.up" ? acquireServeUpLock : acquireServeSharedLock
+    )(dataDir);
     let meta: OpenMeta;
     try {
       if ((readOnly || existingOnly) && !registryExists())
