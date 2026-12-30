@@ -1,3 +1,11 @@
+import {
+  requireAgentConfig,
+  type ApplyJournalRecord,
+  type JournalEntry,
+  type JournalKeyValue,
+  type LinkedClaudeSkills,
+  type PlannedWrite,
+} from "../../registration.ts";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
@@ -11,34 +19,6 @@ import {
   removeDurable,
   writePrivateFolder,
 } from "../../adapters/store-sqlite/file-ops.ts";
-import {
-  patchToolList,
-  readToolList,
-} from "../../blocks/agent-config/hygiene.ts";
-import {
-  BLOCK_END,
-  BLOCK_START,
-} from "../../blocks/agent-config/instructions.ts";
-import {
-  digestJournalKeys,
-  isLinkedClaudeSkillPath,
-  removeManagedBlock,
-  type ApplyJournalRecord,
-  type JournalEntry,
-  type JournalKeyValue,
-  type LinkedClaudeSkills,
-  type PlannedWrite,
-  deleteNestedKey,
-} from "../../blocks/agent-config/plan.ts";
-import {
-  findManagedBlock,
-  parseSettingsDoc,
-  readNestedKey,
-  spliceManagedBlock,
-  TOML_BLOCK_END,
-  TOML_BLOCK_START,
-  writeNestedKey,
-} from "../../blocks/agent-config/settings.ts";
 import { digestBytes } from "../../core/config/pointer.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { refuse } from "../../core/trust/index.ts";
@@ -106,7 +86,7 @@ function keyStates(
   keys: readonly (readonly string[])[],
 ): JournalKeyValue[] | undefined {
   const states = keys.flatMap((key) => {
-    const nested = readNestedKey(doc, key);
+    const nested = requireAgentConfig().readNestedKey(doc, key);
     if (!nested.ok) return [];
     const value = nested.value;
     return [{ key, present: value !== undefined, value: value ?? null }];
@@ -170,11 +150,11 @@ function restorePiTools(
   current: JournalKeyValue,
   context: RestoreContext,
 ): JournalKeyValue {
-  const original = readToolList(
+  const original = requireAgentConfig().readToolList(
     before.present ? before.value : undefined,
     "codemode",
   );
-  const live = readToolList(
+  const live = requireAgentConfig().readToolList(
     current.present ? current.value : undefined,
     "codemode",
   );
@@ -186,20 +166,24 @@ function restorePiTools(
   ];
   for (const tool of ["codemode", "tool_search"]) {
     for (const candidate of [...candidates]) {
-      const list = readToolList(
+      const list = requireAgentConfig().readToolList(
         candidate.items.length || before.present ? candidate.items : undefined,
         tool,
       );
       if (list.kind === "invalid") return conflict(entry.path);
       candidates.push({
-        items: patchToolList(list.state, tool, !list.state.enabled),
+        items: requireAgentConfig().patchToolList(
+          list.state,
+          tool,
+          !list.state.enabled,
+        ),
         tools: [...candidate.tools, tool],
       });
     }
   }
   const applied = candidates.find(
     ({ items, tools }) =>
-      digestJournalKeys([
+      requireAgentConfig().digestJournalKeys([
         tools.length ? { ...before, present: true, value: items } : before,
       ]) === entry.expectedAfterSha256,
   );
@@ -247,17 +231,25 @@ function planKeyRestore(
   const text = current === undefined ? undefined : decodeUtf8(current);
   if (current !== undefined && text === undefined) return conflict(entry.path);
   const isYaml = entry.kind === "yaml-keys";
-  const doc = parseSettingsDoc(text, isYaml, yamlConfigCodec);
+  const doc = requireAgentConfig().parseSettingsDoc(
+    text,
+    isYaml,
+    yamlConfigCodec,
+  );
   const states = doc ? keyStates(doc, keys) : undefined;
   if (!doc || !states) return conflict(entry.path);
   const beforeDoc = created
     ? {}
-    : parseSettingsDoc(backupText(context, entry), isYaml, yamlConfigCodec);
+    : requireAgentConfig().parseSettingsDoc(
+        backupText(context, entry),
+        isYaml,
+        yamlConfigCodec,
+      );
   const beforeStates = beforeDoc ? keyStates(beforeDoc, keys) : undefined;
   if (!beforeStates)
     return integrity("Agent-config backup file cannot be parsed.");
-  const digest = digestJournalKeys(states);
-  const beforeDigest = digestJournalKeys(beforeStates);
+  const digest = requireAgentConfig().digestJournalKeys(states);
+  const beforeDigest = requireAgentConfig().digestJournalKeys(beforeStates);
   if (isPiTools(entry)) {
     beforeStates[0] = restorePiTools(
       entry,
@@ -265,7 +257,7 @@ function planKeyRestore(
       states[0]!,
       context,
     );
-    if (digest === digestJournalKeys(beforeStates)) return;
+    if (digest === requireAgentConfig().digestJournalKeys(beforeStates)) return;
   } else {
     if (digest === beforeDigest) return;
     if (!context.force && digest !== entry.expectedAfterSha256)
@@ -274,8 +266,8 @@ function planKeyRestore(
   let next = doc;
   for (const state of beforeStates)
     next = state.present
-      ? writeNestedKey(next, state.key, state.value)
-      : deleteNestedKey(next, state.key);
+      ? requireAgentConfig().writeNestedKey(next, state.key, state.value)
+      : requireAgentConfig().deleteNestedKey(next, state.key);
   if (created && Object.keys(next).length === 0) {
     if (current !== undefined)
       return () => context.homeFiles.remove(entry.path, current);
@@ -303,12 +295,15 @@ function restoreBlockEntry(
   if (current !== undefined && currentText === undefined)
     return conflict(entry.path);
   const [start, end] = entry.path.endsWith(".toml")
-    ? [TOML_BLOCK_START, TOML_BLOCK_END]
-    : [BLOCK_START, BLOCK_END];
+    ? [
+        requireAgentConfig().TOML_BLOCK_START,
+        requireAgentConfig().TOML_BLOCK_END,
+      ]
+    : [requireAgentConfig().BLOCK_START, requireAgentConfig().BLOCK_END];
   const blockMatch = (text: string | undefined) =>
     text === undefined
       ? ({ kind: "absent" } as const)
-      : findManagedBlock(text, start, end);
+      : requireAgentConfig().findManagedBlock(text, start, end);
   const beforeMatch = blockMatch(beforeText);
   if (beforeMatch.kind === "invalid")
     return integrity("Agent-config backup file contains malformed markers.");
@@ -327,7 +322,9 @@ function restoreBlockEntry(
     beforeText !== undefined &&
     entry.path.endsWith(".toml") &&
     entry.expectedAfterSha256 === digestBlock(undefined)
-      ? digestBytes(removeManagedBlock(beforeText, beforeMatch))
+      ? digestBytes(
+          requireAgentConfig().removeManagedBlock(beforeText, beforeMatch),
+        )
       : entry.expectedAfterSha256;
   if (
     !context.force &&
@@ -336,7 +333,7 @@ function restoreBlockEntry(
   )
     return conflict(entry.path);
   const text = currentText ?? "";
-  const next = spliceManagedBlock(
+  const next = requireAgentConfig().spliceManagedBlock(
     text,
     beforeBlock ?? "",
     currentMatch.kind === "found" ? currentMatch : undefined,
@@ -445,7 +442,12 @@ export function restoreApplyJournal(options: {
     (a, b) => Number(isPiTools(b)) - Number(isPiTools(a)),
   );
   for (const entry of entries) {
-    if (isLinkedClaudeSkillPath(entry.path, options.linkedClaudeSkills)) {
+    if (
+      requireAgentConfig().isLinkedClaudeSkillPath(
+        entry.path,
+        options.linkedClaudeSkills,
+      )
+    ) {
       linked.push(entry);
       continue;
     }

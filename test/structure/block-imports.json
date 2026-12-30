@@ -84,15 +84,6 @@
   "src/assembly/agent-config/orientation.ts": {
     "agent-config": 3
   },
-  "src/assembly/agent-config/rollback.ts": {
-    "agent-config": 4
-  },
-  "src/assembly/agent-config/settings-carrier.ts": {
-    "agent-config": 1
-  },
-  "src/assembly/agent-config/trust-store.ts": {
-    "agent-config": 2
-  },
   "src/assembly/first-party.ts": {
     "accounts": 1,
     "agent": 1,
@@ -107,10 +98,8 @@
     "serve": 1,
     "work": 1
   },
-  "src/assembly/mcp-install.ts": {
-    "agent-config": 1
-  },
   "src/registration.ts": {
+    "agent-config": 2,
     "check": 2,
     "cloud": 1,
     "memory": 2,

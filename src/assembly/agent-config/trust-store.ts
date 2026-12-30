@@ -1,3 +1,9 @@
+import {
+  requireAgentConfig,
+  type AppliedStateRecord,
+  type ApplyJournalRecord,
+  type DeviceTrustRecord,
+} from "../../registration.ts";
 import { parseJsonWithUniqueNames } from "../../contract/json-unique-names.ts";
 import { join } from "node:path";
 import { lockDirectory } from "../../adapters/fs/clone-files.ts";
@@ -15,16 +21,6 @@ import {
   ensurePrivateDirectory,
 } from "../../adapters/store-sqlite/file-ops.ts";
 import { privateFileGuard } from "../../adapters/store-sqlite/private-files.ts";
-import {
-  parseAppliedState,
-  parseApplyJournal,
-  type AppliedStateRecord,
-  type ApplyJournalRecord,
-} from "../../blocks/agent-config/plan.ts";
-import {
-  parseTrustRecord,
-  type DeviceTrustRecord,
-} from "../../blocks/agent-config/trust.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { refuse } from "../../core/trust/index.ts";
 
@@ -126,7 +122,7 @@ export const readDeviceTrust = (
   readPrivateRecord(
     deviceRoot,
     TRUST_FILE,
-    parseTrustRecord,
+    requireAgentConfig().parseTrustRecord,
     "Device agent-config trust record",
   );
 
@@ -138,7 +134,7 @@ export const writeDeviceTrust = (
     deviceRoot,
     TRUST_FILE,
     record,
-    parseTrustRecord,
+    requireAgentConfig().parseTrustRecord,
     "Device agent-config trust record",
   );
 
@@ -148,7 +144,7 @@ export const readAppliedState = (
   readPrivateRecord(
     deviceRoot,
     APPLIED_FILE,
-    parseAppliedState,
+    requireAgentConfig().parseAppliedState,
     "Device agent-config applied state",
   );
 
@@ -160,7 +156,7 @@ export const writeAppliedState = (
     deviceRoot,
     APPLIED_FILE,
     record,
-    parseAppliedState,
+    requireAgentConfig().parseAppliedState,
     "Device agent-config applied state",
   );
 
@@ -175,7 +171,7 @@ export const readApplyJournal = (
   readPrivateRecord(
     deviceRoot,
     JOURNAL_FILE,
-    parseApplyJournal,
+    requireAgentConfig().parseApplyJournal,
     "Device agent-config apply journal",
   );
 
@@ -187,7 +183,7 @@ export const writeApplyJournal = (
     deviceRoot,
     JOURNAL_FILE,
     record,
-    parseApplyJournal,
+    requireAgentConfig().parseApplyJournal,
     "Device agent-config apply journal",
   );
 
