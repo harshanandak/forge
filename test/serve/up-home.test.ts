@@ -7,6 +7,7 @@ import {
   linkSync,
   openSync,
   readdirSync,
+  mkdirSync,
   mkdtempSync,
   rmSync,
   writeFileSync,
@@ -187,6 +188,7 @@ for (const name of [
             outcome === "linked"
           ) {
             await expect(open).rejects.toThrow(name);
+            if (durable) await expect(open).rejects.toThrow(/changed.*again/i);
             expect(changes).toBeLessThanOrEqual(6);
           } else {
             await open;
@@ -293,3 +295,124 @@ test("the last Home scan checks a newly arrived side file", async () => {
     rmSync(root, { recursive: true, force: true });
   }
 }, 3000);
+for (const scenario of [
+  "late",
+  "several",
+  "gone again",
+  "folder",
+  "temporary churn",
+  "project churn",
+])
+  test(
+    "Home final scan " + scenario,
+    async () => {
+      const parent = mkdtempSync(join(tmpdir(), "home-"));
+      const root = mkdtempSync(join(parent, "root-"));
+      const first = join(root, "index.sqlite-wal");
+      const late = join(root, "late.sqlite-shm");
+      let started = false;
+      let moves = 0;
+      const changed = new Set<string>();
+      try {
+        const open = commands.secureServeUpHome(root, () => ({
+          sid: "SY",
+          owner(path) {
+            return path === late ? "other" : "SY";
+          },
+          read(path) {
+            if (path === root) {
+              if (!started) {
+                started = true;
+                if (scenario === "folder") {
+                  renameSync(root, join(parent, "old"));
+                  mkdirSync(root);
+                } else if (scenario === "several")
+                  for (let i = 0; i < 4; i++)
+                    writeFileSync(join(root, "p" + i + ".sqlite-wal"), "");
+                else writeFileSync(first, "");
+              }
+              return "D:P(A;OICI;FA;;;SY)";
+            }
+            if (scenario === "late") writeFileSync(late, "");
+            if (scenario.endsWith("churn") && ++moves < 150)
+              writeFileSync(
+                join(
+                  root,
+                  scenario === "project churn"
+                    ? "p" + moves + ".sqlite-wal"
+                    : "admin.token.12345678-1234-1234-1234-" +
+                        String(moves).padStart(12, "0") +
+                        ".tmp",
+                ),
+                "",
+              );
+            if (
+              (scenario === "several" || scenario === "gone again") &&
+              !changed.has(path)
+            ) {
+              changed.add(path);
+              renameSync(path, join(parent, "old" + changed.size));
+              writeFileSync(path, "");
+              if (scenario === "gone again") queueMicrotask(() => rmSync(path));
+              return "D:";
+            }
+            return "D:P(A;;FA;;;SY)";
+          },
+          protect() {},
+        }));
+        if (scenario === "late")
+          await expect(open).rejects.toThrow("late.sqlite-shm");
+        else if (scenario === "folder")
+          await expect(open).rejects.toThrow(/changed.*again.*Home/i);
+        else if (scenario.endsWith("churn"))
+          await expect(open).rejects.toThrow(/list.*(sqlite-wal|tmp)/);
+        else {
+          await open;
+          expect(changed.size).toBe(scenario === "several" ? 4 : 1);
+        }
+      } finally {
+        rmSync(parent, { recursive: true, force: true });
+      }
+    },
+    5000,
+  );
+
+test.skipIf(process.platform !== "win32")(
+  "real repair refuses a foreign replacement before granting access",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "home-"));
+    const file = join(root, "index.sqlite-wal");
+    const native = windowsPrivateFiles();
+    let replaced = false;
+    try {
+      writeFileSync(file, "");
+      let before = "";
+      const open = commands.secureServeUpHome(root, () => ({
+        ...native,
+        owner(path) {
+          return replaced && path === file ? "other" : native.owner(path);
+        },
+        read(path) {
+          if (path === file && !replaced) {
+            queueMicrotask(() => {
+              if (!replaced) {
+                renameSync(file, join(root, "old"));
+                writeFileSync(file, "");
+                before = native.read(file);
+                replaced = true;
+              }
+            });
+            return "D:";
+          }
+          return native.read(path);
+        },
+      }));
+      await expect(open).rejects.toThrow("index.sqlite-wal");
+      expect(replaced).toBeTrue();
+      expect(native.read(file)).toBe(before);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  5000,
+);
