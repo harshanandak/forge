@@ -47,7 +47,7 @@ export function filePolicy(root: string, tool: Action): (path: string) => void {
       lower.startsWith(privateRoot + sep) ||
       (tool !== "list_directory" && /^\/(proc|sys|dev)(\/|$)/.test(lower))
     )
-      deny();
+      deny("policy");
     const call = { ...location, tool, arguments: { path } };
     if (checkCall(call, rules).result !== "run") deny("policy");
   };
@@ -108,9 +108,23 @@ export function meshFiles(
   root: string,
   copy = false,
   lifetime?: AbortSignal,
+  writes?: Set<Promise<unknown>>,
 ): (peer: Peer, signal: AbortSignal) => Access {
   return (peer, signal) => {
-    async function access<T>(
+    function access<T>(
+      path: string,
+      tool: Action,
+      use: (target: string, check: () => void) => Promise<T>,
+    ) {
+      const pending = run(path, tool, use);
+      if (writes && tool === "write_file") {
+        writes.add(pending);
+        const remove = () => writes.delete(pending);
+        void pending.then(remove, remove);
+      }
+      return pending;
+    }
+    async function run<T>(
       path: string,
       tool: Action,
       use: (target: string, check: () => void) => Promise<T>,
@@ -136,14 +150,15 @@ export function meshFiles(
           filePolicy(root, tool)(path);
         }
         check();
+        if (windows && !io.inspect(dirname(path))) deny("ENOENT");
         return await withFolder(dirname(path), (at, verify) =>
           use(join(at, basename(path)), () => {
             verify();
             check();
           }),
         );
-      } catch {
-        return deny();
+      } catch (error) {
+        return deny(io.errorCode(error) ?? "policy");
       }
     }
     const acl =
@@ -199,7 +214,15 @@ export function meshFiles(
         }),
       create: (path, source, bytes, sha256) =>
         access(path, "write_file", (target, check) =>
-          io.writeVerified(target, source, bytes, sha256, check, acl),
+          io.writeVerified(
+            target,
+            source,
+            bytes,
+            sha256,
+            check,
+            acl,
+            lifetime ? AbortSignal.any([signal, lifetime]) : signal,
+          ),
         ),
     };
   };

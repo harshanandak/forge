@@ -583,8 +583,11 @@ export async function answerDevices(
   const artifacts = openArtifactRequests(deviceRoot, records);
   const tools = answerTools(deviceRoot);
   const lifetime = new AbortController();
+  const writes = new Set<Promise<unknown>>();
+  const files = meshFiles(deviceRoot, copy, lifetime.signal, writes);
   async function release() {
     lifetime.abort();
+    await Promise.allSettled(writes);
     try {
       await tools.close();
     } finally {
@@ -617,7 +620,6 @@ export async function answerDevices(
       await closed;
     }
     const names = config.peers.map(({ nodeId }) => nodeId);
-    const files = meshFiles(deviceRoot, copy, lifetime.signal);
     return { ...listener, closed, close, names, files };
   } catch (error) {
     await release();
