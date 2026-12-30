@@ -374,7 +374,7 @@ test("mismatched_previous_row_fingerprint_refuses_recordOccurrence_before_write"
   const putMany = mock<NonNullable<ReportServices["state"]["putMany"]>>();
   const saveDebug = mock<
     NonNullable<ReportServices["state"]["host"]["saveDebug"]>
-  >(() => false);
+  >(() => "not-attempted");
   const services: ReportServices = {
     crypto: {
       sha256: (text) => createHash("sha256").update(text).digest("hex"),
@@ -412,7 +412,7 @@ test("mismatched_previous_row_fingerprint_refuses_recordOccurrenceWith_before_wr
   const putMany = mock<NonNullable<ReportServices["state"]["putMany"]>>();
   const saveDebug = mock<
     NonNullable<ReportServices["state"]["host"]["saveDebug"]>
-  >(() => false);
+  >(() => "not-attempted");
   const extra: BatchEntry[] = [
     { key: "extra/1", value: { ok: true }, expectRevision: 0 },
   ];
@@ -751,7 +751,7 @@ test("forge-1964 recordOccurrence does not retry after saveDebug when the write 
           revision: 2,
         };
       }
-      return false;
+      return "unknown";
     });
     const put = mock<ReportServices["state"]["put"]>((_key, value, options) => {
       if (options.expectRevision !== row.revision) throw revisionConflict();
