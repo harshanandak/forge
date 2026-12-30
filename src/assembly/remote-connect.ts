@@ -186,6 +186,7 @@ export interface RemoteDeps {
   readonly signal: AbortSignal;
   readonly fetch?: CloudFetch;
   readonly now?: () => number;
+  readonly monotonicNow?: () => number;
   readonly wait?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly security?: DeviceFileChecks;
   readonly process?: ProcessPort;
@@ -1478,8 +1479,8 @@ async function requestAccess(
   const fingerprint = createHash("sha256")
     .update(Buffer.from(publicKey, "base64url"))
     .digest("hex");
-  const now = deps.now ?? Date.now;
-  let deadline = now() + 600000;
+  const now = deps.monotonicNow ?? (() => Math.floor(performance.now()));
+  const deadline = now() + 600000;
   const post = async (action: string, body: object) => {
     const signal = AbortSignal.any([
       deps.signal,
@@ -1537,7 +1538,6 @@ async function requestAccess(
       !Number.isSafeInteger(expiresAt)
     )
       throw new Error();
-    deadline = Math.min(deadline, expiresAt);
     const signature = sign(
       null,
       Buffer.from(
@@ -1575,7 +1575,7 @@ async function requestAccess(
         typeof token !== "string" ||
         !TOKEN.test(token) ||
         typeof expiresAt !== "string" ||
-        !(Date.parse(expiresAt) > now())
+        !Number.isFinite(Date.parse(expiresAt))
       )
         throw new Error();
       return { token, expiresAt };

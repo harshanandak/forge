@@ -1104,6 +1104,12 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
           throw new Error();
         }
         const origin = `http://${host.includes(":") ? "[" + host + "]" : host}:${port}`;
+        const hostname = new URL(origin).hostname;
+        const loopback =
+          (hostname.startsWith("127.") && isIP(hostname) === 4) ||
+          hostname === "[::1]" ||
+          /^localhost\.?$/.test(hostname) ||
+          /^\[::ffff:7f[0-9a-f]{2}:/.test(hostname);
         step = "health";
         reason = "The listener failed its health check.";
         const probe = async (path: string, credential?: string) => {
@@ -1132,7 +1138,9 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
         return (
           `Forge ready at ${origin} for ${project}. Admin token in admin.token under --data-dir.\n` +
           (input.deviceRequests
-            ? `On the other device run forge remote connect ${origin} --project ${project} --request\n`
+            ? loopback
+              ? "This Home is reachable only from this device. Stop it and start again with --host <private address of this device>.\n"
+              : `On the other device run forge remote connect ${origin} --project ${project} --request\n`
             : "")
         );
       },

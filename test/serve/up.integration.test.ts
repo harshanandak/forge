@@ -141,7 +141,9 @@ function fixture(nested = false, folder = "data") {
           }),
         ]);
         expect(output).toContain("admin.token");
-        expect(output.includes("forge remote connect")).toBe(requests);
+        expect(output).not.toContain("forge remote connect");
+        if (requests)
+          expect(output).toContain("--host <private address of this device>");
       },
       async stop() {
         if (process.platform === "win32") child.stdin.end("stop");
@@ -652,6 +654,7 @@ test("serve up accepts a second device, shares an issue and keeps denial opaque"
         signal: new AbortController().signal,
         handles: { kind: "unavailable", reason: "test", remedy: "test" },
         now: () => time,
+        monotonicNow: () => time,
         progress: (line) => output.push(line),
         wait: () => {
           time += i === 2 && time > started ? 601000 : 2000;

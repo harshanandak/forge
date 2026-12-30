@@ -98,6 +98,7 @@ export interface CloudLoginDeps {
   readonly browser?: DesktopLauncher;
   readonly platform?: NodeJS.Platform;
   readonly now?: () => number;
+  readonly monotonicNow?: () => number;
   /** Sleep that rejects when the signal aborts. */
   readonly wait?: (ms: number, signal: AbortSignal) => Promise<void>;
   /** Ends the wait: the invocation's own cancellation and deadline. */

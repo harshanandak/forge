@@ -677,6 +677,37 @@ for (const [kind, open] of Object.entries(databases)) {
     },
   );
 
+  check(
+    "simultaneous devices can redeem only their own approvals",
+    async (db) => {
+      const tablet = newKey();
+      const phoneId = ask(db).id;
+      const tabletId = ask(db, start, {
+        device: "tablet",
+        publicKey: tablet.publicKey,
+      }).id;
+      expect(
+        pending(db, seal, start)
+          .map((item) => item.id)
+          .sort(),
+      ).toEqual([phoneId, tabletId].sort());
+      accept(db, phoneId, start + 1);
+      expect(await failure(() => redeem(db, proof(phoneId, tablet)))).toEqual(
+        refused,
+      );
+      expect(await failure(() => redeem(db, proof(tabletId, tablet)))).toEqual(
+        refused,
+      );
+      const phone = await redeem(db, proof(phoneId));
+      accept(db, tabletId, start + 3);
+      expect(
+        await failure(() => redeem(db, proof(tabletId), start + 4)),
+      ).toEqual(refused);
+      const second = await redeem(db, proof(tabletId, tablet), start + 4);
+      expect(second.id).not.toBe(phone.id);
+    },
+  );
+
   check("one key used for two requests needs two approvals", async (db) => {
     const [first, second] = [ask(db).id, ask(db).id] as const;
     expect(first).not.toBe(second);
@@ -947,67 +978,70 @@ test("an approval for another device label can't be linked", async () => {
   expect(await failure(link)).toEqual(refused);
 }, 5000);
 
-test("request proves the mesh key, binds renewal and stores the exact Home expiry", async () => {
-  const { handleDeviceRequest } =
-    await import("../../cloud/src/serve-bridge.ts");
-  const { sandbox } = await import("../assembly/cloud-fixture.ts");
-  const { meshIdentity } = await import("../../src/assembly/mesh-identity.ts");
-  const { writeMeshNodeConfig, readMeshNodeConfig } =
-    await import("../../src/assembly/mesh-config.ts");
-  const { createRemote } = await import("../../src/assembly/remote-connect.ts");
-  const { readEmptyProject } = await import("../assembly/cloud-fixture.ts");
-  const db = await databases["test database"]();
-  const sb = sandbox();
-  cleanup.push(() => sb.close());
-  const identity = await meshIdentity(sb.deviceRoot).acquire();
-  writeMeshNodeConfig(sb.deviceRoot, {
-    ...readMeshNodeConfig(sb.deviceRoot),
-    nodeId: "tablet",
-  });
-  let now = Date.now();
-  const lines: string[] = [];
-  let token = "";
-  const remote = createRemote({
-    ...sb,
-    env: { FORGE_DEVICE_ID: "tablet", FORGE_DEVICE_ROOT: sb.deviceRoot },
-    signal: new AbortController().signal,
-    now: () => now,
-    progress: (line) => lines.push(line),
-    handles: { kind: "unavailable", reason: "test", remedy: "test" },
-    wait: (ms) => {
-      now += ms;
-      return Promise.resolve();
-    },
-    fetch: async (url, init) => {
-      if (!url.includes("/device/")) return readEmptyProject(url, init);
-      const action = url.endsWith("request") ? "request" : "redeem";
-      const result = await handleDeviceRequest(
-        db,
-        seal,
-        project,
-        action,
-        JSON.parse(init.body!),
-        now,
-      );
-      if ("id" in result) accept(db, result.id, now + 1);
-      else token = result.token;
-      return Response.json(result);
-    },
-  });
-  const result = await remote.connect({
-    url: "http://127.0.0.1:8787",
-    project,
-    request: true,
-  });
-  expect((await remote.status({})).expiresAt).toBe(
-    new Date(now + 7 * day).toISOString(),
-  );
-  expect(JSON.stringify([result, lines])).not.toContain(token);
-  expect(lines.join("")).toContain("tablet");
-  const publicKey = createPublicKey(identity.privateKey).export({
-    format: "jwk",
-  }).x!;
-  expect(JSON.stringify(db.all("SELECT body FROM serve_renewals"))).toContain(
-    publicKey,
-  );
-}, 15000);
+for (const skew of [-20, 0, 20])
+  test(`request proves the mesh key, binds renewal and stores the exact Home expiry with ${skew} minutes of clock skew`, async () => {
+    const { handleDeviceRequest } =
+      await import("../../cloud/src/serve-bridge.ts");
+    const { sandbox } = await import("../assembly/cloud-fixture.ts");
+    const { meshIdentity } =
+      await import("../../src/assembly/mesh-identity.ts");
+    const { writeMeshNodeConfig, readMeshNodeConfig } =
+      await import("../../src/assembly/mesh-config.ts");
+    const { createRemote } =
+      await import("../../src/assembly/remote-connect.ts");
+    const { readEmptyProject } = await import("../assembly/cloud-fixture.ts");
+    const db = await databases["test database"]();
+    const sb = sandbox();
+    cleanup.push(() => sb.close());
+    const identity = await meshIdentity(sb.deviceRoot).acquire();
+    writeMeshNodeConfig(sb.deviceRoot, {
+      ...readMeshNodeConfig(sb.deviceRoot),
+      nodeId: "tablet",
+    });
+    let now = Date.now();
+    const lines: string[] = [];
+    let token = "";
+    const remote = createRemote({
+      ...sb,
+      env: { FORGE_DEVICE_ID: "tablet", FORGE_DEVICE_ROOT: sb.deviceRoot },
+      signal: new AbortController().signal,
+      now: () => now + skew * minute,
+      progress: (line) => lines.push(line),
+      handles: { kind: "unavailable", reason: "test", remedy: "test" },
+      wait: (ms) => {
+        now += ms;
+        return Promise.resolve();
+      },
+      fetch: async (url, init) => {
+        if (!url.includes("/device/")) return readEmptyProject(url, init);
+        const action = url.endsWith("request") ? "request" : "redeem";
+        const result = await handleDeviceRequest(
+          db,
+          seal,
+          project,
+          action,
+          JSON.parse(init.body!),
+          now,
+        );
+        if ("id" in result) accept(db, result.id, now + 1);
+        else token = result.token;
+        return Response.json(result);
+      },
+    });
+    const result = await remote.connect({
+      url: "http://127.0.0.1:8787",
+      project,
+      request: true,
+    });
+    expect((await remote.status({})).expiresAt).toBe(
+      new Date(now + 7 * day).toISOString(),
+    );
+    expect(JSON.stringify([result, lines])).not.toContain(token);
+    expect(lines.join("")).toContain("tablet");
+    const publicKey = createPublicKey(identity.privateKey).export({
+      format: "jwk",
+    }).x!;
+    expect(JSON.stringify(db.all("SELECT body FROM serve_renewals"))).toContain(
+      publicKey,
+    );
+  }, 15000);
