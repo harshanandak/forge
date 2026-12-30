@@ -1,3 +1,4 @@
+import { grantCommand } from "../../../src/assembly/grant-command.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { promisify } from "node:util";
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -25,7 +26,11 @@ import {
   writeDurableIfExpected,
 } from "../../../src/adapters/fs/index.ts";
 import type { McpCandidate } from "../../../src/contract/mcp.ts";
-import type { SchemaObject } from "../../../src/contract/schema.ts";
+import checkOutput from "../../../src/blocks/agent-config/schemas/check-output.json" with { type: "json" };
+import {
+  validateWithSchema,
+  type SchemaObject,
+} from "../../../src/contract/schema.ts";
 import type { OwnerApproval } from "../../../src/core/trust/index.ts";
 import type {
   InvocationRequest,
@@ -2261,6 +2266,62 @@ test("routing grants stay in the approving project even for identical bytes and 
   ).toMatchObject({ code: "GRANT_REQUIRED" });
 }, 30000);
 
+test("routing approval names the project and account rights", async () => {
+  using f = fixture("demo-");
+  const result = await recordingBlock(f).read("question");
+  const { digest } = result as unknown as { digest: string };
+  expect(result).toHaveProperty(
+    "question",
+    `Grant effects "files:read" to block "example.org/routing" at "${digest}". Its code runs with your account rights and can read routing settings and quota state for project "demo-".`,
+  );
+  expect(JSON.stringify(result)).not.toContain(f.root);
+}, 30000);
+
+test("routing reference discloses owner labels and pool names", () => {
+  const page = readFileSync(
+    resolve(
+      import.meta.dirname,
+      "../../../docs/reference/service-providers.md",
+    ),
+    "utf8",
+  );
+  expect(page).toContain("owner labels such as `user` and quota pool names");
+}, 5000);
+
+const routingCommand = (digest: string) => grantCommand(digest, ["files:read"]);
+
+test("routing reports require project approval after a legacy file grant", async () => {
+  using f = fixture("demo");
+  expect((await f.approveOp("setup.init")).ok).toBe(true);
+  const result = (await recordingBlock(f).read("reports")) as unknown as {
+    digest: string;
+  };
+  const next = [routingCommand(result.digest)];
+  const check = f.cli(["setup", "check", "--json"]).envelope.result;
+  expect(validateWithSchema(checkOutput, check)).toEqual([]);
+  expect({
+    ...result,
+    check,
+  }).toMatchObject({
+    reconcile: { ready: false, blocks: [{ status: "grants_required", next }] },
+    check: { blocks: [{ state: "grants_required", next }] },
+  });
+  const config = join(f.root, ".forge/config.yaml");
+  const document = JSON.parse(readFileSync(config, "utf8")) as {
+    blocks: { routing?: { enabled: boolean } };
+  };
+  document.blocks.routing!.enabled = false;
+  writeFileSync(config, JSON.stringify(document));
+  expect(f.cli(["setup", "check", "--json"]).envelope.result).toMatchObject({
+    blocks: [{ state: "device_approved" }],
+  });
+  delete document.blocks.routing;
+  writeFileSync(config, JSON.stringify(document));
+  expect(f.cli(["setup", "check", "--json"]).envelope.result).toMatchObject({
+    blocks: [{ state: "device_approved" }],
+  });
+}, 30000);
+
 for (const [mode, code] of Object.entries({
   legacy: "GRANT_REQUIRED",
   revoked: "GRANT_REQUIRED",
@@ -2272,6 +2333,10 @@ for (const [mode, code] of Object.entries({
     using f = fixture("demo");
     const result = await recordingBlock(f).read(mode);
     expect(result).toMatchObject({ code });
+    if (mode === "agent") {
+      const { digest } = result as unknown as { digest: string };
+      expect(result).toHaveProperty("repair", routingCommand(digest));
+    }
     if (mode === "legacy")
       expect(result).toHaveProperty(
         "repair",

@@ -75,6 +75,7 @@ import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
 import { createExternalProgramHost } from "../adapters/fs/external-program.ts";
 import { hostNodeExecutable } from "../adapters/process/resolve.ts";
 import type { TrackerGuard } from "./report-tracker.ts";
+import { grantCommand } from "./grant-command.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
 import { discardTerminalInput } from "../adapters/process/terminal.ts";
 import {
@@ -1132,9 +1133,31 @@ async function assemble(
       ? { ...record, revision: current.revision }
       : undefined;
   };
+  const requiresRouting = (block: CapturedBlock) =>
+    !block.shipped &&
+    block.manifest.requires?.some((binding) =>
+      interfaceSatisfies("forge.routing-source@1.0.0", binding.interface),
+    );
+  const reportTrust = (blocks: ReadonlyMap<string, CapturedBlock>) => {
+    const enabled = new Set([...blocks.values()].map((block) => block.digest));
+    const routing = new Set(
+      [...blocks.values()].filter(requiresRouting).map((block) => block.digest),
+    );
+    return (digest: string) => {
+      const record = readTrust(digest);
+      if (record && !enabled.has(digest))
+        return { ...record, deviceOnly: true };
+      if (
+        record &&
+        routing.has(digest) &&
+        !record.readScopes?.includes(routingScope())
+      )
+        return { ...record, routingRequired: true };
+      return record;
+    };
+  };
   const openBlockTrust = async () => {
     if (existsSync(join(deviceRoot, "trust.sqlite"))) await ensureTrust(false);
-    return readTrust;
   };
   const trust = new TrustStore(
     {
@@ -3980,7 +4003,7 @@ async function assemble(
               captured: current.blocks,
               unavailable: current.unavailable,
               sourceMissing: (source) => blockSourceMissing(root, source),
-              readTrust,
+              readTrust: reportTrust(current.blocks),
               approvedDigests: approvedAdmissions(
                 trustState.currentReader?.list(APPROVALS_NAMESPACE) ?? [],
                 deviceRoot,
@@ -4297,17 +4320,7 @@ async function assemble(
                 refuse("INPUT_INVALID", "Grant contains an undeclared effect");
             }
             const routingGrant =
-              effects.includes("files:read") &&
-              candidates.some(
-                (block) =>
-                  !block.shipped &&
-                  block.manifest.requires?.some((binding) =>
-                    interfaceSatisfies(
-                      "forge.routing-source@1.0.0",
-                      binding.interface,
-                    ),
-                  ),
-              )
+              effects.includes("files:read") && candidates.some(requiresRouting)
                 ? routingScope()
                 : undefined;
             const blockIds = candidates.map((block) => block.manifest.id);
@@ -4321,7 +4334,7 @@ async function assemble(
                   candidates
                     .map((block) => externalNotice(block, format))
                     .join("")
-                : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.${routingGrant ? " It can read this project's routing settings and quota state." : ""}`;
+                : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.${routingGrant ? ` Its code runs with your account rights and can read routing settings and quota state for project ${format(basename(root))}.` : ""}`;
             const approval = routingGrant
               ? await attendedApproval(
                   request,
@@ -4334,6 +4347,9 @@ async function assemble(
               refuse(
                 "APPROVAL_REQUIRED",
                 "Routing access requires confirmation at an attended terminal.",
+                {
+                  repair: grantCommand(digest, effects),
+                },
               );
             checkCancellation(signal);
             trustActor = request.context.actor;
@@ -4507,7 +4523,10 @@ async function assemble(
                   manifestRoot,
                   deviceRoot,
                   noteUpgrade,
-                  openBlockTrust,
+                  openBlockTrust: async () => {
+                    await openBlockTrust();
+                    return reportTrust(current.blocks);
+                  },
                   attendedApproval: (ask, displayAsk = ask) =>
                     attendedApproval(request, ask, displayAsk, signal),
                 },
@@ -5483,7 +5502,7 @@ async function assemble(
                       "GRANT_REQUIRED",
                       "Approve routing access for this project.",
                       {
-                        repair: `forge config grant ${block.digest} --effects '["files:read"]'`,
+                        repair: grantCommand(block.digest, ["files:read"]),
                       },
                     );
                   if (!providers.routingSource)

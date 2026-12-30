@@ -70,7 +70,7 @@ Set `blocks: blocks/optional.json` under `profile` to carry the list of optional
 
 Each of at most 64 entries has exactly these fields: `id` (listed once), `package`, an exact `version`, the `digest` that `forge block add` reports, and `effects`. A changed list changes the whole-bundle digest, so each device must trust it again. Forge reads and pushes only the file you name in `blocks/`. If you rename or drop it, commit the old file's removal with git.
 
-`forge setup check` reports each block as `admission_required`, `grants_required` or `approved` by this device's approvals for that exact digest. `forge setup apply` returns one `MANUAL_STEP` notice with the commands for the blocks still missing approval. Neither installs, admits or grants a listed block.
+`forge setup check` reports each block as `admission_required`, `grants_required` or `approved` for that exact digest. `device_approved` covers device grants only when the project has no enabled copy. `forge setup apply` returns one `MANUAL_STEP` notice with the commands for the blocks still missing approval. Neither installs, admits or grants a listed block.
 
 ## Routes
 

@@ -54,7 +54,7 @@ const source = replacement ? { path: "./recorder" } : { builtin: id };
 const digest = replacement
   ? captureOutsideBlock(root, source).digest
   : undefined;
-if (replacement === "legacy") {
+if (["legacy", "reports"].includes(replacement)) {
   mkdirSync(deviceRoot, { recursive: true });
   const state = new LocalState(join(deviceRoot, "trust.sqlite"));
   try {
@@ -76,7 +76,10 @@ writeFileSync(
   config,
   JSON.stringify({
     schemaVersion: "forge.config/1",
-    blocks: { routing: { source, enabled: true } },
+    blocks: {
+      ...JSON.parse(original).blocks,
+      routing: { source, enabled: true },
+    },
   }),
 );
 const snapshot = join(home, "private-account.json");
@@ -88,12 +91,14 @@ writeFileSync(
     pools: { "private-account": { usedPct: 10, windowElapsedPct: 20 } },
   }),
 );
+let question;
 const assembly = await createAssembly({
   root,
   deviceRoot,
   terminal: {
     tty: () => ({ stdin: true, stderr: true }),
     confirm: async (operation, ask) => {
+      if (operation === "config.grant") question = ask;
       if (
         operation === "config.grant" &&
         !ask.includes("routing settings and quota state")
@@ -121,6 +126,38 @@ async function run() {
       caller: "human",
       context: localContext(assembly, { kind: "human", id: "test" }),
     });
+  if (replacement === "reports") {
+    const manifest = join(root, "agent-config.yaml");
+    writeFileSync(
+      manifest,
+      readFileSync(manifest, "utf8") + "  blocks: blocks/list.json\n",
+    );
+    mkdirSync(join(root, "blocks"));
+    writeFileSync(
+      join(root, "blocks/list.json"),
+      JSON.stringify({
+        schemaVersion: "forge.agent-config-blocks/1",
+        blocks: [
+          {
+            id,
+            package: "@example/router",
+            version: "1.0.0",
+            digest,
+            effects: [],
+          },
+        ],
+      }),
+    );
+    const reconcile = await invoke("block.reconcile", {});
+
+    process.stdout.write(
+      JSON.stringify({
+        digest,
+        reconcile: reconcile.result ?? reconcile.error,
+      }),
+    );
+    return;
+  }
   if (replacement && replacement !== "legacy" && replacement !== "reuse") {
     const admission = await invoke("block.admit", { digest });
     if (!admission.ok) throw Error(JSON.stringify(admission));
@@ -131,7 +168,11 @@ async function run() {
     });
     if (!grant.ok) {
       if (replacement !== "agent") throw Error(JSON.stringify(grant));
-      process.stdout.write(JSON.stringify(grant.error));
+      process.stdout.write(JSON.stringify({ ...grant.error, digest }));
+      return;
+    }
+    if (replacement === "question") {
+      process.stdout.write(JSON.stringify({ question, digest }));
       return;
     }
     if (replacement === "revoked") {
@@ -158,6 +199,6 @@ async function run() {
 try {
   await run();
 } finally {
-  writeFileSync(config, original);
+  if (replacement !== "reports") writeFileSync(config, original);
   await assembly.close();
 }

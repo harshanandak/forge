@@ -22,7 +22,11 @@ export async function listedBlocks(
     const approval = deviceApproval(readTrust, digest, effects);
     const { admitted, missingEffects } = approval;
     if (admitted && missingEffects.length === 0)
-      return { ...block, state: "approved", missingEffects };
+      return {
+        ...block,
+        state: approval.deviceOnly ? "device_approved" : "approved",
+        missingEffects,
+      };
     const commands = approvalCommands(digest, admitted, missingEffects);
     if (!admitted) commands.unshift(localForgeCommand(["block", "add", name]));
     const source = quoteDisplayText(`${name}@${version}`);
@@ -30,7 +34,12 @@ export async function listedBlocks(
       `${quoteDisplayText(id)} from ${source}: \`${commands.join("`, `")}\``,
     );
     const state = admitted ? "grants_required" : "admission_required";
-    return { ...block, state, missingEffects };
+    return {
+      ...block,
+      state,
+      missingEffects,
+      ...(approval.routingRequired && { next: commands }),
+    };
   });
   if (steps.length === 0) return { states, notices: [] };
   const instruction = `Install these packages yourself, then run their commands in the project that uses them. ${steps.join("; ")}. Forge does not install or approve listed blocks.`;
