@@ -550,6 +550,13 @@ const output = (jobs: CiJob[], run_attempt = 1) =>
     { RUN_CONCLUSION: "failure", RUN_ATTEMPT: String(run_attempt) },
     ciWorkflow,
   ).split("\n");
+const workflowNeeded = neededJobNames(ciWorkflow, true);
+const decideOutput = (jobs: CiJob[], run_attempt = 1) =>
+  decideRerun(
+    { conclusion: "failure", run_attempt, jobs },
+    { ...current, run_attempt },
+    workflowNeeded,
+  );
 
 const ciJobTemplates = Object.values(
   (
@@ -605,23 +612,31 @@ test.each([...verifyMainNames, ...verifyPrNames])(
 test.each(["mac", "packages"])(
   "judges a scheduled run by the job names under its %s caller",
   (caller) => {
-    const called = (jobs: CiJob[]) =>
-      output([
-        named("Main moved"),
-        ...[...jobs, gate].map((job) => ({
+    const called = (jobs: CiJob[]) => [
+      named("Main moved"),
+      ...[...jobs, gate].map((job) => ({
+        ...job,
+        name: `${caller} / ${job.name}`,
+      })),
+    ];
+    const decided = (jobs: CiJob[]) =>
+      decideOutput(
+        called(jobs).map((job) => ({
           ...job,
-          name: `${caller} / ${job.name}`,
+          name: job.name.replace(/^(?:mac|packages) \/ /, ""),
         })),
-      ]);
+      );
     const unstarted = complete.map((job) =>
       job.name === "Pack artifact" ? { ...unacquired, name: job.name } : job,
     );
-    expect(called(complete)).toContain("rerun=false");
-    expect(called(unstarted)).toContain("rerun=true");
-    expect(called(unstarted)).toContain("scope=failed");
-    expect(called(noVerify)).toContain("rerun=true");
-    expect(called(noVerify)).toContain("scope=all");
-    expect(called([...unstarted, realFailure])).toContain("rerun=false");
+    const outputLines = output(called(unstarted));
+    expect(outputLines).toContain("rerun=true");
+    expect(outputLines).toContain("scope=failed");
+    expect(decided(complete).rerun).toBe(false);
+    const missingDecision = decided(noVerify);
+    expect(missingDecision.rerun).toBe(true);
+    expect(missingDecision.scope).toBe("all");
+    expect(decided([...unstarted, realFailure]).rerun).toBe(false);
   },
   1000,
 );
@@ -684,11 +699,18 @@ test("reruns everything when the only created Verify leg was skipped", () => {
 }, 1000);
 
 test("matches Quick and Structure guards as exact alternatives", () => {
-  for (const name of ["Structure guards", "Quick", "Quick extra"]) {
+  for (const [index, name] of [
+    "Structure guards",
+    "Quick",
+    "Quick extra",
+  ].entries()) {
     const jobs = complete.map((job) =>
       job.name === "Structure guards" ? { ...job, name } : job,
     );
-    const rerun = output([...jobs, gate]).includes("rerun=true");
+    const rerun =
+      index === 0
+        ? output([...jobs, gate]).includes("rerun=true")
+        : decideOutput([...jobs, gate]).rerun;
     expect(rerun).toBe(name === "Quick extra");
   }
 }, 1000);

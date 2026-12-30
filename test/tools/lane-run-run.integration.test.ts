@@ -20,9 +20,7 @@ import {
 import type { BoundLaneRecord } from "../../src/blocks/work/bound-lane-state.ts";
 import type { StateRecord } from "../../src/generated/types.ts";
 import { bindingFor } from "../assembly/cloud-fixture.ts";
-import { spawnBudget } from "../spawn-budget.ts";
 import {
-  DEFAULT_TIMEOUT_MS,
   laneRunFixtures,
   script,
   sections,
@@ -229,16 +227,17 @@ test("empty reply fails with a typed verdict and the log path", () => {
 test("a dead owner run lock is reclaimed and released", () => {
   const f = fixture();
   f.start();
-  const dead = spawnBudget(DEFAULT_TIMEOUT_MS).run(
-    "node -e (exited pid)",
-    process.execPath,
-    ["-e", ""],
-    {},
-    0,
-  );
+  const dead = 2_147_483_647;
+  let probe: NodeJS.ErrnoException | undefined;
+  try {
+    process.kill(dead, 0);
+  } catch (error) {
+    probe = error as NodeJS.ErrnoException;
+  }
+  expect(probe?.code).toBe("ESRCH");
   const lock = join(f.main, ".git", "forge-lane-one.lock");
   mkdirSync(lock);
-  writeFileSync(join(lock, `owner-${dead.pid}-${randomUUID()}`), "");
+  writeFileSync(join(lock, `owner-${dead}-${randomUUID()}`), "");
   expect(f.run(["run", "one", "--role", "builder"]).code).toBe(0);
   expect(existsSync(lock)).toBe(false);
   expect(
