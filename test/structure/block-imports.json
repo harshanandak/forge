@@ -80,9 +80,6 @@
   "cloud/src/v3-inventory.ts": {
     "work": 1
   },
-  "cloud/src/v3-memory-reads.ts": {
-    "memory": 1
-  },
   "cloud/src/v3-preflight.ts": {
     "work": 3
   },
