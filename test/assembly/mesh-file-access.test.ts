@@ -1,5 +1,6 @@
 import { expect, test, afterEach } from "bun:test";
 import { createHash, generateKeyPairSync } from "node:crypto";
+import { folderPage } from "../../src/adapters/fs/durable-io.ts";
 import { join } from "node:path";
 import {
   mkdtempSync,
@@ -58,7 +59,7 @@ function setup() {
 test("listing alone grants no bytes and keeps the old configuration shape", async () => {
   const { root, path, open } = setup();
   writeFileSync(path, data);
-  await expect(open().read(path)).rejects.toThrow();
+  await expect(open().read(path, 5242880)).rejects.toThrow();
   await expect(open().create(path + "2", [data], 5, hash)).rejects.toThrow();
   const saved = JSON.parse(
     readFileSync(join(root, "mesh-node.json"), "utf8"),
@@ -104,7 +105,8 @@ linux(
     const { path, dir, open, root } = setup();
     const files = open(true);
     await files.create(path, [data], 5, hash);
-    expect(await files.read(path)).toEqual(data);
+    await expect(files.read(path, 4)).rejects.toThrow();
+    expect(await files.read(path, 5)).toEqual(data);
     symlinkSync(path, path + "sym");
     symlinkSync(root, dir + "alias", "dir");
     linkSync(path, path + "hard");
@@ -116,7 +118,7 @@ linux(
       "/dev/null",
       dir,
     ])
-      await expect(files.read(name)).rejects.toThrow();
+      await expect(files.read(name, 5)).rejects.toThrow();
   },
   15000,
 );
@@ -133,7 +135,9 @@ linux(
     await expect(open(true).create(path, swap(), 5, hash)).rejects.toThrow();
     expect(existsSync(path)).toBe(false);
     expect(readdirSync(dir + "old")).toEqual([]);
-    await expect(open(true).read(join(dir, "node-key.pem"))).rejects.toThrow();
+    await expect(
+      open(true).read(join(dir, "node-key.pem"), 5),
+    ).rejects.toThrow();
   },
   15000,
 );
@@ -171,7 +175,7 @@ test("listing filters private entries before metadata and denies the device and 
   writeFileSync(path, data);
   writeFileSync(join(dir, "node-key.pem"), "secret");
   writeFileSync(join(dir, "blocked"), "secret");
-  linkSync(join(dir, "node-key.pem"), join(dir, "alias"));
+
   writeGuard(root, [
     {
       field: "path",
@@ -191,6 +195,9 @@ test("listing filters private entries before metadata and denies the device and 
   expect(await list(dir)).toMatchObject({
     entries: [{ name: "data", kind: "file" }],
   });
+  expect(await list(join(dir, "blocked"))).toEqual({
+    error: "Folder blocked by device policy.",
+  });
   expect(await list(root)).toHaveProperty("error");
   const alias = dir + "-alias";
   symlinkSync(root, alias, process.platform === "win32" ? "junction" : "dir");
@@ -203,7 +210,7 @@ linux(
   async () => {
     const { open, path, root, config } = setup();
     writeFileSync(path, Buffer.alloc(1024 * 1024));
-    const pending = open(true).read(path);
+    const pending = open(true).read(path, 5242880);
     writeMeshNodeConfig(root, { ...config, files: false });
     await expect(pending).rejects.toThrow();
   },
@@ -230,6 +237,47 @@ linux(
         "utf8",
       ),
     ).toBe("replacement");
+  },
+  15000,
+);
+
+test("listing through a link preserves hard links and ordinary configuration folders", async () => {
+  const { root, dir, peer, path } = setup();
+  writeFileSync(path, data);
+  linkSync(path, path + "2");
+  mkdirSync(join(dir, ".config"));
+  const alias = dir + "-link";
+  symlinkSync(dir, alias, process.platform === "win32" ? "junction" : "dir");
+  const handle = answerList(root);
+  const list = (path: string) =>
+    gatherList(
+      { exchange: async (request, signal) => handle(request, peer, signal) },
+      new AbortController().signal,
+      path,
+    );
+  for (const name of [dir, alias])
+    expect(await list(name)).toEqual(await folderPage(name, "", 512));
+}, 15000);
+linux(
+  "listing on a separate tmpfs mount matches folderPage",
+  async () => {
+    const { root, peer } = setup();
+    const dir = mkdtempSync("/dev/shm/mesh-list-");
+    try {
+      writeFileSync(join(dir, "data"), data);
+      const handle = answerList(root);
+      expect(
+        await gatherList(
+          {
+            exchange: async (request, signal) => handle(request, peer, signal),
+          },
+          new AbortController().signal,
+          dir,
+        ),
+      ).toEqual(await folderPage(dir, "", 512));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   },
   15000,
 );

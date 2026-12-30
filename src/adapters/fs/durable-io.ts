@@ -864,10 +864,6 @@ export const linuxLocalFilesystems: ReadonlySet<number> =
 export const canonicalPath = (path: string): string =>
   realpathSync.native(path);
 export const linuxDeviceFs = {
-  mountId: (fd: number): string | undefined =>
-    /^mnt_id:\s*(\d+)/m.exec(
-      readFileSync("/proc/self/fdinfo/" + fd, "utf8"),
-    )?.[1],
   supported: (): boolean =>
     [
       constants.O_DIRECTORY,

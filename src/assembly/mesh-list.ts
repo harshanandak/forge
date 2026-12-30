@@ -1,4 +1,4 @@
-import { errorCode, inspect } from "../adapters/fs/durable-io.ts";
+import { errorCode, canonicalPath } from "../adapters/fs/durable-io.ts";
 import { homedir } from "node:os";
 import { filePolicy, withFolder } from "./mesh-file-access.ts";
 import { join, resolve, sep } from "node:path";
@@ -9,6 +9,7 @@ import type { MeshAnswer, MeshExchangeChannel } from "./mesh-exchange.ts";
 export const listPrefix = "forge.mesh-list/1 ";
 const limit = 512;
 const messages = {
+  policy: "Folder blocked by device policy.",
   off: "File listing is turned off on that device.",
   ENOENT: "Folder not found on that device.",
   EACCES: "Permission denied on that device.",
@@ -48,20 +49,26 @@ export function answerList(
       const folder = meshPath(path);
       const policy = filePolicy(root, "list_directory");
       policy(folder);
-      const page = await withFolder(folder, async (at, verify) => {
-        const result = await read(at, cursor, limit, (name) => {
-          try {
-            policy(join(folder, name));
-            const entry = inspect(join(at, name));
-            return !entry?.isFile() || entry.nlink === 1n;
-          } catch {
-            return false;
-          }
-        });
-        verify();
-        signal.throwIfAborted();
-        return result;
-      });
+      const real = canonicalPath(folder);
+      policy(real);
+      const page = await withFolder(
+        real,
+        async (at, verify) => {
+          const result = await read(at, cursor, limit, (name) => {
+            try {
+              policy(join(folder, name));
+              if (real !== folder) policy(join(real, name));
+              return true;
+            } catch {
+              return false;
+            }
+          });
+          verify();
+          return result;
+        },
+        false,
+      );
+      signal.throwIfAborted();
       return encode(
         readLiveMeshNodeConfig(root).files ? page : { error: "off" },
       );
