@@ -37,6 +37,7 @@ export type LoginRefusal = {
   readonly ok: false;
   readonly error: LoginError;
   readonly interval?: number;
+  readonly message?: string;
 };
 export type LoginDecision = { readonly ok: true } | LoginRefusal;
 export type LoginResult =
@@ -82,7 +83,7 @@ export interface DeviceLoginOptions {
   /** Shared HMAC-SHA-256 key supplied by composition; never persisted here. */
   readonly userCodeKey: Parameters<typeof crypto.subtle.sign>[1];
   readonly homeStart?: {
-    isOwner: (identity: VerifiedIdentity, action: HomeStart) => boolean;
+    isOwner: (identity: IdentityClaims, action: HomeStart) => boolean;
     grant: (identity: IdentityClaims, action: HomeStart) => Promise<string>;
   };
   readonly issue: (
@@ -442,7 +443,13 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
   const login: DeviceLogin = {
     async start(device, input) {
       const action = parseHomeStart(input);
-      if (input !== undefined && (!action || !home?.grant))
+      if (
+        input !== undefined &&
+        (!action ||
+          !home?.grant ||
+          (device.deviceKeyId !== undefined &&
+            device.deviceKeyId !== action.deviceKeyId))
+      )
         throw new DeviceLoginFailure("unavailable");
       for (let attempt = 0; attempt < 16; attempt++) {
         const device_code = btoa(String.fromCharCode(...bytes(32)))
@@ -607,7 +614,8 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
       if (!result.ok) return result;
       try {
         if (result.action) {
-          if (!home) return refuse("access_denied");
+          if (home?.isOwner?.(result.identity, { ...result.action }) !== true)
+            return refuse("access_denied");
           return {
             ok: true,
             grant: await home.grant(result.identity, result.action),
@@ -620,6 +628,11 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
       } catch (error) {
         const refusal = storageFailure(error);
         if (refusal) throw refusal;
+        if (result.action)
+          return {
+            ...refuse("issuance_failed"),
+            message: "Request a new Home approval with serve up --approve.",
+          };
         return refuse("issuance_failed");
       }
     },

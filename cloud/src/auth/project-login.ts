@@ -1,3 +1,10 @@
+import {
+  parseHomeStart,
+  canonicalStartGrant,
+  encodeStartGrant,
+  type HomeStart,
+} from "../../../src/contract/home-start.ts";
+import type { IdentityClaims } from "../../../src/ports/identity.ts";
 // Device login through the project Durable Object. The engine (device-login.ts) keeps its state in
 // one private row, updated inside the object's synchronous transaction; the token it mints lives in
 // the same project database. This slice has no approve route: nothing here can approve a login.
@@ -716,7 +723,41 @@ export async function enrollment(
     assignmentGeneration,
   };
   const fence = JSON.stringify({ ...scope, signingPublicKey });
+  const isOwner = (identity: IdentityClaims) =>
+    identity.issuer === env.CLERK_ISSUER &&
+    identity.subject === env.FORGE_OWNER_SUBJECT &&
+    identity.audience === env.CLERK_CLIENT_ID &&
+    identity.agent === undefined;
+  const homeStart = {
+    isOwner,
+    async grant(identity: IdentityClaims, action: HomeStart) {
+      const ownerPrincipalId = await approverOf(identity);
+      const issuedAt = Date.now();
+      if (!isOwner(identity) || !(identity.expiresAt > issuedAt))
+        throw new Error("Owner approval required");
+      const grant = {
+        ...action,
+        origin,
+        serviceProject: project,
+        ownerPrincipalId,
+        issuedAt,
+        expiresAt: issuedAt + 60000,
+      };
+      const signature = await crypto.subtle.sign(
+        "Ed25519",
+        signingKey,
+        canonicalStartGrant(grant),
+      );
+      if (
+        (await enrollment(db, env, project, projectId))?.fence !== fence ||
+        assignmentGeneration < loginStore(db).highestGeneration()
+      )
+        throw new Error("Device assignment changed");
+      return encodeStartGrant(grant, new Uint8Array(signature));
+    },
+  };
   return {
+    homeStart,
     zoneId,
     async fingerprint() {
       const raw = signingPublicKey && secretBytes(signingPublicKey);
@@ -803,10 +844,27 @@ export async function loginRoute(
       message: "Login is not available for this project",
       retry: "never",
     });
+  const startingHome = route === "loginstart" && input.homeStart !== undefined;
+  const action = startingHome ? parseHomeStart(input.homeStart) : undefined;
+  if (
+    startingHome &&
+    (!action ||
+      input.session !== undefined ||
+      input.fanout !== undefined ||
+      (input.deviceKeyId !== undefined &&
+        input.deviceKeyId !== action.deviceKeyId))
+  )
+    throw new ForgeFailure({
+      code: "INPUT_INVALID",
+      message: "Provide one valid Home start without session or fanout.",
+      retry: "never",
+    });
   const unavailable = () =>
     new ForgeFailure({
       code: "AUTH_CONFIG_UNAVAILABLE",
-      message: "Login configuration unavailable",
+      message: startingHome
+        ? "Signed sign-in is not configured."
+        : "Login configuration unavailable",
       retry: "never",
     });
   if (loginConfigGap(env) !== undefined) throw unavailable();
@@ -829,10 +887,17 @@ export async function loginRoute(
     audience: env.CLERK_CLIENT_ID,
   };
   const directory = directoryClient(env);
-  const scope = await enrollment(db, env, project, incarnation);
+  const scope = await enrollment(db, env, project, incarnation).catch(
+    (error: unknown) => {
+      if (startingHome && error instanceof ForgeFailure) throw unavailable();
+      throw error;
+    },
+  );
+  if (startingHome && !scope) throw unavailable();
   const store = loginStore(db, scope?.challengeScope.assignmentGeneration);
   const report: FanoutStatus[] = [];
   const login = createDeviceLogin({
+    ...(scope ? { homeStart: scope.homeStart } : {}),
     store,
     project,
     ...(incarnation === undefined
@@ -930,13 +995,16 @@ export async function loginRoute(
       return reply(STATUS[result.error] ?? 400, {
         ...result,
         message:
+          ("message" in result ? result.message : undefined) ??
           "Could not issue the approved device binding. Check the project assignment and run forge auth login again.",
       });
     return reply(
       result.ok ? 200 : (STATUS[result.error] ?? 400),
-      result.ok || report.length === 0
-        ? result
-        : { ...result, projects: report },
+      result.ok && "grant" in result
+        ? { ...result, format: "forge/home-start-grant/1" }
+        : result.ok || report.length === 0
+          ? result
+          : { ...result, projects: report },
     );
   }
   const device = input.device;
@@ -963,7 +1031,7 @@ export async function loginRoute(
       message: "session must be an ASCII identifier of up to 200 characters",
       retry: "never",
     });
-  const deviceKeyId = input.deviceKeyId;
+  const deviceKeyId = action?.deviceKeyId ?? input.deviceKeyId;
   if (
     scope &&
     (input.fanout ||
@@ -986,15 +1054,19 @@ export async function loginRoute(
   if (!admit(store, await sha256(address), Date.now()))
     return reply(429, refusal("rate_limited"));
   try {
-    const challenge = await login.start({
-      label: device,
-      ...(scope && typeof deviceKeyId === "string" ? { deviceKeyId } : {}),
-      ...binding,
-      ...(input.fanout === true ? { fanout: true as const } : {}),
-    });
+    const challenge = await login.start(
+      {
+        label: device,
+        ...(scope && typeof deviceKeyId === "string" ? { deviceKeyId } : {}),
+        ...binding,
+        ...(input.fanout === true ? { fanout: true as const } : {}),
+      },
+      action,
+    );
     return reply(200, {
       ok: true,
       ...challenge,
+      ...(action ? { purpose: "forge/home-start/1" } : {}),
       ...(scope ? { scope: scope.challengeScope } : {}),
       verification_uri:
         project === env.FORGE_CLOUD_PROJECT

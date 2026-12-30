@@ -3321,7 +3321,12 @@ export class Project {
             "Login is not available for this project",
           );
         const input = object(await bounded(request));
-        if (v3 && route === "loginstart" && input.session === undefined)
+        if (
+          v3 &&
+          route === "loginstart" &&
+          input.session === undefined &&
+          input.homeStart === undefined
+        )
           throw fail("INPUT_INVALID", "session is required");
         const db = v3 ? writableStore(this.#storage) : this.#public(LOGIN).db;
         if (!v3 && !this.#hasTokenApprover())

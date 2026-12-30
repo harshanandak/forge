@@ -24,6 +24,7 @@ test("only exact start fields, safe labels and concrete literal addresses", () =
       expect(parseHomeStart({ ...action, [key]: value })).toBeDefined();
     for (const value of [
       "a".repeat(129),
+      "x\ud800",
       " a",
       "a ",
       "a  b",
@@ -91,6 +92,7 @@ test("grant binds all expectations and timestamps under Ed25519 for at most sixt
   const { nonce, argsHash } = action;
   const expected = {
     origin: "https://home.example",
+    serviceProject: "service",
     ownerPrincipalId: "owner",
     ...action,
   };
@@ -118,6 +120,7 @@ test("grant binds all expectations and timestamps under Ed25519 for at most sixt
   ).toBe(false);
   for (const patch of [
     { project: "q" },
+    { serviceProject: "other" },
     { address: "127.0.0.1" },
     { port: 8000 },
     { background: false },
