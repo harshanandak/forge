@@ -37,7 +37,9 @@ import {
 } from "./agent-config/settings-carrier.ts";
 import { answerByStart } from "./mesh-answer.ts";
 import {
+  backupGuard,
   importGuard,
+  inspectGuard,
   readGuard,
   writeGuard,
   hasMeshNodeConfig,
@@ -150,17 +152,20 @@ const checkGuard: Run = (args, { paths }) => {
     rule: decision.rule,
   };
 };
-const setGuard: Run = async ({ file }, { paths, request }) => {
+const setGuard: Run = async ({ file, reset }, { paths, request }) => {
   const root = paths.deviceRoot;
   const next = importGuard(String(file));
-  const before = readGuard(root);
+  const before = inspectGuard(root, reset === true);
+  if (!before.ok && !before.snapshot) readGuard(root);
   const changes = (rules: typeof next, other: typeof next) =>
     rules.flatMap((rule, i) =>
       isDeepStrictEqual(rule, other[i])
         ? []
         : [`user-${i + 1} ${JSON.stringify(rule)}`],
     );
-  const ask = `Replace extra rules? Removed: ${changes(before, next).join(", ") || "none"}. Added: ${changes(next, before).join(", ") || "none"}.`;
+  const ask = before.ok
+    ? `Replace extra rules? Removed: ${changes(before.rules, next).join(", ") || "none"}. Added: ${changes(next, before.rules).join(", ") || "none"}.`
+    : `${before.file} is damaged (${before.problem}). Keep a backup copy beside it and replace it with ${next.length} rule(s)?`;
   const approval = await paths.attendedApproval?.(ask, ask);
   if (!approval || !consumeOwnerApproval(approval, request.op, request.input))
     refuse(
@@ -168,13 +173,15 @@ const setGuard: Run = async ({ file }, { paths, request }) => {
       "Only a person in a terminal can replace guard rules.",
     );
   return withMeshLock(root, () => {
-    if (!isDeepStrictEqual(before, readGuard(root)))
+    const current = inspectGuard(root, reset === true);
+    if (!isDeepStrictEqual(before, current))
       refuse(
         "INPUT_CONFLICT",
         "Guard rules changed while you were confirming. Run it again.",
       );
-    writeGuard(root, next);
-    return { rules: next.length };
+    const backup = current.ok ? undefined : backupGuard(root, current.snapshot);
+    writeGuard(root, next, current.ok ? undefined : current.snapshot);
+    return backup ? { rules: next.length, backup } : { rules: next.length };
   });
 };
 

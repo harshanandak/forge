@@ -7,6 +7,10 @@
     "rules": {
       "type": "integer",
       "minimum": 0
+    },
+    "backup": {
+      "type": "string",
+      "minLength": 1
     }
   }
 }

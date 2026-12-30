@@ -7,6 +7,9 @@
     "file": {
       "type": "string",
       "minLength": 1
+    },
+    "reset": {
+      "type": "boolean"
     }
   }
 }

@@ -531,6 +531,16 @@ test("local rules refuse approval and malformed rules before a tool sees input",
     expect((await d.ask("count", { text: "hold" })).error).toContain(
       "require_approval",
     );
+    for (const damage of [
+      '{"/private/token_SECRET":1}',
+      "/private/token_SECRET",
+      '[{"/private/token_SECRET":true}]',
+    ]) {
+      writeFileSync(path, damage);
+      const reply = await d.ask("count");
+      expect(reply.error).toContain("mesh-guard.json");
+      expect(JSON.stringify(reply)).not.toMatch(/private|token_SECRET/);
+    }
     writeFileSync(path, "{");
     expect((await d.ask("count")).error).toContain("mesh-guard.json");
     writeFileSync(
