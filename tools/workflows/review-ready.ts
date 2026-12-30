@@ -339,8 +339,12 @@ export function readiness(
     const required = new Set(["Lint and format", "Structure guards"]);
     for (const job of jobs)
       if (
+        stateOf(job) !== "skipped" &&
         !job.name.includes("${{") &&
-        /^Verify (?:affected \(ubuntu|\(ubuntu.*, tests, shard)/.test(job.name)
+        (job.name === "Serve conformance (packed)" ||
+          /^Verify(?: affected| main| packed(?: affected)?)? \(ubuntu-latest, /.test(
+            job.name,
+          ))
       )
         required.add(job.name);
     if (required.size === 2 && gateState(pull) !== "success")

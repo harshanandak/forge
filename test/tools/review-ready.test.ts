@@ -204,10 +204,32 @@ test("docs need gate", () => {
   expect(run(cheap).verdict).toBe("NOT_READY");
   expect(run([...cheap, job("CI Gate")]).verdict).toBe("READY");
 });
-test("skipped Ubuntu cannot pass", () =>
-  expect(run([...cheap, job(ubuntu, "SKIPPED"), job("CI Gate")]).verdict).toBe(
-    "NOT_READY",
-  ));
+const mainUbuntu = "Verify main (ubuntu-latest, Node 26, tests, shard 1/2)";
+const packedUbuntu = "Verify packed (ubuntu-latest, Node 26)";
+for (const name of [
+  "Verify (ubuntu-latest, Node 24, tests, shard 1/2)",
+  ubuntu,
+  mainUbuntu,
+  "Verify packed affected (ubuntu-latest, Node 24)",
+  "Verify packed (ubuntu-latest, Node 24)",
+  packedUbuntu,
+  "Serve conformance (packed)",
+])
+  test("pending " + name + " blocks readiness", () =>
+    expect(run([...cheap, job("CI Gate"), job(name, null)]).verdict).toBe(
+      "NOT_READY",
+    ),
+  );
+test("skipped label jobs do not block selected Ubuntu tests", () =>
+  expect(
+    run([...green, job(mainUbuntu, "SKIPPED"), job(packedUbuntu, "SKIPPED")])
+      .verdict,
+  ).toBe("READY"));
+test("skipped Ubuntu still needs the docs gate", () => {
+  const skipped = [...cheap, job(ubuntu, "SKIPPED")];
+  expect(run(skipped).verdict).toBe("NOT_READY");
+  expect(run([...skipped, job("CI Gate")]).verdict).toBe("READY");
+});
 test("open second page thread", () =>
   expect(run(green, { thread: true }).verdict).toBe("NOT_READY"));
 test("Codex clean for another head", () =>
