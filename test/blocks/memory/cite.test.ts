@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { loadEntry, memoryState } from "./lib.ts";
+import { loadEntry, memoryState, ownerApproval } from "./lib.ts";
 
 function fixture() {
   const state = memoryState(undefined, {
@@ -29,9 +29,31 @@ test("scoped quotes resolve only the current scope and never replace stored ids"
   expect(await call("search", { query: "falcon" })).toMatchObject({
     hits: [{ id, cite }],
   });
-  expect(await call("export", { level })).toMatchObject({
-    notes: [{ id, cite }],
+  const bundle = (await call("export", { level })) as { notes: object[] };
+  expect(Object.keys(bundle).sort()).toEqual([
+    "count",
+    "format",
+    "level",
+    "notes",
+    "truncated",
+  ]);
+  expect(Object.keys(bundle.notes[0]!).sort()).toEqual([
+    "history",
+    "id",
+    "links",
+    "revision",
+    "scope",
+    "tags",
+    "text",
+  ]);
+  const restored = fixture();
+  expect(
+    await restored("restore", { ...bundle, approval: ownerApproval }),
+  ).toMatchObject({
+    added: 1,
+    conflicts: [],
   });
+  expect(await restored("show", { id })).toMatchObject({ note: { id, cite } });
   expect(JSON.stringify(await call("attach", { ids: [cite] }))).toContain(cite);
   await call("add", {
     id: cite,

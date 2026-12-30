@@ -4829,7 +4829,6 @@ module.exports = {
       notes: chosen.map((note) => ({
         id: note.id,
         revision: note.record.revision,
-        cite: cite(note.id, note.value.scope),
         history: exportHistory(note),
         ...(note.value.scope === undefined ? {} : { scope: note.value.scope }),
         ...(note.value.validTo === undefined

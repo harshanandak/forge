@@ -43,7 +43,6 @@
               "id": {
                 "$ref": "defs.json#/$defs/NoteId"
               },
-              "cite": { "type": "string", "maxLength": 79 },
               "history": { "$ref": "defs.json#/$defs/ExportHistory" },
               "revision": {
                 "type": "integer",
@@ -139,7 +138,6 @@
               "id": {
                 "$ref": "defs.json#/$defs/NoteId"
               },
-              "cite": { "type": "string", "maxLength": 79 },
               "history": { "$ref": "defs.json#/$defs/ExportHistory" },
               "revision": {
                 "type": "integer",
