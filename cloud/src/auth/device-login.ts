@@ -1,3 +1,7 @@
+import {
+  parseHomeStart,
+  type HomeStart,
+} from "../../../src/contract/home-start.ts";
 import type {
   IdentityClaims,
   VerifiedIdentity,
@@ -36,8 +40,11 @@ export type LoginRefusal = {
 };
 export type LoginDecision = { readonly ok: true } | LoginRefusal;
 export type LoginResult =
-  { readonly ok: true; readonly credential: string } | LoginRefusal;
+  | { readonly ok: true; readonly credential: string }
+  | { readonly ok: true; readonly grant: string }
+  | LoginRefusal;
 export interface ChallengeRecord {
+  purpose?: { action: HomeStart; createdAt: number };
   id?: string;
   deviceHash: string;
   userHash: string;
@@ -74,13 +81,17 @@ export interface DeviceLoginOptions {
   readonly random: (length: number) => Uint8Array;
   /** Shared HMAC-SHA-256 key supplied by composition; never persisted here. */
   readonly userCodeKey: Parameters<typeof crypto.subtle.sign>[1];
+  readonly homeStart?: {
+    isOwner: (identity: VerifiedIdentity, action: HomeStart) => boolean;
+    grant: (identity: IdentityClaims, action: HomeStart) => Promise<string>;
+  };
   readonly issue: (
     identity: IdentityClaims,
     device: DeviceInfo,
   ) => Promise<string>;
 }
 export interface DeviceLogin {
-  start(device: DeviceInfo): Promise<DeviceChallenge>;
+  start(device: DeviceInfo, action?: HomeStart): Promise<DeviceChallenge>;
   approve(code: string, identity: VerifiedIdentity): Promise<LoginDecision>;
   deny(code: string, identity: VerifiedIdentity): Promise<LoginDecision>;
   poll(code: string): Promise<LoginResult>;
@@ -111,6 +122,7 @@ type ChallengeTuple = readonly [
   string | null,
   boolean,
   number,
+  ...string[],
 ];
 type ApprovalTuple = readonly [
   ...ChallengeTuple,
@@ -148,10 +160,26 @@ const challengeTupleOf = (
   incarnation: string | null,
   record: Pick<
     ChallengeRecord,
-    "id" | "deviceHash" | "userHash" | "deviceInfo" | "expiresAt"
+    "id" | "deviceHash" | "userHash" | "deviceInfo" | "expiresAt" | "purpose"
   >,
-): ChallengeTuple | undefined =>
-  typeof record.id === "string" && record.id.length > 0
+): ChallengeTuple | undefined => {
+  const extra: string[] = [];
+  if (record.purpose !== undefined) {
+    const a = parseHomeStart(record.purpose?.action);
+    if (
+      !a ||
+      !Number.isSafeInteger(record.purpose.createdAt) ||
+      Object.keys(record.purpose).length !== 2
+    )
+      return;
+    extra.push(
+      JSON.stringify(
+        ["serve.up", record.purpose.createdAt, a],
+        Object.keys(a).sort(),
+      ),
+    );
+  }
+  return typeof record.id === "string" && record.id.length > 0
     ? [
         project,
         incarnation,
@@ -169,8 +197,10 @@ const challengeTupleOf = (
           : null,
         record.deviceInfo.fanout === true,
         record.expiresAt,
+        ...extra,
       ]
     : undefined;
+};
 
 const approvalTupleOf = (
   challenge: ChallengeTuple,
@@ -191,6 +221,7 @@ const sameTuple = <T extends readonly (string | number | boolean | null)[]>(
   a: T,
   b: T,
 ): boolean =>
+  a.length === b.length &&
   a.every((v, i) =>
     typeof v === "string" && typeof b[i] === "string"
       ? same(v, b[i])
@@ -239,8 +270,21 @@ export async function userCodeHash(
   return hex(new Uint8Array(signature));
 }
 
+function expired(record: ChallengeRecord, time: number) {
+  if (
+    Number.isFinite(time) &&
+    time < record.expiresAt &&
+    (!record.purpose ||
+      (time >= record.purpose.createdAt &&
+        time >= (record.identity?.authenticatedAt ?? 0)))
+  )
+    return false;
+  if (record.purpose) record.status = "consumed";
+  return true;
+}
 export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
   const { store, now, random, issue, userCodeKey, project } = options;
+  const home = options.homeStart;
   const incarnation = options.incarnation ?? null;
   if (typeof project !== "string" || project.length === 0)
     throw new DeviceLoginFailure("unavailable");
@@ -326,11 +370,18 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
         return refuse("invalid_user_code");
       }
       if (record.status !== "pending") return refuse("invalid_user_code");
-      if (time >= record.expiresAt) return refuse("expired_token");
+      if (expired(record, time)) return refuse("expired_token");
       if (!approve) {
         record.status = "denied";
         return { ok: true as const, challenge: undefined };
       }
+      if (
+        record.purpose &&
+        (!(identity.authenticatedAt > record.purpose.createdAt) ||
+          identity.authenticatedAt > time ||
+          home?.isOwner(identity, { ...record.purpose.action }) !== true)
+      )
+        return refuse("access_denied");
       const claims = identityClaims(identity);
       const challenge = challengeTupleOf(project, incarnation, record);
       if (challenge === undefined || typeof record.challengeMac !== "string")
@@ -373,7 +424,7 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
       );
       if (record === undefined || record.status !== "pending")
         return refuse("invalid_user_code");
-      if (time >= record.expiresAt) return refuse("expired_token");
+      if (expired(record, time)) return refuse("expired_token");
       const current = challengeTupleOf(project, incarnation, record);
       if (
         current === undefined ||
@@ -389,7 +440,10 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
     });
   }
   const login: DeviceLogin = {
-    async start(device) {
+    async start(device, input) {
+      const action = parseHomeStart(input);
+      if (input !== undefined && (!action || !home?.grant))
+        throw new DeviceLoginFailure("unavailable");
       for (let attempt = 0; attempt < 16; attempt++) {
         const device_code = btoa(String.fromCharCode(...bytes(32)))
           .replaceAll("+", "-")
@@ -401,12 +455,14 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
         const createdAt = now();
         if (!Number.isFinite(createdAt))
           throw new DeviceLoginFailure("unavailable");
+        const purpose = action ? { purpose: { action, createdAt } } : {};
         const expiresAt = createdAt + LIFETIME * 1_000;
         const [deviceHash, userHash] = await Promise.all([
           hash(device_code),
           keyedUserHash(user_code),
         ]);
         const challenge = challengeTupleOf(project, incarnation, {
+          ...purpose,
           id,
           deviceHash,
           userHash,
@@ -439,6 +495,7 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
           )
             return false;
           state.challenges.push({
+            ...purpose,
             id,
             deviceHash,
             userHash,
@@ -485,8 +542,7 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
         if (record === undefined || record.status === "consumed")
           return refuse("invalid_grant");
         const time = now();
-        if (!Number.isFinite(time) || time >= record.expiresAt)
-          return refuse("expired_token");
+        if (expired(record, time)) return refuse("expired_token");
         if (record.status === "denied") return refuse("access_denied");
         if (time < record.nextPoll) {
           record.interval += 5;
@@ -543,12 +599,20 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
         checked.record.status = "consumed";
         return {
           ok: true as const,
+          action: checked.record.purpose?.action,
           identity: checked.identity,
           device: copyDevice(checked.record.deviceInfo),
         };
       });
       if (!result.ok) return result;
       try {
+        if (result.action) {
+          if (!home) return refuse("access_denied");
+          return {
+            ok: true,
+            grant: await home.grant(result.identity, result.action),
+          };
+        }
         return {
           ok: true,
           credential: await issue(result.identity, result.device),
@@ -561,8 +625,8 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
     },
   };
   return {
-    start: (device) =>
-      login.start(device).catch((error: unknown) => {
+    start: (device, action) =>
+      login.start(device, action).catch((error: unknown) => {
         const refusal = storageFailure(error);
         if (refusal) throw refusal;
         throw new DeviceLoginFailure(

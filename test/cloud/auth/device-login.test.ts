@@ -851,3 +851,168 @@ test("approve verifies project and incarnation bindings on pending rows", async 
     ok: true,
   });
 }, 1_000);
+const action = {
+  kind: "serve.up",
+  project: "workshop",
+  address: "127.0.0.1",
+  port: 8000,
+  background: false,
+  folderLabel: "repo",
+  nonce: "a".repeat(64),
+  argsHash: "b".repeat(64),
+  deviceKeyId: "c".repeat(64),
+} as const;
+async function home(owner = true, authenticatedAt = 1500, agent = false) {
+  const f = await fixture();
+  const login = createDeviceLogin({
+    ...f.options,
+    homeStart: {
+      isOwner: (_, start) => owner && start.project === action.project,
+      grant: () => Promise.resolve("signed"),
+    },
+  });
+  const challenge = await login.start(device, action);
+  f.advance(1);
+  const proof = await testIdentityVerifier(
+    new Map([
+      [
+        sentinel,
+        {
+          issuer: f.identity.issuer,
+          subject: f.identity.subject,
+          audience: "forge",
+          expiresAt: 1000000,
+          authenticatedAt,
+          ...(agent ? { agent: { id: "bot" } } : {}),
+        },
+      ],
+    ]),
+  ).verify(sentinel, "forge", 2000);
+  if (!proof.ok) throw new Error("Invalid fixture");
+  return { ...f, login, ...challenge, identity: proof.identity };
+}
+test("stored purpose swap cannot turn Home into login", async () => {
+  const f = await home();
+  delete f.state.challenges[0]!.purpose;
+  f.advance(1);
+  expect((await f.login.approve(f.user_code, f.identity)).ok).toBe(false);
+}, 5000);
+test("stale sign-in cannot approve Home", async () => {
+  const f = await home(true, 1000);
+  expect((await f.login.approve(f.user_code, f.identity)).ok).toBe(false);
+}, 5000);
+
+test("Home requires configured grant and fresh human owner", async () => {
+  const plain = await fixture();
+  await expect(plain.login.start(device, action)).rejects.toThrow();
+  for (const f of [
+    await home(false),
+    await home(true, 1500, true),
+    await home(true, 999),
+  ]) {
+    expect((await f.login.approve(f.user_code, f.identity)).ok).toBe(false);
+  }
+}, 5000);
+test("the service project determines who approves and the action project names the new Home, consumed once without a credential", async () => {
+  const f = await home();
+  expect((await f.login.approve(f.user_code, f.identity)).ok).toBe(true);
+  const results = await Promise.all([
+    f.login.poll(f.device_code),
+    f.login.poll(f.device_code),
+  ]);
+  expect(results.filter((r) => r.ok)).toEqual([{ ok: true, grant: "signed" }]);
+  expect(f.calls).toEqual([]);
+}, 5000);
+test("Home denial and expiry remain terminal across clock changes", async () => {
+  const f = await home();
+  await f.login.deny(f.user_code, f.identity);
+  expect((await f.login.approve(f.user_code, f.identity)).ok).toBe(false);
+  refused(await f.login.poll(f.device_code), "access_denied");
+  for (const delta of [899, -2, -0.75]) {
+    const g = await home();
+    await g.login.approve(g.user_code, g.identity);
+    g.advance(delta);
+    refused(await g.login.poll(g.device_code), "expired_token");
+    g.advance(-delta);
+    refused(await g.login.poll(g.device_code), "invalid_grant");
+  }
+}, 5000);
+test("both MACs bind every Home field, creation and purpose", async () => {
+  for (const approved of [false, true]) {
+    for (const patch of [
+      { port: 80 },
+      { address: "::1" },
+      { background: true },
+      { folderLabel: "other" },
+      { project: "q" },
+      { kind: "login" },
+      { nonce: action.argsHash },
+      { argsHash: action.nonce },
+      { deviceKeyId: action.nonce },
+      { extra: true },
+      null,
+      undefined,
+    ]) {
+      const f = await home();
+      if (approved)
+        expect((await f.login.approve(f.user_code, f.identity)).ok).toBe(true);
+      const row = f.state.challenges[0]!;
+      if (patch === null) row.purpose!.createdAt--;
+      else if (!patch) delete row.purpose;
+      else Object.assign(row.purpose!.action, patch);
+      expect(
+        (approved
+          ? await f.login.poll(f.device_code)
+          : await f.login.approve(f.user_code, f.identity)
+        ).ok,
+      ).toBe(false);
+      expect(f.calls).toEqual([]);
+    }
+    const f = await home();
+    const plain = await f.login.start(device);
+    if (approved) await f.login.approve(plain.user_code, f.identity);
+    f.state.challenges[1]!.purpose = f.state.challenges[0]!.purpose!;
+    expect(
+      (approved
+        ? await f.login.poll(plain.device_code)
+        : await f.login.approve(plain.user_code, f.identity)
+      ).ok,
+    ).toBe(false);
+  }
+}, 5000);
+test("pre-Home challenge MAC still approves and issues login only", async () => {
+  const f = await fixture();
+  const c = await f.login.start(device);
+  const r = f.state.challenges[0]!;
+  const old = [
+    "p",
+    null,
+    r.id,
+    r.deviceHash,
+    r.userHash,
+    device.label,
+    null,
+    false,
+    r.expiresAt,
+  ];
+  const mac = await crypto.subtle.sign(
+    "HMAC",
+    f.options.userCodeKey,
+    new TextEncoder().encode(
+      "forge/device-login/challenge/v1\0" + JSON.stringify(old),
+    ),
+  );
+  r.challengeMac = Buffer.from(mac).toString("hex");
+  const login = createDeviceLogin({
+    ...f.options,
+    homeStart: {
+      isOwner: () => false,
+      grant: () => Promise.reject(new Error("wrong purpose")),
+    },
+  });
+  expect((await login.approve(c.user_code, f.identity)).ok).toBe(true);
+  expect(await login.poll(c.device_code)).toEqual({
+    ok: true,
+    credential: "forge-device-credential",
+  });
+}, 5000);
