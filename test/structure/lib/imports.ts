@@ -663,7 +663,8 @@ export function findToolchainNames(files: readonly SourceFile[]): Violation[] {
 }
 
 type Edge = { target: string; forwarded: boolean };
-const guarded = /^(src\/(core|surface|ports|assembly|adapters)|cloud\/src)\//;
+const guarded =
+  /^src\/registration\.ts$|^(src\/(core|surface|ports|assembly|adapters)|cloud\/src)\//;
 
 function localAsset(file: string, expression: string) {
   return (
