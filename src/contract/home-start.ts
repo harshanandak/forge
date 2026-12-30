@@ -19,7 +19,7 @@ const label = (v: unknown) =>
   !v.includes("  ") &&
   v !== "." &&
   v !== ".." &&
-  !/[/\\\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Z}\u2800]/u.test(
+  !/[/\\\p{Cs}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Z}\u2800]/u.test(
     v.replaceAll(" ", ""),
   );
 function literal(ip: string) {
@@ -89,6 +89,7 @@ export async function homeStartHash(
   ).join("");
 }
 export type StartExpectation = HomeStart & {
+  serviceProject: string;
   origin: string;
   ownerPrincipalId: string;
 };
@@ -98,6 +99,7 @@ export type StartGrant = StartExpectation & {
 };
 const fields = [
   "origin",
+  "serviceProject",
   "kind",
   "address",
   "port",
@@ -130,12 +132,20 @@ export function decodeStartGrant(
 ): { grant: StartGrant; signature: Uint8Array<ArrayBuffer> } | undefined {
   try {
     const [g, s] = JSON.parse(raw) as [StartGrant, string];
-    const { origin, ownerPrincipalId, issuedAt, expiresAt, ...action } = g;
+    const {
+      origin,
+      serviceProject,
+      ownerPrincipalId,
+      issuedAt,
+      expiresAt,
+      ...action
+    } = g;
     if (
       typeof s !== "string" ||
       typeof origin !== "string" ||
       !origin.startsWith("https://") ||
       new URL(origin).origin !== origin ||
+      !label(serviceProject) ||
       !parseHomeStart(action) ||
       typeof ownerPrincipalId !== "string" ||
       !ownerPrincipalId.trim() ||
@@ -159,17 +169,22 @@ export async function verifyStartGrant(
   key: CryptoKey,
   expected: StartExpectation,
   now: number,
+  onClockDifference?: (seconds: number) => void,
 ): Promise<boolean> {
   const decoded = decodeStartGrant(raw);
   if (!decoded) return false;
   const { grant: g, signature } = decoded;
-  return (
+  if (!(
     Number.isFinite(now) &&
-    now >= g.issuedAt - clockSkewMs &&
-    now < g.expiresAt + clockSkewMs &&
     fields.every((k) => g[k] === expected[k]) &&
-    crypto.subtle
+    (await crypto.subtle
       .verify("Ed25519", key, signature, canonicalStartGrant(g))
-      .catch(() => false)
-  );
+      .catch(() => false))
+  ))
+    return false;
+  if (now < g.issuedAt - clockSkewMs || now >= g.expiresAt + clockSkewMs) {
+    onClockDifference?.(Math.round(Math.abs(now - g.issuedAt) / 1000));
+    return false;
+  }
+  return true;
 }

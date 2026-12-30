@@ -871,7 +871,10 @@ async function home(owner = true, authenticatedAt = 1500, agent = false) {
       grant: () => Promise.resolve("signed"),
     },
   });
-  const challenge = await login.start(device, action);
+  const challenge = await login.start(
+    { ...device, deviceKeyId: action.deviceKeyId },
+    action,
+  );
   f.advance(1);
   const proof = await testIdentityVerifier(
     new Map([
@@ -891,6 +894,66 @@ async function home(owner = true, authenticatedAt = 1500, agent = false) {
   if (!proof.ok) throw new Error("Invalid fixture");
   return { ...f, login, ...challenge, identity: proof.identity };
 }
+test("Home rejects a different machine key", async () => {
+  const f = await home();
+  await expect(
+    f.login.start({ ...device, deviceKeyId: action.nonce }, action),
+  ).rejects.toThrow();
+}, 5000);
+test("simultaneous Home approvals give one grant", async () => {
+  const f = await home();
+  const approve = () => f.login.approve(f.user_code, f.identity);
+  expect(
+    (await Promise.all([approve(), approve()])).filter((r) => r.ok),
+  ).toHaveLength(1);
+  expect(await f.login.poll(f.device_code)).toEqual({
+    ok: true,
+    grant: "signed",
+  });
+  refused(await f.login.poll(f.device_code), "invalid_grant");
+}, 5000);
+test("losing Home support before approval refuses", async () => {
+  const f = await home();
+  refused(
+    await createDeviceLogin(f.options).approve(f.user_code, f.identity),
+    "access_denied",
+  );
+}, 5000);
+test("redemption rechecks ownership for this Home and spends a failed approval", async () => {
+  for (const mode of ["missing", "changed", "failed"]) {
+    const f = await home();
+    expect((await f.login.approve(f.user_code, f.identity)).ok).toBe(true);
+    let signed = false;
+    const login = createDeviceLogin({
+      ...f.options,
+      ...(mode === "missing"
+        ? {}
+        : {
+            homeStart: {
+              isOwner: (identity, start) =>
+                mode === "failed" &&
+                identity.subject === f.identity.subject &&
+                start.project === action.project,
+              grant: () => {
+                signed = true;
+                return Promise.reject(new Error("failed"));
+              },
+            },
+          }),
+    });
+    const result = await login.poll(f.device_code);
+    expect(result).toMatchObject({
+      ok: false,
+      error: mode === "failed" ? "issuance_failed" : "access_denied",
+    });
+    if (mode === "failed")
+      expect("message" in result && result.message).toContain(
+        "serve up --approve",
+      );
+    expect(signed).toBe(mode === "failed");
+    refused(await f.login.poll(f.device_code), "invalid_grant");
+  }
+}, 5000);
 test("stored purpose swap cannot turn Home into login", async () => {
   const f = await home();
   delete f.state.challenges[0]!.purpose;

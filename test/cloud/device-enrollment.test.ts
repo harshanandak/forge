@@ -1,7 +1,10 @@
+import { createDeviceLogin } from "../../cloud/src/auth/device-login.ts";
+import { approverOf, TOKEN_MIGRATION } from "../../cloud/src/tokens.ts";
+import { verifyStartGrant } from "../../src/contract/home-start.ts";
 import { possessionBytes, verifyBinding } from "../../cloud/src/v3-binding.ts";
 import { tokenFor } from "../assembly/cloud-fixture.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { Directory } from "../../cloud/src/adapters/workers-oauth/directory.ts";
 import {
@@ -119,6 +122,127 @@ async function flow(
       );
       return (await response.json()) as Record<string, unknown>;
     };
+    if (move.startsWith("home-")) {
+      const homeStart = {
+        kind: "serve.up" as const,
+        project: "workshop",
+        deviceKeyId,
+        nonce: "b".repeat(64),
+        argsHash: "c".repeat(64),
+        folderLabel: "repo",
+        address: "::1",
+        port: 1234,
+        background: false,
+      };
+      const request = { device: "laptop", homeStart };
+      if (!signed) {
+        await expect(login("loginstart", request)).rejects.toMatchObject({
+          error: {
+            code: "AUTH_CONFIG_UNAVAILABLE",
+            message: "Signed sign-in is not configured.",
+          },
+        });
+        return;
+      }
+      if (move === "home-invalid") {
+        for (const patch of [
+          { session: "one" },
+          { fanout: true },
+          { homeStart: { ...homeStart, extra: true } },
+          { homeStart: null },
+          { homeStart: { ...homeStart, project: "" } },
+          { deviceKeyId: homeStart.nonce },
+        ]) {
+          await expect(
+            login("loginstart", { ...request, deviceKeyId, ...patch }),
+          ).rejects.toMatchObject({ error: { code: "INPUT_INVALID" } });
+        }
+        return;
+      }
+      for (const sql of TOKEN_MIGRATION.statements) db.run(sql);
+      const snapshot = () =>
+        database
+          .query<{ name: string }, []>(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('domain_cloud_login','domain_cloud_browser_attempts') ORDER BY name",
+          )
+          .all()
+          .map(({ name }) => [
+            name,
+            database.query('SELECT * FROM "' + name + '"').all(),
+          ]);
+      const before = snapshot();
+      const clock = spyOn(Date, "now").mockReturnValue(
+        new Date().getTime() - 1000,
+      );
+      const start = await login("loginstart", request).finally(() =>
+        clock.mockRestore(),
+      );
+      expect(start.purpose).toBe("forge/home-start/1");
+      const scope = await enrollment(db, env, "alpha", "root");
+      const engine = createDeviceLogin({
+        store: loginStore(db, scope!.challengeScope.assignmentGeneration),
+        project: "alpha",
+        incarnation: scope!.fence,
+        userCodeKey: await importLoginKey(env.DEVICE_LOGIN_HMAC_KEY),
+        now: () => Date.now(),
+        random: (n) => crypto.getRandomValues(new Uint8Array(n)),
+        homeStart: scope!.homeStart,
+        issue: () => Promise.reject(new Error("unexpected login")),
+      });
+      const now = Date.now();
+      const claims = {
+        issuer: env.CLERK_ISSUER,
+        subject:
+          move === "home-member" ? "user_Member" : env.FORGE_OWNER_SUBJECT,
+        audience: env.CLERK_CLIENT_ID,
+        authenticatedAt: now,
+        expiresAt: now + 600000,
+      };
+      const verified = await testIdentityVerifier(
+        new Map([["proof", claims]]),
+      ).verify("proof", claims.audience, now + 1);
+      if (!verified.ok) throw new Error("fixture");
+      const approval = await engine.approve(
+        String(start.user_code),
+        verified.identity,
+      );
+      if (move === "home-member") {
+        expect(approval).toMatchObject({ ok: false, error: "access_denied" });
+        return;
+      }
+      expect(approval.ok).toBe(true);
+      if (move === "home-move") relocate();
+      if (move === "home-owner") env.FORGE_OWNER_SUBJECT = "user_Other";
+      const poll = () => login("loginpoll", { device_code: start.device_code });
+      const result = await poll();
+      if (move === "home-start") {
+        expect(result).toEqual({
+          ok: true,
+          format: "forge/home-start-grant/1",
+          grant: expect.any(String),
+        });
+        expect(
+          await verifyStartGrant(
+            String(result.grant),
+            keys.publicKey,
+            {
+              ...homeStart,
+              serviceProject: "alpha",
+              origin,
+              ownerPrincipalId: await approverOf(claims),
+            },
+            Date.now(),
+          ),
+        ).toBe(true);
+      } else expect(result.ok).toBe(false);
+      if (move !== "home-move")
+        expect(await poll()).toMatchObject({
+          ok: false,
+          error: "invalid_grant",
+        });
+      if (move !== "home-move") expect(snapshot()).toEqual(before);
+      return;
+    }
     if (move === "mint-route") {
       const issuer = env.CLERK_ISSUER,
         subject = env.FORGE_OWNER_SUBJECT;
@@ -284,6 +408,7 @@ async function flow(
       session: "session",
       ...(signed ? { deviceKeyId: fingerprint } : {}),
     });
+    expect(start).not.toHaveProperty("purpose");
     expect(start.ok).toBe(true);
     const browser = (
       path: string,
@@ -981,3 +1106,9 @@ test("disabled enrollment leaves the project untouched", async () => {
     project.close();
   }
 }, 5000);
+for (const step of ["start", "member", "invalid", "move", "owner", "unsigned"])
+  test(
+    "Home start route " + step,
+    () => flow("team", "home-" + step, step !== "unsigned"),
+    5000,
+  );
