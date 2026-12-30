@@ -6866,11 +6866,11 @@ const cleanup = {
         ? "--attr-source=" +
           (await run(["hash-object", "-t", "tree", "--stdin"]))
         : "";
-      const snapshot = async () => {
+      const snapshot = async (folder = worktree) => {
         const git = async (args: string[], index?: string, stdin?: string) => {
           const result = await execute(
             args,
-            worktree,
+            folder,
             false,
             undefined,
             false,
@@ -7001,8 +7001,8 @@ const cleanup = {
         }
       };
       let captured: Awaited<ReturnType<typeof snapshot>> | undefined;
-      const verifyAside = async () => {
-        const latest = await snapshot();
+      const verifyAside = async (folder = worktree) => {
+        const latest = await snapshot(folder);
         const proof = await run(
           [
             "rev-parse",
@@ -7010,7 +7010,7 @@ const cleanup = {
             asideRef + "^1^{tree}",
             asideRef + "~2",
           ],
-          worktree,
+          folder,
         );
         if (
           proof.split(/\r?\n/).join(" ") !==
@@ -7430,10 +7430,55 @@ const cleanup = {
         discardLeftover: string | undefined;
       if (found === "worktree") {
         await clean();
+        let removalPath = worktree;
+        const lanes = slash(checkout) + "/.worktrees";
+        if (input.setAside) {
+          const name =
+            ".closing-" +
+            (bound.crypto?.randomUUID() ??
+              fail("UNAVAILABLE", "Lane close requires crypto"));
+          removalPath = lanes + "/" + name;
+          const moved = await execute(
+            ["worktree", "move", worktree, removalPath],
+            checkout,
+            false,
+            worktree,
+          );
+          if (moved.exitCode !== 0 || moved.timedOut)
+            refuse(
+              "INPUT_CONFLICT",
+              "Could not isolate the lane for removal. Close open editors and check git worktree list before retrying. Saved work: " +
+                asideRef,
+            );
+          next = [
+            ["git", "worktree", "move", ".worktrees/" + name, lanePath],
+            resume,
+          ];
+          try {
+            const currentIgnored = await checkClean(
+              removalPath,
+              branch,
+              head,
+              resume,
+            );
+            if (canonical(currentIgnored) !== canonical(ignored))
+              refuse("INPUT_CONFLICT", "Ignored paths changed during close");
+            await verifyAside(removalPath);
+          } catch {
+            refuse(
+              "INPUT_CONFLICT",
+              "The lane changed or could not be verified. Inspect .worktrees/" +
+                name +
+                " and " +
+                asideRef +
+                " before retrying.",
+            );
+          }
+        }
         let discardTrash: string | undefined;
         if (ignored.length)
           discardTrash = files.laneDiscard(
-            worktree,
+            removalPath,
             `${slash(checkout)}/.worktrees`,
             ignored,
           );
@@ -7441,14 +7486,25 @@ const cleanup = {
           [
             "worktree",
             "remove",
-            ...(ignored.length || input.setAside ? ["--force"] : []),
-            worktree,
+            ...(input.setAside ? ["--force"] : []),
+            removalPath,
           ],
           checkout,
           false,
-          worktree,
+          removalPath,
         );
         removed = removal.exitCode === 0 && !removal.timedOut;
+        if (
+          input.setAside &&
+          (!removed || files.lane(removalPath, lanes) !== "missing")
+        )
+          refuse(
+            "INPUT_CONFLICT",
+            "Git could not remove the isolated lane. Check git worktree list and " +
+              laneWorktreePath(removalPath) +
+              " before retrying. Saved work: " +
+              asideRef,
+          );
         Object.assign(progressState, {
           cleanup: removed ? "removed" : "remove-attempted",
         });
@@ -7527,7 +7583,7 @@ const cleanup = {
       const holder = trees
         .find((fields) => fields.includes(`branch ${ref}`))?.[0]
         ?.slice(9);
-      if (deleting && holder !== undefined) {
+      if ((deleting || input.setAside) && holder !== undefined) {
         const holderPath =
           pathKey(holder) === pathKey(checkout)
             ? "[checkout path]"

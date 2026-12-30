@@ -2392,3 +2392,60 @@ test("pull apply allows replacing a tracked file with a folder", async () => {
   );
   expect(git(b.root, w.gitHome, ["status", "--porcelain"])).toBe("");
 }, 60000);
+for (const fault of ["assume-unchanged", "skip-worktree", "merge"]) {
+  test(
+    "preview stops before approval for hidden checkout state " + fault,
+    async () => {
+      using w = previewWorld("", true);
+      const { a, b } = w;
+      using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+      expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+      if (fault === "merge")
+        writeFileSync(join(b.root, ".git", "MERGE_HEAD"), b.head() + "\n");
+      else {
+        git(b.root, w.gitHome, [
+          "update-index",
+          "--" + fault,
+          "agent-config.yaml",
+        ]);
+        b.writeConfig("agent-config.yaml", MANIFEST + "\n");
+      }
+      a.writeConfig("agent-config.yaml", MANIFEST + "\n\n");
+      w.publish();
+      const result = await b.run("setup.pull", { preview: true });
+      expect(result.ok, JSON.stringify(result)).toBe(false);
+      if (!result.ok)
+        expect(result.error.message).toContain(
+          fault === "merge" ? "merge" : fault,
+        );
+    },
+    60000,
+  );
+}
+
+test("pull refuses a pending recovery target differing only by case before prompting", async () => {
+  using w = previewWorld("", true);
+  const { b } = w;
+  using _home = spyOn(os, "homedir").mockReturnValue(b.home);
+  expect((await b.run("setup.init", {}, approve)).ok).toBe(true);
+  expect((await b.run("setup.pull", receive, approve)).ok).toBe(true);
+  const journal = readApplyJournal(b.deviceRoot)!;
+  writeApplyJournal(b.deviceRoot, {
+    ...journal,
+    status: "pending",
+    entries: journal.entries.map((entry) => ({
+      ...entry,
+      path: entry.path.toLowerCase(),
+    })),
+  });
+  let asked = false;
+  const result = await b.run("setup.pull", receive, () => {
+    asked = true;
+    return approve();
+  });
+  expect(asked).toBe(false);
+  expect(result).toMatchObject({
+    ok: false,
+    error: { code: "INPUT_CONFLICT" },
+  });
+}, 60000);

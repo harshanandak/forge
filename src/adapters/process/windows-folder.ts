@@ -5,6 +5,7 @@ import {
 } from "../../ports/private-files.ts";
 
 export interface WindowsDirectoryApi {
+  junction?: boolean;
   open(path: string): unknown;
   information(handle: unknown, bytes: Buffer): unknown;
   finalPath(handle: unknown, bytes: Buffer): unknown;
@@ -24,7 +25,7 @@ export function inspectWindowsDirectory(
     const attributes = Buffer.alloc(52);
     if (
       !api.information(handle, attributes) ||
-      (attributes.readUInt32LE() & 0x410) !== 0x10
+      (attributes.readUInt32LE() & 0x410) !== (api.junction ? 0x410 : 0x10)
     )
       throw new Error("Directory identity unavailable");
     const name = Buffer.alloc(65536);

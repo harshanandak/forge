@@ -103,6 +103,10 @@ async function fixture(seedLink = true, pullUrl = url) {
     failCleanup: false,
     partialRemove: false,
     deniedRemove: false,
+    lateWrite: false,
+    moved: "",
+    latest: "",
+    editOnMove: false,
     denied: false,
     failBranchDelete: false,
     root: "/project",
@@ -181,9 +185,10 @@ async function fixture(seedLink = true, pullUrl = url) {
       get root() {
         return flags.root;
       },
+      temporaryIndex: () => ({ path: "index.tmp", release() {} }),
       lane: (path: string, lanes: string) => {
         flags.lanes = lanes;
-        if (flags.denied || path !== lane.worktree)
+        if (flags.denied || (path !== lane.worktree && path !== flags.moved))
           throw new Error("EACCES: permission denied");
         if (!flags.present) return "missing" as const;
         if (!flags.leftover) return "worktree" as const;
@@ -283,6 +288,10 @@ async function fixture(seedLink = true, pullUrl = url) {
           args[1] === "--is-shallow-repository"
         )
           stdout = String(flags.shallow);
+        else if (args[0] === "write-tree")
+          stdout = flags.moved && flags.editOnMove ? merge : head;
+        else if (args[0] === "rev-parse" && args[1]?.endsWith("^{tree}"))
+          stdout = [head, head, head].join("\n");
         else if (args[0] === "rev-parse") stdout = flags.localHead || head;
         else if (args.includes("refs/remotes/origin/HEAD"))
           stdout = "refs/remotes/origin/main";
@@ -306,7 +315,14 @@ async function fixture(seedLink = true, pullUrl = url) {
         } else if (args[0] === "status" && args.includes("--ignored"))
           stdout = flags.ignored;
         else if (args[0] === "worktree") {
-          if (flags.deniedRemove) {
+          if (args[1] === "move") flags.moved = args[3]!;
+          else if (flags.lateWrite && args.includes("--force")) {
+            flags.latest = args.at(-1) === lane.worktree ? "" : "draft";
+            flags.present = false;
+          } else if (flags.lateWrite && !args.includes("--force")) {
+            exitCode = 128;
+            stderr = "fatal: worktree contains modified or untracked files";
+          } else if (flags.deniedRemove) {
             flags.denied = true;
             exitCode = 128;
             stderr = "fatal: '/lane' is locked";
@@ -710,6 +726,48 @@ test("a retry from another worktree finishes cleanup after the lane directory wa
   }
 }, 30000);
 
+test("set aside rechecks the moved files before allowing removal", async () => {
+  const f = await fixture();
+  try {
+    f.flags.editOnMove = true;
+    const error = await refusal(() => f.close({ setAside: true }));
+    expect(error.message).toContain("could not be verified");
+    expect(
+      f.flags.calls.some(
+        (args) => args[0] === "worktree" && args[1] === "remove",
+      ),
+    ).toBe(false);
+    expect(f.flags.privateRefs.size).toBe(0);
+  } finally {
+    await f.dispose();
+  }
+});
+test("set aside never sends the live writer path to forced removal", async () => {
+  const f = await fixture();
+  try {
+    f.flags.lateWrite = true;
+    await f.close({ setAside: true });
+    expect(f.flags.latest).toBe("draft");
+    expect(f.flags.privateRefs.size).toBe(0);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("a last-minute write after ignored files move keeps the lane and releases the fetch ref", async () => {
+  const f = await fixture();
+  try {
+    f.flags.ignored = "!! node_modules/\0";
+    f.flags.lateWrite = true;
+    const error = await refusal(() => f.close());
+    expect(error.message).toContain("modified or untracked");
+    expect(f.flags.present).toBe(true);
+    expect(f.flags.privateRefs.size).toBe(0);
+  } finally {
+    await f.dispose();
+  }
+});
+
 test("lane close moves ignored trees aside and sweeps the trash after the worktree removal", async () => {
   const f = await fixture();
   try {
@@ -733,12 +791,8 @@ test("lane close moves ignored trees aside and sweeps the trash after the worktr
       "node_modules/",
       "cloud/",
     ]);
-    expect(f.flags.calls[removal]).toEqual([
-      "worktree",
-      "remove",
-      "--force",
-      "/lane",
-    ]);
+    expect(f.flags.calls[removal]).toEqual(["worktree", "remove", "/lane"]);
+    expect(f.flags.privateRefs.size).toBe(0);
     expect(f.flags.calls[sweep]).toEqual(["laneSweep", f.flags.trash]);
   } finally {
     await f.dispose();

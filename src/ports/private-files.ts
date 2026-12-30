@@ -6,7 +6,10 @@ export interface PrivateFiles {
   readonly aliases?: readonly string[];
   /** Raw Windows owner SID, without SDDL aliases. */
   owner(path: string): string;
-  inspectDirectory?(path: string): {
+  inspectDirectory?(
+    path: string,
+    junction?: boolean,
+  ): {
     readonly dev: bigint;
     readonly ino: bigint;
     readonly owner: string;

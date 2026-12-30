@@ -81,6 +81,9 @@ function initializePrivateFiles(native: Native): PrivateFiles {
   const information = kernel32.func(
     "bool __stdcall GetFileInformationByHandle(intptr_t handle, void *info)",
   );
+  const fileInfo = kernel32.func(
+    "bool __stdcall GetFileInformationByHandleEx(intptr_t handle, int kind, void *info, uint32_t size)",
+  );
   const finalPath = kernel32.func(
     "uint32_t __stdcall GetFinalPathNameByHandleW(intptr_t handle, void *path, uint32_t size, uint32_t flags)",
   );
@@ -175,8 +178,9 @@ function initializePrivateFiles(native: Native): PrivateFiles {
     sid,
     ...(defaultOwnerGroup === undefined ? {} : { defaultOwnerGroup }),
     aliases,
-    inspectDirectory: (path) =>
+    inspectDirectory: (path, junction) =>
       inspectWindowsDirectory(path, {
+        junction: junction === true,
         open: (name) =>
           openDirectory(
             name,
@@ -187,7 +191,19 @@ function initializePrivateFiles(native: Native): PrivateFiles {
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
             null,
           ),
-        information: (handle, bytes) => information(handle, bytes),
+        information(handle, bytes) {
+          if (junction) {
+            const tag = Buffer.alloc(8);
+            const fileAttributeTagInfo = 9;
+            const mountPoint = 0xa0000003;
+            if (
+              !fileInfo(handle, fileAttributeTagInfo, tag, tag.length) ||
+              tag.readUInt32LE(4) !== mountPoint
+            )
+              return false;
+          }
+          return information(handle, bytes);
+        },
         finalPath: (handle, bytes) =>
           finalPath(handle, bytes, bytes.length / 2, 0),
         security(handle) {

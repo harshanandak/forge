@@ -1136,14 +1136,17 @@ test("set aside keeps the recovery ref when Windows holds the lane directory ope
   const stopped = new Promise((done) => holder.once("exit", done));
   try {
     const reply = close(id, asideInput);
-    expect(reply.exit, JSON.stringify(reply)).toBe(
-      process.platform === "win32" ? 2 : 0,
-    );
-    expect(git(["show", String(reply.result.setAside) + ":draft"])).toBe(
-      "kept",
-    );
-    if (process.platform === "win32")
-      expect(reply.result.leftover).toMatchObject({ empty: true });
+    if (process.platform === "win32") {
+      expect(reply.error?.code).toBe("INPUT_CONFLICT");
+      expect(reply.error?.message).toContain("isolate");
+      expect(readFileSync(join(dir, "draft"), "utf8")).toBe("kept");
+    } else expect(reply.exit, JSON.stringify(reply)).toBe(0);
+    const ref = git([
+      "for-each-ref",
+      "--format=%(refname)",
+      "refs/forge/set-aside/" + id,
+    ]);
+    expect(git(["show", ref + ":draft"])).toBe("kept");
   } finally {
     holder.kill();
     await stopped;
