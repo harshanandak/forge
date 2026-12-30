@@ -58,6 +58,7 @@ test("forced removal deletes the only copy of a submodule commit even after swit
     git(root, "commit", "-am", "module");
     git(root, "worktree", "add", "--detach", lane);
     const common = join(root, ".git");
+    let histories = 0;
     const inspect = (retained = false) =>
       checkLaneModules(
         {
@@ -79,8 +80,13 @@ test("forced removal deletes the only copy of a submodule commit even after swit
         lane,
         lanes,
         retained ? "" : git(lane, "ls-files", "--stage", "-z"),
-        retained ? "worktrees/lane/modules" : undefined,
-        (args, cwd) => Promise.resolve(git(cwd, ...args)),
+        existsSync(join(common, "worktrees/lane/modules"))
+          ? "worktrees/lane/modules"
+          : undefined,
+        (args, cwd) => {
+          if (args.includes("rev-list")) histories++;
+          return Promise.resolve(git(cwd, ...args));
+        },
         (message) => {
           throw new Error(message);
         },
@@ -100,6 +106,11 @@ test("forced removal deletes the only copy of a submodule commit even after swit
     const pushed = git(child, "rev-parse", "HEAD");
     expect(await inspect()).toBe(true);
     expect(await inspect(true)).toBe(true);
+    git(lane, "submodule", "deinit", "-f", "lib");
+    histories = 0;
+    expect(await inspect()).toBe(true);
+    expect(histories).toBe(1);
+    git(lane, "submodule", "update", "--init");
     const nested = join(child, "inner", "draft");
     writeFileSync(nested, "work");
     await expect(inspect()).rejects.toThrow("lib/inner: cannot read");
@@ -108,6 +119,9 @@ test("forced removal deletes the only copy of a submodule commit even after swit
     await expect(inspect()).rejects.toThrow("untracked");
     git(child, "stash", "push", "-u");
     await expect(inspect()).rejects.toThrow("stash");
+    git(lane, "submodule", "deinit", "-f", "lib");
+    await expect(inspect()).rejects.toThrow("lib: move the submodule stash");
+    git(lane, "submodule", "update", "--init");
     git(child, "stash", "drop");
     git(child, "switch", "-c", "local");
     git(child, "commit", "--allow-empty", "-m", "only here");
@@ -119,6 +133,8 @@ test("forced removal deletes the only copy of a submodule commit even after swit
     await expect(inspect(true)).rejects.toThrow("lib: push");
     expect(git(child, "rev-parse", "local")).toBe(local);
     expect(existsSync(data)).toBe(true);
+    git(lane, "submodule", "deinit", "-f", "lib");
+    await expect(inspect()).rejects.toThrow("lib: push");
     git(root, "worktree", "remove", "--force", lane);
     expect(existsSync(data)).toBe(false);
     expect(() =>
@@ -131,6 +147,7 @@ test("forced removal deletes the only copy of a submodule commit even after swit
 
 test("nested modules report the exact checkout on local history or read failure", async () => {
   for (const unreadable of [true, false]) {
+    const options = new Set<string>();
     const inspection = checkLaneModules(
       {
         lane: () => "worktree",
@@ -143,6 +160,7 @@ test("nested modules report the exact checkout on local history or read failure"
       "160000 abc 0\touter\0",
       undefined,
       (args, cwd) => {
+        for (const arg of args) options.add(arg);
         if (cwd === "lane/outer/inner" && args.includes("rev-list")) {
           if (unreadable) throw new Error("broken");
           return Promise.resolve("local");
@@ -155,10 +173,12 @@ test("nested modules report the exact checkout on local history or read failure"
         throw new Error(message);
       },
     );
+
     await expect(inspection).rejects.toThrow(
       unreadable
         ? "outer/inner: cannot read submodule (rev-list failed)"
         : "outer/inner: push",
     );
+    expect(options.has("--no-lazy-fetch")).toBe(false);
   }
 }, 30_000);

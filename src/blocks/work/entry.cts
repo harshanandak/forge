@@ -6258,6 +6258,7 @@ const cleanup = {
       stdin?: string,
       maxOutputBytes = MERGE_FILE_OUTPUT_LIMIT,
       index?: string,
+      offline = false,
     ) => {
       const remaining = deadline - clock();
       if (remaining <= 0)
@@ -6270,9 +6271,11 @@ const cleanup = {
         cwd,
         env: index
           ? { ...env, GIT_INDEX_FILE: index }
-          : capture
-            ? { ...env, GIT_NO_LAZY_FETCH: "1" }
-            : env,
+          : offline
+            ? { ...env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" }
+            : capture
+              ? { ...env, GIT_NO_LAZY_FETCH: "1" }
+              : env,
         signal,
         timeoutMs: Math.min(20000, remaining),
         maxOutputBytes,
@@ -6304,6 +6307,7 @@ const cleanup = {
       github = false,
       optional = false,
       maxOutputBytes = MERGE_FILE_OUTPUT_LIMIT,
+      offline = false,
     ) => {
       const result = await execute(
         args,
@@ -6313,6 +6317,8 @@ const cleanup = {
         false,
         undefined,
         maxOutputBytes,
+        undefined,
+        offline,
       );
       if (result.exitCode !== 0) {
         if (optional) return "";
@@ -7155,7 +7161,7 @@ const cleanup = {
                 ),
             retained,
             (args, cwd) =>
-              run(args, cwd, false, false, RELEASE_INDEX_OUTPUT_BYTES),
+              run(args, cwd, false, false, RELEASE_INDEX_OUTPUT_BYTES, true),
             (message) => refuse("INPUT_CONFLICT", message),
           );
         } else forceSubmodule = false;

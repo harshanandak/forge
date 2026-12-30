@@ -13,15 +13,10 @@ export async function checkLaneModules(
 ): Promise<boolean> {
   let remaining = 128;
   const options =
-    "--no-optional-locks --no-replace-objects --no-lazy-fetch -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false".split(
+    "--no-optional-locks --no-replace-objects -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false".split(
       " ",
     );
-  const check = async (
-    path: string,
-    depth: number,
-    directory?: string,
-    data?: string,
-  ) => {
+  const check = async (path: string, depth: number, directory?: string) => {
     if (--remaining < 0 || depth > 8)
       return refuse(path + ": submodule inspection limit exceeded");
     const cwd = directory ? lane : lane + "/" + path;
@@ -38,11 +33,7 @@ export async function checkLaneModules(
       }
     };
     const state = directory ? "worktree" : files.lane(lane, lanes, path);
-    if (
-      (state === "missing" || state === "empty") &&
-      !(data && files.inspect(data, "common"))
-    )
-      return;
+    if (state === "missing" || state === "empty") return;
     if (
       state !== "worktree" ||
       (!directory && (await git("rev-parse", "--show-prefix")))
@@ -68,7 +59,7 @@ export async function checkLaneModules(
     );
     if (filters.length > 64) refuse(path + ": too many submodule filters");
     const nested = await git("ls-files", "--stage", "-v", "-z");
-    await walk(nested, path + "/", depth + 1, data && data + "/modules");
+    await walk(nested, path + "/", depth + 1);
     if (
       nested.split("\0").some((row) => /^[a-zS] /.test(row)) ||
       (await git(
@@ -86,24 +77,18 @@ export async function checkLaneModules(
         path + ": move uncommitted or untracked submodule files before closing",
       );
   };
-  async function walk(
-    entries: string,
-    prefix: string,
-    depth: number,
-    base?: string,
-  ) {
+  async function walk(entries: string, prefix: string, depth: number) {
     let found = false;
     for (const row of entries.split("\0")) {
       if (!/^(?:. )?160000 /.test(row)) continue;
-      const name = row.slice(row.indexOf("\t") + 1);
-      const path = prefix + name;
+      const path = prefix + row.slice(row.indexOf("\t") + 1);
       if (
         !row.includes("\t") ||
         path.includes("\ufffd") ||
         files.safeLanePath?.(path) === false
       )
         refuse(path + ": unreadable submodule path");
-      await check(path, depth, undefined, base && base + "/" + name);
+      await check(path, depth);
       found = true;
     }
     return found;
@@ -128,7 +113,7 @@ export async function checkLaneModules(
       }
     }
   }
-  const linked = await walk(index, "", 1, storage);
+  const linked = await walk(index, "", 1);
   if (storage) await retained(storage, "", 1);
   return linked || !!storage;
 }
