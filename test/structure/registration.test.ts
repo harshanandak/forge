@@ -36,14 +36,14 @@ export type ContextIndex = Work.context.ContextIndex;
 export const requireWork = registration("forge/work", new URL("./blocks/work/read-host.ts", import.meta.url));
 `;
 const paths = ["./blocks/check/host.ts", "./blocks/cloud/host.ts"];
-test("private generic registrations and helper functions preserve every entry", () => {
-  expect(registrationEntries(groups)).toEqual(paths);
-  expect(registrationEntries(work)).toEqual([
+test("private generic registrations and helper functions preserve every entry", async () => {
+  expect(await registrationEntries(groups)).toEqual(paths);
+  expect(await registrationEntries(work)).toEqual([
     ...paths,
     "./blocks/work/read-host.ts",
   ]);
   expect(
-    registrationEntries(
+    await registrationEntries(
       work +
         `export function adapterRegistration() {
  return registration<{ adapterSchema: JsonSchema }>("forge/agent", new URL("./blocks/agent/host.ts", import.meta.url));
@@ -64,13 +64,20 @@ for (const [name, text] of Object.entries({
   factory: groups + "createRequire(import.meta.url);",
   loader: groups.replace("load(resolved)", "load(path)"),
   require: groups + "function other() { require(path); }",
+  eval: groups + "eval(code);",
+  builtin: groups + "process.getBuiltinModule(name);",
+  requireKey: groups + 'other["require"](path);',
+  factoryKey: groups + 'other["createRequire"](path);',
+  shadow: groups + "const URL = other;",
+  parameter: groups + "function helper(URL: unknown) {}",
+  meta: groups + "const meta = import.meta;",
   dynamic: groups + "import(path);",
   id: groups.replace('"forge/cloud"', "id"),
 }))
   test(
     "registration refuses " + name,
-    () => {
-      expect(registrationEntries(text)).toBeUndefined();
+    async () => {
+      expect(await registrationEntries(text)).toBeUndefined();
     },
     5000,
   );
@@ -101,8 +108,8 @@ for (const folder of ["core", "surface"]) {
 }
 
 if (existsSync(registrationPath))
-  test("the shipped registration uses the reviewed loader and literal entries", () => {
+  test("the shipped registration uses the reviewed loader and literal entries", async () => {
     expect(
-      registrationEntries(readFileSync(registrationPath, "utf8")),
+      await registrationEntries(readFileSync(registrationPath, "utf8")),
     ).toBeDefined();
   }, 5000);

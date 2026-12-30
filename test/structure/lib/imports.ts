@@ -1,7 +1,4 @@
-import {
-  registrationEntries,
-  registrationPath,
-} from "../../../tools/ci/registration.ts";
+import { registrationPath } from "../../../tools/ci/registration.ts";
 import { builtinModules, isBuiltin } from "node:module";
 import { posix } from "node:path";
 import { FILESYSTEM_OWNERS } from "./filesystem-owners.ts";
@@ -93,11 +90,10 @@ export function parsedSource(file: SourceFile): string {
 export function importsOf(
   file: SourceFile,
   onNonliteral?: (loader?: "getBuiltinModule") => void,
+  entries?: readonly string[],
 ): string[] {
   if (!CODE_FILE.test(file.path)) return [];
-  const found = new Set<string>(
-    file.path === registrationPath ? registrationEntries(file.text) : undefined,
-  );
+  const found = new Set<string>(entries);
   // Keep type-only dependencies visible in JavaScript-named inputs too.
   const loader = /\.[jt]sx$/.test(file.path) ? "tsx" : "ts";
   const source = file.text.replace(/^\uFEFF/, "").replace(/^#![^\r\n]*/, "");
@@ -266,6 +262,7 @@ export function findDependencyViolations(
   files: readonly SourceFile[],
   pkg: PackageJson,
   adapters: readonly AdapterManifest[],
+  registered?: readonly string[],
 ): Violation[] {
   const violations: Violation[] = [];
   const knownPackages = declared(pkg);
@@ -369,9 +366,9 @@ export function findDependencyViolations(
           reportTeam(`manifest path "${target}" reaches removable team/`);
       }
     }
+    const entries = file.path === registrationPath ? registered : undefined;
     if (publicCode) {
       if (file.path === registrationPath) {
-        const entries = registrationEntries(file.text);
         if (!entries)
           reportTeam("Uninventoried registration loader or block entry");
         for (const entry of entries ?? []) {
@@ -392,17 +389,21 @@ export function findDependencyViolations(
         if (inTeam(posix.join(posix.dirname(file.path), slashPath(match[1]!))))
           reportTeam("triple-slash reference reaches removable team/");
     }
-    for (const specifier of importsOf(file, (loader) => {
-      if (!publicCode) return;
-      if (loader === "getBuiltinModule")
-        reportTeam(
-          "getBuiltinModule with a computed name can hide a dependency; use a string literal",
-        );
-      else if (!(file.path in TEAM_LOADING_SITES))
-        reportTeam(
-          "nonliteral module loading can hide team/; use literal imports and inject providers",
-        );
-    })) {
+    for (const specifier of importsOf(
+      file,
+      (loader) => {
+        if (!publicCode) return;
+        if (loader === "getBuiltinModule")
+          reportTeam(
+            "getBuiltinModule with a computed name can hide a dependency; use a string literal",
+          );
+        else if (!(file.path in TEAM_LOADING_SITES))
+          reportTeam(
+            "nonliteral module loading can hide team/; use literal imports and inject providers",
+          );
+      },
+      entries,
+    )) {
       const targets = specifier.startsWith(".")
         ? [
             posix.join(
