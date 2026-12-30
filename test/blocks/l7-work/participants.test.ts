@@ -150,8 +150,11 @@ async function project() {
       }),
   };
 }
-async function refused(code: string, action: () => unknown) {
-  const before = p.snapshot();
+async function refused(
+  code: string,
+  action: () => unknown,
+  before = p.snapshot(),
+) {
   let error: unknown;
   try {
     await action();
@@ -214,15 +217,20 @@ test("participants cannot invite, update, release or close the coordinator's iss
   await collaborate();
   for (const caller of [B, C]) {
     await p.call("join", caller);
+    const before = p.snapshot();
+    const expectRevision = p.owner.get(ns, "issue:work-1")!.revision;
     for (const op of ["invite", "update", "release", "close"])
-      await refused("LEASE_NOT_HELD", () =>
-        p.call(op, caller, {
-          session: D.session.id,
-          device: D.session.device,
-          title: "unauthorized",
-          expectRevision: p.owner.get(ns, "issue:work-1")!.revision,
-          withoutReceipt: "contract fixture",
-        }),
+      await refused(
+        "LEASE_NOT_HELD",
+        () =>
+          p.call(op, caller, {
+            session: D.session.id,
+            device: D.session.device,
+            title: "unauthorized",
+            expectRevision,
+            withoutReceipt: "contract fixture",
+          }),
+        before,
       );
   }
   expect((await p.call<View>("show")).status).toBe("open");
