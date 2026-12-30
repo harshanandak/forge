@@ -77,6 +77,18 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "mesh.settings": {
+      "args": ["mode"],
+      "input": "schemas/settings-input.json",
+      "output": "schemas/files-input.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write", "external:process"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "mesh.list": {
       "args": ["name", "path"],
       "input": "schemas/list-input.json",

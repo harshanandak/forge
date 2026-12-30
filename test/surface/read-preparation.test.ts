@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import { runCli } from "../../src/surface/cli.ts";
 import { discoveryOperations } from "../../src/surface/discovery.ts";
-import type { SurfaceCatalog } from "../../src/surface/catalog.ts";
+import {
+  listedCatalog,
+  type SurfaceCatalog,
+} from "../../src/surface/catalog.ts";
 import { candidate, fakeCatalog } from "./fixtures/catalog.ts";
 
 test("a CLI read prepares discovery once for parsing and dispatch", async () => {
@@ -117,4 +120,49 @@ test("a CLI write on a class catalog keeps prototype methods and lists once", as
   expect(catalog.preparations).toBe(1);
   expect(catalog.admitted).toEqual(["example.org/sample:sample.write"]);
   expect(catalog.calls).toEqual(["sample.write"]);
+}, 1000);
+
+test("a block disabled after listing keeps its hint without another list", async () => {
+  let lists = 0;
+  const hint =
+    "Enable the forge/sample block in .forge/config.yaml to use sample.";
+  const catalog: SurfaceCatalog = {
+    ...fakeCatalog([], {
+      ok: false,
+      status: "FAIL",
+      error: {
+        code: "UNKNOWN_COMMAND",
+        message: "Operation is not assembled",
+        retry: "never",
+      },
+      warnings: [],
+    }),
+    list() {
+      lists++;
+      return lists === 1
+        ? [candidate("sample.write", { effects: ["project:write"] })]
+        : [];
+    },
+    disabledBlockHint(noun) {
+      return noun === "sample" ? hint : undefined;
+    },
+  };
+  const response = await runCli(catalog, ["sample", "write", "hello"]);
+  expect(JSON.parse(response.stdout)).toMatchObject({
+    error: { code: "UNKNOWN_COMMAND", hint },
+  });
+  expect(lists).toBe(1);
+}, 1000);
+
+test("a catalog read forwards prototype foreground checks with their receiver", () => {
+  class ForegroundCatalog extends ClassCatalog {
+    #foreground = "sample.echo";
+    isForegroundOnly(op: string) {
+      return op === this.#foreground;
+    }
+  }
+  const catalog = new ForegroundCatalog([candidate()]);
+  const view = listedCatalog(catalog, catalog.list());
+  expect(view.isForegroundOnly("sample.echo")).toBe(true);
+  expect(catalog.preparations).toBe(1);
 }, 1000);

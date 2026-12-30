@@ -289,6 +289,8 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   LEASE_STALE: ["reconcile_first"],
   LEASE_NOT_HELD: ["reconcile_first"],
   LEASE_EXPIRED: ["reconcile_first"],
+  OUTBOX_ACK_NOT_RECORDED: ["reconcile_first"],
+  OUTBOX_CONFLICT_NOT_RECORDED: ["reconcile_first"],
   EFFECT_UNCERTAIN: ["reconcile_first"],
   STALE_SNAPSHOT: ["reconcile_first"],
   PROCESS_CLEANUP_FAILED: ["reconcile_first"],

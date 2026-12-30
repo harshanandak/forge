@@ -1,6 +1,10 @@
 import { type KeyObject, createPublicKey } from "node:crypto";
 import { ForgeFailure } from "./failure.ts";
 
+function isAbsolutePath(value: string): boolean {
+  return /^(?:\/|\\\\[^\\/]|[A-Za-z]:[/\\])/.test(value);
+}
+
 export function invalidMeshConfig(): never {
   throw new ForgeFailure({
     code: "INPUT_INVALID",
@@ -135,6 +139,7 @@ export function validateMeshNodeConfig(raw: unknown): MeshNodeConfig {
     v,
     enabled: e,
     files,
+    settings: s,
     role: r = "off",
     nodeId: id,
     transports: t = {},
@@ -143,6 +148,7 @@ export function validateMeshNodeConfig(raw: unknown): MeshNodeConfig {
   } = fields(raw, [
     "v",
     "files",
+    "settings",
     "enabled",
     "role",
     "nodeId",
@@ -160,6 +166,15 @@ export function validateMeshNodeConfig(raw: unknown): MeshNodeConfig {
     peers.some((p) => p.nodeId === nodeId)
   )
     invalidMeshConfig();
+  const settings =
+    s === undefined
+      ? undefined
+      : typeof s === "string" &&
+          s.length <= 4096 &&
+          isAbsolutePath(s) &&
+          !hasControlChar(s)
+        ? s
+        : invalidMeshConfig();
   const { lan, tailscale, ssh } = fields(t, ["lan", "tailscale", "ssh"]);
   const {
     enabled: active,
@@ -171,6 +186,7 @@ export function validateMeshNodeConfig(raw: unknown): MeshNodeConfig {
     enabled,
     role: localRole,
     ...(flag(files) && { files: true as const }),
+    ...(settings && { settings }),
     ...(nodeId && { nodeId }),
     transports: {
       lan: transport(lan),
@@ -212,6 +228,7 @@ interface Peer {
 export interface MeshNodeConfig {
   v: 1;
   files?: true;
+  settings?: string;
   enabled: boolean;
   role: "off" | Peer["role"];
   nodeId?: string;

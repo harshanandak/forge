@@ -209,9 +209,22 @@ Confirm `forge mesh files off` on the desk to stop listing immediately.
 ### Extra command rules
 
 For optional Git approvals, run `forge mesh guard set templates/mesh-guard-git.json`
-from the Forge package directory. The starter covers force pushes (including
-`-f` and `--force-with-lease`) and commits or pushes with `--no-verify`.
-It stays off until you confirm the replacement.
+from the Forge package directory. The starter asks before a command segment
+containing `git push` with `--force`, `-f`, `--force-with-lease` or
+`--no-verify`, or `git commit` with `--no-verify`. An option word also matches
+its attached `=value` form (such as `--force-with-lease=refs/heads/main`), not
+longer option names that share a prefix (such as `--force-if-includes`). Rules
+inspect nested shells up to 3 levels deep and stop looking deeper above that
+without refusing: `sh`, `bash`, `zsh` or `dash` followed by an option matching
+`-c` anywhere in a segment counts as nested text, and so do `cmd`, `pwsh` and
+`powershell` (tokens containing whitespace or shell separators after their
+command flag stay quoted as single words). Inside an unquoted heredoc body, `$(...)`
+and backtick substitutions are looked into; inside a quoted heredoc body
+(`<<'EOF'`, `<<"EOF"`, `<<\EOF`), they are not. The starter does not catch a
+push whose refspec starts with `+` (such as `git push origin +HEAD:main`),
+`--force-if-includes` alone, combined short flags (such as `-fu`), Git aliases,
+or commands hidden inside variables, encodings or deeper shells. It stays off
+until you confirm the replacement.
 
 On the answering device, save this JSON array as `rules.json` to refuse
 commands containing both words in one command segment.
@@ -238,3 +251,9 @@ Shells are `bash`, `powershell` and `cmd`. An allowed command has a null rule.
 A `require_approval` match reports `needs approval`.
 If private `mesh-guard.json` is unreadable or damaged, checks fail until you
 repair it locally. This stops honest mistakes and is not a sandbox.
+
+## Share settings with another device
+
+Confirm `forge mesh settings on` in your settings folder (or `--path <dir>`) to
+share committed bundles (at most 8 MiB, secret-free) while listening. Starts off
+and blocks pairing new devices. Run `forge mesh settings off` to stop.

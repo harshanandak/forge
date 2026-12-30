@@ -52,6 +52,24 @@ function nameProblem(path: string): ConfigProblem | undefined {
     : undefined;
 }
 
+function scanSource(
+  path: string,
+  bytes: Uint8Array,
+  source: Source,
+): ConfigProblem[] {
+  const text =
+    source.text ?? new TextDecoder("latin1").decode(bytes).replaceAll("\0", "");
+  const randomness = source.text !== undefined && path !== PIN_PATH;
+  return scanText(path, text, randomness);
+}
+
+export function scanFileBytes(
+  path: string,
+  bytes: Uint8Array,
+): ConfigProblem[] {
+  return scanSource(path, bytes, readSource(bytes));
+}
+
 export function readSources(files: ReadonlyMap<string, Uint8Array>): {
   readonly sources: ReadonlyMap<string, Source>;
   readonly problems: readonly ConfigProblem[];
@@ -66,11 +84,7 @@ export function readSources(files: ReadonlyMap<string, Uint8Array>): {
     }
     const source = readSource(bytes);
     sources.set(path, source);
-    const text =
-      source.text ??
-      new TextDecoder("latin1").decode(bytes).replaceAll("\0", "");
-    const randomness = source.text !== undefined && path !== PIN_PATH;
-    problems.push(...scanText(path, text, randomness));
+    problems.push(...scanSource(path, bytes, source));
   }
   return { sources, problems };
 }

@@ -53,14 +53,12 @@ test("the package includes the borrowed skills' license notice", () => {
   expect(pkg.files).toContain("CREDITS");
 }, 30_000);
 
-test("sources use only syntax Node can strip", () => {
+test("sources use only syntax Node can strip", async () => {
   const paths = listRepoFiles().filter(
     (p) => CODE_FILE.test(p) && !p.startsWith("test/structure/"),
   );
   const files = readRepoFiles(paths);
-  expect(
-    format(files.flatMap((f) => findNonErasableSyntax(f.path, f.text))),
-  ).toEqual([]);
+  expect(format(await findNonErasableSyntax(files))).toEqual([]);
 }, 30_000);
 
 test("the guard accepts the agreed shape", () => {
@@ -118,7 +116,7 @@ test("the guard rejects scripts that can hide a failed check", () => {
   expect(bad("test", "bun test --timeout 30000 && bun test")).toBe(0);
 }, 30_000);
 
-test("the guard rejects loosened compiler options and non-erasable syntax", () => {
+test("the guard rejects loosened compiler options and non-erasable syntax", async () => {
   const options = {
     ...goodTsconfig.compilerOptions,
     strict: false,
@@ -128,21 +126,59 @@ test("the guard rejects loosened compiler options and non-erasable syntax", () =
     findPackageShapeViolations(good, { compilerOptions: options }),
   ).toHaveLength(2);
   expect(
-    findNonErasableSyntax("a.ts", "export enum Color { Red }\n"),
+    await findNonErasableSyntax([
+      { path: "a.ts", text: "export enum Color { Red }\n" },
+    ]),
   ).toHaveLength(1);
   expect(
-    findNonErasableSyntax("a.ts", "namespace N { export const a = 1; }\n"),
+    await findNonErasableSyntax([
+      { path: "a.ts", text: "namespace N { export const a = 1; }\n" },
+    ]),
   ).toHaveLength(1);
   expect(
-    findNonErasableSyntax(
-      "a.ts",
-      "class A { constructor(private x: number) {} }\n",
-    ),
+    await findNonErasableSyntax([
+      { path: "a.ts", text: "class A { constructor(private x: number) {} }\n" },
+    ]),
   ).toHaveLength(1);
-  expect(findNonErasableSyntax("a.ts", "@sealed\nclass A {}\n")).toHaveLength(
-    1,
-  );
+  expect(
+    await findNonErasableSyntax([
+      { path: "a.ts", text: "@sealed\nclass A {}\n" },
+    ]),
+  ).toHaveLength(1);
   const fine =
     "export type Color = 'red';\nclass A { constructor(x: number) {} }\n";
-  expect(findNonErasableSyntax("a.ts", fine)).toEqual([]);
+  expect(await findNonErasableSyntax([{ path: "a.ts", text: fine }])).toEqual(
+    [],
+  );
 }, 30_000);
+
+test("only constructor parameter modifiers create parameter properties", async () => {
+  const rejected = [
+    "public x",
+    "private x",
+    "protected x",
+    "readonly x",
+    "override x",
+    "@inject() readonly x",
+    "\nprivate readonly x",
+    "a = fn(1, 2), public override readonly x",
+  ];
+  const accepted = [
+    "entries: readonly Entry[]",
+    "fn: (items: readonly Entry[]) => void",
+    "x = [] as readonly Entry[]",
+    "x = 'private value'",
+    "readonly: number",
+  ];
+  const files = [...rejected, ...accepted].map((params, i) => ({
+    path: i + ".ts",
+    text: `class A { constructor(${params}) {} }`,
+  }));
+  const violations = await findNonErasableSyntax(files);
+  expect(
+    violations
+      .filter((v) => v.message.includes("parameter property"))
+      .map((v) => v.file)
+      .sort(),
+  ).toEqual(rejected.map((_, i) => i + ".ts"));
+}, 30000);

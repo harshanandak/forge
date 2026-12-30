@@ -9,7 +9,7 @@ import {
   appendStreams,
   readStreams,
   BATCH_SIZE,
-  BODY_BYTES,
+  parseStreamBody,
   RevisionConflict,
   StreamBehind,
   StreamInputError,
@@ -91,11 +91,27 @@ export function streamReply(
         );
       return { status: 200, body: { ok: true, value: page } };
     }
-    const { items } = fields(input, ["items"]);
+    const { items, expectedEpoch } = fields(input, ["items", "expectedEpoch"]);
+    if (expectedEpoch !== undefined && typeof expectedEpoch !== "string")
+      throw fail("INPUT_INVALID", "Invalid expected epoch");
     if (!Array.isArray(items) || !items.length || items.length > BATCH_SIZE)
       throw fail("INPUT_INVALID", "Invalid stream batch size");
+    if (
+      items.some(
+        (item: unknown) =>
+          item &&
+          typeof item === "object" &&
+          "author" in item &&
+          item.author !== author,
+      )
+    )
+      return refusal(
+        "INPUT_INVALID",
+        "Stream author does not match the signed-in account",
+      );
     const batch = items.map((raw: unknown) => {
       const item = fields(raw, [
+        "author",
         "scope",
         "block",
         "name",
@@ -118,7 +134,7 @@ export function streamReply(
         );
       if (typeof item.body !== "string" || typeof item.block !== "string")
         throw fail("INPUT_INVALID", "Invalid stream item");
-      parse(item.body, BODY_BYTES);
+      parseStreamBody(item.body);
       return { ...item, device: token.device, author } as StreamItem;
     });
     const value = appendStreams(
@@ -127,7 +143,12 @@ export function streamReply(
       batch,
       undefined,
       beforeWrite,
-    );
+      expectedEpoch,
+    ).map((receipt, index) => ({
+      ...receipt,
+      device: token.device,
+      sequence: batch[index]!.sequence,
+    }));
     return { status: 200, body: { ok: true, value } };
   } catch (error) {
     if (error instanceof RevisionConflict)

@@ -8,6 +8,7 @@ const mode = process.argv[2];
 const delayMs = Number(process.argv[3] ?? 0);
 const pidFile = process.argv[4];
 if (pidFile) appendFileSync(pidFile, process.pid + "\n");
+if (mode === "exit-early") process.exit(7);
 if (mode === "flood" || mode === "long") {
   if (mode === "long") send({ id: "x".repeat(129), method: "roots/list" });
   else for (let id = 0; id < 10000; id++) send({ id, method: "roots/list" });

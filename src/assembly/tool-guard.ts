@@ -1,4 +1,5 @@
 import * as guard from "#guard-rules";
+import { commandSegments } from "./command-words.ts";
 type Location = Record<"homeDir" | "forgeDir" | "platform", string>;
 export type ToolCall = Location &
   Record<"server" | "tool", string> & { arguments: Record<string, unknown> };
@@ -99,6 +100,9 @@ export function validateRules(value: unknown): UserRule[] {
   return value as UserRule[];
 }
 type Rules = readonly UserRule[];
+const matchesWord = (text: string, word: string) =>
+  text === word ||
+  (/^--?[^-=][^=]*$/.test(word) && text.startsWith(word + "="));
 export function checkCall(c: ToolCall, rules: Rules = []): CallDecision {
   try {
     return judge(c, rules);
@@ -148,6 +152,15 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
     }
   }
   const any = desktop ? commands.concat(files) : commands;
+  const segmented = new Map<string, ReturnType<typeof commandSegments>>();
+  const getSegments = (x: string) => {
+    let segs = segmented.get(x);
+    if (!segs) {
+      segs = commandSegments(x);
+      segmented.set(x, segs);
+    }
+    return segs;
+  };
   let decision: CallDecision = run;
   for (const [i, r] of rules.entries()) {
     if (r.tool && r.tool !== tool) continue;
@@ -155,13 +168,11 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
     const inputs = { command: commands, path: files, any }[field];
     const match = words
       ? inputs.some((x) =>
-          guard
-            .segments(x)
-            .some((tokens) =>
-              words.every((word) =>
-                tokens.some((token) => token.text === word),
-              ),
+          getSegments(x).some((tokens) =>
+            words.every((word) =>
+              tokens.some((token) => matchesWord(token.text, word)),
             ),
+          ),
         )
       : pathPrefixes.some((p) => inputs.some((x) => within(norm(x), norm(p))));
     if (match) {
