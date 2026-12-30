@@ -76,7 +76,7 @@ export interface ConfigEnvironment extends StoreDeps, BlockLookup {
   readonly codec: ConfigCodecPort;
   readonly clock: ClockPort;
   /** Observations from the installed detector operations, read afresh on every call. */
-  readonly detect: () => readonly unknown[];
+  readonly detect: (attached?: readonly string[]) => readonly unknown[];
   readonly limits?: ParseLimits;
 }
 
@@ -555,7 +555,12 @@ export interface DetectResult {
 }
 
 export function createConfig(env: ConfigEnvironment): ConfigApi {
-  const derive = (): DerivedLayer => deriveLayer(env.detect());
+  const derive = (document: JsonObject | undefined): DerivedLayer =>
+    deriveLayer(
+      env.detect(
+        Object.keys(isObject(document?.blocks) ? document.blocks : {}),
+      ),
+    );
 
   const edit = (
     op: string,
@@ -578,7 +583,6 @@ export function createConfig(env: ConfigEnvironment): ConfigApi {
   return {
     show(input = {}) {
       const current = readProject(env);
-      const derived = derive();
       const invocation: InvocationValue[] = (input.invocation ?? [])
         .filter((step) => step.op === "set")
         .map((step) => {
@@ -605,6 +609,7 @@ export function createConfig(env: ConfigEnvironment): ConfigApi {
           segments,
           value,
         }));
+      const derived = derive(document);
       const layers = resolve(env, document, implied, derived, kept);
       const blocks = isObject(document?.blocks) ? document.blocks : {};
       const instances: Instance[] = [];
@@ -647,7 +652,7 @@ export function createConfig(env: ConfigEnvironment): ConfigApi {
         env,
         current.format,
       );
-      const layers = resolve(env, document, implied, derive());
+      const layers = resolve(env, document, implied, derive(document));
       const entries = entriesAt(layers, segments);
       const set = hasIn(layers.effective, segments);
       const owner = ownerOf(entries, segments, set);
@@ -662,7 +667,7 @@ export function createConfig(env: ConfigEnvironment): ConfigApi {
     },
 
     detect() {
-      const derived = derive();
+      const derived = deriveLayer(env.detect());
       return {
         observations: resolveLayers(derived, undefined).entries,
         ignored: derived.ignored,

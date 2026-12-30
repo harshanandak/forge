@@ -1279,7 +1279,6 @@ async function assemble(
   // `derived` holds what git answers for this call (the id prefix): an invocation asks git each
   // time, so a long-lived server follows a changed origin; listings leave it to its default.
   type CallScope = {
-    readonly listing: boolean;
     inProject: boolean;
     readonly derived: readonly DetectionObservation[];
     readonly setupGeneration: number;
@@ -1556,10 +1555,7 @@ async function assemble(
         : [],
     );
   }
-  function callScope(
-    derived: readonly DetectionObservation[] = [],
-    listing = false,
-  ): CallScope {
+  function callScope(derived: readonly DetectionObservation[] = []): CallScope {
     const warnings: Array<ResultEnvelope["warnings"][number]> = [];
     const ignoredConfig = new Map<
       string,
@@ -1646,8 +1642,10 @@ async function assemble(
       projectRoot: root,
       codec: yamlConfigCodec,
       clock: { now: () => Date.now() },
-      detect: () =>
-        listing ? derived : [...projectObservations(), ...derived],
+      detect: (attached?: readonly string[]) =>
+        attached?.length === 0
+          ? derived
+          : [...projectObservations(), ...derived],
       templates: shipped,
       commandsFor: (declaredOp: string) =>
         commandsFor(snapshot(callScope()).candidates, declaredOp),
@@ -1703,7 +1701,6 @@ async function assemble(
       },
     };
     const scope: CallScope = {
-      listing,
       inProject,
       derived,
       setupGeneration,
@@ -1715,14 +1712,12 @@ async function assemble(
       warnUnknownConfig: environment.warnUnknownConfig,
       captured,
       shipped,
-      config: listing
-        ? createConfig(environment)
-        : rememberingShow(
-            createConfig(environment),
-            derived,
-            inProject,
-            setupGeneration,
-          ),
+      config: rememberingShow(
+        createConfig(environment),
+        derived,
+        inProject,
+        setupGeneration,
+      ),
       configOperations: createConfigOperations(environment),
     };
     return scope;
@@ -2655,7 +2650,6 @@ async function assemble(
     reportMode: "default" | "configured" = "default",
   ): ReturnType<typeof buildSnapshot> {
     const cacheable =
-      !call.listing &&
       !invalidMemoryConfig &&
       configuredShow === undefined &&
       reportMode === "default";
@@ -3071,7 +3065,7 @@ async function assemble(
     list(requestedOp) {
       if (options.singleFlight && invoking === 0)
         beforeExecution = { current: settingsCheck(), shows: new Map() };
-      const call = callScope([], !mcp);
+      const call = callScope();
       if (mcp) {
         const current = mcpSnapshot(call);
         return mcpListedCandidates(current);
@@ -3107,7 +3101,7 @@ async function assemble(
         )
       ) {
         try {
-          const project = snapshot(callScope([], true));
+          const project = snapshot(callScope());
           candidates.unshift(
             ...project.candidates.filter(
               (entry) => !DEVICE_MEMORY_OPS.has(entry.op),

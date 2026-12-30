@@ -1,5 +1,71 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const cli = fileURLToPath(new URL("../../bin/forge.ts", import.meta.url));
+
+function inFolder(run: (cwd: string) => void) {
+  const cwd = mkdtempSync(join(tmpdir(), "forge-discovery-"));
+  try {
+    run(cwd);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+test("CLI lists check run with commands detected from package scripts", () => {
+  inFolder((cwd) => {
+    mkdirSync(join(cwd, ".forge"));
+    writeFileSync(
+      join(cwd, ".forge/config.yaml"),
+      "schemaVersion: forge.config/1\nblocks:\n  check:\n    source: { builtin: forge/check }\n",
+    );
+    writeFileSync(
+      join(cwd, "package.json"),
+      JSON.stringify({
+        packageManager: "npm@10.0.0",
+        scripts: { test: "node --test" },
+      }),
+    );
+    const hook = `
+      const { blockCapture } = await import(${JSON.stringify(new URL("../../src/assembly/capture.ts", import.meta.url).href)});
+      const open = blockCapture.open.bind(blockCapture);
+      blockCapture.open = path => {
+        const handle = open(path);
+        return { ...handle, value: { ...handle.value, read: (name, budget) =>
+          name === "entry.cjs" ? new TextEncoder().encode("module.exports={};") : handle.value.read(name, budget) } };
+      };
+    `;
+    const output = execFileSync(
+      "node",
+      [
+        "--import",
+        "data:text/javascript," + encodeURIComponent(hook),
+        cli,
+        "catalog",
+        "list",
+        "--json",
+      ],
+      {
+        cwd,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          FORGE_DAEMON: "0",
+          FORGE_DEVICE_ROOT: join(cwd, "device"),
+        },
+      },
+    );
+    const catalog = JSON.parse(output) as { ok: boolean; result: unknown[] };
+    expect(catalog.ok).toBe(true);
+    expect(catalog.result).toContainEqual(
+      expect.objectContaining({ op: "check.run" }),
+    );
+  });
+}, 15_000);
 
 function withoutBlock(block: string, args: string[]) {
   const hook = `
@@ -56,15 +122,24 @@ for (const args of [["--help"], ["--version"], ["catalog", "list"]]) {
         }
       });
     `;
-    execFileSync(
-      "node",
-      [
-        "--import",
-        "data:text/javascript," + encodeURIComponent(hook),
-        "bin/forge.ts",
-        ...args,
-      ],
-      { env: { ...process.env, FORGE_DAEMON: "0" } },
+    inFolder((cwd) =>
+      execFileSync(
+        "node",
+        [
+          "--import",
+          "data:text/javascript," + encodeURIComponent(hook),
+          cli,
+          ...args,
+        ],
+        {
+          cwd,
+          env: {
+            ...process.env,
+            FORGE_DAEMON: "0",
+            FORGE_DEVICE_ROOT: join(cwd, "device"),
+          },
+        },
+      ),
     );
   }, 15_000);
 }
