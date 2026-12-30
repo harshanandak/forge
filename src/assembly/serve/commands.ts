@@ -490,17 +490,19 @@ function serveHomeFiles(dataDir: string): string[] {
     .map((name) => join(dataDir, name));
 }
 
+function transientServeEntry(file: string): boolean {
+  const name = serveHomeEntryName(basename(file));
+  return (
+    SQLITE_SIDE_SUFFIXES.some((suffix) => name.endsWith(suffix)) ||
+    ADMIN_TOKEN_TEMP_FILE.test(name)
+  );
+}
+
 export function checkedEntry<T>(file: string, check: () => T): T | undefined {
   try {
     return check();
   } catch (error) {
-    const name = serveHomeEntryName(basename(file));
-    if (
-      (SQLITE_SIDE_SUFFIXES.some((suffix) => name.endsWith(suffix)) ||
-        ADMIN_TOKEN_TEMP_FILE.test(name)) &&
-      !inspect(file)
-    )
-      return undefined;
+    if (transientServeEntry(file) && !inspect(file)) return undefined;
     throw error;
   }
 }
@@ -529,6 +531,26 @@ function checkServeHomeFiles(
     }
   }
   return { hasToken, toHarden };
+}
+
+function hasServeLock(dataDir: string): boolean {
+  try {
+    const lock = join(dataDir, "serve.lock.sqlite");
+    if (!inspect(lock)) return false;
+    const native = windowsPrivateFiles();
+    requirePrivateEntry(native, dataDir, true, true);
+    requirePrivateEntry(native, lock, false, true);
+    for (const suffix of SQLITE_SIDE_SUFFIXES) {
+      const side = lock + suffix;
+      if (inspect(side))
+        checkedEntry(side, () =>
+          requirePrivateEntry(native, side, false, true),
+        );
+    }
+    return true;
+  } catch (error) {
+    refuse("UNAVAILABLE", homeFailure(accessKind(error)));
+  }
 }
 
 async function secureServeUpHome(dataDir: string): Promise<void> {
@@ -568,12 +590,20 @@ async function secureServeUpHome(dataDir: string): Promise<void> {
       if (remaining.length > 0) {
         const processPort = createProcessPort({ supervision: ACL_SUPERVISION });
         const env = process.env as Readonly<Record<string, string>>;
-        for (let i = 0; i < remaining.length; i += ACL_TARGET_LIMIT)
+        const durable = remaining.filter((file) => !transientServeEntry(file));
+        for (let i = 0; i < durable.length; i += ACL_TARGET_LIMIT)
           await hardenPrivatePaths(
-            remaining.slice(i, i + ACL_TARGET_LIMIT),
+            durable.slice(i, i + ACL_TARGET_LIMIT),
             processPort,
             env,
           );
+        for (const file of remaining.filter(transientServeEntry)) {
+          try {
+            await hardenPrivatePaths([file], processPort, env);
+          } catch (error) {
+            if (inspect(file)) throw error;
+          }
+        }
       }
     }
     verify.directory(dataDir);
@@ -687,10 +717,11 @@ const handler =
       !pathExists(join(dataDir, "serve.lock.sqlite"))
     )
       refuseUninitialized();
-    if (declaredOp === "serve.up") {
-      requireServeHomeFolder(dataDir);
-      if (process.platform === "win32") await secureServeUpHome(dataDir);
-    }
+    if (declaredOp === "serve.up") requireServeHomeFolder(dataDir);
+    const secureHome =
+      declaredOp === "serve.up" && process.platform === "win32";
+    const lockFirst = secureHome && hasServeLock(dataDir);
+    if (secureHome && !lockFirst) await secureServeUpHome(dataDir);
     const lock = await (
       declaredOp === "serve.up" || declaredOp === "serve.start"
         ? acquireServeUpLock
@@ -698,6 +729,7 @@ const handler =
     )(dataDir);
     let meta: OpenMeta;
     try {
+      if (lockFirst) await secureServeUpHome(dataDir);
       if ((readOnly || existingOnly) && !registryExists())
         refuseUninitialized();
       meta = await openMeta(dataDir, readOnly);

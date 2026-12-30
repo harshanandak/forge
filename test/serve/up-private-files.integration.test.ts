@@ -1456,9 +1456,9 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
-for (const wideWal of [false, true])
+for (const stage of ["private", "wide", "hardening"] as const)
   test.skipIf(process.platform !== "win32")(
-    `serve up continues when a ${wideWal ? "wide" : "private"} side file vanishes while protecting the home folder`,
+    `serve up continues when a side file vanishes during home protection (${stage})`,
     withWideRoot((_root, data, native) => {
       mkdirSync(data);
       const wideDir = `D:P(A;OICI;FA;;;${native.sid})(A;OICI;0x1301bf;;;AU)`;
@@ -1501,7 +1501,7 @@ for (const wideWal of [false, true])
         const walPath = ${JSON.stringify(walPath)};
         const beforeData = ${JSON.stringify(beforeData)};
         const priv = ${JSON.stringify(priv)};
-        const walAcl = ${JSON.stringify(wideWal ? wide : priv)};
+        const walAcl = ${JSON.stringify(stage === "private" ? priv : wide)};
         let dirAcl = beforeData;
         const acls = new Map([[metaPath, priv], [walPath, walAcl]]);
         const hardenPaths = [];
@@ -1512,6 +1512,7 @@ for (const wideWal of [false, true])
           protect: (path, sddl) => {
             if (path === data) {
               dirAcl = sddl;
+              if (${stage === "hardening"}) return;
               unlinkSync(walPath);
               acls.delete(walPath);
             }
@@ -1523,6 +1524,10 @@ for (const wideWal of [false, true])
         mock.module(${JSON.stringify(privateAclPath)}, () => ({
           hardenPrivatePaths: async (paths) => {
             hardenPaths.push(...paths);
+            if (paths.includes(walPath)) {
+              unlinkSync(walPath);
+              throw new Error("sidecar vanished");
+            }
             for (const path of paths) acls.set(path, priv);
           },
         }));
@@ -1554,7 +1559,7 @@ for (const wideWal of [false, true])
         }
         assert.ok(failure?.error, "expected ForgeFailure");
         assert.match(failure.error.message, /Restore your private copy of admin\\.token/);
-        assert.deepEqual(hardenPaths, []);
+        assert.deepEqual(hardenPaths, ${stage === "hardening"} ? [walPath] : []);
       `;
       const result = spawnSync(process.execPath, ["--eval", script], {
         encoding: "utf8",

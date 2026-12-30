@@ -42,9 +42,10 @@ import { freePort } from "./support.ts";
 const { foreground } = (await import(
   new URL("../../dist/src/assembly/serve/commands.js", import.meta.url).href
 )) as typeof import("../../src/assembly/serve/commands.ts");
-const { acquireServeExclusiveLock } = (await import(
+const { acquireServeExclusiveLock, acquireServeUpLock } = (await import(
   new URL("../../dist/src/assembly/serve/backup.js", import.meta.url).href
 )) as {
+  acquireServeUpLock: (dataDir: string) => Promise<{ release(): void }>;
   acquireServeExclusiveLock: (dataDir: string) => Promise<{ release(): void }>;
 };
 const { ForgeFailure } = (await import(
@@ -299,6 +300,32 @@ test("backup and restore keep who placed a hold and the restored hold can be rel
     }
   });
 }, 30_000);
+
+test.skipIf(process.platform !== "win32")(
+  "serve.up checks the startup lock before inspecting a busy sidecar",
+  async () => {
+    await withTempDir(async (root) => {
+      const dataDir = join(root, "data");
+      await seeded(dataDir);
+      const lock = await acquireServeUpLock(dataDir);
+      const sidecar = join(dataDir, "busy.sqlite-wal");
+      mkdirSync(sidecar);
+      const up = () =>
+        invoke(
+          "serve.up",
+          { dataDir, project: "proj", port: 0 },
+          { signal: AbortSignal.abort() },
+        );
+      try {
+        await expect(up()).rejects.toThrow("already starting or running");
+      } finally {
+        lock.release();
+      }
+      await expect(up()).rejects.toThrow("could not be made private");
+    });
+  },
+  30000,
+);
 
 for (const [first, second] of [
   ["serve.start", "serve.start"],
