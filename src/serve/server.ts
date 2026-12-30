@@ -105,6 +105,8 @@ export interface ServeTimerHandle {
 export interface ServeTimers {
   setInterval(callback: () => void, delayMs: number): ServeTimerHandle;
   clearInterval(handle: ServeTimerHandle): void;
+  setTimeout?(callback: () => void, delayMs: number): ServeTimerHandle;
+  clearTimeout?(handle: ServeTimerHandle): void;
 }
 
 const hostTimers: ServeTimers = {
@@ -116,6 +118,16 @@ const hostTimers: ServeTimers = {
     };
   },
   clearInterval(handle) {
+    handle.cancel();
+  },
+  setTimeout(callback, delayMs) {
+    const timer = setTimeout(callback, delayMs);
+    return {
+      cancel: () => clearTimeout(timer),
+      unref: () => timer.unref(),
+    };
+  },
+  clearTimeout(handle) {
     handle.cancel();
   },
 };
@@ -144,6 +156,7 @@ export interface ServeOptions {
   readonly onBodyRead?: (route: string) => void;
   readonly uploadCap?: number;
   readonly uploadTimeoutMs?: number;
+  readonly streamDrainTimeoutMs?: number;
   readonly refusalDiscardMaxBytes?: number;
   readonly refusalDiscardTimeoutMs?: number;
 }
@@ -323,17 +336,49 @@ function uploadKey(project: string, auth: ServeAuth, route: string): string {
     : JSON.stringify([project, "admin", route]);
 }
 
+export const STREAM_DRAIN_TIMEOUT_MS = 60_000;
+
+export interface SendStreamOptions {
+  readonly drainTimeoutMs?: number;
+  readonly timers?: ServeTimers;
+  readonly active?: Set<() => void>;
+}
+
 function waitForDrain(
   request: IncomingMessage,
   response: ServerResponse,
+  timeoutMs: number,
+  timers: ServeTimers,
+  onStall: () => void,
+  registerWait: (release: () => void) => () => void,
 ): Promise<void> {
   return new Promise((resolve) => {
+    let settled = false;
+    let timer: ServeTimerHandle | undefined;
+    let unregister: () => void = () => undefined;
+    const timerSource =
+      timers.setTimeout !== undefined && timers.clearTimeout !== undefined
+        ? timers
+        : hostTimers;
     const resume = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) {
+        timerSource.clearTimeout!(timer);
+        timer = undefined;
+      }
+      unregister();
       response.off("drain", resume);
       response.off("close", resume);
       request.off("aborted", resume);
       resolve();
     };
+    unregister = registerWait(resume);
+    timer = timerSource.setTimeout!(() => {
+      onStall();
+      resume();
+    }, timeoutMs);
+    timer.unref?.();
     response.once("drain", resume);
     response.once("close", resume);
     request.once("aborted", resume);
@@ -344,22 +389,36 @@ export async function sendStream(
   request: IncomingMessage,
   response: ServerResponse,
   reply: ServeReply,
+  options?: SendStreamOptions,
 ): Promise<void> {
   const stream = reply.stream!;
   if (response.destroyed || response.writableEnded) {
     await stream.cancel().catch(() => undefined);
     return;
   }
+  const drainTimeoutMs = options?.drainTimeoutMs ?? STREAM_DRAIN_TIMEOUT_MS;
+  const timers = options?.timers ?? hostTimers;
   const reader = stream.getReader();
   let stopped = false;
+  let releaseWait: (() => void) | undefined;
+  let cancelPromise: Promise<void> | undefined;
   const cancel = () => {
     if (stopped) return;
     stopped = true;
-    void reader.cancel().catch(() => undefined);
+    cancelPromise = reader.cancel().catch(() => undefined);
+    releaseWait?.();
+  };
+  const destroy = () => {
+    if (!response.destroyed) response.destroy();
+  };
+  const abort = () => {
+    cancel();
+    destroy();
   };
   const onClose = () => {
     if (!response.writableEnded) cancel();
   };
+  options?.active?.add(abort);
   response.once("close", onClose);
   request.once("aborted", cancel);
   try {
@@ -373,16 +432,30 @@ export async function sendStream(
       const chunk = await reader.read();
       if (chunk.done || stopped || response.destroyed) break;
       if (!response.write(chunk.value) && !stopped && !response.destroyed)
-        await waitForDrain(request, response);
+        await waitForDrain(
+          request,
+          response,
+          drainTimeoutMs,
+          timers,
+          abort,
+          (release) => {
+            releaseWait = release;
+            return () => {
+              if (releaseWait === release) releaseWait = undefined;
+            };
+          },
+        );
     }
     if (!stopped && !response.destroyed && !response.writableEnded)
       response.end();
+    else if (stopped) destroy();
   } catch {
-    cancel();
-    if (!response.destroyed) response.destroy();
+    abort();
   } finally {
+    options?.active?.delete(abort);
     response.off("close", onClose);
     request.off("aborted", cancel);
+    await cancelPromise;
     reader.releaseLock();
   }
 }
@@ -435,6 +508,14 @@ export function createServeServer(options: ServeOptions): ServeServer {
   const socketCap = options.syncSocketCap ?? SYNC_SOCKET_CAP;
   const uploadCap = options.uploadCap ?? 16;
   const uploadTimeoutMs = options.uploadTimeoutMs ?? 60_000;
+  const streamDrainTimeoutMs =
+    options.streamDrainTimeoutMs ?? STREAM_DRAIN_TIMEOUT_MS;
+  const activeStreams = new Set<() => void>();
+  let closing = false;
+  const cancelStreams = (): void => {
+    closing = true;
+    for (const abort of [...activeStreams]) abort();
+  };
   const discard: DiscardPolicy = {
     maxBytes: options.refusalDiscardMaxBytes ?? REFUSAL_DISCARD_MAX_BYTES,
     timeoutMs: options.refusalDiscardTimeoutMs ?? REFUSAL_DISCARD_TIMEOUT_MS,
@@ -1280,9 +1361,18 @@ export function createServeServer(options: ServeOptions): ServeServer {
       } else {
         reply = await queue.run(projectId, () => finish(undefined, ""));
       }
-      if (reply.stream !== undefined)
-        await sendStream(request, response, reply);
-      else send(request, response, reply, discard);
+      if (reply.stream !== undefined) {
+        if (closing) {
+          await reply.stream.cancel().catch(() => undefined);
+          if (!response.destroyed) response.destroy();
+          return;
+        }
+        await sendStream(request, response, reply, {
+          drainTimeoutMs: streamDrainTimeoutMs,
+          timers,
+          active: activeStreams,
+        });
+      } else send(request, response, reply, discard);
     } catch (cause) {
       const renew = route.route === "token/renew";
       const error =
@@ -1367,6 +1457,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
     });
     server.closeIdleConnections?.();
     cancelDiscards();
+    cancelStreams();
     const errors: unknown[] = [];
     timers.clearInterval(timerHandle);
     unsubscribePush?.();
@@ -1413,6 +1504,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
       }
     }
     cancelDiscards();
+    cancelStreams();
     server.closeIdleConnections?.();
     try {
       await serverClosed;
