@@ -19,6 +19,7 @@ import {
   inlineWorkPrimitives,
 } from "../../tools/bundle-work-primitives.ts";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -8570,3 +8571,87 @@ test("hosted continuation crosses the catalog and warns on a legacy cut", () =>
       });
     },
   ));
+
+test(
+  "offline edits leave sessionless comments on the ordinary online path",
+  () =>
+    using(
+      {
+        prepare(s) {
+          openCloudFiles(s.home).write(
+            "settings.json",
+            JSON.stringify({ offlineEdits: "on" }),
+          );
+        },
+        steps: [
+          ({ url }) =>
+            url.endsWith("/capabilities")
+              ? Response.json({
+                  ok: true,
+                  value: {
+                    epoch: "sha256:" + "a".repeat(64),
+                    now: NOW,
+                    expiresAt: NOW + 60000,
+                  },
+                })
+              : answer(COMMENTED, "issue.comment"),
+          () => {
+            throw new Error("away");
+          },
+        ],
+      },
+      async (r) => {
+        const request = r.request("issue.comment", COMMENT);
+        expect(request.context.session).toBeUndefined();
+        expect(await r.assembly.catalog.invoke(request)).toMatchObject({
+          ok: true,
+          result: COMMENTED,
+        });
+        expect(
+          await r.assembly.catalog.invoke({ ...request, requestId: "r-2" }),
+        ).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+        expect(existsSync(join(r.s.deviceRoot, "command-outbox.sqlite"))).toBe(
+          false,
+        );
+      },
+    ),
+  30000,
+);
+
+for (const settings of [
+  undefined,
+  ...(process.platform === "win32" ? [] : ["unsafe"]),
+  "{",
+  '{"offlineEdits":"invalid"}',
+])
+  test(
+    "online comment explains invalid offline settings " + String(settings),
+    () =>
+      using(
+        {
+          prepare(s) {
+            if (settings !== undefined)
+              openCloudFiles(s.home).write("settings.json", settings);
+            if (settings === "unsafe")
+              chmodSync(join(dirname(s.credentials), "settings.json"), 0o644);
+          },
+          steps: [() => answer(COMMENTED, "issue.comment")],
+        },
+        async (r) => {
+          const request = r.request("issue.comment", COMMENT);
+          const reply = await r.assembly.catalog.invoke({
+            ...request,
+            context: { ...request.context, session: LEASE.holder.session },
+          });
+          expect(reply).toMatchObject({ ok: true, result: COMMENTED });
+          expect(reply.warnings).toHaveLength(settings === undefined ? 0 : 1);
+          if (settings === "unsafe")
+            expect(reply.warnings[0]?.message).toContain("open to others");
+          if (settings !== undefined)
+            expect(reply.warnings[0]?.message).toContain(
+              "Offline saving is off",
+            );
+        },
+      ),
+    30000,
+  );

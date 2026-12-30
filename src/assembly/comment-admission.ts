@@ -4,22 +4,30 @@ import {
 } from "../adapters/http/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { digestValue } from "../core/config/pointer.ts";
-import type { InvocationRequest } from "../generated/types.ts";
+import type { InvocationRequest, Warning } from "../generated/types.ts";
 import type { CloudHttp, HomeCapabilities } from "../ports/cloud-http.ts";
 import type { DeviceFiles } from "../ports/device-files.ts";
 import type { DeviceCredential } from "./cloud-profile.ts";
 import { openCommandOutbox } from "./command-outbox.ts";
 
-export function enabled(files: DeviceFiles): boolean {
+export function enabled(files: DeviceFiles, warnings?: Warning[]): boolean {
   try {
-    return (
-      (
-        JSON.parse(files.read("settings.json") ?? "{}") as {
-          offlineEdits?: string;
-        }
-      )?.offlineEdits === "on"
-    );
-  } catch {
+    const settings: unknown = JSON.parse(files.read("settings.json") ?? "{}");
+    if (settings && typeof settings === "object" && !Array.isArray(settings)) {
+      if (!("offlineEdits" in settings) || settings.offlineEdits === "off")
+        return false;
+      if (settings.offlineEdits === "on") return true;
+    }
+    throw new Error();
+  } catch (error) {
+    const reason =
+      error instanceof ForgeFailure
+        ? error.error.message
+        : "The cloud/settings.json file is invalid.";
+    warnings?.push({
+      code: "OFFLINE_EDITS_OFF",
+      message: "Offline saving is off. " + reason,
+    });
     return false;
   }
 }
@@ -57,7 +65,12 @@ export async function destination(
       (!timeout.aborted && !isCloudConnectionFailure(error))
     )
       return;
-    const epoch: unknown = JSON.parse(files.read(name) ?? "null");
+    let epoch: unknown;
+    try {
+      epoch = JSON.parse(files.read(name) ?? "null");
+    } catch {
+      return;
+    }
     if (typeof epoch === "string" && /^sha256:[a-f0-9]{64}$/.test(epoch))
       return { epoch };
   }
@@ -77,6 +90,9 @@ export async function admitComment(
 ): Promise<{
   context: InvocationRequest["context"];
   guard: { epoch: string; deadline: number };
+  requestId: string;
+  recovered: boolean;
+  clear(): Promise<void>;
   finish(unknown: boolean): void;
   close(): Promise<void>;
 }> {
@@ -101,13 +117,27 @@ export async function admitComment(
       actor,
       session: { ...session, device: credential.device },
     };
-    const ref = box.enqueue(
+    const key = digestValue([request.input, actor, context.session]);
+    const old = box
+      .list(http)
+      .find(
+        (e) =>
+          e.op === "issue.comment" &&
+          e.state !== "sent" &&
+          e.tokenId === credential.id &&
+          digestValue([e.input, e.actor, e.session]) === key,
+      );
+    if (old && (old.epoch !== epoch || old.state === "blocked"))
+      throw unavailable;
+    const requestId = old?.requestId ?? request.requestId;
+    let queued = old?.ref;
+    queued ??= box.enqueue(
       {
         origin,
         project,
         epoch,
         tokenId: credential.id,
-        requestId: request.requestId,
+        requestId,
         savedAt: now,
         op: "issue.comment",
         input: request.input,
@@ -115,6 +145,7 @@ export async function admitComment(
       },
       (_, input) => validate(input),
     );
+    const ref = queued;
     function saved(state: "waiting" | "attempting") {
       return new SavedComment({
         code: "UNAVAILABLE",
@@ -123,10 +154,13 @@ export async function admitComment(
         message: `Saved on this device as ${ref}. ${state === "attempting" ? "It may have arrived. " : ""}Run \`forge remote edits --send\` when Home is reachable.`,
       });
     }
-    if (!home) throw saved("waiting");
-    const deadline = Math.min(home.now + 86400000, home.expiresAt);
+    const attempting = old?.state === "attempting";
+    if (!home) throw saved(attempting ? "attempting" : "waiting");
+    const deadline = attempting
+      ? old.replayDeadline
+      : Math.min(home.now + 86400000, home.expiresAt);
     try {
-      box.attempt(ref, home.now, deadline);
+      if (!attempting) box.attempt(ref, home.now, deadline);
     } catch {
       throw saved("waiting");
     }
@@ -134,8 +168,25 @@ export async function admitComment(
     return {
       context,
       guard: { epoch, deadline },
+      requestId,
+      recovered: !!old,
+      async clear() {
+        const current = await openCommandOutbox(root);
+        try {
+          const held = await current.lock();
+          try {
+            const entry = current.get(ref);
+            if (entry?.requestId === requestId && entry.state === "attempting")
+              current.discard(ref);
+          } finally {
+            held.release();
+          }
+        } finally {
+          await current.close();
+        }
+      },
       finish(unknown: boolean) {
-        if (unknown) throw saved("attempting");
+        if (unknown || attempting) throw saved("attempting");
         box.discard(ref);
       },
       async close() {

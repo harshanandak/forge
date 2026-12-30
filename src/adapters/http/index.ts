@@ -690,8 +690,12 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         COMMAND_STATUS[code as keyof typeof COMMAND_STATUS] === status
       )
         return { kind: "refused", code };
-      if (status >= 500 || status === 429)
-        throw unavailable("the Home is unavailable");
+      if (status >= 500 || status === 429) {
+        const failure = unavailable("the Home is unavailable");
+        if ([502, 503, 504].includes(status))
+          connectionFailures.set(failure, "unknown");
+        throw failure;
+      }
       const value = object(body.value);
       if (
         status !== 200 ||

@@ -710,13 +710,14 @@ export async function selectCloud(
         credential &&
         declared === "issue.comment" &&
         wireDeviceId(device) === credential.device &&
-        (!request.context.session?.device ||
+        request.context.session &&
+        (!request.context.session.device ||
           wireDeviceId(request.context.session.device) === credential.device)
           ? await import("./comment-admission.ts")
           : undefined;
       const files = credential ? openCloudFiles(location, security) : undefined;
       const target =
-        admission && admission.enabled(files!)
+        admission && admission.enabled(files!, cacheWarnings)
           ? await admission.destination(files!, http, credential!, signal)
           : undefined;
       pending = credential
@@ -773,7 +774,9 @@ export async function selectCloud(
               ? http
                   .command(args[0], { ...args[1], guard: edit.guard }, args[2])
                   .then((answer) => {
-                    refused = answer.kind === "refused";
+                    refused =
+                      answer.kind === "refused" &&
+                      answer.code !== "UNAVAILABLE";
                     return answer;
                   })
               : http.command(...args);
@@ -864,7 +867,8 @@ export async function selectCloud(
               ...(issueWrite && pending?.recovered
                 ? { replayOnly: true as const }
                 : {}),
-              requestId: pending?.requestId ?? request.requestId,
+              requestId:
+                pending?.requestId ?? edit?.requestId ?? request.requestId,
               op: checkpoint ? "issue.comment" : declared,
               ...(ranked ? { labelOrder } : {}),
               input:
@@ -975,11 +979,7 @@ export async function selectCloud(
     } finally {
       if (edit) {
         try {
-          try {
-            if (result) edit.finish(false);
-          } finally {
-            await edit.close();
-          }
+          await edit.close();
         } catch {
           cacheWarnings.push({
             code: "WRITE_RECOVERY_OFF",
@@ -998,7 +998,19 @@ export async function selectCloud(
     cacheWarnings.push(...orderWarnings);
     const saved = pending;
     if (saved) await confirmWrite((outcome) => saved.clear(outcome));
-    if (saved?.recovered)
+    if (edit) {
+      const delivered = edit;
+      await confirmWrite(async () => {
+        try {
+          await delivered.clear();
+        } catch {
+          process.stderr.write(
+            "WRITE_RECOVERY_OFF: The write succeeded, but Forge couldn't clear its recovery record. Review waiting edits with forge remote edits.\n",
+          );
+        }
+      });
+    }
+    if (saved?.recovered || edit?.recovered)
       cacheWarnings.push({
         code: "WRITE_RECOVERED",
         message: !issueWrite
@@ -1064,6 +1076,12 @@ export async function selectCloud(
         ...failureEnvelope(request, memory.failed(error)),
         warnings: cacheWarnings,
       };
+    if (
+      error instanceof ForgeFailure &&
+      !(error instanceof CloudCommandFailure) &&
+      cacheWarnings.some((w) => w.code === "OFFLINE_EDITS_OFF")
+    )
+      return { ...failureEnvelope(request, error), warnings: cacheWarnings };
     if (!(error instanceof CloudCommandFailure))
       throw memory ? memory.failed(error) : error;
     return {

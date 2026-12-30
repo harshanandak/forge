@@ -20,6 +20,7 @@ import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { freePort } from "../serve/support.ts";
 import { commandReply } from "./command-reply.fixture.ts";
 import { spawnCapture } from "../spawn-capture.ts";
+import { openCloudFiles } from "../../src/assembly/cloud-profile.ts";
 import { PROJECT_ID } from "./cloud-fixture.ts";
 import { until } from "./remote-ssh-host.fixture.ts";
 
@@ -100,6 +101,11 @@ function profile(dir: string, name: string, blocks: string[]) {
 
 for (const scenario of [
   "offline",
+  "temporary",
+  "saved-output",
+  "saved-send",
+  "proxy",
+  "damaged",
   "lost-answer",
   "legacy",
   "drop",
@@ -153,15 +159,12 @@ for (const scenario of [
           );
         }
         await start();
-        if (scenario === "offline") {
-          const cloud = join(a.deviceRoot, "cloud");
-          mkdirSync(cloud, { recursive: true, mode: 0o700 });
-          writeFileSync(
-            join(cloud, "settings.json"),
+        const enable = (deviceRoot: string) =>
+          openCloudFiles({ deviceRoot }).write(
+            "settings.json",
             JSON.stringify({ offlineEdits: "on" }),
-            { mode: 0o600 },
           );
-        }
+        if (scenario === "offline") enable(a.deviceRoot);
         for (const c of [a]) {
           const minted = await admin(
             "device",
@@ -200,10 +203,12 @@ for (const scenario of [
         ];
         const fault = async (argv: string[], mode: string) => {
           const script = `
+        import {Readable} from "node:stream";
         import {ClientRequest} from "node:http";
         const emit=ClientRequest.prototype.emit;
         ClientRequest.prototype.emit=function(event,...args){
           if(event==="response" && this.path.endsWith("/command")){
+            if ("${mode}"==="temporary") args[0]=Object.assign(Readable.from([Buffer.from(JSON.stringify({ok:false,error:{code:"UNAVAILABLE"}}))]),{statusCode:503,headers:{}});
             if ("${mode}"==="drop") {args[0].destroy();emit.call(this,"error",Error("lost"));return true;}
             if ("${mode}"==="kill") process.kill(process.pid,"SIGKILL");
           }
@@ -235,7 +240,15 @@ for (const scenario of [
             env: a.env,
           });
           expect(out.error).toBeNull();
-          if (mode === "drop") {
+          if (mode === "temporary") {
+            expect(out.stdout).toContain("It may have arrived");
+            expect(JSON.parse(out.stdout)).toMatchObject({
+              ok: false,
+              error: {
+                observed: { state: "attempting" },
+              },
+            });
+          } else if (mode === "drop") {
             expect(out.status).not.toBe(0);
             expect(JSON.parse(out.stdout)).toMatchObject({
               ok: false,
@@ -250,17 +263,101 @@ for (const scenario of [
           (await a.issue("comments", { id }))["records"] as {
             value: { body: string };
           }[];
-        if (["offline", "lost-answer", "legacy"].includes(scenario)) {
+        if (
+          [
+            "offline",
+            "lost-answer",
+            "legacy",
+            "temporary",
+            "saved-output",
+            "saved-send",
+            "proxy",
+            "damaged",
+          ].includes(scenario)
+        ) {
           const cloud = join(a.deviceRoot, "cloud");
           const argv = args("comment", { id, body: scenario });
           if (scenario === "legacy") await fault(argv, "drop");
-          writeFileSync(
-            join(cloud, "settings.json"),
-            JSON.stringify({ offlineEdits: "on" }),
-            { mode: 0o600 },
-          );
+          enable(a.deviceRoot);
           const edits = (send = false) =>
             a.call(["remote", "edits", ...(send ? ["--send"] : []), "--json"]);
+          if (scenario === "temporary") {
+            await fault(argv, "temporary");
+            expect((await edits()).entries).toMatchObject([
+              { state: "attempting" },
+            ]);
+            expect((await edits(true)).entries).toMatchObject([
+              { state: "sent" },
+            ]);
+            expect(await comments()).toHaveLength(1);
+            return;
+          }
+          if (scenario.startsWith("saved-")) {
+            await fault(argv, "output");
+            expect(await comments()).toHaveLength(1);
+            if (scenario === "saved-send") {
+              expect((await edits(true)).entries).toMatchObject([
+                { state: "sent" },
+              ]);
+            } else {
+              expect(await a.run(argv)).toMatchObject({
+                ok: true,
+                warnings: [{ code: "WRITE_RECOVERED" }],
+              });
+              expect((await edits()).entries).toEqual([]);
+            }
+            expect(await comments()).toHaveLength(1);
+            for (const intent_id of ["copy-a", "copy-b"])
+              await a.issue("comment", { id, body: scenario, intent_id });
+            expect(await comments()).toHaveLength(3);
+            return;
+          }
+          if (scenario === "proxy" || scenario === "damaged") {
+            await a.issue("comment", { id, body: "seed" });
+            await stop();
+            if (scenario === "damaged") {
+              const name = readdirSync(cloud).find((n) =>
+                n.startsWith("guard-"),
+              );
+              if (!name) throw new Error("Missing guard");
+              writeFileSync(join(cloud, name), "{");
+              expect(await a.run(argv)).toMatchObject({
+                ok: false,
+                error: { code: "UNAVAILABLE" },
+              });
+              expect((await edits()).entries).toEqual([]);
+              return;
+            }
+            let status = 502;
+            const proxy = createServer((_, res) =>
+              res.writeHead(status).end("away"),
+            );
+            proxy.listen(port, "127.0.0.1");
+            await once(proxy, "listening");
+            try {
+              for (status of [502, 503, 504]) {
+                expect(await a.run(argv)).toMatchObject({
+                  ok: false,
+                  error: { observed: { state: "waiting" } },
+                });
+                expect((await edits()).entries).toHaveLength(1);
+              }
+              status = 401;
+              expect(
+                (await a.run(args("comment", { id, body: "denied" }))).ok,
+              ).toBe(false);
+              expect((await edits()).entries).toHaveLength(1);
+            } finally {
+              proxy.close();
+            }
+            await start();
+            expect(await a.run(argv)).toMatchObject({
+              ok: true,
+              warnings: [{ code: "WRITE_RECOVERED" }],
+            });
+            expect(await comments()).toHaveLength(2);
+            return;
+          }
           if (scenario === "legacy") {
             expect(
               (await a.run(argv)).warnings.some(
@@ -272,13 +369,7 @@ for (const scenario of [
             if (scenario !== "offline") {
               await a.issue("comment", { id, body: "online" });
               const signedOut = profile(dir, "signed-out", ["work", "cloud"]);
-              const other = join(signedOut.deviceRoot, "cloud");
-              mkdirSync(other, { recursive: true, mode: 0o700 });
-              writeFileSync(
-                join(other, "settings.json"),
-                JSON.stringify({ offlineEdits: "on" }),
-                { mode: 0o600 },
-              );
+              enable(signedOut.deviceRoot);
               writeFileSync(
                 join(signedOut.cwd, ".forge", "local.json"),
                 readFileSync(join(a.cwd, ".forge", "local.json")),
