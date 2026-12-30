@@ -55,27 +55,161 @@ test("PR policy reads both trees, counts thresholds and fails on missing history
       subsystems: ["src/core", "tools"],
     });
     write("tools/c.ts", "c\n".repeat(301));
-    expect(next()).toMatchObject({ class: "flagged", nonTestLines: 301 });
+    expect(next()).toMatchObject({
+      class: "flagged",
+      reasons: ["lines"],
+      notes: [],
+      files: {},
+      nonTestLines: 301,
+    });
     for (const path of ["tools/d.ts", "src/core/d.ts", "src/ports/d.ts"])
       write(path, "d");
-    expect(next().class).toBe("flagged");
+    expect(next()).toMatchObject({
+      class: "flagged",
+      reasons: ["breadth"],
+      notes: [],
+      files: {},
+    });
     write("src/assembly/cloud-credential.ts", "a");
-    expect(next().class).toBe("owner");
+    expect(next()).toMatchObject({
+      class: "owner",
+      reasons: ["privileged"],
+      notes: ["packed"],
+      files: { privileged: ["src/assembly/cloud-credential.ts"] },
+    });
     write("bun.lock", "lock");
-    expect(next()).toMatchObject({ class: "flagged", nonTestLines: 0 });
+    expect(next()).toMatchObject({
+      class: "flagged",
+      reasons: ["dependencies", "security"],
+      notes: ["packed"],
+      files: {
+        dependencies: ["bun.lock"],
+        security: ["bun.lock"],
+      },
+      nonTestLines: 0,
+    });
     write("src/blocks/unrecognized/entry.ts", "a");
-    expect(next().reasons).toContain("unknown");
+    expect(next()).toMatchObject({
+      class: "flagged",
+      reasons: ["unknown"],
+      notes: [],
+      files: { unknown: ["src/blocks/unrecognized/entry.ts"] },
+    });
     rmSync(join(cwd, "tools/remove.ts"));
-    expect(next()).toMatchObject({ class: "flagged", nonTestLines: 1 });
+    expect(next()).toMatchObject({
+      class: "clean",
+      reasons: [],
+      notes: ["platform"],
+      nonTestLines: 1,
+    });
     renameSync(join(cwd, ".forge/a"), join(cwd, "tools/a"));
-    expect(next().class).toBe("owner");
+    expect(next()).toMatchObject({
+      class: "owner",
+      reasons: ["protected"],
+      notes: [],
+      files: { protected: [".forge/a"] },
+    });
     write("tools/blob", Buffer.from([0, 1]));
-    expect(next().class).toBe("flagged");
+    expect(next()).toMatchObject({
+      class: "flagged",
+      reasons: ["binary"],
+      notes: [],
+      files: { binary: ["tools/blob"] },
+    });
     write("test/structure/block-imports.json", '{"a":{"b":1}}');
-    expect(next().class).toBe("clean");
+    expect(next()).toMatchObject({ class: "clean", reasons: [], notes: [] });
     write("test/structure/block-imports.json", '{"a":{"b":2}}');
-    expect(next().class).toBe("owner");
+    expect(next()).toMatchObject({
+      class: "owner",
+      reasons: ["structure"],
+      notes: [],
+      files: { structure: ["test/structure/block-imports.json"] },
+    });
     expect(() => prPolicy("0".repeat(40), base, cwd)).toThrow();
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("PR policy keeps platform and packed as notes without deciding the class", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "pr-policy-notes-"));
+  const git = (...args: string[]) =>
+    execFileSync(gitExecutable(), args, { cwd, encoding: "utf8" }).trim();
+  const write = (path: string, data: string) => {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), data);
+  };
+  const commit = () => {
+    git("add", "-A");
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-qm",
+      "fixture",
+    );
+    return git("rev-parse", "HEAD");
+  };
+  try {
+    git("init", "-q");
+    write("docs/keep.md", "keep");
+    const base = commit();
+    let previous = base;
+    const next = () => {
+      const head = commit();
+      const result = prPolicy(previous, head, cwd);
+      previous = head;
+      return result;
+    };
+    write("tools/platform.ts", 'process.platform === "win32"');
+    const platformOnly = next();
+    expect(platformOnly).toMatchObject({
+      class: "clean",
+      reasons: [],
+      notes: ["platform"],
+    });
+    expect(platformOnly).not.toHaveProperty("files");
+    write("README.md", "readme");
+    const packedOnly = next();
+    expect(packedOnly).toMatchObject({
+      class: "clean",
+      reasons: [],
+      notes: ["packed"],
+    });
+    expect(packedOnly).not.toHaveProperty("files");
+    write("src/core/secret.ts", 'process.platform === "win32"');
+    expect(next()).toMatchObject({
+      class: "flagged",
+      reasons: ["security"],
+      notes: ["platform"],
+      files: { security: ["src/core/secret.ts"] },
+    });
+    write("Cargo.toml", 'name = "fixture"');
+    write("tools/platform2.ts", 'process.platform === "win32"');
+    expect(next()).toMatchObject({
+      class: "flagged",
+      reasons: ["dependencies"],
+      notes: ["platform"],
+      files: { dependencies: ["Cargo.toml"] },
+    });
+    write("templates/big.txt", "line\n".repeat(301));
+    expect(next()).toMatchObject({
+      class: "flagged",
+      reasons: ["lines"],
+      notes: ["packed"],
+      files: {},
+    });
+    write("tools/a.ts", 'process.platform === "win32"');
+    write("src/core/a.ts", "a");
+    write("src/ports/a.ts", "a");
+    expect(next()).toMatchObject({
+      class: "flagged",
+      reasons: ["breadth"],
+      notes: ["platform"],
+      files: {},
+    });
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

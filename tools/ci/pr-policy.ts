@@ -90,7 +90,26 @@ export function prPolicy(base: string, head: string, cwd = process.cwd()) {
   }
   const owners = new Set<string>(),
     flags = new Set<string>(),
+    notes = new Set<string>(),
     systems = new Set<string>();
+  const pathsByReason = new Map<string, Set<string>>();
+  const recordPath = (reason: string, path: string) => {
+    const paths = pathsByReason.get(reason) ?? new Set<string>();
+    paths.add(path);
+    pathsByReason.set(reason, paths);
+  };
+  const owner = (reason: string, path: string) => {
+    owners.add(reason);
+    recordPath(reason, path);
+  };
+  const flag = (reason: string, path: string) => {
+    flags.add(reason);
+    recordPath(reason, path);
+  };
+  const note = (reason: string, path: string) => {
+    notes.add(reason);
+    recordPath(reason, path);
+  };
   let nonTestLines = 0;
   for (const record of records.slice(index, -1)) {
     const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(record);
@@ -114,27 +133,27 @@ export function prPolicy(base: string, head: string, cwd = process.cwd()) {
       (/^tools\/ci\//.test(path) &&
         !/^tools\/ci\/(?:node-sensitive\.ts|timings\.json)$/.test(path))
     )
-      owners.add("protected");
+      owner("protected", path);
     if (/^tools\/(ci-|workflows\/(?:pr-preflight|ci-))/.test(path))
-      owners.add("protected");
+      owner("protected", path);
     if (
       path.startsWith("test/structure/") &&
       !countReduction(path, old, current)
     )
-      owners.add("structure");
-    if (!docs && privileged.test(path)) owners.add("privileged");
-    if (binary) flags.add("binary");
-    if (packedScope([path])) flags.add("packed");
+      owner("structure", path);
+    if (!docs && privileged.test(path)) owner("privileged", path);
+    if (binary) flag("binary", path);
+    if (packedScope([path])) note("packed", path);
     if (
       lock.test(path) ||
       /(^|\/)(package\.json|Cargo\.toml|pyproject\.toml|go\.mod)$/.test(path)
     )
-      flags.add("dependencies");
+      flag("dependencies", path);
     if (docs) continue;
     if (security.some((glob) => glob.match(path)) || sensitive.test(path))
-      flags.add("security");
+      flag("security", path);
     if (code && [old, current].some((text) => platform.test(text)))
-      flags.add("platform");
+      note("platform", path);
     if (test) continue;
     if (
       !binary &&
@@ -153,7 +172,7 @@ export function prPolicy(base: string, head: string, cwd = process.cwd()) {
               layer,
             )
       )
-        flags.add("unknown");
+        flag("unknown", path);
     } else if (root && /^(cloud|tools|native|schemas)$/.test(root))
       systems.add(root);
     else if (
@@ -163,14 +182,27 @@ export function prPolicy(base: string, head: string, cwd = process.cwd()) {
         root,
       )
     )
-      flags.add("unknown");
+      flag("unknown", path);
   }
   if (blobs.size || records.at(-1) !== "") throw new Error("Incomplete diff");
   if (nonTestLines > 300) flags.add("lines");
   if (systems.size > 2) flags.add("breadth");
+  const classification = owners.size
+    ? "owner"
+    : flags.size
+      ? "flagged"
+      : "clean";
+  const reasons = [...(owners.size ? owners : flags)].sort();
+  const files = Object.fromEntries(
+    reasons
+      .filter((reason) => pathsByReason.has(reason))
+      .map((reason) => [reason, [...pathsByReason.get(reason)!].sort()]),
+  );
   return {
-    class: owners.size ? "owner" : flags.size ? "flagged" : "clean",
-    reasons: [...(owners.size ? owners : flags)].sort(),
+    class: classification,
+    reasons,
+    ...(classification === "clean" ? {} : { files }),
+    notes: [...notes].sort(),
     base,
     head,
     nonTestLines,
