@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
 
-function fixture() {
+function fixture(noun = "serve") {
   const root = mkdtempSync(join(tmpdir(), "forge-background-"));
   const data = join(root, "data");
   const log = join(data, "serve.log");
@@ -33,7 +33,12 @@ function fixture() {
     join(root, ".forge/config.yaml"),
     JSON.stringify({
       schemaVersion: "forge.config/1",
-      blocks: { serve: { source: { builtin: "forge/serve" } } },
+      blocks: {
+        serve: {
+          source: { builtin: "forge/serve" },
+          ...(noun === "serve" ? {} : { rename: { serve: noun } }),
+        },
+      },
     }),
   );
   const run = (verb: string, success = true, port = 0, stdin = false) => {
@@ -41,7 +46,7 @@ function fixture() {
       "node",
       [
         resolve("dist/bin/forge.js"),
-        "serve",
+        noun,
         verb,
         "--json",
         ...(stdin
@@ -158,3 +163,19 @@ test("a detached home survives its launcher, refuses reused ids and restarts aft
     }
   }
 }, 120000);
+
+test("renamed Home starts a detached child and controls it", () => {
+  const { root, log, run } = fixture("home");
+  try {
+    expect(run("up")).toContain("forge home stop");
+    expect(run("status")).toContain("demo");
+    expect(run("stop")).toContain("stopped");
+    expect(run("status")).toContain("not running");
+  } finally {
+    try {
+      if (existsSync(log)) run("stop");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+}, 90000);

@@ -35,7 +35,7 @@ const readHome = (dir: string, name: string) =>
   );
 const read = (dir: string, name: string) =>
   attempt(() => readPrivateText(dir, join(dir, name), 65536));
-const retry = "Run forge serve status and retry.";
+const retry = (noun: string) => `Run forge ${noun} status and retry.`;
 export function startupFailure(message: string): void {
   if (child) attempt(() => writePrivateTextAtomic(channel(), message));
 }
@@ -96,7 +96,7 @@ export async function serveUntilStopped(
   }
 }
 
-function current(dir: string, stop = false) {
+function current(dir: string, stop = false, noun = "serve") {
   let raw: string;
   try {
     raw = readHome(dir, log);
@@ -131,12 +131,16 @@ function current(dir: string, stop = false) {
   if (stop && (actual || !processIsGone(info.pid, info.started)))
     refuse(
       "UNAVAILABLE",
-      "Server identity changed. Check forge serve status before retrying.",
+      `Server identity changed. Check forge ${noun} status before retrying.`,
     );
 }
 
-export async function control(dir: string, stop: boolean): Promise<object> {
-  const info = current(dir, stop);
+export async function control(
+  dir: string,
+  stop: boolean,
+  noun = "serve",
+): Promise<object> {
+  const info = current(dir, stop, noun);
   if (!info) return { running: false, message: "Home is not running." };
   const { pid, started, id, address, projects, since, build } = info;
   if (!stop) return { running: true, address, projects, since, build };
@@ -146,24 +150,26 @@ export async function control(dir: string, stop: boolean): Promise<object> {
       return { running: false, message: "Home stopped." };
     await delay(100);
   }
-  refuse("UNAVAILABLE", "Still waiting for shutdown. " + retry);
+  refuse("UNAVAILABLE", "Still waiting for shutdown. " + retry(noun));
 }
 
 export async function background(
   dir: string,
   input: Record<string, unknown>,
+  words: readonly [string, ...string[]],
 ): Promise<object> {
+  const [noun] = words;
   if (current(dir))
     refuse(
       "UNAVAILABLE",
-      "Home is already running. Run forge serve stop first.",
+      `Home is already running. Run forge ${noun} stop first.`,
     );
   const folder = createPrivateRunDirectory(tmpdir());
   try {
     let pid = 0;
     await createProcessHandoff().start(
       { kind: "resolved", path: process.execPath },
-      [process.argv[1]!, "serve", "up", "--input", JSON.stringify(input)],
+      [process.argv[1]!, ...words, "--input", JSON.stringify(input)],
       {
         cwd: process.cwd(),
         env: {
@@ -184,13 +190,16 @@ export async function background(
           writePrivateTextAtomic(join(folder, "reply"), "accepted");
           for (let n = 0; read(folder, "reply") !== "confirmed"; n++) {
             if (n === 100)
-              refuse("UNAVAILABLE", "Startup confirmation failed. " + retry);
+              refuse(
+                "UNAVAILABLE",
+                "Startup confirmation failed. " + retry(noun),
+              );
             await delay(50);
           }
           return {
             address: info.address,
             log,
-            stop: "forge serve stop --data-dir <same folder>",
+            stop: `forge ${noun} stop --data-dir <same folder>`,
           };
         }
         break;
@@ -199,7 +208,7 @@ export async function background(
       if (started && processIsGone(pid, started)) break;
       await delay(100);
     }
-    refuse("UNAVAILABLE", "Home did not start. " + retry);
+    refuse("UNAVAILABLE", "Home did not start. " + retry(noun));
   } finally {
     removePrivateTreeNow(folder);
   }
