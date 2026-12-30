@@ -167,15 +167,20 @@ function waitSignal(path: string): string {
   );
 }
 
-function beginWrite(
-  raw: Binding,
-  signal: string | undefined,
-  timeout: number,
-): void {
+function busyTimeout(raw: Binding): number {
+  const timeout = Number(readOne(raw, "PRAGMA busy_timeout")?.timeout);
+  if (!Number.isSafeInteger(timeout) || timeout < 0)
+    throw new Error("Could not read the SQLite busy timeout");
+  return timeout;
+}
+
+function beginWrite(raw: Binding, signal: string | undefined): void {
   const begin = () => {
     raw.exec("BEGIN IMMEDIATE");
   };
-  if (!timeout || !signal) return begin();
+  if (!signal) return begin();
+  const timeout = busyTimeout(raw);
+  if (!timeout) return begin();
   const deadline = performance.now() + timeout;
   if (existsSync(signal) && waiting(signal)) {
     const until = Math.min(deadline, performance.now() + 125);
@@ -1436,7 +1441,6 @@ export function createSqliteStore(
           options.readOnly || path === ":memory:"
             ? undefined
             : waitSignal(path);
-        let writeTimeout = storeTimeout(options.busyTimeoutMs);
         let db = binding;
         let restoring = false;
         let ownsFence = false;
@@ -1537,7 +1541,7 @@ export function createSqliteStore(
                 assertOpen();
                 exit?.verify?.();
               },
-              () => beginWrite(db, signal, writeTimeout),
+              () => beginWrite(db, signal),
             );
           } finally {
             active = false;
@@ -1668,6 +1672,7 @@ export function createSqliteStore(
             let releaseFence = true;
             let approvedMarker: number | undefined;
             const priorDb = db;
+            const writeTimeout = busyTimeout(priorDb);
             const priorMemoryDirectory = memoryDirectory;
             const step = (name: string): void => {
               hooks.step?.(name);
@@ -1970,25 +1975,12 @@ export function createSqliteStore(
           },
           withoutBusyWait(body) {
             assertOpen();
-            const timeoutQuery = prepare("PRAGMA busy_timeout");
-            let timeout: number;
-            try {
-              timeout = Number(
-                (timeoutQuery.get() as SqlRow | undefined)?.timeout,
-              );
-            } finally {
-              timeoutQuery.finalize?.();
-            }
-            if (!Number.isSafeInteger(timeout) || timeout < 0)
-              throw new Error("Could not read the SQLite busy timeout");
-            const connection = db;
-            connection.exec("PRAGMA busy_timeout=0");
-            writeTimeout = 0;
+            const timeout = busyTimeout(db);
+            db.exec("PRAGMA busy_timeout=0");
             try {
               return withoutAuthorityBusyWait(body);
             } finally {
-              writeTimeout = timeout;
-              connection.exec(`PRAGMA busy_timeout=${timeout}`);
+              db.exec(`PRAGMA busy_timeout=${timeout}`);
             }
           },
         };

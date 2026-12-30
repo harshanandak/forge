@@ -155,4 +155,19 @@ for (const runtime of [process.execPath, Bun.which("node")!]) {
       );
     }
   }, 30_000);
+
+  test(`file writes keep the current busy timeout (${runtime})`, async () => {
+    const child = Bun.spawn(
+      [
+        runtime,
+        join(
+          import.meta.dirname,
+          "../../node-fixtures/state/store-timeout.mjs",
+        ),
+      ],
+      { stdout: "ignore", stderr: "pipe", windowsHide: true },
+    );
+    const errors = await new Response(child.stderr).text();
+    expect(await child.exited, errors).toBe(0);
+  }, 10_000);
 }
