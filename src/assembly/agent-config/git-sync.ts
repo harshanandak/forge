@@ -1,3 +1,4 @@
+import { promisorConfigPattern } from "../../contract/git-config.ts";
 import { createHash } from "node:crypto";
 import { upstreamRecord } from "./trust-store.ts";
 import { entryKind, realpath } from "../../adapters/fs/index.ts";
@@ -98,7 +99,7 @@ export async function readGit(
     "config",
     "--name-only",
     "--get-regexp",
-    "^(extensions\\.partialclone|remote\\..*\\.(promisor|partialclonefilter))$",
+    promisorConfigPattern,
   ]);
   if (
     partial.timedOut ||
