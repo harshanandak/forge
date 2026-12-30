@@ -14,10 +14,7 @@ import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import {
-  control,
-  serveUntilStopped,
-} from "../../src/assembly/serve/background.ts";
+import { control } from "../../src/assembly/serve/background.ts";
 import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
 
 function fixture(noun = "serve") {
@@ -238,40 +235,48 @@ test("a launcher reading the previous message cannot block startup confirmation"
   }
 }, 25000);
 
-test("foreground shutdown clears both files before another stop", async () => {
-  const { root, data, log } = fixture();
-  try {
-    mkdirSync(data, { mode: 0o700 });
-    const stop = join(data, "serve.stop");
-    await serveUntilStopped(data, "local", [], undefined, () => {
-      const { id } = JSON.parse(readFileSync(log, "utf8")) as { id: string };
-      writeFileSync(stop, id, { mode: 0o600 });
-      return Promise.resolve();
-    });
-    expect(existsSync(log)).toBe(false);
-    expect(existsSync(stop)).toBe(false);
-    expect(await control(data, true)).toMatchObject({ running: false });
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-}, 5000);
-
-test("an old foreground shutdown preserves a replacement Home and its stop request", async () => {
-  const { root, data, log } = fixture();
-  try {
-    mkdirSync(data, { mode: 0o700 });
-    const stop = join(data, "serve.stop");
-    await serveUntilStopped(data, "local", [], undefined, () => {
-      writeFileSync(log, JSON.stringify({ id: "next" }));
-      writeFileSync(stop, "next", { mode: 0o600 });
-      return Promise.resolve();
-    });
-    expect(readFileSync(log, "utf8")).toBe(JSON.stringify({ id: "next" }));
-    expect(readFileSync(stop, "utf8")).toBe("next");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-}, 5000);
+test.each([
+  ["its own files", false],
+  ["no file of the next Home", true],
+])(
+  "a Home keeps its record until its process ends, then removes %s",
+  (_name, replaced) => {
+    const { root, data, log } = fixture();
+    try {
+      mkdirSync(data, { mode: 0o700 });
+      const stop = join(data, "serve.stop");
+      const source = pathToFileURL(resolve("src/assembly/serve/background.ts"));
+      const child = spawnSync(
+        "node",
+        [
+          "--input-type=module",
+          "-e",
+          `
+      import { existsSync, readFileSync, writeFileSync } from "node:fs";
+      import { serveUntilStopped } from ${JSON.stringify(source.href)};
+      await serveUntilStopped(process.cwd(), "local", [], undefined, async () => {
+        const id = ${replaced} ? "next" : JSON.parse(readFileSync("serve.log", "utf8")).id;
+        if (${replaced}) writeFileSync("serve.log", JSON.stringify({ id }));
+        writeFileSync("serve.stop", id, { mode: 0o600 });
+      });
+      console.log(existsSync("serve.log"));
+    `,
+        ],
+        { cwd: data, encoding: "utf8", timeout: 10000 },
+      );
+      expect(child.stdout.trim(), child.stderr).toBe("true");
+      expect(existsSync(log)).toBe(replaced);
+      expect(existsSync(stop)).toBe(replaced);
+      if (replaced) {
+        expect(readFileSync(log, "utf8")).toBe(JSON.stringify({ id: "next" }));
+        expect(readFileSync(stop, "utf8")).toBe("next");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  15000,
+);
 
 test("two stops share one shutdown without leaving a stop request", async () => {
   const { root, data, log } = fixture();
