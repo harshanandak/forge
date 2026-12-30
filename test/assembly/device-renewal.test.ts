@@ -2447,6 +2447,7 @@ test("login recovery cleans a failed credential write", async () => {
   const secrets = new Map<string, string>();
   const f = await fixture({}, secrets);
   try {
+    f.files.write("project-credentials.json", "{");
     const write = f.files.write.bind(f.files);
     f.files.write = (name, text) => {
       if (name === CREDENTIAL_FILE) throw Error();
@@ -2492,10 +2493,10 @@ test("project reader retries after rollback removes the migrated entry", async (
     const secrets = new Map<string, string>();
     const store = f.store(true, secrets);
     const write = f.files.write.bind(f.files);
-    let captured: ReturnType<typeof store.lookupProject>;
+    const captured: ReturnType<typeof store.lookupProject>[] = [];
     f.files.write = (name, text) => {
       if (name === CREDENTIAL_FILE) {
-        captured = store.lookupProject(f.initial, half);
+        captured.push(store.lookupProject(f.initial, half));
         throw Error();
       }
       write(name, text);
@@ -2507,11 +2508,13 @@ test("project reader retries after rollback removes the migrated entry", async (
       ),
     ).toBe(true);
     expect(secrets.size).toBe(0);
+    await store.saveProjects(origin, grants).catch(() => {});
+    expect(captured).toHaveLength(2);
     let reads = 0;
     const reader = {
       ...store,
       lookupProject: () =>
-        ++reads === 1 ? captured : store.lookupProject(f.initial, half),
+        captured[reads++] ?? store.lookupProject(f.initial, half),
     };
     expect(
       await resolveProjectCredential(reader, f.initial, half).then(
@@ -2519,7 +2522,7 @@ test("project reader retries after rollback removes the migrated entry", async (
         () => false,
       ),
     ).toBe(true);
-    expect(reads).toBe(2);
+    expect(reads).toBe(3);
   } finally {
     f.close();
   }
@@ -2553,3 +2556,62 @@ test("same id rollback with damaged renewals leaves nothing after disconnect", a
     f.close();
   }
 });
+
+test("snapshot follows a rolled back login reference", async () => {
+  const secrets = new Map<string, string>();
+  const f = await fixture({}, secrets);
+  try {
+    const stale = f.files.read(CREDENTIAL_FILE);
+    secrets.clear();
+    await f.store().save(f.initial);
+    const current = f.legacy().token;
+    const read = f.files.read.bind(f.files);
+    let first = true;
+    f.files.read = (name) => {
+      if (name === CREDENTIAL_FILE && first) {
+        first = false;
+        return stale;
+      }
+      return read(name);
+    };
+    const { device, id, token } = f.initial;
+    const [saved] = await f.store().snapshot!(f.initial, device, id);
+    expect(saved?.resolved === token && saved.token === current).toBe(true);
+  } finally {
+    f.close();
+  }
+});
+
+for (const operation of ["save", "saveProjects"] as const) {
+  test(
+    operation + " identifies unreadable renewals during migration",
+    async () => {
+      const f = await fixture();
+      try {
+        const store = f.store(true, new Map<string, string>());
+        const read = f.files.read.bind(f.files);
+        f.files.read = (name) => {
+          if (name === "renewals.json") throw Error();
+          return read(name);
+        };
+        const { project, id, device, token, expiresAt } = f.initial;
+        const result =
+          operation === "save"
+            ? store.save(f.initial)
+            : store.saveProjects(f.initial.origin, [
+                { project, id, device, token, expiresAt },
+              ]);
+        await expect(result).rejects.toMatchObject({
+          error: {
+            code: "ACCOUNT_INTEGRITY",
+            message: "Could not read renewals.json.",
+            repair:
+              "Restore read access to ~/.forge/cloud/renewals.json and retry.",
+          },
+        });
+      } finally {
+        f.close();
+      }
+    },
+  );
+}
