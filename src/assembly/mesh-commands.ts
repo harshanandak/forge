@@ -6,6 +6,7 @@ import { tailSelf } from "./mesh-tailscale.ts";
 import { homedir } from "node:os";
 import { resolve, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { gitRunner } from "./agent-config/git-sync.ts";
 import { createProcessPort } from "../adapters/process/index.ts";
 import { bindContext } from "../contract/context.ts";
 import { quoteDisplayText } from "../contract/display-text.ts";
@@ -31,6 +32,7 @@ import { answerTools } from "./mesh-tools.ts";
 import { checkCall } from "./tool-guard.ts";
 import {
   answerSettingsBundle,
+  settingsLocation,
   settingsPrefix,
 } from "./agent-config/settings-carrier.ts";
 import { answerByStart } from "./mesh-answer.ts";
@@ -440,9 +442,24 @@ const files: Run = async ({ mode }, { paths, request }) => {
   });
   return { mode };
 };
-const settings: Run = async ({ mode, path }, { paths, request }) => {
+const settings: Run = async ({ mode, path }, { paths, request, signal }) => {
   const dir =
     mode === "on" ? resolve(typeof path === "string" ? path : paths.root) : "";
+  if (dir) {
+    const location = await settingsLocation(
+      gitRunner(dir, 30_000, signal, true),
+    );
+    if (location === "nested")
+      refuse(
+        "INPUT_INVALID",
+        "The settings folder is part of a larger Git repository. Sharing would send the entire repository and its history. Make the settings folder its own Git repository.",
+      );
+    if (location !== "root")
+      refuse(
+        "INPUT_INVALID",
+        "Choose the root of a Git working tree as the settings folder.",
+      );
+  }
   const ask = dir
     ? `Share committed settings from ${quoteDisplayText(dir)} with trusted devices.`
     : "Stop trusted devices fetching settings from this device.";

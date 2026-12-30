@@ -1,3 +1,7 @@
+import { foreground } from "../../../src/assembly/mesh-commands.ts";
+import manifest from "../../../src/blocks/mesh/forge.block.json" with { type: "json" };
+import inputSchema from "../../../src/blocks/mesh/schemas/settings-input.json" with { type: "json" };
+import type { OperationDeclaration } from "../../../src/generated/types.ts";
 import { createHash, generateKeyPairSync, type KeyObject } from "node:crypto";
 import {
   existsSync,
@@ -6,6 +10,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -338,6 +343,68 @@ function makeWorld() {
     cleanup: () => rmSync(work, { recursive: true, force: true }),
   };
 }
+
+test("mesh settings on refuses a subfolder before approval and accepts a linked root for approval", async () => {
+  const w = makeWorld();
+  try {
+    const op = "mesh.settings";
+    const root = w.deskRepo;
+    const deviceRoot = w.deskDevice;
+    let asked = 0;
+    const enable = (path: string) =>
+      foreground.get(op)!(
+        {
+          schemaVersion: "forge.invocation/1",
+          requestId: "settings",
+          op,
+          input: { mode: "on", path },
+          caller: "human",
+          context: {
+            actor: { kind: "human", id: "owner" },
+            device: { id: deviceRoot },
+          },
+        },
+        {
+          op,
+          admitted: true,
+          declaration: manifest.operations[
+            op
+          ] as unknown as OperationDeclaration,
+          docs: { title: op, summary: op },
+          inputSchema,
+        },
+        {
+          root,
+          stateRoot: root,
+          manifestRoot: root,
+          deviceRoot,
+          attendedApproval: () => {
+            asked++;
+            return Promise.resolve(undefined);
+          },
+        },
+      );
+    const sub = join(root, "nested");
+    mkdirSync(sub);
+    await expect(enable(sub)).rejects.toThrow(/larger Git repository/);
+    expect(asked).toBe(0);
+    expect(readMeshNodeConfig(deviceRoot).settings).toBeUndefined();
+    const link = join(w.work, "linked");
+    symlinkSync(root, link, "junction");
+    await expect(enable(link)).rejects.toThrow(/terminal/);
+    expect(asked).toBe(1);
+    w.enableSettings(link);
+    expect(
+      (
+        await w.askInProcess({}, (ex, sig) =>
+          fetchSettingsBundle(ex, undefined, sig),
+        )
+      ).kind,
+    ).toBe("bundle");
+  } finally {
+    w.cleanup();
+  }
+});
 
 test("settings sharing is off by default and blocks pairing new devices when on", () => {
   const w = makeWorld();
@@ -1181,7 +1248,7 @@ test("sender scans the fixed commit even if the branch moves during preparation"
   }
 });
 
-test("sender refuses renamed secret filenames inside a subfolder settings repository", async () => {
+test("sender refuses renamed secret filenames in a repository subdirectory", async () => {
   const w = makeWorld();
   try {
     const repo = join(w.work, "mono");
@@ -1203,7 +1270,7 @@ test("sender refuses renamed secret filenames inside a subfolder settings reposi
     ]);
     git(repo, w.gitHome, ["commit", "-m", "commit 2"]);
 
-    w.enableSettings(settingsDir);
+    w.enableSettings(repo);
     let incMessage = "";
     try {
       await w.askInProcess({}, (ex, sig) =>
@@ -1275,18 +1342,9 @@ test("sender matches the existing file scan across encodings and pin paths", asy
 
   const w = makeWorld();
   try {
-    const repo = join(w.work, "subrepo");
-    const settingsDir = join(repo, "settings");
-    mkdirSync(settingsDir, { recursive: true });
-    writeText(join(settingsDir, "keep.md"), "ok\n");
-    git(repo, w.gitHome, ["init", "-b", "main"]);
-    git(repo, w.gitHome, ["config", "user.name", "sub"]);
-    git(repo, w.gitHome, ["config", "user.email", "sub@example.test"]);
-    git(repo, w.gitHome, ["config", "commit.gpgsign", "false"]);
-    git(repo, w.gitHome, ["add", "-A"]);
-    git(repo, w.gitHome, ["commit", "-m", "base"]);
+    const repo = w.deskRepo;
     const baseSha = git(repo, w.gitHome, ["rev-parse", "HEAD"]).trim();
-    w.enableSettings(settingsDir);
+    w.enableSettings();
 
     for (const [path, bytes, expected] of cases) {
       const found = readSources(new Map([[path, bytes]])).problems.length > 0;
@@ -1294,7 +1352,7 @@ test("sender matches the existing file scan across encodings and pin paths", asy
 
       git(repo, w.gitHome, ["reset", "--hard", baseSha]);
       git(repo, w.gitHome, ["clean", "-fd"]);
-      const target = join(settingsDir, path);
+      const target = join(repo, path);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, bytes);
       git(repo, w.gitHome, ["add", "-A"]);
@@ -1313,24 +1371,6 @@ test("sender matches the existing file scan across encodings and pin paths", asy
       expect({ path, refused }).toEqual({ path, refused: found });
       if (refused) expect(message).toMatch(/Secret found/i);
     }
-
-    git(repo, w.gitHome, ["reset", "--hard", baseSha]);
-    git(repo, w.gitHome, ["clean", "-fd"]);
-    writeText(
-      join(repo, "bundle.pin.json"),
-      `{"pin":"${FAKE_RANDOM_SECRET}"}\n`,
-    );
-    git(repo, w.gitHome, ["add", "-A"]);
-    git(repo, w.gitHome, ["commit", "-m", "outside pin"]);
-    let outsideMessage = "";
-    try {
-      await w.askInProcess({}, (ex, sig) =>
-        fetchSettingsBundle(ex, baseSha, sig),
-      );
-    } catch (error) {
-      outsideMessage = String(error);
-    }
-    expect(outsideMessage).toMatch(/Secret found/i);
   } finally {
     w.cleanup();
   }
@@ -1427,7 +1467,7 @@ test("random-looking bytes in a.txt renamed to bundle.pin.json are refused", asy
   }
 });
 
-test("a real signed pin is sent at the folder root and in a subfolder repository", async () => {
+test("a real signed pin is sent at the folder root but sharing a subfolder is refused", async () => {
   const w = makeWorld();
   try {
     const pinJson = makeSignedPinJson();
@@ -1452,10 +1492,9 @@ test("a real signed pin is sent at the folder root and in a subfolder repository
     git(repo, w.gitHome, ["add", "-A"]);
     git(repo, w.gitHome, ["commit", "-m", "signed pin sub"]);
     w.enableSettings(settingsDir);
-    const subReply = await w.askInProcess({}, (ex, sig) =>
-      fetchSettingsBundle(ex, undefined, sig),
-    );
-    expect(subReply.kind).toBe("bundle");
+    await expect(
+      w.askInProcess({}, (ex, sig) => fetchSettingsBundle(ex, undefined, sig)),
+    ).rejects.toThrow(SETTINGS_ERRORS["not-full"]);
   } finally {
     w.cleanup();
   }
@@ -1863,9 +1902,9 @@ for (const scenario of [
       put("plain/12345678.md");
       const pin = makeSignedPinJson();
       if (scenario === "subfolder pin" || scenario === "pin copy")
-        put("settings/" + PIN_PATH, pin);
+        put(scenario === "pin copy" ? PIN_PATH : "settings/" + PIN_PATH, pin);
       const have = commit();
-      w.enableSettings(folder);
+      w.enableSettings(scenario === "subfolder pin" ? folder : w.deskRepo);
       const dir = ["API", "KEY=abcde"].join("_");
       if (scenario === "pin copy") {
         put("other.txt", pin);
@@ -1943,7 +1982,7 @@ for (const scenario of [
       const fetch = (base?: string) =>
         w.askInProcess({}, (ex, sig) => fetchSettingsBundle(ex, base, sig));
       if (scenario === "subfolder pin")
-        expect((await fetch()).kind).toBe("bundle");
+        await expect(fetch()).rejects.toThrow(SETTINGS_ERRORS["not-full"]);
       else if (scenario === "tree limit")
         await expect(fetch(have)).rejects.toThrow(/history scan limits/);
       else

@@ -8,7 +8,7 @@ import { digest } from "../../core/trust/index.ts";
 import { MESSAGE_BYTES } from "../artifact-transfer/format.ts";
 import { readLiveMeshNodeConfig } from "../mesh-config.ts";
 import type { MeshAnswer } from "../mesh-exchange.ts";
-import { COMMIT_SHA, gitRunner } from "./git-sync.ts";
+import { COMMIT_SHA, gitRunner, type GitRunner } from "./git-sync.ts";
 
 export const settingsPrefix = "forge.mesh-settings/1 ";
 export const SETTINGS_BUNDLE_BYTES: number = 8 * 1024 * 1024;
@@ -247,6 +247,24 @@ function createBatchParser(
   };
 }
 
+export async function settingsLocation(
+  git: GitRunner,
+): Promise<"root" | "nested" | "unavailable"> {
+  const result = await git
+    .run("settings location", [
+      ...HARDENED,
+      "rev-parse",
+      "--is-inside-work-tree",
+      "--show-prefix",
+    ])
+    .catch(() => undefined);
+  if (!result || result.timedOut || result.truncated || result.exitCode !== 0)
+    return "unavailable";
+  const output = result.stdout.replaceAll("\r\n", "\n");
+  if (!output.startsWith("true\n")) return "unavailable";
+  return output === "true\n\n" ? "root" : "nested";
+}
+
 export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
   type Entry = {
     dir: string;
@@ -272,6 +290,8 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     const req = decodeRequest(request);
     if (!req) return err("invalid");
     const base = gitRunner(dir, 30_000, signal, true);
+    if ((await settingsLocation(base)) !== "root")
+      return (cached.clear(), err("not-full"));
     const f = await base
       .run("filters", [
         "config",
@@ -348,21 +368,11 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     const pRe =
       "^(extensions\\.partialclone|remote\\..*\\.(promisor|partialclonefilter))$";
     const full =
-      (await run(["rev-parse", "--is-inside-work-tree"])).stdout.trim() ===
-        "true" &&
       (await run(["rev-parse", "--is-shallow-repository"])).stdout.trim() ===
         "false" &&
       (await run(["config", "--name-only", "--get-regexp", pRe])).exitCode ===
         1;
     if (!full) return err("not-full");
-    const prefixResult = await run(["rev-parse", "--show-prefix"]);
-    if (
-      prefixResult.timedOut ||
-      prefixResult.truncated ||
-      prefixResult.exitCode !== 0
-    )
-      return err("failed");
-    const prefix = prefixResult.stdout.replace(/\r?\n$/, "");
     const head = await headOf();
     if (!head) return err("detached");
     if (sec.secretShape(head.branch))
@@ -488,7 +498,6 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
       );
     });
     if (commitError) return err(commitError);
-    const pin = prefix + PIN_PATH;
     while (pending.size) {
       const level = pending;
       pending = new Map();
@@ -513,7 +522,8 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
               if (!enqueue(id, path + "/")) return false;
             } else if (
               mode !== "160000" &&
-              (!blobs.has(id) || (path !== pin && blobs.get(id) === pin))
+              (!blobs.has(id) ||
+                (path !== PIN_PATH && blobs.get(id) === PIN_PATH))
             ) {
               if ((retained -= Buffer.byteLength(path) + 128) < 0)
                 return limit();
@@ -532,10 +542,7 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     const blobError = await batch("blob", ordered, (oid, body) => {
       const path = blobs.get(oid)!;
       if (
-        scanFileBytes(
-          path === pin && !path.includes("\uFFFD") ? PIN_PATH : "/" + path,
-          body,
-        ).length &&
+        scanFileBytes(path === PIN_PATH ? PIN_PATH : "/" + path, body).length &&
         hits.size < 10
       )
         hits.add(sec.redactPathSecrets(path));
