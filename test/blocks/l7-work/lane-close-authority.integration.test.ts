@@ -1,3 +1,11 @@
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -242,6 +250,8 @@ async function fixture(seedLink = true, pullUrl = url) {
         args: string[],
         options?: {
           signal?: AbortSignal;
+          stdin?: string;
+          env?: Record<string, string>;
           capture?: unknown;
           maxOutputBytes?: number;
         },
@@ -764,6 +774,122 @@ test("a retry from another worktree finishes cleanup after the lane directory wa
   }
 }, 30000);
 
+for (const scenario of [
+  "edited",
+  "empty index",
+  "two batches",
+  "short reply",
+]) {
+  test(
+    "set aside Git integration batches raw files with " + scenario,
+    async () => {
+      const f = await fixture();
+      const dir = mkdtempSync(resolve(tmpdir(), "lane-hash-"));
+      const index = resolve(dir, ".git/snapshot");
+      const git = (args: string[], stdin = "", temporary = false) =>
+        execFileSync("git", args, {
+          cwd: dir,
+          input: stdin,
+          stdio: ["pipe", "pipe", "pipe"],
+          env: { ...process.env, ...(temporary && { GIT_INDEX_FILE: index }) },
+        });
+      try {
+        git(["init", "-q"]);
+        git(["config", "core.autocrlf", "false"]);
+        git(["config", "core.safecrlf", "false"]);
+        git(["config", "filter.cleaner.clean", "git stripspace"]);
+        const names = ["-dash.txt", "two words.txt", "l'été.txt", "日本.txt"];
+        if (process.platform !== "win32")
+          names.push('a"b.txt', "line\nbreak.txt");
+        if (scenario === "two batches")
+          for (let i = 0; i < 100; i++) names.push("x".repeat(85) + i + ".txt");
+        writeFileSync(
+          resolve(dir, ".gitattributes"),
+          "*.txt text eol=lf\n-dash.txt filter=cleaner\n",
+        );
+        for (const name of names)
+          writeFileSync(resolve(dir, name), "original\n");
+        if (scenario !== "empty index") git(["add", "-A"]);
+        const entries = git(["ls-files", "--stage", "-z"]).toString();
+        const bytes = (name: string) => Buffer.from(name + "   \r\n");
+        for (const name of names)
+          writeFileSync(resolve(dir, name), bytes(name));
+        const run = f.services.process.run;
+        const limit = scenario === "two batches" ? 2 : 1;
+        const snapshots: { hashes: number; updates: number }[] = [];
+        let trees: string[] = [];
+        f.services.files.temporaryIndex = () => {
+          expect(existsSync(index)).toBe(false);
+          snapshots.push({ hashes: 0, updates: 0 });
+          trees = [];
+          return { path: index, release: () => rmSync(index, { force: true }) };
+        };
+        Object.assign(f.services.files, { safeLanePath: () => true });
+        f.services.process.run = async (exe, args, options) => {
+          const reply = await run(exe, args, options);
+          const snapshot = snapshots.at(-1);
+          if (
+            args[0] === "ls-files" &&
+            (args.includes("--modified") || args.includes("--stage"))
+          )
+            reply.stdout = git(
+              args,
+              "",
+              !!options?.env?.GIT_INDEX_FILE,
+            ).toString();
+          else if (
+            snapshot &&
+            args[0] === "hash-object" &&
+            args.includes("-w")
+          ) {
+            if (++snapshot.hashes > limit) return { ...reply, exitCode: 1 };
+            reply.stdout = git(args).toString();
+            if (scenario === "short reply")
+              reply.stdout = reply.stdout.slice(reply.stdout.indexOf("\n") + 1);
+          } else if (snapshot && options?.env?.GIT_INDEX_FILE) {
+            if (args[0] === "update-index" && trees.length) snapshot.updates++;
+            reply.stdout = git(args, options.stdin, true).toString();
+            if (args[0] === "write-tree") trees.unshift(reply.stdout.trim());
+          } else if (args[0] === "rev-parse" && args[1]?.endsWith("^{tree}"))
+            reply.stdout = [...trees, head].join("\n");
+          return reply;
+        };
+        const close = () => f.close({ setAside: true });
+        if (scenario === "short reply") {
+          const before = [f.owner.export(), [...f.files]];
+          expect((await refusal(close)).code).toBe("INPUT_CONFLICT");
+          expect([f.owner.export(), [...f.files]]).toEqual(before);
+          expect(f.flags.present).toBe(true);
+          for (const name of names)
+            expect(readFileSync(resolve(dir, name))).toEqual(bytes(name));
+          expect(f.flags.calls.some((a) => a[0] === "commit-tree")).toBe(false);
+          expect(snapshots).toEqual([{ hashes: 1, updates: 0 }]);
+        } else {
+          expect(await close()).toMatchObject({ removed: true });
+
+          expect(snapshots.length).toBeGreaterThan(0);
+          for (const snapshot of snapshots)
+            expect(snapshot).toEqual({ hashes: limit, updates: limit });
+          const listing = git(["ls-tree", "-z", trees[0]!])
+            .toString()
+            .split("\0");
+          const hashes = git(["hash-object", "--no-filters", "--", ...names])
+            .toString()
+            .trim()
+            .split(/\r?\n/);
+          for (const [i, name] of names.entries())
+            expect(listing).toContain("100644 blob " + hashes[i] + "\t" + name);
+        }
+        expect(git(["ls-files", "--stage", "-z"]).toString()).toBe(entries);
+        expect(existsSync(index)).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+        await f.dispose();
+      }
+    },
+    30000,
+  );
+}
 test("a held lane can be set aside in place", async () => {
   const f = await fixture();
   try {
