@@ -73,6 +73,14 @@ const addUnique = (out: string[], items: readonly string[]) => {
   for (const x of items) if (!out.includes(x)) out.push(x);
 };
 
+function templateNextStep(template: string): string {
+  if (/^[\w.][\w./@+-]*$/u.test(template))
+    return `forge up --template ${template}`;
+  if (/^[\w.@][\w./@+ \\-]*$/u.test(template) && !template.endsWith("\\"))
+    return `forge up --template '${template}'`;
+  return "Run forge up with the same template";
+}
+
 export async function runUp(deps: UpDeps, input: UpInput): Promise<UpResult> {
   const dry = input.dryRun === true || input.check === true;
   const tpl = input.template ?? DEFAULT_UP_TEMPLATE;
@@ -94,8 +102,8 @@ export async function runUp(deps: UpDeps, input: UpInput): Promise<UpResult> {
     await deps.validateTemplate(tpl);
   if (input.check && (!shown.configured || !hasManifest))
     next.push(
-      !shown.configured && input.template && /^[a-z0-9._@-]+$/iu.test(tpl)
-        ? `forge up --template ${tpl}`
+      !shown.configured && input.template !== undefined
+        ? templateNextStep(tpl)
         : "forge up",
     );
   if (!hasManifest && !dry) await deps.approveManifest();

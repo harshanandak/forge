@@ -645,6 +645,31 @@ test("forge up --check reports a damaged local store and leaves it alone", () =>
   }
 }, 30_000);
 
+test("forge up --check keeps the selected template in the next step", async () => {
+  const repo = tempRepo();
+  try {
+    const next = async (template: string) =>
+      (await runUp(makeDeps(repo.root), { template, check: true })).next[0];
+    expect(await next("templates/custom.yaml")).toBe(
+      "forge up --template templates/custom.yaml",
+    );
+    expect(await next("@publisher/custom")).toBe(
+      "forge up --template '@publisher/custom'",
+    );
+    expect(await next("templates/my custom.yaml")).toBe(
+      "forge up --template 'templates/my custom.yaml'",
+    );
+    expect(await next("unsafe\nname")).toBe(
+      "Run forge up with the same template",
+    );
+    expect(await next(join(repo.root, "private.yaml"))).toBe(
+      "Run forge up with the same template",
+    );
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
 test("forge up --check plans the same storage step a real run reports", async () => {
   const repo = tempRepo();
   try {
