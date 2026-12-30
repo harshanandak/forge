@@ -395,3 +395,26 @@ test("omitted work still reserves project_preflight", () => {
   );
   expect([...custom.targets.keys()]).toEqual(["project_other"]);
 }, 5000);
+
+test("direct hosted lease decisions preserve dependency revisions and reject malformed grants", () => {
+  const leases = hosted.records("work").leases;
+  expect(
+    leases.readSet("issue:work-7", 4, [
+      ["work-2", { revision: 8 }],
+      ["work-3", undefined],
+    ]),
+  ).toEqual([
+    { key: "issue:work-7", expectRevision: 4 },
+    { key: "issue:work-2", expectRevision: 8 },
+    { key: "issue:work-3", expectRevision: 0 },
+  ]);
+  const expiresAt = "2026-12-31T10:00:00.000Z";
+  expect(leases.grant("forge-7", { generation: 0, expiresAt })).toBeUndefined();
+  expect(
+    leases.grant("forge-7", { generation: 1, expiresAt: "bad" }),
+  ).toBeUndefined();
+  expect(leases.release({ id: "forge-7" })).toEqual({
+    id: "forge-7",
+    ttlMs: 0,
+  });
+}, 5000);
