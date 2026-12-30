@@ -137,7 +137,6 @@
     "work": 4
   },
   "src/assembly/cloud-login.ts": {
-    "cloud": 1,
     "work": 1
   },
   "src/assembly/cloud-memory.ts": {
@@ -147,11 +146,7 @@
     "work": 2
   },
   "src/assembly/context-resources.ts": {
-    "project": 1,
     "work": 1
-  },
-  "src/assembly/doc-coverage.ts": {
-    "memory": 1
   },
   "src/assembly/doctor-redactor.ts": {
     "agent-config": 1,
@@ -181,7 +176,6 @@
     "work": 1
   },
   "src/assembly/index.ts": {
-    "project": 1,
     "report": 3,
     "work": 2
   },
@@ -191,9 +185,6 @@
   "src/assembly/mcp-install.ts": {
     "agent-config": 1
   },
-  "src/assembly/memory-secrets.ts": {
-    "memory": 1
-  },
   "src/assembly/mesh-config.ts": {
     "agent-config": 1
   },
@@ -202,9 +193,6 @@
   },
   "src/assembly/mirror-source.ts": {
     "work": 2
-  },
-  "src/assembly/policy/commands.ts": {
-    "policy": 3
   },
   "src/assembly/project-preflight.ts": {
     "work": 2
@@ -255,6 +243,10 @@
     "work": 2
   },
   "src/registration.ts": {
-    "check": 2
+    "check": 2,
+    "cloud": 1,
+    "memory": 2,
+    "policy": 2,
+    "project": 2
   }
 }

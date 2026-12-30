@@ -23,11 +23,15 @@ function withoutBlock(block: string, args: string[]) {
   );
 }
 
-test("catalog commands start without check", () => {
-  expect(
-    withoutBlock("check", ["bin/forge.ts", "catalog", "list", "--help"]),
-  ).toContain("Usage: forge catalog list");
-}, 15_000);
+for (const block of ["check", "policy", "memory", "project", "cloud"]) {
+  test(`catalog commands work without ${block}`, () => {
+    expect(
+      JSON.parse(
+        withoutBlock(block, ["bin/forge.ts", "catalog", "list", "--json"]),
+      ),
+    ).toMatchObject({ ok: true, op: "catalog.list" });
+  }, 15_000);
+}
 
 test("missing check refuses even a passing gate or merged result", () => {
   withoutBlock("check", [

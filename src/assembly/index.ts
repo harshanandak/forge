@@ -52,13 +52,6 @@ import {
   createPackageManagerPort as assembleManager,
   type PackageManagerAdapterOptions,
 } from "../adapters/package-manager/index.ts";
-import {
-  detectProject,
-  createFolderFiles,
-  resolveNodePackageManager,
-  scriptArguments,
-  type ProjectFiles,
-} from "../blocks/project/index.ts";
 import type { DefaultLaneSnapshot } from "../blocks/work/lane-admission.ts";
 import {
   Catalog,
@@ -112,7 +105,13 @@ import {
   SURFACE_NOUNS,
 } from "../contract/naming.ts";
 import { checkBlockDocs } from "./block-docs.ts";
-import { requireCheck, type CheckConfig } from "../registration.ts";
+import {
+  requireCheck,
+  type CheckConfig,
+  requireProject,
+  type ProjectFiles,
+  type DetectionReport,
+} from "../registration.ts";
 import {
   validateConfigDocument,
   validateInvocationRequest,
@@ -1295,7 +1294,7 @@ async function assemble(
   const sharedBuiltins = new Map<string, CapturedBlock>();
   let beforeExecution:
     | {
-        detected?: ReturnType<typeof detectProject>["observations"];
+        detected?: DetectionReport["observations"];
         detectedRecorder?: SetupFileRecorder;
         readonly current: () => boolean;
         readonly shows: Map<string, ShowResult>;
@@ -1436,10 +1435,8 @@ async function assemble(
       },
     };
   }
-  function detectionFiles(
-    recorder: SetupFileRecorder,
-  ): ReturnType<typeof createFolderFiles> {
-    const files = createFolderFiles(root);
+  function detectionFiles(recorder: SetupFileRecorder): ProjectFiles {
+    const files = requireProject().createFolderFiles(root);
     const track = <T>(path: string, run: () => T): T => {
       recordProjectPath(path, recorder);
       return run();
@@ -1724,7 +1721,9 @@ async function assemble(
       return beforeExecution.detected;
     }
     const recorder = new SetupFileRecorder(setupPathRecord());
-    const observations = detectProject(detectionFiles(recorder)).observations;
+    const observations = requireProject().detectProject(
+      detectionFiles(recorder),
+    ).observations;
     if (beforeExecution !== undefined) {
       beforeExecution.detected = observations;
       beforeExecution.detectedRecorder = recorder;
@@ -7147,6 +7146,8 @@ export function createPackageManagerPort(
     "resolve" | "scriptArguments" | "files"
   > & { readonly files?: (root: string) => ProjectFiles },
 ): ReturnType<typeof assembleManager> {
+  const { createFolderFiles, resolveNodePackageManager, scriptArguments } =
+    requireProject();
   return assembleManager({
     ...options,
     files: options.files ?? createFolderFiles,

@@ -43,3 +43,34 @@ export type CheckConfig = Check.CheckConfig;
 export type RunInput = Check.RunInput;
 export type CatalogServices = Check.CatalogServices;
 export type ReceiptSummary = Check.ReceiptSummary;
+
+import type * as Project from "./blocks/project/index.ts";
+import type * as Policy from "./blocks/policy/host.ts";
+import type * as Memory from "./blocks/memory/host.ts";
+import type { JsonSchema } from "./contract/schema.ts";
+
+export type ProjectFiles = Project.ProjectFiles;
+export type DetectionReport = Project.DetectionReport;
+export type DocSyncEnvironment = Memory.DocSyncEnvironment;
+export type DocSyncProcess = Memory.DocSyncProcess;
+
+export const requireProject: () => typeof Project = registration(
+  "forge/project",
+  new URL("./blocks/project/index.ts", import.meta.url),
+);
+export const requirePolicy: () => typeof Policy = registration(
+  "forge/policy",
+  new URL("./blocks/policy/host.ts", import.meta.url),
+);
+export const requireMemory: () => typeof Memory = registration(
+  "forge/memory",
+  new URL("./blocks/memory/host.ts", import.meta.url),
+);
+const cloud = registration<{ loginSchema: JsonSchema }>(
+  "forge/cloud",
+  new URL("./blocks/cloud/host.ts", import.meta.url),
+);
+
+export function requireLoginSchema(): JsonSchema {
+  return cloud().loginSchema;
+}
