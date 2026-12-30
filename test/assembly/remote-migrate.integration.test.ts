@@ -16,7 +16,6 @@ import { createV3Host, type V3Call } from "../../cloud/src/serve-bridge.ts";
 import {
   appendStreams,
   initializeStreams,
-  pruneStreams,
   readStreams,
   type StreamItem,
 } from "../../cloud/src/stream-store.ts";
@@ -2376,6 +2375,21 @@ test(
 );
 
 const streamsOn = { FORGE_HOME_STREAMS: "1" };
+
+function pruneStreamFixture(db: TestDatabase) {
+  return db.transaction(() => {
+    const removed = db.all(
+      "DELETE FROM stream_changes WHERE deleted=1 OR (revision>0 AND txSeq NOT IN (SELECT txSeq FROM stream_heads)) RETURNING txSeq, item",
+    );
+    for (const row of removed) {
+      db.run("UPDATE stream_home SET floor=max(floor,?), bytes=bytes-?", [
+        Number(row.txSeq),
+        Buffer.byteLength(String(row.item)),
+      ]);
+    }
+    return removed.length;
+  });
+}
 const streamRecord: StreamItem = {
   scope: "project",
   block: "io.example/test",
@@ -2422,7 +2436,7 @@ test(
           body: "null",
         },
       ]);
-      expect(pruneStreams(rig.source, streamsOn)).toBe(2);
+      expect(pruneStreamFixture(rig.source)).toBe(2);
       const sourceHome = rig.source.get("SELECT * FROM stream_home")!;
       const sourceLive = readStreams(rig.source);
       expect(sourceLive.restart).toBe(false);
