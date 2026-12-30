@@ -9,8 +9,13 @@ const job = (
   name: string,
   conclusion: string | null = "SUCCESS",
   databaseId = 2,
+  runId: number | null = 52725858529,
+  workflow = "CI",
 ) => ({
   name,
+  checkSuite: {
+    workflowRun: { databaseId: runId, workflow: { name: workflow } },
+  },
   startedAt: null,
   completedAt: null,
   conclusion,
@@ -104,7 +109,7 @@ function run(
                   oid: head,
                   statusCheckRollup: {
                     contexts: {
-                      ...connection(jobs),
+                      ...connection(jobs.slice(0, 100)),
                       totalCount: jobs.length + Number(!!opts.cut),
                     },
                   },
@@ -122,6 +127,28 @@ function run(
         ? [page(true, true), page(false, false)]
         : [page(true, false)],
     ),
+    ...(jobs.length > 100
+      ? [
+          JSON.stringify(
+            [jobs.slice(0, 100), jobs.slice(100)].map((nodes, i) => ({
+              data: {
+                repository: {
+                  object: {
+                    oid: head,
+                    statusCheckRollup: {
+                      contexts: {
+                        nodes,
+                        totalCount: jobs.length,
+                        pageInfo: { hasNextPage: i === 0 },
+                      },
+                    },
+                  },
+                },
+              },
+            })),
+          ),
+        ]
+      : []),
     JSON.stringify({ ...base, headRefOid: opts.moved ? other : head }),
   ];
   return readiness(pr, head, opts.brief?.(brief) ?? brief, () => {
@@ -243,3 +270,48 @@ test("brief and GitHub error text stay private", () =>
   expect(
     JSON.stringify(run(green, { fail: true, brief: (s) => s + "private" })),
   ).not.toContain("private"));
+
+test("#2276 ignores cancelled and draft runs while Windows runs", () => {
+  const result = run([
+    ...green,
+    job(windows, null),
+    job(
+      "needs.changes.outputs.tier == 'quick' && ...",
+      "CANCELLED",
+      9,
+      52725658158,
+    ),
+    job("CI Gate", "FAILURE", 10, 52725658177),
+  ]);
+  expect(result.verdict).toBe("READY");
+  expect(result.checks.map((c) => c.name)).toEqual([
+    lint,
+    structure,
+    ubuntu,
+    windows,
+  ]);
+});
+test("cancelled latest run blocks", () =>
+  expect(run([...green, job(windows, "CANCELLED")]).verdict).toBe("NOT_READY"));
+test("latest draft run cannot inherit required jobs", () =>
+  expect(
+    run([...green, job("Quick", "SUCCESS", 3, 52725858530)]).reasons,
+  ).toContainEqual({ code: "check_missing", message: lint }));
+test("missing workflow run id", () =>
+  expect(run([...green, job(windows, null, 3, null)]).verdict).toBe(
+    "INCOMPLETE",
+  ));
+test("another workflow cannot hide a failed job with the same name", () =>
+  expect(run([...green, job(lint, "FAILURE", 1, 1, "Other")]).verdict).toBe(
+    "NOT_READY",
+  ));
+
+test("newest workflow may start on the second page", () =>
+  expect(
+    run([
+      ...Array.from({ length: 100 }, (_, i) =>
+        job(String(i), "FAILURE", i + 1, 1),
+      ),
+      ...green,
+    ]).verdict,
+  ).toBe("READY"));

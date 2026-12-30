@@ -8,6 +8,13 @@ import {
   type PullRequest,
 } from "./ci-drain.ts";
 
+const contextFields = `totalCount nodes{... on CheckRun{name databaseId status conclusion startedAt completedAt checkSuite{workflowRun{databaseId workflow{name}}}}
+... on StatusContext{context state createdAt}}`;
+const checksQuery = `query($head:String!,$endCursor:String){
+repository(owner:"harshanandak",name:"forge"){object(expression:$head){... on Commit{
+oid statusCheckRollup{contexts(first:100,after:$endCursor){
+pageInfo{hasNextPage endCursor} ${contextFields}
+}}}}}}`;
 const query = `query($owner:String!,$repo:String!,$pr:Int!,$endCursor:String){
 repository(owner:$owner,name:$repo){pullRequest(number:$pr){
 state isDraft headRefOid
@@ -15,11 +22,13 @@ comments(last:100){totalCount nodes{author{login} body createdAt}}
 reviews(last:100){totalCount nodes{author{login} commit{oid} createdAt}}
 reviewThreads(first:100,after:$endCursor){totalCount nodes{isResolved} pageInfo{hasNextPage endCursor}}
 commits(last:1){nodes{commit{oid pushedDate statusCheckRollup{contexts(first:100){
-totalCount nodes{... on CheckRun{name databaseId status conclusion startedAt completedAt}
-... on StatusContext{context state createdAt}}}}}}}
+${contextFields}}}}}}
 }}}`;
 type Connection<T> = { totalCount: number; nodes: T[] };
 type Job = {
+  checkSuite?: {
+    workflowRun: { databaseId: number; workflow: { name: string } } | null;
+  } | null;
   name: string;
   databaseId: number;
   status: string;
@@ -73,9 +82,67 @@ function codexState(
   const state = reviewState(pr);
   return state === "clean" || state === "findings" ? state : "pending";
 }
+function allContexts(
+  first: Connection<Context>,
+  head: string,
+  gh: (args: string[]) => string,
+) {
+  if (first.totalCount <= 100) return complete(first);
+  const pages = JSON.parse(
+    gh([
+      "api",
+      "graphql",
+      "--paginate",
+      "--slurp",
+      "-f",
+      "query=" + checksQuery,
+      "-f",
+      "head=" + head,
+    ]),
+  ) as {
+    errors?: unknown;
+    data: {
+      repository: {
+        object: {
+          oid: string;
+          statusCheckRollup: {
+            contexts: Connection<Context> & {
+              pageInfo: { hasNextPage: boolean };
+            };
+          };
+        };
+      };
+    };
+  }[];
+  const nodes = pages.flatMap((page, index) => {
+    const commit = page.data.repository.object;
+    const contexts = commit.statusCheckRollup.contexts;
+    if (
+      page.errors ||
+      commit.oid !== head ||
+      contexts.totalCount !== first.totalCount ||
+      contexts.pageInfo.hasNextPage !== index + 1 < pages.length
+    )
+      throw Error();
+    return contexts.nodes;
+  });
+  return complete({ nodes, totalCount: first.totalCount });
+}
 function newest(contexts: Context[]) {
+  const latest = new Map<string, number>();
+  for (const context of contexts) {
+    if ("context" in context) continue;
+    const run = context.checkSuite?.workflowRun;
+    if (!run) continue;
+    const name = run.workflow.name;
+    if (!name || !Number.isSafeInteger(run.databaseId) || run.databaseId < 1)
+      throw Error();
+    latest.set(name, Math.max(latest.get(name) ?? 0, run.databaseId));
+  }
   const jobs = new Map<string, Job>();
   for (const context of contexts) {
+    const run = "context" in context ? null : context.checkSuite?.workflowRun;
+    if (run && latest.get(run.workflow.name) !== run.databaseId) continue;
     const job =
       "context" in context
         ? {
@@ -94,8 +161,8 @@ function newest(contexts: Context[]) {
       job.completedAt === undefined
     )
       throw Error();
-    if ((jobs.get(job.name)?.databaseId ?? -1) < job.databaseId)
-      jobs.set(job.name, job);
+    const key = JSON.stringify([run?.workflow.name, job.name]);
+    if ((jobs.get(key)?.databaseId ?? -1) < job.databaseId) jobs.set(key, job);
   }
   return [...jobs.values()];
 }
@@ -192,6 +259,15 @@ export function readiness(
       data: { repository: { pullRequest: Snapshot } };
     }[];
     const snapshot = pages[0]!.data.repository.pullRequest;
+    const commit = snapshot.commits.nodes[0]!.commit;
+    const jobs =
+      commit.oid !== head
+        ? []
+        : newest(
+            commit.statusCheckRollup === null
+              ? []
+              : allContexts(commit.statusCheckRollup.contexts, head, gh),
+          );
     const live = JSON.parse(
       gh([
         "pr",
@@ -236,14 +312,8 @@ export function readiness(
       }
     }
     if (threadCount !== snapshot.reviewThreads.totalCount) throw Error();
-    const commit = snapshot.commits.nodes[0]!.commit;
     if (commit.oid !== snapshot.headRefOid) throw Error();
     if (commit.oid !== head) return report("NOT_READY");
-    const jobs = newest(
-      commit.statusCheckRollup === null
-        ? []
-        : complete(commit.statusCheckRollup.contexts),
-    );
     const pull = {
       number: pr,
       title: "",
