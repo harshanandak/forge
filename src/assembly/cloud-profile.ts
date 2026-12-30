@@ -1657,7 +1657,11 @@ export function credentialStore(
           if (enrollment) pinWritten = writeHostPins(previousPinsText, pins);
           persist(previous, prepared?.credentials ?? next, credentialsAside);
           persisted = true;
-          if (prepared !== undefined && projectsReadable) {
+          if (
+            prepared !== undefined &&
+            projectsReadable &&
+            previousProjectsText !== undefined
+          ) {
             writeProjects(
               previousProjectsText,
               prepared.projects,

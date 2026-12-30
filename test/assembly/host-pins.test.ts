@@ -202,6 +202,7 @@ test.each([{ rollbackFails: true }, { rollbackFails: false }])(
         rollbackFails ? previous : undefined,
       );
       expect(current === previous).toBe(!rollbackFails);
+      expect(files.read(PROJECT_CREDENTIAL_FILE)).toBeUndefined();
       expect(data.size).toBe(rollbackFails ? 1 : 0);
       for (const name of data.keys())
         expect(current).toContain(name.split("/").at(-1)!);
