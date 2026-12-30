@@ -360,6 +360,15 @@ test("separate quoted arguments stay quoted for every Windows shell", () => {
     'powershell -c "C:\\Program Files\\Git\\bin\\git.exe" commit -m "fix: avoid git push --force"',
     'cmd /c "" "do not git push --force"',
     'powershell -File x.ps1 -Message "git push --no-verify"',
+    `pwsh -File x.ps1 "it's" "avoid git push --force"`,
+    `cmd /c echo "don't" "avoid git push --force"`,
+    `powershell -c "C:\\Program Files\\Git\\bin\\git.exe" commit -m "it's" -m "fix: avoid git push --force"`,
+    `powershell -File commit.ps1 -Author "O'Brien" -Message "docs: explain git push --force"`,
+    `powershell -File x.ps1 -Tag 'a"b' -Msg "say 'hi' git push --force"`,
+    `pwsh -f x.ps1 "git push --force"`,
+    `pwsh -fi x.ps1 "git push --force"`,
+    `pwsh -fil x.ps1 "git push --force"`,
+    `pwsh -File x.ps1 -Command "git push --force"`,
     `powershell -File x.ps1 -Message "don't \\"git push --force\\"; \\$(git push --force)\nnext"`,
   ])
     expect(win(command).result).toBe("run");
@@ -385,6 +394,31 @@ test("own rule matches nested shells and unquoted heredoc shell substitutions", 
     'cat <<EOF\n$(bash -c "git push --force")\nEOF',
   ])
     expect(checkCall(start(command), rules).result).toBe("require_approval");
+  expect(checkCall(start("git push"), rules).result).toBe("run");
+});
+
+test("repeated shell names at 250 KB finish within budget without stalling", () => {
+  const rules = validateRules([{ ...ask, words: ["git", "push", "--force"] }]);
+  const repeated = (prefix: string, unit: string) =>
+    prefix + unit.repeat(Math.floor((250_000 - prefix.length) / unit.length));
+  for (const command of [
+    repeated("echo ", "sh "),
+    repeated("pwsh pwsh echo ", "sh "),
+    repeated("", "cmd /c "),
+    repeated("", "bash -c "),
+    repeated("", "sh -c echo;"),
+    "cmd ".repeat(10_000),
+    "cmd ".repeat(60_000),
+    "-/pwsh ".repeat(10_000),
+    "/bin/cmd ".repeat(10_000),
+    "sh ".repeat(80_000),
+  ]) {
+    const decision = checkCall(start(command), rules);
+    expect(["run", "block"]).toContain(decision.result);
+    if (decision.result === "block")
+      expect(["check-failed", "unreadable"]).toContain(decision.rule);
+  }
+  expect(checkCall(start('bash -lc "npm test"'), rules).result).toBe("run");
   expect(checkCall(start("git push"), rules).result).toBe("run");
 });
 
