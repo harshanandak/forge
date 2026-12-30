@@ -1,4 +1,34 @@
 import type { WorkFamily } from "../../hosted/families.ts";
+import { SchemaRegistry, validateWithSchema } from "../../contract/schema.ts";
+import { SCHEMA_DOCUMENTS } from "../../generated/schemas.ts";
+import * as validate from "../../generated/validators.ts";
+import type { TrackerItem, CreateItemInput } from "../../generated/types.ts";
+import {
+  normalizeFileDeclarations,
+  overFileDeclarationBudget,
+  FILE_DECLARATION_REFUSALS,
+} from "./file-declarations.ts";
+import config from "./schemas/config.json" with { type: "json" };
+import CloseInput from "./schemas/CloseInput.json" with { type: "json" };
+import ListItemsInput from "./schemas/ListItemsInput.json" with { type: "json" };
+import CommentsInput from "./schemas/comments.input.json" with { type: "json" };
+import CommentsOutput from "./schemas/comments.output.json" with { type: "json" };
+import Records from "./schemas/records.json" with { type: "json" };
+import LinkInput from "./schemas/link.json" with { type: "json" };
+import DepInput from "./schemas/dep.json" with { type: "json" };
+const validRoot = (root: Record<string, unknown>) => {
+  const registry = new SchemaRegistry([...SCHEMA_DOCUMENTS, root]);
+  return (value: unknown) => registry.validate("#", value).length === 0;
+};
+const { leaseGeneration: _context, ...properties } = CloseInput.properties;
+const closeSchema = { ...CloseInput, properties };
+function normalized<T extends object>(fields: T, create = false) {
+  const result = normalizeFileDeclarations(
+    fields,
+    create ? ["expectedFiles"] : undefined,
+  );
+  return result.ok ? { ...fields, ...result.patch } : result.message;
+}
 import { defineHostedFamily } from "../../contract/hosted-records.ts";
 import { validateTrackerItem } from "../../generated/validators.ts";
 import {
@@ -29,6 +59,73 @@ export const hostedWork: WorkFamily = defineHostedFamily({
   tools: MCP_TOOLS,
   preflight: PROJECT_PREFLIGHT_TOOL,
   actions: {},
+  prefixValid: (value: unknown) =>
+    validateWithSchema(config.properties.idPrefix, value).length === 0,
+  validateClose: (value: unknown) => validateWithSchema(closeSchema, value),
+  refValid: (value: unknown) => validate.validateItemRef(value).ok,
+  itemValid: (value: unknown): value is TrackerItem =>
+    validateTrackerItem(value).ok,
+  listValid: validRoot(ListItemsInput),
+  commentsValid: validRoot(CommentsInput),
+  commentsResultValid: validRoot(CommentsOutput),
+  recordsValid: validRoot(Records),
+  writes: {
+    createValue(
+      fields: CreateItemInput,
+      number: number,
+      prefix: string,
+      now: number,
+    ) {
+      return {
+        ...fields,
+        id: "work-" + number,
+        prefix,
+        status: "open",
+        labels: fields.labels ?? [],
+        dependsOn: [],
+        createdAt: new Date(now).toISOString(),
+      };
+    },
+    commentResult(
+      id: string,
+      prefix: string,
+      commentId: string,
+      generation: number | undefined,
+    ) {
+      const result = {
+        id: prefix + "-" + id.slice(5),
+        commentId,
+        ...(generation === undefined ? {} : { generation }),
+      };
+      return validate.validateCommentOutput(result).ok ? result : undefined;
+    },
+    create(input: unknown) {
+      const checked = validate.validateCreateItemInput(input);
+      if (!checked.ok) return undefined;
+      const { kind } = checked.value;
+      if (
+        kind !== undefined &&
+        !["task", "bug", "feature", "epic"].includes(kind)
+      )
+        return "kind must be one of task, bug, feature, epic";
+      return normalized(checked.value, true);
+    },
+    update(input: unknown) {
+      const checked = validate.validateUpdateItemInput(input);
+      return checked.ok ? normalized(checked.value) : undefined;
+    },
+    fileError: (value: object) =>
+      overFileDeclarationBudget(value)
+        ? FILE_DECLARATION_REFUSALS.size
+        : undefined,
+    depValid: (value: unknown) =>
+      validateWithSchema(DepInput, value).length === 0,
+    linkValid: (value: unknown) =>
+      validateWithSchema(LinkInput, value).length === 0,
+    urlValid: (url: string) => /^https?:\/\/[^\s/]+(?:\/[^\s]*)?$/.test(url),
+    recordValid: (value: unknown) => validate.validateStateRecord(value).ok,
+    commentValid: (value: unknown) => validate.validateCommentInput(value).ok,
+  },
   slotValid(key: string, value: unknown) {
     const item = validateTrackerItem(value);
     return item.ok && key === "issue:" + item.value.id;
@@ -46,3 +143,10 @@ for (const op of ["list", "ready", "blocked", "stale"])
   schema(op, "ListItemsInput", "ListItemsOutput");
 schema("links", "links.input", "records");
 schema("comments", "comments.input", "comments.output");
+schema("show", "ItemRef", "TrackerItem");
+schema("create", "CreateItemInput", "TrackerItem");
+schema("update", "UpdateItemInput", "TrackerItem");
+schema("close", "CloseInput", "TrackerItem");
+schema("dep", "dep", "TrackerItem");
+schema("link", "link", "record");
+schema("comment", "CommentInput", "CommentOutput");

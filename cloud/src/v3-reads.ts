@@ -1,4 +1,4 @@
-import ItemRef from "../../src/blocks/work/schemas/ItemRef.json" with { type: "json" };
+import { hosted } from "./hosted-registration.ts";
 import { canonicalJson, isObject } from "../../src/core/config/pointer.ts";
 import type { Actor, TrackerItem } from "../../src/generated/types.ts";
 import * as validators from "../../src/generated/validators.ts";
@@ -17,7 +17,6 @@ import {
   holdsLease,
   invalid,
   MAX_SHOW_RESPONSE_BYTES,
-  schemas,
   shownItem,
   gone,
   storedId,
@@ -76,7 +75,7 @@ function showV3IssueWithLease(
   readonly lease: Record<string, unknown> | undefined;
 } {
   configured(prefix);
-  if (schemas().validate(ItemRef.$ref, input).length > 0)
+  if (!hosted.records("work").refValid(input))
     throw fail("INPUT_INVALID", "input must be { id } with a valid issue id");
   const { id: given } = input as { id: string };
   const id = storedId(given, prefix, minted(image));
@@ -344,7 +343,7 @@ export function linksV3(
   prefix: string,
 ): { records: Record<string, unknown>[] } {
   configured(prefix);
-  if (schemas().validate(ItemRef.$ref, input).length > 0)
+  if (!hosted.records("work").refValid(input))
     throw fail("INPUT_INVALID", "input must be { id } with a valid issue id");
   const given = (input as { id: string }).id;
   const id = storedId(given, prefix, minted(image));
@@ -718,7 +717,7 @@ function list(
       (typeof after !== "string" || (order !== "updated" && order !== "id")))
   )
     throw fail("INPUT_INVALID", "Invalid issue list input");
-  if (schemas().validate("#", paged ? query : coreInput).length > 0)
+  if (!hosted.records("work").listValid(paged ? query : coreInput))
     throw fail("INPUT_INVALID", "Invalid issue list input");
   const listOrder = order;
   const cursor =

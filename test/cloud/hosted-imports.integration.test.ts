@@ -10,6 +10,8 @@ test.each([
   "mcp-lease",
   "issue-commands",
   "mcp-pinned-tools",
+  "issue-read",
+  "v3-reads",
   "v3-store",
   "v3-authority",
   "hosted-registration",

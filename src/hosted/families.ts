@@ -140,6 +140,43 @@ export interface MemoryFamily extends HostedRecordFamily {
   };
 }
 
+import type {
+  TrackerItem,
+  CommentOutput,
+  CreateItemInput,
+  UpdateItemInput,
+} from "../../src/generated/types.ts";
 export interface WorkFamily extends HostedRecordFamily {
   preflight: McpTool;
+  recordsValid(value: unknown): boolean;
+  writes: {
+    create(input: unknown): CreateItemInput | string | undefined;
+    update(input: unknown): UpdateItemInput | string | undefined;
+    fileError(value: object): string | undefined;
+    depValid(value: unknown): boolean;
+    linkValid(value: unknown): boolean;
+    urlValid(url: string): boolean;
+    recordValid(value: unknown): boolean;
+    commentValid(value: unknown): boolean;
+    createValue(
+      fields: CreateItemInput,
+      number: number,
+      prefix: string,
+      now: number,
+    ): object;
+    commentResult(
+      id: string,
+      prefix: string,
+      commentId: string,
+      generation: number | undefined,
+    ): CommentOutput | undefined;
+  };
+
+  prefixValid(value: unknown): boolean;
+  validateClose(value: unknown): readonly unknown[];
+  refValid(value: unknown): boolean;
+  itemValid(value: unknown): value is TrackerItem;
+  listValid(value: unknown): boolean;
+  commentsValid(value: unknown): boolean;
+  commentsResultValid(value: unknown): boolean;
 }
