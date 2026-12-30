@@ -938,3 +938,99 @@ for (const field of [
     }
   });
 }
+for (const stage of ["connect", "proof", "retry", "success"]) {
+  await check(
+    "slow pairing " + stage,
+    async ({ client, advance, invite, replace }) => {
+      let remote: Socket;
+      replace((raw) => {
+        remote = raw;
+        return invite.answer(raw);
+      });
+      let elapsed = 0;
+      let expired = -1;
+      let attempts = 0;
+
+      const jobs = new Map<number, { at: number; run: () => void }>();
+      let id = 0;
+      const schedule = mock.method(
+        globalThis,
+        "setTimeout",
+        (run: () => void, ms: number) => {
+          jobs.set(++id, { at: client.clock() + ms, run });
+          return id;
+        },
+      );
+      const cancelTimer = clearTimeout;
+      const clear = mock.method(
+        globalThis,
+        "clearTimeout",
+        (key: number | NodeJS.Timeout) => {
+          if (typeof key === "number") jobs.delete(key);
+          else cancelTimer(key);
+        },
+      );
+      const tick = (ms: number) => {
+        elapsed += ms;
+        advance(ms);
+        for (const [key, job] of jobs) {
+          if (job.at > client.clock()) continue;
+          jobs.delete(key);
+          job.run();
+        }
+      };
+      const expire = (remaining: number) => {
+        tick(remaining - 1);
+        tick(1);
+      };
+      const pause = mock.method(timers, "setTimeout", () => Promise.resolve());
+      const hook = intercept((frame) => {
+        if (frame.length === 97 && frame[0] === 2) tick(4000);
+        if (!frame.subarray(4).toString().startsWith('{"status":"pending"'))
+          return;
+        if (stage === "success") tick(9000);
+        if (stage === "proof") expire(10000);
+        if (attempts === 2) expire(4000);
+      });
+      try {
+        if (stage === "connect")
+          replace(async (raw) => {
+            await once(raw, "data");
+            expire(5000);
+          });
+        const attempt = join({
+          ...client,
+          connect: async (_, _port, cancel) => {
+            attempts++;
+            elapsed = 0;
+            cancel.addEventListener("abort", () => {
+              expired = elapsed;
+            });
+            tick(attempts === 1 ? 8000 : 2000);
+            return client.connect();
+          },
+          showCode(value) {
+            if (stage === "retry") remote.destroy();
+            else client.showCode(value);
+          },
+        });
+        if (stage === "success") {
+          assert.deepEqual((await attempt).peer, i.own);
+          assert.equal(elapsed, 21000);
+        } else {
+          await assert.rejects(attempt, { message: "invalid" });
+          assert.equal(
+            expired,
+            stage === "connect" ? 13000 : stage === "proof" ? 22000 : 10000,
+          );
+          assert.equal(attempts, stage === "retry" ? 2 : 1);
+        }
+      } finally {
+        hook.mock.restore();
+        pause.mock.restore();
+        schedule.mock.restore();
+        clear.mock.restore();
+      }
+    },
+  );
+}

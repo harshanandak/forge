@@ -320,9 +320,16 @@ export function inspectGuard(
 export function readGuard(root: string): ReturnType<typeof validateRules> {
   const state = inspectGuard(root);
   if (state.ok) return state.rules;
+  const remedy =
+    state.problem === "not private" && process.platform !== "win32"
+      ? "Run chmod 600 on the guard file."
+      : state.problem === "not a regular file" ||
+          state.problem === "not private"
+        ? "Move the guard file away before setting new rules."
+        : "Run forge mesh guard set <rules.json> --reset in a terminal to back it up and replace it.";
   refuse(
     "UNAVAILABLE",
-    `Cannot read or validate ${state.file}: ${state.problem}. All tool calls are refused. Run forge mesh guard set <rules.json> --reset in a terminal to back it up and replace it.`,
+    `Cannot read or validate ${state.file}: ${state.problem}. All tool calls are refused. ${remedy}`,
   );
 }
 export function backupGuard(

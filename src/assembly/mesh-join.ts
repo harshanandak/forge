@@ -370,6 +370,7 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
       !crypto.verify(null, meshTranscript(key, b, challenge), publicKey, proof)
     )
       throw invalid;
+    if (!first) resetAnswer?.();
     const { link, n, detachData } = channel;
     if (existing(d, peer) === "conflict") return refused("trusted");
     const t = first ?? joinTranscript(b, peer, n, d.own);
@@ -423,6 +424,7 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
     let reply: JoinReply;
     try {
       raw = await d.connect(invite.addresses, invite.port, signal);
+      if (!first) resetAnswer();
       reply = await exchange(raw, signal);
     } catch (error) {
       if (!first || (raw && error !== transport)) throw invalid;

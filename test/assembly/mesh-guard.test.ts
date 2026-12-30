@@ -135,7 +135,7 @@ test("readGuard names mesh-guard.json, the problem, and the reset command", () =
   if (process.platform !== "win32") {
     writeFileSync(saved, "[]");
     chmodSync(saved, 0o644);
-    expect(() => readGuard(root)).toThrow(/not private/);
+    expect(() => readGuard(root)).toThrow(/not private.*chmod 600/);
   }
 });
 
@@ -354,5 +354,6 @@ test("reset refuses a junction and directory", async () => {
   await expect(d.reset()).rejects.toThrow(/not a regular file/);
   rmSync(d.saved);
   mkdirSync(d.saved);
+  expect(() => readGuard(d.root)).toThrow(/not a regular file.*move.*away/i);
   await expect(d.reset()).rejects.toThrow(/not a regular file/);
 });
