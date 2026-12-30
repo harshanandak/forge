@@ -15,12 +15,14 @@ and failed or cancelled required jobs fail the gate.
 | Package run (01:00, 13:00 UTC)   | Pack artifact, Serve conformance, six packed test jobs and five native packages. It builds nothing if a run passed on main's commit. |
 | Full run, started by hand        | Every job in `tools/ci/full-tier.ts`: the push checks, the macOS jobs and the packages. A release accepts only this run.             |
 
-Title and description edits run only Edited PR title in a separate concurrency
-group. They publish no CI Gate. Changing the base branch still runs CI.
-If CI Gate failed because of a bad title, fixing the title won't refresh it, so
-push a commit or reopen the pull request to run it again.
-Require Edited PR title through repository policy only if it is also arranged
-to report on every required event.
+Title and description edits run Edited PR title in the PR edits workflow.
+They leave the latest CI run and its required CI Gate untouched. Forge sees
+a bad title as a failed check on the head. GitHub's required CI Gate alone
+does not enforce a later edit. If CI Gate failed on the original title,
+push a commit or reopen the pull request after fixing it.
+A base branch edit calls the full PR workflow with the usual draft and path
+selection. PR edits reports CI Gate only for that case and requires the
+called workflow to succeed.
 
 On main, Changes checks the 30 most recent successful main push CI runs,
 newest first. It uses the first local commit at or behind the previous tip

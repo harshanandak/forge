@@ -702,7 +702,7 @@ test("rejects an unknown conditional job name expression as ambiguous", () => {
   const unknown =
     "${{ github.event.action == 'edited' && github.event.changes.base.ref.from == '' && 'Other title' || 'CI Gate' }}";
   const workflow = ciWorkflow.replace(
-    "    name: ${{ github.event.action == 'edited' && github.event.changes.base.ref.from == '' && 'Edited PR title' || 'CI Gate' }}",
+    "    name: CI Gate",
     `    name: ${unknown}`,
   );
   expect(workflow).not.toBe(ciWorkflow);

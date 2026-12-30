@@ -182,7 +182,6 @@ test("CI requests checks on merge group commits and keeps the PR triggers", () =
     "opened",
     "synchronize",
     "reopened",
-    "edited",
     "ready_for_review",
     "converted_to_draft",
     "labeled",
@@ -1103,7 +1102,6 @@ const expectedJobs: [string, string, Record<string, string>][] = [
 ];
 
 const conditionInputs: Record<string, string> = {
-  "github.event.action": "ACTION",
   "github.event.changes.base.ref.from": "FROM",
   "github.event_name": "EVENT",
   "needs.changes.outputs.tier": "TIER",
@@ -1334,19 +1332,38 @@ test("cloud conformance redacts and uploads worker logs on failure and cancellat
 }, 1_000);
 
 test("title and description edits leave pending, failed and missing CI Gate results alone", () => {
-  const metadata =
-    "github.event.action == 'edited' && github.event.changes.base.ref.from == ''";
+  const edits = parse(readFileSync(new URL("pr-edit.yml", ci), "utf8")) as {
+    name: string;
+    on: unknown;
+    jobs: { base: { if: string; uses: string; with: unknown }; result: Job };
+  };
+  assert.equal(edits.name, "PR edits");
+  assert.deepEqual(edits.on, { pull_request: { types: ["edited"] } });
+  assert.equal(workflow.on.pull_request?.types?.includes("edited"), false);
+  assert.equal(gate.name, "CI Gate");
+  assert.equal(gate.steps.length, 1);
+  const { base, result } = edits.jobs;
+  const metadata = "github.event.changes.base.ref.from == ''";
   assert.equal(
-    gate.name,
+    result.name,
     "${{ " + metadata + " && 'Edited PR title' || 'CI Gate' }}",
   );
-  assert.equal(gate.steps[1]?.if, metadata);
-  assert.equal(gate.steps[1]?.run, jobs["pr-title"]!.steps[0]!.run);
-  assert.equal(gateStep.if, jobs.changes!.if);
-  assert.ok(jobs.changes!.if);
+  assert.equal(result.needs, "base");
+  assert.equal(result.if, "always()");
+  assert.equal(base.uses, "./.github/workflows/ci.yml");
+  assert.deepEqual(base.with, { run: "" });
+  assert.deepEqual(result.steps[0], {
+    ...jobs["pr-title"]!.steps[0],
+    if: metadata,
+  });
+  assert.deepEqual(result.steps[1], {
+    if: base.if,
+    env: { BASE_RESULT: "${{ needs.base.result }}" },
+    run: 'test "$BASE_RESULT" = success',
+  });
   for (const field of ["title", "body", "base"]) {
-    const event = { ACTION: "edited", FROM: field === "base" ? "parent" : "" };
-    assert.equal(selects(jobs.changes!.if, event), field === "base");
+    const event = { FROM: field === "base" ? "parent" : "" };
+    assert.equal(selects(base.if, event), field === "base");
     assert.equal(selects(metadata, event), field !== "base");
   }
 }, 1000);
