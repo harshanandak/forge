@@ -234,7 +234,11 @@ async function flow(
             Date.now(),
           ),
         ).toBe(true);
-      } else expect(result.ok).toBe(false);
+      } else {
+        expect(result.ok).toBe(false);
+        if (move === "home-owner")
+          expect(result.message).toContain("serve up --approve");
+      }
       if (move !== "home-move")
         expect(await poll()).toMatchObject({
           ok: false,
@@ -405,7 +409,7 @@ async function flow(
     }
     const home = move.startsWith("home-");
     const deny = move === "home-deny";
-    const created = Date.now() - 10000;
+    const created = Date.now() - (move === "home-expired" ? 850000 : 10000);
     const start: Record<string, unknown> = home
       ? {
           ...(await createDeviceLogin({
@@ -452,10 +456,17 @@ async function flow(
       deviceRoute(
         db,
         env,
-        new Request(origin + path, {
-          method: form ? "POST" : "GET",
-          headers: { cookie, origin, "CF-Connecting-IP": address },
-        }),
+        new Request(
+          origin +
+            (move === "home-stale" && path.startsWith("/device")
+              ? "/p/alpha"
+              : "") +
+            path,
+          {
+            method: form ? "POST" : "GET",
+            headers: { cookie, origin, "CF-Connecting-IP": address },
+          },
+        ),
         "alpha",
         {
           upstream: {
@@ -502,6 +513,19 @@ async function flow(
       response.headers.get("set-cookie")!.split(";")[0]!;
     const cookie = cookieOf(await browser("/device"));
     const csrf = cookie.split("=")[1]!;
+    if (move === "home-no-key") {
+      delete env.FORGE_BINDING_SIGNING_KEY;
+      delete env.FORGE_BINDING_KID;
+      await expect(
+        browser("/device", cookie, { csrf, code: String(start.user_code) }),
+      ).rejects.toMatchObject({
+        error: {
+          code: "AUTH_CONFIG_UNAVAILABLE",
+          message: "Device approval configuration unavailable: signing key",
+        },
+      });
+      return;
+    }
     const page = await (
       await browser("/device", cookie, { csrf, code: String(start.user_code) })
     ).text();
@@ -547,22 +571,53 @@ async function flow(
     if (move === "approval" || move === "return") relocate();
     if (move === "return") assign(zoneId);
     if (move === "rekey-approval") await replaceKey();
+    const clock =
+      move === "home-expired"
+        ? spyOn(Date, "now").mockReturnValue(created + 900000)
+        : undefined;
     const callback = await browser(
       chosen.headers.get("location")!.slice(origin.length),
       cookieOf(chosen),
-    );
+    ).finally(() => clock?.mockRestore());
     if (home) {
+      const body = await callback.text();
+      expect(body).not.toMatch(/forge auth login|30-day/);
+      if (move === "home-expired") {
+        expect(callback.status).toBe(400);
+        expect(body).toContain("Home approval expired");
+        return;
+      }
+      if (move === "home-stale")
+        expect(body).toContain('href="/p/alpha/device"');
       const expected =
         move === "home-agent"
-          ? "agent_session"
+          ? "Sign in as a person"
           : move === "home-member"
             ? "Only the owner"
             : move === "home-stale"
               ? "Sign in again on this page"
               : deny
                 ? "Denied. Nothing was started."
-                : "Approved. The Home starts on that machine now. You can close this page.";
-      expect(await callback.text()).toContain(expected);
+                : "Approved. You can close this page.";
+      expect(body).toContain(expected);
+      if (move === "home-owner") {
+        const poll = () =>
+          login("loginpoll", { device_code: start.device_code });
+        const results = await Promise.all([poll(), poll()]);
+        expect(results.filter((r) => r.ok)).toHaveLength(1);
+        expect(results.find((r) => r.ok)?.format).toBe(
+          "forge/home-start-grant/1",
+        );
+        expect(typeof results.find((r) => r.ok)?.grant).toBe("string");
+        expect(results.find((r) => !r.ok)?.error).toBe("invalid_grant");
+      }
+      if (deny) {
+        const result = await login("loginpoll", {
+          device_code: start.device_code,
+        });
+        expect(result.error).toBe("access_denied");
+        expect(result.message).toContain("serve up --approve");
+      }
       expect(callback.status).toBe(deny || move === "home-owner" ? 200 : 403);
       return;
     }
@@ -1201,7 +1256,15 @@ for (const step of ["start", "member", "invalid", "move", "owner", "unsigned"])
     5000,
   );
 
-for (const kind of ["owner", "member", "agent", "stale", "deny"])
+for (const kind of [
+  "owner",
+  "member",
+  "agent",
+  "stale",
+  "deny",
+  "expired",
+  "no-key",
+])
   test(
     "Home start decision for " + kind,
     async () => {

@@ -442,6 +442,8 @@ export async function deviceRoute(
         "denied",
         proof.identity.agent,
       );
+      if (taken.home)
+        return homePage(403, "Sign in as a person to review this Home start.");
       return result(403, "agent_session");
     }
     const decided = ownerPolicy(
@@ -472,8 +474,13 @@ export async function deviceRoute(
         return homePage(
           200,
           taken.action === "approve"
-            ? "Approved. The Home starts on that machine now. You can close this page."
+            ? "Approved. You can close this page."
             : "Denied. Nothing was started.",
+        );
+      if (decision.error === "expired_token")
+        return homePage(
+          400,
+          "Home approval expired. Run forge serve up --approve again.",
         );
       if (decision.error === "access_denied")
         return homePage(
