@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
+    "projectNotes": { "type": "string", "minLength": 1, "maxLength": 128 },
     "scope": {
       "$ref": "defs.json#/$defs/Scope",
       "description": "Repo override for the memory scope used by rules and new device notes. Otherwise uses the device memory-scopes.json alias for the normalized shared checkout folder name, then that folder name, or general when normalization leaves nothing."

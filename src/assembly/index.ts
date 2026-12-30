@@ -1,3 +1,4 @@
+import { chosenNotes } from "./chosen-notes.ts";
 import { boardText } from "./board-text.ts";
 import {
   deviceRootOverride,
@@ -4671,6 +4672,31 @@ async function assemble(
           );
         if (target?.blockId === "forge/memory")
           checkMemoryInput(target.declaredOp ?? "", request.input);
+        let notes: ReturnType<typeof chosenNotes>;
+        if (
+          target?.builtin &&
+          target.blockId === "forge/memory" &&
+          record(request.input)?.level === "project" &&
+          (target.declaredOp === "memory.add" ||
+            target.declaredOp === "memory.search")
+        ) {
+          const instance = current.catalog.resolve(request.op).operation
+            .instance;
+          if (
+            record(current.document.blocks[instance]?.config)?.projectNotes !==
+            undefined
+          ) {
+            await openBlockTrust();
+            notes = chosenNotes(
+              current.catalog,
+              request,
+              readTrust,
+              noteScope,
+              current.show.revision,
+            );
+            if (notes) new Runtime(current.catalog, trust).preflight(request);
+          }
+        }
         const filing = isReportFiling(target);
         const configuring = isReportConfigure(target);
         const showing = isReportShow(target);
@@ -4721,14 +4747,16 @@ async function assemble(
         const laneStart =
           workOperation === "lane.start" || workOperation === "lane.attempt";
         const cloudNeeded =
-          (target?.blockId === "forge/memory" &&
+          !notes &&
+          ((target?.blockId === "forge/memory" &&
             record(request.input)?.source === "shared") ||
-          cloudAuthorityMod !== undefined ||
-          hasCloudProjectFiles(root, stateRoot) ||
-          workOperation === "lane.dispatch" ||
-          (workOperation === "issue.close" && isRecordWithPr(request.input)) ||
-          (target?.blockId === "forge/core" &&
-            target.declaredOp === "store.reinit");
+            cloudAuthorityMod !== undefined ||
+            hasCloudProjectFiles(root, stateRoot) ||
+            workOperation === "lane.dispatch" ||
+            (workOperation === "issue.close" &&
+              isRecordWithPr(request.input)) ||
+            (target?.blockId === "forge/core" &&
+              target.declaredOp === "store.reinit"));
         const fromCloud = async (
           runtime: Pick<Runtime, "preflight" | "deadline">,
           cloudRequest = request,
@@ -5177,7 +5205,7 @@ async function assemble(
           validationTarget !== undefined &&
           privateInput(validationTarget, request.input);
         const runtimeFor = (catalog: Catalog, options?: RuntimeOptions) =>
-          new Runtime(catalog, trust, {
+          new Runtime(catalog, notes?.trust ?? trust, {
             ...options,
             attendance,
             redactInput: redactInput || options?.redactInput === true,
@@ -6426,7 +6454,14 @@ async function assemble(
                 "Invalid combined memory search result.",
               );
           }
-        } else result = await invokeTarget();
+        } else if (notes)
+          result = notes.answer(
+            await runtime.invoke(
+              notes.request,
+              signal === undefined ? undefined : { signal },
+            ),
+          );
+        else result = await invokeTarget();
         if (traceable && !result.ok && result.error.code === READ_TRACE_MISS)
           result = await runtime.invoke(
             request,
@@ -6465,6 +6500,7 @@ async function assemble(
         if (
           result.ok &&
           target?.builtin === true &&
+          !notes &&
           (target.blockId === "forge/memory" ||
             target.blockId === "forge/cloud") &&
           hasCloudProjectFiles(root, stateRoot)
