@@ -327,8 +327,12 @@ export function openCloudFiles(
   function owned(path: string) {
     if (security) return security.file(path);
     if (!host) return;
-    const acl = native();
-    if (acl.owner(path) !== acl.sid) throw integrity();
+    try {
+      return host.file(path);
+    } catch {
+      const acl = native();
+      if (acl.owner(path) !== acl.sid) throw integrity();
+    }
   }
   const repair = repairSettings ? owned : undefined;
   return createDeviceFiles(home, host, "cloud", processStartTime, repair);

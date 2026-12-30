@@ -1,5 +1,6 @@
 import { expect, test, setDefaultTimeout, afterEach } from "bun:test";
 import {
+  statSync,
   chmodSync,
   linkSync,
   mkdirSync,
@@ -189,3 +190,32 @@ test("offline must be used alone", async () => {
   ])
     await expect(run({ offline: "on", ...flag })).rejects.toThrow("--offline");
 });
+
+test("settings with a BOM retain other keys when switched", async () => {
+  const { root, run } = fixture();
+  await run({ offline: "on" });
+  const path = join(root, "cloud", "settings.json");
+  writeFileSync(path, '\uFEFF{"offlineEdits":"on","other":1}');
+  expect((await run()).offline).toBe("on");
+  await run({ offline: "off" });
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+    offlineEdits: "off",
+    other: 1,
+  });
+}, 30_000);
+
+test("listing and sending explain damaged and oversized settings", async () => {
+  const { root, run } = fixture();
+  await run({ offline: "on" });
+  const path = join(root, "cloud", "settings.json");
+  for (const text of ["{", " ".repeat(1048577)]) {
+    writeFileSync(path, text);
+    const reason = (await run()).lines[1]!;
+    expect(reason).toContain(
+      text === "{" ? "Run forge remote edits --offline on." : "private",
+    );
+    await expect(run({ send: true })).rejects.toThrow(reason);
+  }
+  await expect(run({ offline: "on" })).rejects.toThrow(/integrity|private/);
+  expect(statSync(path).size).toBe(1048577);
+}, 30_000);

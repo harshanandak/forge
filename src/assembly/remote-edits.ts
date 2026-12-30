@@ -111,13 +111,33 @@ export async function remoteEdits(
       !!offline,
     );
     const name = "settings.json";
+    let warning: string | undefined;
     let config: Record<string, unknown> = {};
     try {
-      const parsed: unknown = JSON.parse(files.read(name) ?? "{}");
+      const parsed: unknown = JSON.parse(
+        files.read(name)?.replace(/^\uFEFF/, "") ?? "{}",
+      );
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
         config = { ...parsed };
+      else throw new SyntaxError();
     } catch (error) {
       if (offline && !(error instanceof SyntaxError)) throw error;
+      if (!offline) {
+        warning = "Invalid settings.json. Run forge remote edits --offline on.";
+        if (!(error instanceof SyntaxError)) {
+          try {
+            profile
+              .openCloudFiles({ deviceRoot }, security, {}, true)
+              .read(name);
+            warning =
+              "Settings are not private. Run forge remote edits --offline on.";
+          } catch {
+            warning =
+              "Cannot read settings.json safely. Check that it is yours, private and at most 1 MiB.";
+          }
+        }
+        if (deliver) refuse(warning);
+      }
     }
     const state = offline ?? (config.offlineEdits === "on" ? "on" : "off");
     const status = "Offline edits are " + state + ".";
@@ -200,7 +220,7 @@ export async function remoteEdits(
     const lines = entries.map(describe);
     if (!lines.length) lines.push("Nothing is waiting to be sent.");
     if (delivery) lines.unshift("Sending: " + delivery);
-    else lines.unshift(status);
+    else lines.unshift(status, ...(warning ? [warning] : []));
     if (key && rows.length > entries.length)
       lines.push("Next: forge remote edits --all");
     return {
