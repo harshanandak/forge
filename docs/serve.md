@@ -1,5 +1,7 @@
 # Forge serve
 
+[Try one Home with two devices](try-sync.md).
+
 ## Start your first home
 
 With Forge installed, create `.forge/config.yaml` in your project folder
