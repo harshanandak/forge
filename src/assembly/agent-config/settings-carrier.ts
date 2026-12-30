@@ -176,6 +176,122 @@ function stripBundleComments(body: Buffer): Buffer | undefined {
   ]);
 }
 
+type BatchObject = {
+  readonly oid: string;
+  readonly type: "blob" | "commit" | "tree";
+  readonly size: number;
+  readonly header: string;
+  readonly path: string;
+};
+
+function parseTreeNames(body: Buffer, oidBytes: number): string[] | undefined {
+  const names: string[] = [];
+  for (let i = 0; i < body.length;) {
+    const sp = body.indexOf(0x20, i);
+    const nul = sp > i ? body.indexOf(0, sp + 1) : -1;
+    if (
+      sp <= i ||
+      nul <= sp + 1 ||
+      nul + 1 + oidBytes > body.length ||
+      !/^[0-7]{1,6}$/.test(body.subarray(i, sp).toString("latin1"))
+    )
+      return undefined;
+    names.push(body.subarray(sp + 1, nul).toString("utf8"));
+    i = nul + 1 + oidBytes;
+  }
+  return names;
+}
+
+function parseBatchCheck(
+  body: Buffer,
+  seen: ReadonlyMap<string, string>,
+  hits: Set<string>,
+): BatchObject[] | "too-large" | "failed" {
+  const oids = [...seen.keys()];
+  if (!body.length || body[body.length - 1] !== 0x0a) return "failed";
+  const lines = body.subarray(0, -1).toString("utf8").split("\n");
+  if (lines.length !== oids.length) return "failed";
+  const objects: BatchObject[] = [];
+  for (let i = 0; i < oids.length; i++) {
+    const line = lines[i]!;
+    const expected = oids[i]!;
+    const [oid, type, sz, extra] = line.split(" ");
+    const size = Number(sz);
+    if (
+      extra !== undefined ||
+      oid !== expected ||
+      (type !== "blob" && type !== "commit" && type !== "tree") ||
+      !/^(?:0|[1-9][0-9]*)$/.test(sz ?? "") ||
+      !Number.isSafeInteger(size)
+    )
+      return "failed";
+    const path = seen.get(expected) ?? "";
+    if (sec.secretShape(path)) {
+      if (hits.size < 10)
+        hits.add(type === "commit" ? expected.slice(0, 7) : "[redacted]");
+    } else if (size > SETTINGS_BUNDLE_BYTES) return "too-large";
+    else objects.push({ oid: expected, type, size, header: line, path });
+  }
+  return objects;
+}
+
+function createBatchParser(
+  objects: readonly BatchObject[],
+  onObject: (item: BatchObject, body: Buffer) => boolean,
+) {
+  let [index, headerLen, bodyPos, failed] = [0, 0, 0, false];
+  let state: "header" | "body" | "newline" = "header";
+  const headerBuf = Buffer.allocUnsafe(128);
+  let body: Buffer | undefined;
+  const fail = () => ((failed = true), (body = undefined), false);
+  return {
+    push(chunk: Uint8Array): boolean {
+      const buf = Buffer.isBuffer(chunk)
+        ? chunk
+        : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      for (let pos = 0; pos < buf.length && !failed;) {
+        if (state === "header") {
+          const item = objects[index];
+          const nl = buf.indexOf(0x0a, pos);
+          const end = nl < 0 ? buf.length : nl;
+          if (!item || headerLen + end - pos > item.header.length)
+            return fail();
+          buf.copy(headerBuf, headerLen, pos, end);
+          headerLen += end - pos;
+          if (nl < 0) return true;
+          if (
+            headerLen !== item.header.length ||
+            headerBuf.subarray(0, headerLen).toString("latin1") !== item.header
+          )
+            return fail();
+          [headerLen, pos, bodyPos] = [0, nl + 1, 0];
+          body = item.size ? Buffer.allocUnsafe(item.size) : Buffer.alloc(0);
+          state = item.size ? "body" : "newline";
+        } else if (state === "body") {
+          const item = objects[index]!;
+          const take = Math.min(item.size - bodyPos, buf.length - pos);
+          buf.copy(body!, bodyPos, pos, pos + take);
+          bodyPos += take;
+          pos += take;
+          if (bodyPos === item.size) state = "newline";
+        } else {
+          if (buf[pos++] !== 0x0a) return fail();
+          const [item, data] = [objects[index++]!, body!];
+          body = undefined;
+          state = "header";
+          if (!onObject(item, data)) return fail();
+        }
+      }
+      return !failed;
+    },
+    done: () =>
+      !failed &&
+      index === objects.length &&
+      state === "header" &&
+      headerLen === 0,
+  };
+}
+
 export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
   type Entry = {
     dir: string;
@@ -351,53 +467,63 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
       );
       if (chk.over || chk.exitCode !== 0) return err("failed");
       const hits = new Set<string>();
-      for (const l of chk.body.toString("utf8").split("\n")) {
-        const [oid, type, sz] = l.split(" ");
-        if (!oid) continue;
-        if (type !== "blob" && type !== "commit" && type !== "tree")
+      const objects = parseBatchCheck(chk.body, seen, hits);
+      if (typeof objects === "string") return err(objects);
+      if (objects.length) {
+        const stop = new AbortController();
+        const g = gitRunner(
+          dir,
+          30_000,
+          AbortSignal.any([signal, stop.signal]),
+          true,
+        );
+        let failed = false;
+        const parser = createBatchParser(objects, (item, body) => {
+          const { oid, type, path: p } = item;
+          let bad: boolean;
+          if (type === "blob") {
+            const pinOnly =
+              toScanPath(p) === PIN_PATH &&
+              changes.pinBlobs.has(oid) &&
+              !changes.nonPinBlobs.has(oid);
+            bad = scanFileBytes(pinOnly ? PIN_PATH : `/${p}`, body).length > 0;
+          } else if (type === "tree") {
+            const names = parseTreeNames(body, oid.length / 2);
+            if (!names) return false;
+            bad = names.some((t) => sec.secretShape(t, true));
+          } else {
+            const rand = !body.includes(0);
+            const parts = body
+              .toString("utf8")
+              .replaceAll("\0", "")
+              .split("\n");
+            const skip = rand ? signedCommitBodyLines(parts) : undefined;
+            bad = parts.some((t, i) =>
+              sec.secretShape(t, rand && !skip?.has(i)),
+            );
+          }
+          const id = oid.slice(0, 7);
+          const name = sec.redactPathSecrets(p) || id;
+          if (bad && hits.size < 10) hits.add(type === "commit" ? id : name);
+          return true;
+        });
+        const r = await g
+          .run(
+            "cat-file",
+            [...opts, "cat-file", "--batch"],
+            objects.map((o) => o.oid).join("\n") + "\n",
+            {
+              push(s, c) {
+                if (s === "stdout" && !failed && !parser.push(c)) {
+                  failed = true;
+                  stop.abort();
+                }
+              },
+            },
+          )
+          .catch(() => ({ exitCode: null, timedOut: false }));
+        if (failed || r.timedOut || r.exitCode !== 0 || !parser.done())
           return err("failed");
-        const p = seen.get(oid) ?? "";
-        const tree = type === "tree";
-        const b = sec.secretShape(p)
-          ? undefined
-          : Number(sz) > SETTINGS_BUNDLE_BYTES
-            ? "too-large"
-            : await bytes(
-                tree
-                  ? ["ls-tree", "--full-tree", "-z", "--name-only", oid]
-                  : ["cat-file", type, oid],
-                SETTINGS_BUNDLE_BYTES,
-              );
-        if (b === "too-large" || (b && b.over)) return err("too-large");
-        if (b && b.exitCode !== 0) return err("failed");
-        let bad: boolean;
-        if (!b) bad = true;
-        else if (type === "blob") {
-          const scanPath = toScanPath(p);
-          const pinOnly =
-            scanPath === PIN_PATH &&
-            changes.pinBlobs.has(oid) &&
-            !changes.nonPinBlobs.has(oid);
-          bad = scanFileBytes(pinOnly ? PIN_PATH : `/${p}`, b.body).length > 0;
-        } else {
-          const rand = tree || !b.body.includes(0);
-          const rawText = b.body.toString("utf8");
-          const parts = (tree ? rawText : rawText.replaceAll("\0", "")).split(
-            tree ? "\0" : "\n",
-          );
-          const skipRandom =
-            type === "commit" && rand
-              ? signedCommitBodyLines(parts)
-              : undefined;
-          bad = parts.some((t, i) =>
-            sec.secretShape(t, rand && !skipRandom?.has(i)),
-          );
-        }
-        const id = oid.slice(0, 7);
-        const name = sec.secretShape(p)
-          ? "[redacted]"
-          : sec.redactPathSecrets(p) || id;
-        if (bad && hits.size < 10) hits.add(type === "commit" ? id : name);
       }
       if (hits.size) return err("secret", [...hits]);
     }

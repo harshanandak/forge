@@ -1543,3 +1543,293 @@ test("merge commit refuses a secret full path and a reused pin blob with hostile
     w.cleanup();
   }
 });
+
+test("sender shares 1,000 small files across several commits with one cat-file batch", async () => {
+  const w = makeWorld();
+  try {
+    w.enableSettings();
+    let written = 0;
+    for (let c = 0; c < 5; c++) {
+      for (let j = 0; j < 200; j++) {
+        writeText(
+          join(
+            w.deskRepo,
+            `dir-${c % 4}`,
+            `file-${String(written).padStart(4, "0")}.md`,
+          ),
+          `item ${written}\n`,
+        );
+        written++;
+      }
+      git(w.deskRepo, w.gitHome, ["add", "-A"]);
+      git(w.deskRepo, w.gitHome, ["commit", "-m", `batch-${c}`]);
+    }
+    const headSha = git(w.deskRepo, w.gitHome, ["rev-parse", "HEAD"]).trim();
+    const create = processes.createProcessPort;
+    let totalCalls = 0;
+    let batchCalls = 0;
+    let perObjectCalls = 0;
+    const spy = spyOn(processes, "createProcessPort").mockImplementation(
+      (options) => {
+        const port = create(options);
+        return {
+          ...port,
+          run(command, args, settings) {
+            totalCalls++;
+            if (args.includes("--batch")) batchCalls++;
+            if (
+              args.includes("ls-tree") ||
+              (args.includes("cat-file") &&
+                (args.includes("blob") ||
+                  args.includes("commit") ||
+                  args.includes("tree")))
+            )
+              perObjectCalls++;
+            return port.run(command, args, settings);
+          },
+        };
+      },
+    );
+    try {
+      const reply = await w.askInProcess({}, (ex, sig) =>
+        fetchSettingsBundle(ex, w.seedSha, sig),
+      );
+      expect(reply.kind).toBe("bundle");
+      if (reply.kind === "bundle") expect(reply.commit).toBe(headSha);
+      expect(batchCalls).toBe(1);
+      expect(perObjectCalls).toBe(0);
+      expect(totalCalls).toBeLessThanOrEqual(20);
+    } finally {
+      spy.mockRestore();
+    }
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("sender refuses a secret in the last object of the batch", async () => {
+  const w = makeWorld();
+  try {
+    w.enableSettings();
+    const secretPath = "notes/last-secret.md";
+    writeText(join(w.deskRepo, secretPath), `${FAKE_TOKEN}\n`);
+    git(w.deskRepo, w.gitHome, ["add", "-A"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "first-with-secret"]);
+    const leakBlob = git(w.deskRepo, w.gitHome, [
+      "rev-parse",
+      `HEAD:${secretPath}`,
+    ]).trim();
+    writeText(join(w.deskRepo, secretPath), "cleaned\n");
+    for (let i = 0; i < 40; i++) {
+      writeText(join(w.deskRepo, `clean-${i}.md`), `clean ${i}\n`);
+    }
+    git(w.deskRepo, w.gitHome, ["add", "-A"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "later-clean"]);
+    const create = processes.createProcessPort;
+    let lastOid = "";
+    const spy = spyOn(processes, "createProcessPort").mockImplementation(
+      (options) => {
+        const port = create(options);
+        return {
+          ...port,
+          run(command, args, settings) {
+            if (args.includes("--batch") && settings.stdin) {
+              const oids = settings.stdin.trim().split("\n");
+              lastOid = oids[oids.length - 1] ?? "";
+            }
+            return port.run(command, args, settings);
+          },
+        };
+      },
+    );
+    try {
+      await expectSettingsRefused(w, w.seedSha, FAKE_TOKEN);
+      expect(lastOid).toBe(leakBlob);
+    } finally {
+      spy.mockRestore();
+    }
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("sender handles empty objects, newlines, zero bytes, and exact and over-limit sizes", async () => {
+  const w = makeWorld();
+  try {
+    w.enableSettings();
+    writeFileSync(join(w.deskRepo, "empty.bin"), Buffer.alloc(0));
+    writeFileSync(
+      join(w.deskRepo, "newlines-and-nul.bin"),
+      Buffer.from("line1\n\nline2\r\n\0\0clean\nline3\n"),
+    );
+    writeFileSync(
+      join(w.deskRepo, "fake-header.bin"),
+      Buffer.from(`${"a".repeat(40)} blob 0\n\0\nline\n`),
+    );
+    writeText(join(w.deskRepo, "with space.md"), "ok\n");
+    const line = `${"a".repeat(79)}\n`;
+    const exact = Buffer.from(
+      line.repeat(Math.floor(SETTINGS_BUNDLE_BYTES / line.length)) +
+        "a".repeat(SETTINGS_BUNDLE_BYTES % line.length),
+    );
+    expect(exact.length).toBe(SETTINGS_BUNDLE_BYTES);
+    writeFileSync(join(w.deskRepo, "exact.bin"), exact);
+    git(w.deskRepo, w.gitHome, ["add", "-A"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "edge-clean"]);
+    const exactSha = git(w.deskRepo, w.gitHome, ["rev-parse", "HEAD"]).trim();
+
+    const ok = await w.askInProcess({}, (ex, sig) =>
+      fetchSettingsBundle(ex, w.seedSha, sig),
+    );
+    expect(ok.kind).toBe("bundle");
+    if (ok.kind === "bundle") expect(ok.commit).toBe(exactSha);
+
+    writeFileSync(
+      join(w.deskRepo, "nul-secret.bin"),
+      Buffer.from(`ok\n\0${FAKE_TOKEN}\n`),
+    );
+    git(w.deskRepo, w.gitHome, ["add", "nul-secret.bin"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "nul-secret"]);
+    await expectSettingsRefused(w, exactSha, FAKE_TOKEN);
+
+    git(w.deskRepo, w.gitHome, ["reset", "--hard", exactSha]);
+    writeFileSync(
+      join(w.deskRepo, "over.bin"),
+      Buffer.alloc(SETTINGS_BUNDLE_BYTES + 1, 0x61),
+    );
+    git(w.deskRepo, w.gitHome, ["add", "over.bin"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "over-limit"]);
+    await expect(
+      w.askInProcess({}, (ex, sig) => fetchSettingsBundle(ex, exactSha, sig)),
+    ).rejects.toThrow(/8 MiB/i);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("sender fails when cat-file batch ends early, gives a wrong length, or corrupts framing", async () => {
+  const w = makeWorld();
+  try {
+    w.enableSettings();
+    writeText(join(w.deskRepo, "a.md"), "alpha\n");
+    writeText(join(w.deskRepo, "b.md"), "beta\n");
+    git(w.deskRepo, w.gitHome, ["add", "-A"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "batch-check-cases"]);
+    const handle = answerSettingsBundle(w.deskDevice);
+    const peer = {
+      nodeId: "laptop",
+      role: "worker" as const,
+      publicKey: w.untrusted.publicKey,
+    };
+    const create = processes.createProcessPort;
+    const runMutated = async (
+      flag: "--batch" | "--batch-check",
+      mutate: (raw: Buffer) => Buffer,
+      splitBytes = 0,
+    ) => {
+      const spy = spyOn(processes, "createProcessPort").mockImplementation(
+        (options) => {
+          const port = create(options);
+          return {
+            ...port,
+            async run(command, args, settings) {
+              const isBatch =
+                flag === "--batch"
+                  ? args.includes("--batch")
+                  : args.some((a) => a.startsWith("--batch-check"));
+              if (!isBatch) return port.run(command, args, settings);
+              const chunks: Buffer[] = [];
+              const res = await port.run(command, args, {
+                ...settings,
+                observer: {
+                  push(s, c) {
+                    if (s === "stdout") chunks.push(Buffer.from(c));
+                  },
+                },
+              });
+              const out = mutate(Buffer.concat(chunks));
+              if (splitBytes > 0) {
+                for (let i = 0; i < out.length; i += splitBytes)
+                  settings.observer?.push(
+                    "stdout",
+                    out.subarray(i, i + splitBytes),
+                  );
+              } else {
+                settings.observer?.push("stdout", out);
+              }
+              return res;
+            },
+          };
+        },
+      );
+      try {
+        return decodeSettingsReply(
+          await handle(
+            encodeSettingsRequest(w.seedSha, 0),
+            peer,
+            new AbortController().signal,
+          ),
+        );
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    const rewriteFirstHeader = (raw: Buffer, delta: number) => {
+      const nl = raw.indexOf(0x0a);
+      const [oid, type, sz] = raw.subarray(0, nl).toString("latin1").split(" ");
+      return Buffer.concat([
+        Buffer.from(`${oid} ${type} ${Number(sz) + delta}\n`, "latin1"),
+        raw.subarray(nl + 1),
+      ]);
+    };
+
+    const splitOk = await runMutated("--batch", (raw) => raw, 1);
+    expect(splitOk && "piece" in splitOk).toBe(true);
+
+    const cases: readonly ((raw: Buffer) => Buffer)[] = [
+      (raw) => raw.subarray(0, raw.length - 1),
+      (raw) => raw.subarray(0, Math.floor(raw.length / 2)),
+      (raw) => rewriteFirstHeader(raw, 1),
+      (raw) => rewriteFirstHeader(raw, -1),
+      (raw) => {
+        const copy = Buffer.from(raw);
+        copy[copy.length - 1] = 0x78;
+        return copy;
+      },
+      (raw) => Buffer.concat([raw, Buffer.from("\n")]),
+      (raw) => {
+        const nl = raw.indexOf(0x0a);
+        const oid = raw.subarray(0, nl).toString("latin1").split(" ")[0];
+        return Buffer.concat([
+          Buffer.from(`${oid} missing\n`, "latin1"),
+          raw.subarray(nl + 1),
+        ]);
+      },
+    ];
+    for (const mutate of cases)
+      expect(await runMutated("--batch", mutate)).toEqual({ error: "failed" });
+
+    expect(
+      await runMutated("--batch-check", (raw) =>
+        raw.subarray(0, raw.length - 1),
+      ),
+    ).toEqual({ error: "failed" });
+    expect(
+      await runMutated("--batch-check", (raw) =>
+        Buffer.concat([raw, raw.subarray(0, raw.indexOf(0x0a) + 1)]),
+      ),
+    ).toEqual({ error: "failed" });
+    expect(
+      await runMutated("--batch-check", (raw) => {
+        const nl = raw.indexOf(0x0a);
+        const [oid, type] = raw.subarray(0, nl).toString("latin1").split(" ");
+        return Buffer.concat([
+          Buffer.from(`${oid} ${type} 12abc\n`, "latin1"),
+          raw.subarray(nl + 1),
+        ]);
+      }),
+    ).toEqual({ error: "failed" });
+  } finally {
+    w.cleanup();
+  }
+});
