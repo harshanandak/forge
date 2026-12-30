@@ -23,11 +23,12 @@ const WAIT_CONFLICTS = new Set([
 
 export function streamSender({
   http,
-  key,
+  key: credential,
   credentials,
   now,
   signal,
 }: Options): Sender {
+  const key = { ...credential };
   async function request(
     expectedEpoch?: string,
     batch?: readonly StreamItem[],
@@ -126,6 +127,8 @@ export function streamSender({
     return value.value;
   }
   return {
+    origin: key.origin,
+    project: key.project,
     async epoch() {
       const page = await request();
       if (
