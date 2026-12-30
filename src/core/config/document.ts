@@ -156,6 +156,7 @@ export function checkInstanceConfig(
   name: string,
   problems: readonly SchemaProblem[],
   repair?: (pointer: string) => string,
+  missingManager = false,
 ): void {
   // A required key with no default that nothing sets: say so plainly, with where it can come from.
   const missing = problems.find(
@@ -166,7 +167,10 @@ export function checkInstanceConfig(
     const pointer = formatPointer(["blocks", name, "config", key]);
     throw new ForgeFailure({
       code: "INPUT_INVALID",
-      message: `blocks.${name} needs ${key}, and nothing sets it: ${CONFIG_FILE} has no value and nothing was detected in this project`,
+      message:
+        missingManager && key === "commands"
+          ? "blocks.check needs commands. Forge found scripts in package.json but could not identify the package manager. Set packageManager in package.json or add a lockfile."
+          : `blocks.${name} needs ${key}, and nothing sets it: ${CONFIG_FILE} has no value and nothing was detected in this project`,
       pointer,
       retry: "never",
       repair: repair?.(pointer) ?? `set ${pointer} in the same edit`,

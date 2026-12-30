@@ -1051,6 +1051,54 @@ for (const op of ["lane.show", "lane.status"])
       },
     ));
 
+const renamedProject = yaml({ config: { idPrefix: "beta" } });
+
+test("connected issue show resolves a prefix used before the project was renamed", () =>
+  using({ config: renamedProject }, async (r) => {
+    expect(
+      await r.assembly.catalog.invoke(
+        r.request("issue.show", { id: "alpha-1" }),
+      ),
+    ).toMatchObject({ ok: true, result: ISSUE });
+    expect(r.net.calls[0]?.body).toMatchObject({ input: { id: "alpha-1" } });
+  }));
+
+test("connected issue show does not assume why the cloud refused an earlier prefix", () =>
+  using(
+    { config: renamedProject, steps: [() => refusing("INPUT_INVALID")] },
+    async (r) => {
+      expect(
+        await r.assembly.catalog.invoke(
+          r.request("issue.show", { id: "alpha-1" }),
+        ),
+      ).toMatchObject({
+        ok: false,
+        error: {
+          code: "INPUT_INVALID",
+          message: "If alpha was never a prefix of this project, try beta-1",
+        },
+      });
+      expect(r.net.calls).toHaveLength(1);
+    },
+  ));
+
+test("connected issue show rejects malformed ids without a request", () =>
+  using({ config: renamedProject }, async (r) => {
+    expect(
+      await r.assembly.catalog.invoke(
+        r.request("issue.show", { id: "nonsense" }),
+      ),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "INPUT_INVALID",
+        message:
+          'Invalid issue id "nonsense"; expected <prefix>-<n> (for example beta-1)',
+      },
+    });
+    expect(r.net.calls).toHaveLength(0);
+  }));
+
 test("a bound project's issue show is answered by the cloud with the stored token, and no local state opens", () =>
   using({}, async (r) => {
     expect(await show(r)).toMatchObject({ ok: true, result: ISSUE });

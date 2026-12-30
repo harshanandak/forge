@@ -74,7 +74,16 @@ for (const shell of ["POSIX", ...(windows ? ["PowerShell 5.1"] : [])]) {
       if (typeof repair !== "string")
         throw new Error("expected a repair command");
       expect(repair).toContain("Example (replace the value");
-      expect(repair).toContain("retry template import at the new revision");
+      expect(repair).toContain(
+        "Then retry template import with the new revision returned by config apply:",
+      );
+      const retry = repair
+        .split("\n")
+        .find((line) => line.trim().startsWith("forge template import "));
+      expect(retry?.trim()).toBe(
+        "forge template import delivery --expect-revision <revision>",
+      );
+      if (!retry) throw new Error("expected a rendered retry command");
       const commands = repair.split("\n").flatMap((line) => {
         const match = /^\s*(POSIX|PowerShell 5.1): (forge .+)$/.exec(line);
         return match?.[1] === shell && match[2] ? [match[2]] : [];
@@ -130,13 +139,13 @@ for (const shell of ["POSIX", ...(windows ? ["PowerShell 5.1"] : [])]) {
       expect(
         getIn(supplied.effective, ["blocks", "check", "config", "commands"]),
       ).toEqual({ test: "node --test" });
-      const imported = cli([
-        "template",
-        "import",
-        "delivery",
-        "--expect-revision",
-        written.revision,
-      ]).result as ImportResult;
+      const imported = cli(
+        retry
+          .trim()
+          .split(" ")
+          .slice(1)
+          .map((arg) => (arg === "<revision>" ? written.revision : arg)),
+      ).result as ImportResult;
       expect(imported.template).toBe("harsha/delivery@0.1.2");
       const shown = cli(["config", "show"]).result as ShowResult;
       expect(

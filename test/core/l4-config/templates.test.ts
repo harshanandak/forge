@@ -201,6 +201,28 @@ describe("template lifecycle", () => {
     expect(p.read()).toBe(invalid);
   });
 
+  test("import retries a leading dash filename as a relative path", () => {
+    const p = project();
+    mkdirSync(join(p.root, ".forge"), { recursive: true });
+    writeFileSync(
+      join(p.root, ".forge/config.yaml"),
+      "schemaVersion: forge.config/1\nblocks:\n  custom: {}\n",
+    );
+    writeFileSync(join(p.root, "--starter.yaml"), JSON.stringify(starter()));
+    const failure = failureOf(() =>
+      p.templates.importTemplate({
+        template: "--starter.yaml",
+        expectRevision: p.config.show().revision,
+      }),
+    );
+    expect(failure).toHaveProperty(
+      "repair",
+      expect.stringContaining(
+        "forge template import ./--starter.yaml --expect-revision <revision>",
+      ),
+    );
+  });
+
   test("config apply keeps the same-edit repair for a block without a source", () => {
     const p = project();
     const invalid = "schemaVersion: forge.config/1\nblocks:\n  custom: {}\n";

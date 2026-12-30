@@ -35,6 +35,7 @@ export interface UpDeps {
     valid: boolean;
     problems: readonly string[];
   }>;
+  validateTemplate(template: string): Promise<void>;
   importTemplate(template: string): Promise<void>;
   manifestExists(): boolean;
   readManifest(): { id: string } | undefined;
@@ -72,6 +73,19 @@ const addUnique = (out: string[], items: readonly string[]) => {
   for (const x of items) if (!out.includes(x)) out.push(x);
 };
 
+function templateNextStep(reference: string): string {
+  const template = reference.startsWith("-") ? `./${reference}` : reference;
+  if (/^[\w.][\w./@+-]*$/u.test(template))
+    return `forge up --template ${template}`;
+  if (
+    /^[\w.@][\w./@+ \\-]*$/u.test(template) &&
+    !template.endsWith("\\") &&
+    !template.includes("\\\\")
+  )
+    return `forge up --template "${template}"`;
+  return "Run forge up with the same template";
+}
+
 export async function runUp(deps: UpDeps, input: UpInput): Promise<UpResult> {
   const dry = input.dryRun === true || input.check === true;
   const tpl = input.template ?? DEFAULT_UP_TEMPLATE;
@@ -89,6 +103,14 @@ export async function runUp(deps: UpDeps, input: UpInput): Promise<UpResult> {
       retry: "never",
     });
   add("detect", "done", shown.configured ? "config found" : "no config");
+  if (!shown.configured && input.template !== undefined)
+    await deps.validateTemplate(tpl);
+  if (input.check && (!shown.configured || !hasManifest))
+    next.push(
+      !shown.configured && input.template !== undefined
+        ? templateNextStep(tpl)
+        : "forge up",
+    );
   if (!hasManifest && !dry) await deps.approveManifest();
   if (shown.configured) add("config", "skipped", "existing config preserved");
   else if (dry) add("config", "planned", `would import ${source}`);
@@ -173,6 +195,21 @@ export function buildUpDeps(host: UpHost): UpDeps {
         valid: res.ok && v?.valid !== false,
         problems: (p.length ? p : res.ok ? [] : [res.error.message]).map(hide),
       };
+    },
+    validateTemplate: async (template) => {
+      const res = await host.runOp("template.show", { template });
+      if (!res.ok)
+        throw new ForgeFailure({
+          ...res.error,
+          message: hide(res.error.message),
+        });
+      if (rec(res.result)?.template === null)
+        throw new ForgeFailure({
+          code: "INPUT_INVALID",
+          message: hide(`no installed template is named ${template}`),
+          retry: "never",
+          repair: "Run forge template list to see installed templates.",
+        });
     },
     importTemplate: async (template) => {
       const res = await host.runOp("template.import", { template });

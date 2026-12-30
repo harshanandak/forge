@@ -443,7 +443,14 @@ export function planBytes(
     });
   }
   // check what the block will run with, so a detected or default value counts without being saved
-  const { effective } = resolve(env, next, [], deriveLayer(env.detect()));
+  const detected = deriveLayer(env.detect());
+  const { effective } = resolve(env, next, [], detected);
+  const nodeFact = (key: string) =>
+    detected.ignored.some(
+      (entry) =>
+        entry.detector === "project.detect" &&
+        entry.key === `/blocks/project/detected/node/${key}`,
+    );
   for (const [name, schema] of blockSchemas(next, env)) {
     const config = getIn(effective, ["blocks", name, "config"]) ?? {};
     checkInstanceConfig(
@@ -456,6 +463,10 @@ export function planBytes(
         (value) => schema.check(value),
       ).problems,
       repair,
+      name === "check" &&
+        nodeFact("scripts") &&
+        !nodeFact("packageManager") &&
+        !nodeFact("packageManagerConflict"),
     );
   }
   const bytes = encodeDocument(

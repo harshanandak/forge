@@ -4690,6 +4690,15 @@ async function assemble(
             cloudAuthorityMod ?? (await ensureCloud()).authority;
           return selectCloud(
             {
+              issuePrefix:
+                workOperation === "issue.show" && !invoked.boundLaneRead
+                  ? current.show.values.find(
+                      ({ pointer, layer }) =>
+                        layer === "project" &&
+                        pointer ===
+                          `/blocks/${current.catalog.resolve(request.op).operation.instance}/config/idPrefix`,
+                    )?.value
+                  : undefined,
               commandsFor: (op) =>
                 commandsFor(
                   current.candidates,
@@ -4735,6 +4744,7 @@ async function assemble(
                     const answer = await (mcp ? mcpCatalog : catalog).invoke(
                       nestedRequest,
                       signal,
+                      { boundLaneRead: true },
                     );
                     if (!answer.ok) throw new ForgeFailure(answer.error);
                     return answer.result;

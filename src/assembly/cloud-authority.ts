@@ -90,6 +90,7 @@ const INVALIDATING_WRITES: ReadonlySet<string> = new Set([
 ]);
 
 export interface CloudAuthorityDeps {
+  readonly issuePrefix?: unknown;
   readonly commandsFor?: (op: string) => readonly string[];
   readonly localFallback?: boolean;
   readonly coordinate?: (
@@ -419,6 +420,14 @@ export async function selectCloud(
   if (request.dryRun === true && declared !== "lane.stop") refuseDryRun();
   const refusal = unserved(declared, request.input);
   if (refusal) throw refusal;
+  let prefixHint: string | undefined;
+  if (declared === "issue.show") {
+    const { checkConnectedIssueId } = await import("./issue-ids.ts");
+    prefixHint = checkConnectedIssueId(
+      (request.input as { id: string }).id,
+      deps.issuePrefix,
+    );
+  }
   const checkpoint = declared === "issue.checkpoint";
   const resume = declared === "issue.resume";
   if ((checkpoint || resume) && !block.shipped) throw notServed(declared);
@@ -624,8 +633,10 @@ export async function selectCloud(
       }
     }
     deps.signal?.throwIfAborted();
-    const [{ createCloudHttp, unknownCloudRetry }, { createCloudLeaseClient }] =
-      await Promise.all([loadHttp(), loadLeaseClient()]);
+    const [
+      { createCloudHttp, unknownCloudRetry },
+      { createCloudLeaseClient, invalidCloudInput },
+    ] = await Promise.all([loadHttp(), loadLeaseClient()]);
     const budget = runtime.deadline(operation);
     const deadline = AbortSignal.timeout(budget.remaining());
     const signal = deps.signal
@@ -808,6 +819,16 @@ export async function selectCloud(
         ]);
       budget.remaining();
     } catch (error) {
+      if (
+        prefixHint &&
+        error instanceof ForgeFailure &&
+        error.error.code === "INPUT_INVALID" &&
+        error.error.message === invalidCloudInput
+      )
+        throw new ForgeFailure(
+          { ...error.error, message: prefixHint },
+          error.reasonId,
+        );
       if (
         issueWrite &&
         pending?.recovered &&

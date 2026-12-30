@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
-import { makeProject, starter } from "./lib/project.ts";
+import { failureOf, makeProject, starter } from "./lib/project.ts";
 
 test("removing a template that supplied required commands keeps main's advice", () => {
   const project = makeProject({
@@ -57,5 +57,45 @@ test("removing a template that supplied required commands keeps main's advice", 
     expect(project.read()).toBe(original);
   } finally {
     project.cleanup();
+  }
+}, 30_000);
+
+test("a detected script without a package manager explains how to finish importing", () => {
+  const p = makeProject({
+    detections: () => [
+      {
+        key: "/blocks/project/detected/node/scripts",
+        value: { test: "node --test" },
+        origin: {
+          detector: "project.detect",
+          file: "package.json",
+          pointer: "/scripts",
+        },
+      },
+    ],
+    configSchema: (name) =>
+      name === "check"
+        ? {
+            type: "object",
+            properties: { commands: { type: "object" } },
+            required: ["commands"],
+          }
+        : undefined,
+  });
+  try {
+    const failure = failureOf(() =>
+      p.templates.importTemplate({ template: "forge/starter" }),
+    );
+    expect(failure?.message).toContain("packageManager");
+    expect(failure?.message).toContain("lockfile");
+    expect(failure).toHaveProperty(
+      "repair",
+      expect.stringContaining(
+        "forge template import forge/starter --expect-revision <revision>",
+      ),
+    );
+    expect(p.read()).toBeUndefined();
+  } finally {
+    p.cleanup();
   }
 }, 30_000);

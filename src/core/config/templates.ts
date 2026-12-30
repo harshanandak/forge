@@ -301,6 +301,7 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
     expectRevision: string | undefined,
     change: (document: JsonObject) => T,
     verbose = false,
+    reference = "",
   ): TemplateWriteResult & { readonly detail: T } => {
     let detail: T | undefined;
     let changes: Change[] = [];
@@ -344,7 +345,12 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
         const sourceForms = source
           ? '\nOther source forms: {"path": "<dir>"} or {"package": "<name>"}.'
           : "";
-        return `Example (replace the value with your project's setting):\n    ${example}\nThen retry template ${op.slice("template.".length)} at the new revision returned by config apply.${sourceForms}`;
+        const retry = /^[a-z0-9_./@+-]+$/iu.test(reference)
+          ? reference.startsWith("-")
+            ? `./${reference}`
+            : reference
+          : "<template>";
+        return `Example (replace the value with your project's setting):\n    ${example}\nThen retry template import with the new revision returned by config apply:\n    forge template import ${retry} --expect-revision <revision>${sourceForms}`;
       };
       const planned = planBytes(
         env,
@@ -465,6 +471,7 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
           return { added: added.sort(), shared: shared.sort() };
         },
         input.verbose,
+        input.template,
       );
       const next = ["forge skills sync"];
       if (check && "builtin" in check && check.builtin === "forge/check")

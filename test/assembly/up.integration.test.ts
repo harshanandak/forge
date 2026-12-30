@@ -48,6 +48,7 @@ function makeDeps(root: string, overrides: Partial<UpDeps> = {}): UpDeps {
         valid: true,
         problems: [],
       }),
+    validateTemplate: () => Promise.resolve(),
     importTemplate: (template) => {
       mkdirSync(join(root, ".forge"), { recursive: true });
       writeFileSync(
@@ -124,6 +125,27 @@ test("forge up --dry-run plans setup steps without creating .forge files", async
       "planned",
     );
     expect(result.steps.find((s) => s.id === "skills")?.status).toBe("planned");
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
+test("forge up rejects an unknown template before approval even in check mode", async () => {
+  const repo = tempRepo();
+  try {
+    const deps = makeDeps(repo.root, {
+      validateTemplate: (name) => {
+        throw new Error(`unknown ${name}`);
+      },
+      approveManifest: () => {
+        throw new Error("asked for approval");
+      },
+    });
+    for (const check of [false, true])
+      await expect(runUp(deps, { template: "nope", check })).rejects.toThrow(
+        "unknown nope",
+      );
+    expect(existsSync(join(repo.root, ".forge"))).toBe(false);
   } finally {
     repo.close();
   }
@@ -518,6 +540,16 @@ test("forge up --check exits incomplete until setup is done, and writes nothing"
   try {
     const step = (envelope: { result: UpResult }, id: string) =>
       envelope.result.steps.find((item) => item.id === id)?.status;
+    for (const flags of [[], ["--check"]])
+      expect(
+        invokeUp(repo.root, "--template", "nope", ...flags).envelope,
+      ).toMatchObject({
+        ok: false,
+        error: {
+          code: "INPUT_INVALID",
+          message: "no installed template is named nope",
+        },
+      });
     const fresh = invokeUp(repo.root, "--check");
     expect(fresh.code).toBe(2);
     expect(fresh.envelope).toMatchObject({
@@ -613,10 +645,47 @@ test("forge up --check reports a damaged local store and leaves it alone", () =>
   }
 }, 30_000);
 
+test("forge up --check keeps the selected template in the next step", async () => {
+  const repo = tempRepo();
+  try {
+    const next = async (template: string) =>
+      (await runUp(makeDeps(repo.root), { template, check: true })).next[0];
+    expect(await next("templates/custom.yaml")).toBe(
+      "forge up --template templates/custom.yaml",
+    );
+    expect(await next("@publisher/custom")).toBe(
+      'forge up --template "@publisher/custom"',
+    );
+    expect(await next("templates/my custom.yaml")).toBe(
+      'forge up --template "templates/my custom.yaml"',
+    );
+    expect(await next("templates\\custom.yaml")).toBe(
+      'forge up --template "templates\\custom.yaml"',
+    );
+    expect(await next("templates\\\\custom.yaml")).toBe(
+      "Run forge up with the same template",
+    );
+    expect(await next("--starter.yaml")).toBe(
+      "forge up --template ./--starter.yaml",
+    );
+    expect(await next("unsafe\nname")).toBe(
+      "Run forge up with the same template",
+    );
+    expect(await next(join(repo.root, "private.yaml"))).toBe(
+      "Run forge up with the same template",
+    );
+  } finally {
+    repo.close();
+  }
+}, 30_000);
+
 test("forge up --check plans the same storage step a real run reports", async () => {
   const repo = tempRepo();
   try {
     initProjectManifest(repo.root);
+    expect((await runUp(makeDeps(repo.root), { check: true })).next).toContain(
+      "forge up",
+    );
     const storage = async (check: boolean) =>
       (await runUp(makeDeps(repo.root), { check })).steps.find(
         (step) => step.id === "storage",

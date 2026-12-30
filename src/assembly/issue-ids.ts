@@ -1,5 +1,23 @@
 import { ForgeFailure } from "../contract/failure.ts";
 
+export function checkConnectedIssueId(
+  id: string,
+  prefix: unknown,
+): string | undefined {
+  const match = /^([a-z0-9]+(?:-[a-z0-9]+)*)-(\d+)$/iu.exec(id);
+  const known = typeof prefix === "string";
+  if (!match)
+    throw new ForgeFailure({
+      code: "INPUT_INVALID",
+      retry: "never",
+      message: `Invalid issue id ${JSON.stringify(id)}; expected <prefix>-<n>${known ? ` (for example ${prefix}-1)` : ""}`,
+    });
+  const given = match[1]!.toLowerCase();
+  return known && given !== prefix
+    ? `If ${given} was never a prefix of this project, try ${prefix}-${match[2]}`
+    : undefined;
+}
+
 const idCharacters = 49;
 const spellingReads = 50;
 
