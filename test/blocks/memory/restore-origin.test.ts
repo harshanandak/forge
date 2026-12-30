@@ -556,3 +556,15 @@ test(
     expect((await b.exported()).notes).toEqual([]);
   },
 );
+
+test(
+  "waiting backup refuses a future edit before writing",
+  { timeout },
+  async () => {
+    const b = fixture(targetId);
+    await expect(
+      b.call("memory.restore", await waitingBackup([], "9999-01-01T00:00:00Z")),
+    ).rejects.toMatchObject({ error: { code: "INPUT_INVALID" } });
+    expect((await b.exported()).notes).toEqual([]);
+  },
+);

@@ -4943,6 +4943,11 @@ module.exports = {
     const notes = input.notes.map((note) => {
       const problem = services.levels.memoryProblem?.(note);
       if (problem) fail("INPUT_INVALID", note.id + ": " + problem);
+      if (
+        note.proposal &&
+        (!validUtcIso(note.proposal.at) || Date.parse(note.proposal.at) > now)
+      )
+        fail("INPUT_INVALID", "Invalid or future waiting edit for " + note.id);
       const h = note.history;
       if (
         h &&
