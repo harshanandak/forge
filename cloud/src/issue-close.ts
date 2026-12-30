@@ -1,3 +1,4 @@
+import { hosted } from "./hosted-registration.ts";
 // issue.close at the project authority, for a caller that holds the issue's live lease, with an explicit
 // withoutReceipt reason only: a receipt needs the cloud to verify a receipt and a merged pull request, so it
 // is refused by name before any lookup. The checks run in the local handler's order: the issue must exist
@@ -109,12 +110,9 @@ export function closeIssue(
       const written = owner.put(
         NAMESPACE,
         held.subject,
-        {
-          ...previous,
-          status: "closed",
-          ...(receipt === undefined ? { withoutReceipt } : { receipt }),
-          ...(reason === undefined ? {} : { closeReason: reason }),
-        },
+        hosted
+          .records("work")
+          .writes.closeValue(previous, receipt, withoutReceipt, reason),
         actor,
         {
           expectRevision:

@@ -2,7 +2,7 @@ import type { WorkFamily } from "../../hosted/families.ts";
 import { SchemaRegistry, validateWithSchema } from "../../contract/schema.ts";
 import { SCHEMA_DOCUMENTS } from "../../generated/schemas.ts";
 import * as validate from "../../generated/validators.ts";
-import type { TrackerItem, CreateItemInput } from "../../generated/types.ts";
+import type { CreateItemInput } from "../../generated/types.ts";
 import {
   normalizeFileDeclarations,
   overFileDeclarationBudget,
@@ -36,6 +36,8 @@ import {
   PROJECT_PREFLIGHT_TOOL,
   operations,
 } from "./hosted-tools.ts";
+const shownId = (stored: string, prefix: string) =>
+  /^work-\d+$/.test(stored) ? prefix + "-" + stored.slice(5) : stored;
 const EXPOSED: readonly string[] = [
   "issue.show",
   "issue.orient",
@@ -59,12 +61,45 @@ export const hostedWork: WorkFamily = defineHostedFamily({
   tools: MCP_TOOLS,
   preflight: PROJECT_PREFLIGHT_TOOL,
   actions: {},
+  shownId,
+  storedId(id: string) {
+    const match = /^([a-z0-9]+(?:-[a-z0-9]+)*)-(\d+)$/i.exec(id);
+    return match
+      ? { prefix: match[1]!.toLowerCase(), id: "work-" + match[2] }
+      : undefined;
+  },
   prefixValid: (value: unknown) =>
     validateWithSchema(config.properties.idPrefix, value).length === 0,
   validateClose: (value: unknown) => validateWithSchema(closeSchema, value),
   refValid: (value: unknown) => validate.validateItemRef(value).ok,
-  itemValid: (value: unknown): value is TrackerItem =>
-    validateTrackerItem(value).ok,
+  project(
+    record: Record<string, unknown>,
+    value: Record<string, unknown> & { dependsOn: string[] },
+    id: string,
+    prefix: string,
+    lease: unknown,
+  ) {
+    const shown = (stored: string) => shownId(stored, prefix);
+    const {
+      closeReason: _reason,
+      prefix: _minted,
+      lease: _forged,
+      ...rest
+    } = value;
+    const item = {
+      ...rest,
+      id: shown(id),
+      dependsOn: value.dependsOn.map(shown),
+      ...(typeof value.parent !== "string"
+        ? {}
+        : { parent: shown(value.parent) }),
+      updatedAt: record.updatedAt,
+      revision: record.revision,
+      ...(lease !== undefined ? { lease } : {}),
+    };
+    const checked = validateTrackerItem(item);
+    return checked.ok ? checked.value : undefined;
+  },
   listValid: validRoot(ListItemsInput),
   commentsValid: validRoot(CommentsInput),
   commentsResultValid: validRoot(CommentsOutput),
@@ -84,6 +119,19 @@ export const hostedWork: WorkFamily = defineHostedFamily({
         labels: fields.labels ?? [],
         dependsOn: [],
         createdAt: new Date(now).toISOString(),
+      };
+    },
+    closeValue(
+      previous: object,
+      receipt: string | undefined,
+      withoutReceipt: string | undefined,
+      reason: string | undefined,
+    ) {
+      return {
+        ...previous,
+        status: "closed",
+        ...(receipt === undefined ? { withoutReceipt } : { receipt }),
+        ...(reason === undefined ? {} : { closeReason: reason }),
       };
     },
     commentResult(
@@ -126,9 +174,24 @@ export const hostedWork: WorkFamily = defineHostedFamily({
     recordValid: (value: unknown) => validate.validateStateRecord(value).ok,
     commentValid: (value: unknown) => validate.validateCommentInput(value).ok,
   },
-  slotValid(key: string, value: unknown) {
-    const item = validateTrackerItem(value);
-    return item.ok && key === "issue:" + item.value.id;
+  slotValid(
+    key: string,
+    value: unknown,
+  ): value is Record<string, unknown> & { dependsOn: string[] } {
+    return (
+      typeof value === "object" &&
+      value !== null &&
+      !Array.isArray(value) &&
+      "id" in value &&
+      typeof value.id === "string" &&
+      key === "issue:" + value.id &&
+      "dependsOn" in value &&
+      Array.isArray(value.dependsOn) &&
+      value.dependsOn.every((dep: unknown) => typeof dep === "string") &&
+      (!("parent" in value) ||
+        value.parent === undefined ||
+        typeof value.parent === "string")
+    );
   },
 });
 function schema(op: string, input: string, output: string) {

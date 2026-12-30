@@ -148,6 +148,12 @@ import type {
 } from "../../src/generated/types.ts";
 export interface WorkFamily extends HostedRecordFamily {
   preflight: McpTool;
+  slotValid(
+    key: string,
+    value: unknown,
+  ): value is EventData & { dependsOn: string[] };
+  shownId(stored: string, prefix: string): string;
+  storedId(id: string): { prefix: string; id: string } | undefined;
   recordsValid(value: unknown): boolean;
   writes: {
     create(input: unknown): CreateItemInput | string | undefined;
@@ -164,6 +170,12 @@ export interface WorkFamily extends HostedRecordFamily {
       prefix: string,
       now: number,
     ): object;
+    closeValue(
+      previous: object,
+      receipt: string | undefined,
+      withoutReceipt: string | undefined,
+      reason: string | undefined,
+    ): object;
     commentResult(
       id: string,
       prefix: string,
@@ -175,7 +187,13 @@ export interface WorkFamily extends HostedRecordFamily {
   prefixValid(value: unknown): boolean;
   validateClose(value: unknown): readonly unknown[];
   refValid(value: unknown): boolean;
-  itemValid(value: unknown): value is TrackerItem;
+  project(
+    record: EventData,
+    value: EventData & { dependsOn: string[] },
+    id: string,
+    prefix: string,
+    lease: unknown,
+  ): TrackerItem | undefined;
   listValid(value: unknown): boolean;
   commentsValid(value: unknown): boolean;
   commentsResultValid(value: unknown): boolean;
