@@ -1,3 +1,10 @@
+import type { HostedRecordFamily } from "../../src/contract/hosted-records.ts";
+import { hostedBlocks } from "../../src/blocks/cloud/hosted.ts";
+import type { BlockFamily } from "../../src/hosted/families.ts";
+const families: { block?: BlockFamily } = {
+  block: hostedBlocks,
+};
+export const ORIENT_AND_CLAIM_OP = "cloud.orient-and-claim";
 import * as routing from "../../src/blocks/routing/hosted.ts";
 import * as report from "../../src/blocks/report/hosted.ts";
 import { routingStorage } from "./hosted-routing-store.ts";
@@ -29,6 +36,7 @@ export const submitFeedback = (
 export const FEEDBACK_TOOL = report.FEEDBACK_TOOL;
 
 export function registerHosted(enabled: {
+  readonly blocks?: boolean;
   readonly routing: boolean;
   readonly feedback: boolean;
 }) {
@@ -39,7 +47,34 @@ export function registerHosted(enabled: {
           report.feedbackResponse(await submitFeedback(input, request)),
       }
     : undefined;
+
+  const blockCommands = families.block?.commands ?? [];
+  const actions = Object.values(families).flatMap(
+    (family: HostedRecordFamily) => Object.entries(family.actions),
+  );
+  const cloudTools = families.block?.tools ?? [];
   return {
+    records<K extends keyof typeof families>(
+      key: K,
+    ): NonNullable<(typeof families)[K]> {
+      const family = families[key];
+      if (!family) throw new Error("Unavailable record family");
+      return family;
+    },
+    outcomeCheck: (op: string | undefined) =>
+      actions.find(([name]) => name === op)?.[1].outcomeValid,
+    outcomeOperation: (result: unknown) =>
+      actions.find(([, action]) => action.outcomeValid(result))?.[0],
+    operation: (op: string) => families.block?.operations[op],
+
+    blocks: families.block !== undefined && enabled.blocks === true,
+    blockCommands: enabled.blocks ? blockCommands : [],
+    blockTools: cloudTools.filter(
+      (tool) =>
+        (enabled.blocks && blockCommands.includes(tool.op)) ||
+        !blockCommands.includes(tool.op) ||
+        families.block?.sharedCommands.includes(tool.op),
+    ),
     routingRecords: createSqliteHostedRoutingStore,
     routing: enabled.routing
       ? {
@@ -49,9 +84,17 @@ export function registerHosted(enabled: {
       : undefined,
     submission: feedback,
     structuredError: (op: string) => op === feedback?.tool.op,
-    reserved: [FEEDBACK_TOOL].flatMap((tool) => [tool.name, tool.op]),
+    reserved: [FEEDBACK_TOOL, ...cloudTools].flatMap((tool) => [
+      tool.name,
+      tool.op,
+    ]),
     tools: feedback ? [feedback.tool] : [],
   };
 }
 
-export const hosted = registerHosted({ routing: true, feedback: true });
+export const hosted = registerHosted({
+  routing: true,
+  feedback: true,
+  blocks: true,
+});
+export const BLOCK_TOOLS = hosted.blockTools;

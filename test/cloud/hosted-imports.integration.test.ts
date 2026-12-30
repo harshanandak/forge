@@ -1,0 +1,15 @@
+import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+
+test.each(["v3-store", "v3-authority", "hosted-registration"])(
+  "%s loads first in a fresh Node process",
+  (entry) => {
+    expect(() =>
+      execFileSync("node", [`cloud/src/${entry}.ts`], {
+        cwd: new URL("../../", import.meta.url),
+        timeout: 10_000,
+      }),
+    ).not.toThrow();
+  },
+  15_000,
+);

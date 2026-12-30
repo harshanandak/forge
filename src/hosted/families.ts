@@ -1,5 +1,5 @@
-import type { HostedRecordFamily } from "../../src/contract/hosted-records.ts";
-import type { McpTool } from "../../src/contract/mcp-annotations.ts";
+import type { HostedRecordFamily } from "../contract/hosted-records.ts";
+import type { McpTool } from "../contract/mcp-annotations.ts";
 export interface BlockOperation {
   readonly name: string;
   readonly description: string;

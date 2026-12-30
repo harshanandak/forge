@@ -104,6 +104,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to verify background processes do not hold the caller's output open.",
   "test/adapters/process/daemon-shim-output.integration.test.ts":
     "Launches selected Node through stock npm shims to verify a cold daemon does not hold the caller's output open.",
+  "test/cloud/hosted-imports.integration.test.ts":
+    "Loads each hosted entry point first in a fresh Node process.",
   "test/cloud/workerd-exit.integration.test.ts":
     "Runs a real Node process with the exit recorder preloaded.",
   "test/cloud/v3-backup-tool.integration.test.ts":

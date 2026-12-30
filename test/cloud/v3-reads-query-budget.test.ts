@@ -3,7 +3,7 @@ import { writableStore } from "../../cloud/src/store.ts";
 import {
   blockEffect,
   validateBlockManifest,
-} from "../../cloud/src/v3-block.ts";
+} from "../../src/blocks/cloud/hosted-records.ts";
 import { invokeV3Block, showV3Block } from "../../cloud/src/v3-block-reads.ts";
 import { listMcpV3Issues, showMcpV3Issue } from "../../cloud/src/v3-reads.ts";
 import { observeV3Work } from "../../cloud/src/v3-store.ts";

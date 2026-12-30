@@ -1,3 +1,4 @@
+import { hosted } from "./hosted-registration.ts";
 import { changedDependencies, checkedDepInput } from "./issue-dep.ts";
 import {
   issueDigest,
@@ -37,15 +38,7 @@ import {
   type MemoryWrite,
   type NoteValue,
 } from "./v3-memory.ts";
-import {
-  blockEffect,
-  blockEvent,
-  blockResult,
-  blockSlotKey,
-  blockSlotValid,
-  type BlockValue,
-  type BlockWrite,
-} from "./v3-block.ts";
+import type { BlockValue, BlockWrite } from "../../src/hosted/families.ts";
 import {
   headEffect,
   headEvent,
@@ -990,16 +983,18 @@ export function verifyRecordFrame(
     if (frame.events.length !== 1) throw refuse();
     const [written] = frame.events;
     if (!isObject(written)) throw refuse();
+    const blocks = hosted.records("block");
+    const register = blocks.actions["cloud.block-register"];
     if (Object.keys(written).sort().join() === "key") {
       if (typeof written.key !== "string") throw refuse();
       const slot = load("block", written.key);
       if (
         slot === undefined ||
         !isObject(slot) ||
-        !blockSlotValid(written.key, slot)
+        !blocks.slotValid(written.key, slot)
       )
         throw refuse();
-      const expected = blockResult(slot as unknown as BlockValue, "exists");
+      const expected = blocks.result(slot as unknown as BlockValue, "exists");
       if (!resultMatches(frame.outcome, expected)) throw refuse();
       if (
         frame.outcome.result !== undefined &&
@@ -1008,16 +1003,16 @@ export function verifyRecordFrame(
         throw refuse();
       return { floor, changes, comments, result: expected };
     }
-    const parsed = blockEvent(written);
+    const parsed = register.event(written);
     if (parsed === undefined) throw refuse();
     if (
       load(
         "block",
-        blockSlotKey(parsed.manifest.id, parsed.manifest.version),
+        register.id(parsed.manifest.id, parsed.manifest.version),
       ) !== undefined
     )
       throw refuse();
-    const effect = blockEffect(parsed.manifest, frame.time);
+    const effect = register.effect(parsed.manifest, frame.time);
     if (
       canonicalJson(frame.events) !== canonicalJson(effect.events) ||
       !resultMatches(frame.outcome, effect.result)

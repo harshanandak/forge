@@ -1,17 +1,12 @@
+import { hosted } from "./hosted-registration.ts";
 import { isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { fail, MAX_SHOW_RESPONSE_BYTES } from "./issue-read.ts";
 import { MAX_SCAN_ROWS } from "./issue-list.ts";
-import {
-  blockIdValid,
-  blockSlotKey,
-  blockSlotValid,
-  blockVersionValid,
-  compareVersions,
-  type BlockValue,
-} from "./v3-block.ts";
+import type { BlockValue } from "../../src/hosted/families.ts";
 import * as store from "./v3-store.ts";
 
+const registryFamily = () => hosted.records("block");
 const encoder = new TextEncoder();
 
 function readValidBlock(
@@ -21,7 +16,7 @@ function readValidBlock(
 ): BlockValue | undefined {
   const value = store.readV3Value(db, image, "block", key);
   if (value === undefined) return undefined;
-  if (!isObject(value) || !blockSlotValid(key, value))
+  if (!isObject(value) || !registryFamily().slotValid(key, value))
     throw store.unavailable();
   return value;
 }
@@ -36,7 +31,9 @@ function registry(db: SqlDatabase, image: store.V3Image): BlockValue[] {
   if (out.length > MAX_SCAN_ROWS)
     throw fail("UNAVAILABLE", "Block registry is over its read budget");
   return out.sort(
-    (a, b) => a.id.localeCompare(b.id) || compareVersions(a.version, b.version),
+    (a, b) =>
+      a.id.localeCompare(b.id) ||
+      registryFamily().compareVersions(a.version, b.version),
   );
 }
 
@@ -46,7 +43,10 @@ function latestVersionById(
   const latest = new Map<string, string>();
   for (const block of blocks) {
     const current = latest.get(block.id);
-    if (current === undefined || compareVersions(block.version, current) > 0)
+    if (
+      current === undefined ||
+      registryFamily().compareVersions(block.version, current) > 0
+    )
       latest.set(block.id, block.version);
   }
   return latest;
@@ -59,17 +59,21 @@ function loadBlock(
   version?: string,
 ): BlockValue | undefined {
   if (version !== undefined)
-    return readValidBlock(db, image, blockSlotKey(id, version));
+    return readValidBlock(
+      db,
+      image,
+      registryFamily().actions["cloud.block-register"].id(id, version),
+    );
   const prefix = `block:${id}@`;
   let latestKey: string | undefined;
   let latestVersion: string | undefined;
   for (const [key, slot] of image.entries.block) {
     if ("deleted" in slot || !key.startsWith(prefix)) continue;
     const candidate = key.slice(prefix.length);
-    if (!blockVersionValid(candidate)) throw store.unavailable();
+    if (!registryFamily().versionValid(candidate)) throw store.unavailable();
     if (
       latestVersion === undefined ||
-      compareVersions(candidate, latestVersion) > 0
+      registryFamily().compareVersions(candidate, latestVersion) > 0
     ) {
       latestVersion = candidate;
       latestKey = key;
@@ -105,7 +109,10 @@ export function listV3Blocks(
     const cut = input.after.lastIndexOf("@");
     const id = cut < 0 ? "" : input.after.slice(0, cut);
     const version = cut < 0 ? "" : input.after.slice(cut + 1);
-    if (!blockIdValid(id) || !blockVersionValid(version))
+    if (
+      !registryFamily().idValid(id) ||
+      !registryFamily().versionValid(version)
+    )
       throw fail("INPUT_INVALID", "Invalid block list input");
     after = { id, version };
   }
@@ -116,7 +123,7 @@ export function listV3Blocks(
       after === undefined ||
       block.id > after.id ||
       (block.id === after.id &&
-        compareVersions(block.version, after.version) > 0),
+        registryFamily().compareVersions(block.version, after.version) > 0),
   );
   const page: (BlockValue & { readonly latest: boolean })[] = [];
   let bytes = 64;
@@ -157,8 +164,9 @@ export function showV3Block(
   if (
     !isObject(input) ||
     Object.keys(input).some((key) => !["id", "version"].includes(key)) ||
-    !blockIdValid(input.id) ||
-    (input.version !== undefined && !blockVersionValid(input.version))
+    !registryFamily().idValid(input.id) ||
+    (input.version !== undefined &&
+      !registryFamily().versionValid(input.version))
   )
     throw fail(
       "INPUT_INVALID",
@@ -179,8 +187,9 @@ export function invokeV3Block(
     Object.keys(input).some(
       (key) => !["id", "version", "operation", "args"].includes(key),
     ) ||
-    !blockIdValid(input.id) ||
-    (input.version !== undefined && !blockVersionValid(input.version)) ||
+    !registryFamily().idValid(input.id) ||
+    (input.version !== undefined &&
+      !registryFamily().versionValid(input.version)) ||
     typeof input.operation !== "string" ||
     input.operation.length < 1 ||
     input.operation.length > 128 ||

@@ -11,7 +11,7 @@ import {
   pluginProvider,
   selectHandleStore,
 } from "../../../src/assembly/secret-provider.ts";
-import { validateBlockManifest } from "../../../cloud/src/v3-block.ts";
+import { validateBlockManifest } from "../../../src/blocks/cloud/hosted-records.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import type { DeviceFiles } from "../../../src/ports/device-files.ts";
 import type {

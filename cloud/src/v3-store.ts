@@ -1,3 +1,4 @@
+import { HOSTED_ROUTING_TABLE } from "./hosted-routing-schema.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { dropV3ReadCaches } from "./v3-read-cache.ts";
 import {
@@ -75,7 +76,7 @@ import {
 } from "./v3-record-transitions.ts";
 import { recordAlias, refusalOf } from "./v3-refusals.ts";
 import type { MemorySlot, MemoryWrite } from "./v3-memory.ts";
-import type { BlockSlot, BlockWrite } from "./v3-block.ts";
+import type { BlockSlot, BlockWrite } from "../../src/hosted/families.ts";
 import type { HeadSlot, HeadWrite } from "./v3-issue-head.ts";
 import { isV3Held } from "./v3-hold.ts";
 import { bindProjectIdentity } from "./v3-project-identity.ts";
@@ -295,7 +296,7 @@ export const hasV3Root = (db: SqlDatabase): boolean => hasTable(db, ROOT);
 export const V3_TOKENS = "cloud_v3_tokens";
 export const V3_APPROVALS = "cloud_v3_approvals";
 export const V3_APPROVAL_BROWSER = "cloud_v3_approval_browser";
-export const HOSTED_ROUTING_TABLE = "cloud_hosted_routing";
+export { HOSTED_ROUTING_TABLE };
 const priorV3Tables = [
   "stream_home",
   "cloud_v3_publisher",

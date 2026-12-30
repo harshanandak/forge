@@ -1,22 +1,37 @@
-import BlockListInput from "../../src/blocks/cloud/schemas/block-list.input.json" with { type: "json" };
-import BlockRegisterInput from "../../src/blocks/cloud/schemas/block-register.input.json" with { type: "json" };
-import BlockShowInput from "../../src/blocks/cloud/schemas/block-show.input.json" with { type: "json" };
-import HeadWriteInput from "../../src/blocks/cloud/schemas/head-write.input.json" with { type: "json" };
-import OrientAndClaimInput from "../../src/blocks/cloud/schemas/orient-and-claim.input.json" with { type: "json" };
-import DecisionShowInput from "../../src/blocks/cloud/schemas/decision-show.input.json" with { type: "json" };
-import MemoryListInput from "../../src/blocks/cloud/schemas/memory-list.input.json" with { type: "json" };
-import type { BlockValue } from "./v3-block.ts";
+import type { BlockFamily } from "../../hosted/families.ts";
+import manifest from "./forge.block.json" with { type: "json" };
+import type { OperationDeclaration } from "../../generated/types.ts";
+import * as records from "./hosted-records.ts";
+import { defineHostedFamily } from "../../contract/hosted-records.ts";
+const cloudOperations: Readonly<Record<string, OperationDeclaration>> =
+  manifest.operations as unknown as Readonly<
+    Record<string, OperationDeclaration>
+  >;
+const blockCommands: readonly string[] = [
+  "cloud.block-register",
+  "cloud.block-list",
+  "cloud.block-show",
+  "cloud.block-invoke",
+];
+import BlockListInput from "./schemas/block-list.input.json" with { type: "json" };
+import BlockRegisterInput from "./schemas/block-register.input.json" with { type: "json" };
+import BlockShowInput from "./schemas/block-show.input.json" with { type: "json" };
+import HeadWriteInput from "./schemas/head-write.input.json" with { type: "json" };
+import OrientAndClaimInput from "./schemas/orient-and-claim.input.json" with { type: "json" };
+import DecisionShowInput from "./schemas/decision-show.input.json" with { type: "json" };
+import MemoryListInput from "./schemas/memory-list.input.json" with { type: "json" };
+import type { BlockValue } from "./hosted-records.ts";
 import {
   ADDITIVE_WRITE_TOOL_ANNOTATIONS,
   IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
   READ_ONLY_TOOL_ANNOTATIONS,
   UNKNOWN_WRITE_TOOL_ANNOTATIONS,
-} from "../../src/contract/mcp-annotations.ts";
-import type { McpTool } from "./mcp-read.ts";
+} from "../../contract/mcp-annotations.ts";
+import type { McpTool } from "../../contract/mcp-annotations.ts";
 
-export const ORIENT_AND_CLAIM_OP = "cloud.orient-and-claim";
+const ORIENT_AND_CLAIM_OP = "cloud.orient-and-claim";
 
-export const BLOCK_TOOLS: readonly McpTool[] = [
+const BLOCK_TOOLS: readonly McpTool[] = [
   {
     op: "cloud.block-register",
     name: "block_register",
@@ -75,7 +90,7 @@ export const BLOCK_TOOLS: readonly McpTool[] = [
   },
 ];
 
-export interface CustomBlockTarget {
+interface CustomBlockTarget {
   readonly id: string;
   readonly version: string;
   readonly operation: string;
@@ -87,11 +102,11 @@ const slug = (value: string): string =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
 
-export function customToolName(blockId: string, operation: string): string {
+function customToolName(blockId: string, operation: string): string {
   return `${slug(blockId)}_${slug(operation)}`;
 }
 
-export function customBlockTools(
+function customBlockTools(
   blocks: readonly (BlockValue & { readonly latest?: boolean })[],
   reserved: ReadonlySet<string>,
 ): {
@@ -140,3 +155,25 @@ export function customBlockTools(
   }
   return { tools, targets };
 }
+
+export const hostedBlocks: BlockFamily = defineHostedFamily({
+  operations: cloudOperations,
+  commands: blockCommands,
+  tools: BLOCK_TOOLS,
+  sharedCommands: ["cloud.head-write", ORIENT_AND_CLAIM_OP],
+  slotValid: records.blockSlotValid,
+  actions: {
+    "cloud.block-register": {
+      validate: records.validateBlockManifest,
+      id: records.blockSlotKey,
+      effect: records.blockEffect,
+      event: records.blockEvent,
+      outcomeValid: records.blockOutcomeValid,
+    },
+  },
+  idValid: records.blockIdValid,
+  versionValid: records.blockVersionValid,
+  compareVersions: records.compareVersions,
+  result: records.blockResult,
+  customTools: customBlockTools,
+});
