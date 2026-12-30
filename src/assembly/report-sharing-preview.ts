@@ -1,8 +1,8 @@
+import { requireReport } from "../registration.ts";
 import {
   eligibleClosedDay,
   publicLine,
 } from "../../field-reports/src/contract.ts";
-import { buildFieldReportBatch } from "../blocks/report/export.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { refuse } from "../core/trust/index.ts";
 import { record } from "../surface/dispatch.ts";
@@ -143,7 +143,7 @@ export async function readSharing(
   try {
     const fingerprintFor = wireFingerprinter(install, oldest.day);
     const usageDay = usageDays.find((entry) => entry.day === oldest.day);
-    const { body, rejectedRows } = await buildFieldReportBatch(
+    const { body, rejectedRows } = await requireReport().buildFieldReportBatch(
       {
         installId: wireInstallId(install, oldest.day),
         day: sharingTimestamp(oldest.day).slice(0, 10),

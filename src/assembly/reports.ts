@@ -1,7 +1,6 @@
+import { requireReport, type ReportHost } from "../registration.ts";
 import { homedir, userInfo } from "node:os";
 import { basename } from "node:path";
-import { redactReport } from "../blocks/report/redact.ts";
-import type { ReportHost } from "../blocks/report/types.ts";
 import { explicitlySelected, type McpCandidate } from "../contract/mcp.ts";
 import type { Actor, McpExposure, ResultEnvelope } from "../generated/types.ts";
 import { version } from "../version.ts";
@@ -130,7 +129,7 @@ export function reportHost(
     const name = readProjectManifest(manifestRoot)?.name;
     if (name !== undefined) {
       labels.push(name);
-      project = redactReport(name, labels);
+      project = requireReport().redactReport(name, labels);
     }
   } catch {
     labels.push("");

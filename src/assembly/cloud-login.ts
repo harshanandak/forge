@@ -35,7 +35,7 @@ import type { CloudFetch, LoginChallenge } from "../ports/cloud-http.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { isLoginSession } from "../contract/login-session.ts";
 import { storageRefusal } from "../adapters/http/storage-refusal.ts";
-import INPUT_SCHEMA from "../blocks/cloud/schemas/input.json" with { type: "json" };
+import { requireLoginSchema } from "../registration.ts";
 import { validateWithSchema } from "../contract/schema.ts";
 import type { DesktopLauncher, ProcessPort } from "../ports/process.ts";
 import type { ProcessHandoffPort } from "../ports/process-handoff.ts";
@@ -307,7 +307,7 @@ async function login(
   deps: CloudLoginDeps,
   input: unknown,
 ): Promise<CloudLoginResult> {
-  const problems = validateWithSchema(INPUT_SCHEMA, input);
+  const problems = validateWithSchema(requireLoginSchema(), input);
   // One fixed refusal, with no field name, pointer or value: a credential pasted into the input, as a
   // value or as a property name, must never come back in an error.
   if (problems.length > 0)

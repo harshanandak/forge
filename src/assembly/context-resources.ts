@@ -3,7 +3,7 @@ import {
   nodeProjectFileNoFollow,
   nodeProjectPathProbe,
 } from "../adapters/fs/project-files.ts";
-import { createFolderFiles } from "../blocks/project/index.ts";
+import { requireProject } from "../registration.ts";
 import {
   buildOrientPacket,
   formatContextUri,
@@ -44,7 +44,7 @@ export function createContextDocReader(
   projectRoot: string,
   options: { beforeOpen?: () => void } = {},
 ): ContextDocReader {
-  const files = createFolderFiles(projectRoot);
+  const files = requireProject().createFolderFiles(projectRoot);
   const probe = nodeProjectPathProbe(projectRoot);
   const realRoot = probe.realRoot();
   const insideProjectRoot = (path: string): boolean => {

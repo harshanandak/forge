@@ -1,10 +1,10 @@
+import { requireReport } from "../registration.ts";
 import {
   decodeFieldReportBatch as decodeBatch,
   MAX_BATCH_BYTES,
   type FieldReportRow,
   type FieldReportUsage,
 } from "../../field-reports/src/contract.ts";
-import { buildFieldReportBatch as buildBatch } from "../blocks/report/export.ts";
 import { record } from "../surface/dispatch.ts";
 import {
   sharingTimestamp,
@@ -69,7 +69,7 @@ export async function buildFrozenCandidate(
       ...row,
       fingerprint: fingerprintFor(row.fingerprint),
     }));
-    const built = await buildBatch(
+    const built = await requireReport().buildFieldReportBatch(
       {
         installId: wireInstallId(install, entry.day),
         day,

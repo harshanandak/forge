@@ -4,6 +4,7 @@ import { ForgeFailure } from "./contract/failure.ts";
 import type * as Check from "./blocks/check/host.ts";
 
 const load = createRequire(import.meta.url);
+class MissingRegistration extends ForgeFailure {}
 
 function registration<T>(id: string, entry: URL): () => T {
   let registered: T | undefined;
@@ -23,7 +24,7 @@ function registration<T>(id: string, entry: URL): () => T {
           error.code !== "ERR_MODULE_NOT_FOUND")
       )
         throw error;
-      throw new ForgeFailure({
+      throw new MissingRegistration({
         code: "UNAVAILABLE",
         message: `The ${id} block is unavailable.`,
         retry: "never",
@@ -43,3 +44,56 @@ export type CheckConfig = Check.CheckConfig;
 export type RunInput = Check.RunInput;
 export type CatalogServices = Check.CatalogServices;
 export type ReceiptSummary = Check.ReceiptSummary;
+
+import type * as Project from "./blocks/project/index.ts";
+import type * as Policy from "./blocks/policy/host.ts";
+import type * as Memory from "./blocks/memory/host.ts";
+import type { JsonSchema } from "./contract/schema.ts";
+
+export type ProjectFiles = Project.ProjectFiles;
+export type DetectionReport = Project.DetectionReport;
+export type DocSyncEnvironment = Memory.DocSyncEnvironment;
+export type DocSyncProcess = Memory.DocSyncProcess;
+
+export const requireProject: () => typeof Project = registration(
+  "forge/project",
+  new URL("./blocks/project/index.ts", import.meta.url),
+);
+export const requirePolicy: () => typeof Policy = registration(
+  "forge/policy",
+  new URL("./blocks/policy/host.ts", import.meta.url),
+);
+export const requireMemory: () => typeof Memory = registration(
+  "forge/memory",
+  new URL("./blocks/memory/host.ts", import.meta.url),
+);
+const cloud = registration<{ loginSchema: JsonSchema }>(
+  "forge/cloud",
+  new URL("./blocks/cloud/host.ts", import.meta.url),
+);
+
+export function requireLoginSchema(): JsonSchema {
+  return cloud().loginSchema;
+}
+
+import type * as Report from "./blocks/report/host.ts";
+
+export type ReportKind = Report.ReportKind;
+export type ReportHost = Report.ReportHost;
+export type PreparedOccurrence = Report.PreparedOccurrence;
+export type Observations = Report.Observations;
+export type ObservationValidation = Report.ObservationValidation;
+export const requireReport: () => typeof Report = registration(
+  "forge/report",
+  new URL("./blocks/report/host.ts", import.meta.url),
+);
+
+export function reportAvailable(): boolean {
+  try {
+    requireReport();
+    return true;
+  } catch (error) {
+    if (error instanceof MissingRegistration) return false;
+    throw error;
+  }
+}

@@ -1,10 +1,8 @@
 import {
-  CLEARING_STATUSES,
-  pullReference,
-  readOpenPrFiles,
+  requireMemory,
   type DocSyncEnvironment,
   type DocSyncProcess,
-} from "../blocks/memory/pr-evidence.ts";
+} from "../registration.ts";
 import {
   decisionText,
   matchAdoptedDecisions,
@@ -111,6 +109,7 @@ export async function checkDocCoverage(
   if (input.memoryUnavailable)
     return err("UNAVAILABLE", "Memory block is unavailable");
   if (!input.readDecisions) return { ok: true };
+  const { pullReference, readOpenPrFiles, CLEARING_STATUSES } = requireMemory();
   let ref;
   try {
     ref = pullReference(input.pr, failStop);
