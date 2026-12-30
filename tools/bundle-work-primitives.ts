@@ -39,7 +39,12 @@ export async function inlineWorkPrimitives(
     files,
     'require("./file-declarations.ts")',
   );
-  return inlineGithubEnv(withFiles, dirname(path));
+  const withLaneModules = await inlineModule(
+    withFiles,
+    join(dirname(path), "lane-modules.ts"),
+    'require("./lane-modules.ts")',
+  );
+  return inlineGithubEnv(withLaneModules, dirname(path));
 }
 
 export function inlineGithubEnv(entry: string, block: string): Promise<string> {
@@ -64,6 +69,12 @@ if (import.meta.main) {
       entry: "entry.cjs",
       module: "blocks/work/file-declarations.ts",
       specifier: "./file-declarations",
+    },
+    {
+      block: "work",
+      entry: "entry.cjs",
+      module: "blocks/work/lane-modules.ts",
+      specifier: "./lane-modules",
     },
     {
       block: "memory",
