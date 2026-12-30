@@ -52,3 +52,69 @@ test("the next CLI read discovers changed declarations again", async () => {
     "sample.second",
   ]);
 }, 1000);
+
+type CatalogEntries = readonly ReturnType<typeof candidate>[];
+
+class ClassCatalog implements SurfaceCatalog {
+  #preparations = 0;
+  #admitted: string[] = [];
+  #calls: string[] = [];
+  #entries: CatalogEntries;
+
+  constructor(entries: CatalogEntries) {
+    this.#entries = entries;
+  }
+
+  get preparations() {
+    return this.#preparations;
+  }
+
+  get admitted() {
+    return this.#admitted;
+  }
+
+  get calls() {
+    return this.#calls;
+  }
+
+  list(requestedOp?: string) {
+    this.#preparations++;
+    return requestedOp === undefined
+      ? this.#entries
+      : this.#entries.filter((entry) => entry.op === requestedOp);
+  }
+
+  admit(blockId: string, op: string) {
+    this.#admitted.push(`${blockId}:${op}`);
+  }
+
+  invoke(request: Parameters<SurfaceCatalog["invoke"]>[0]) {
+    this.#calls.push(request.op);
+    return Promise.resolve({
+      ok: true as const,
+      op: request.op,
+      status: "OK" as const,
+      result: request.input,
+      warnings: [],
+    });
+  }
+}
+
+test("a CLI write on a class catalog keeps prototype methods and lists once", async () => {
+  const entry = {
+    ...candidate("sample.write", { effects: ["project:write"] }),
+    blockId: "example.org/sample",
+    declaredOp: "sample.write",
+  };
+  const catalog = new ClassCatalog([entry]);
+  const response = await runCli(catalog, ["sample", "write", "hello"]);
+  expect(response.exitCode).toBe(0);
+  expect(JSON.parse(response.stdout)).toMatchObject({
+    ok: true,
+    op: "sample.write",
+    result: { value: "hello" },
+  });
+  expect(catalog.preparations).toBe(1);
+  expect(catalog.admitted).toEqual(["example.org/sample:sample.write"]);
+  expect(catalog.calls).toEqual(["sample.write"]);
+}, 1000);

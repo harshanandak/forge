@@ -266,6 +266,7 @@ export async function dispatch(
   op: string,
   input: unknown,
   options: CallOptions,
+  listed?: readonly McpCandidate[],
 ): Promise<ResultEnvelope> {
   const args = op === "catalog.call" ? record(input) : undefined;
   const former =
@@ -274,7 +275,7 @@ export async function dispatch(
       : undefined;
   if (former) input = { ...args, op: former.op };
   const result = warnFormer(
-    await dispatchKeyed(catalog, op, input, options),
+    await dispatchKeyed(catalog, op, input, options, listed),
     former,
   );
   if (
@@ -294,23 +295,37 @@ async function dispatchKeyed(
   op: string,
   input: unknown,
   options: CallOptions,
+  listed?: readonly McpCandidate[],
 ): Promise<ResultEnvelope> {
   const { intent_id: intentId, ...rest } = record(input) ?? {};
-  const entry = catalog.list(op).find((candidate) => candidate.op === op);
+  const entry = (listed ?? catalog.list(op)).find(
+    (candidate) => candidate.op === op,
+  );
   if (intentId === undefined || entry?.declaration.retryKey !== true)
-    return dispatchRaw(catalog, op, input, options);
+    return dispatchRaw(catalog, op, input, options, entry);
   if (typeof intentId !== "string" || !INTENT_ID_PATTERN.test(intentId))
     return failure("INPUT_INVALID", INTENT_INVALID_MESSAGE);
-  const result = await dispatchRaw(catalog, op, rest, {
-    ...options,
-    requestId: intentRequestId(
-      createHash("sha256")
-        .update(
-          JSON.stringify(["forge-intent", 1, entry.declaredOp ?? op, intentId]),
-        )
-        .digest("hex"),
-    ),
-  });
+  const result = await dispatchRaw(
+    catalog,
+    op,
+    rest,
+    {
+      ...options,
+      requestId: intentRequestId(
+        createHash("sha256")
+          .update(
+            JSON.stringify([
+              "forge-intent",
+              1,
+              entry.declaredOp ?? op,
+              intentId,
+            ]),
+          )
+          .digest("hex"),
+      ),
+    },
+    entry,
+  );
   const message = result.ok ? undefined : intentMessage(result.error.message);
   return result.ok || message === undefined
     ? result
@@ -322,6 +337,7 @@ async function dispatchRaw(
   op: string,
   input: unknown,
   options: CallOptions,
+  listed?: McpCandidate,
 ): Promise<ResultEnvelope> {
   if (
     options.readOnly &&
@@ -485,9 +501,8 @@ async function dispatchRaw(
       ...(options.cacheReplies === true ? { cacheReplies: true } : {}),
     });
   }
-  const entry = [...discoveryOperations, ...catalog.list(op)].find(
-    (entry) => entry.op === op,
-  );
+  const entry =
+    discoveryOperations.find((candidate) => candidate.op === op) ?? listed;
   const declaration = entry?.declaration;
   if (declaration?.foregroundOnly && !options.foreground)
     return {
@@ -568,10 +583,16 @@ async function dispatchRaw(
             options.explicitContext === true,
           );
     const call = namedLease(entry, input, context);
-    const held = await heldContext(catalog, op, call.input, {
-      ...options,
-      context: call.context,
-    });
+    const held = await heldContext(
+      catalog,
+      op,
+      call.input,
+      {
+        ...options,
+        context: call.context,
+      },
+      declaration,
+    );
     const request = {
       schemaVersion: "forge.invocation/1",
       requestId: options.requestId ?? randomUUID(),
@@ -733,19 +754,13 @@ async function heldContext(
   op: string,
   input: unknown,
   options: CallOptions,
+  declaration?: OperationDeclaration,
 ): Promise<{
   readonly context: AmbientContext;
   readonly leaseMissing?: boolean;
 }> {
   const context = options.context ?? {};
-  const entries = catalog.list();
-  const declaration = entries.find((c) => c.op === op)?.declaration;
-  const lookup = async (request: InvocationRequest) =>
-    entries.some((c) => c.op === request.op && c.declaration.foregroundOnly)
-      ? failure(foregroundRequired.code, foregroundRequired.message)
-      : catalog.invoke(request, options.signal);
   const id = record(input)?.id;
-  const show = `${op.split(".")[0] ?? ""}.show`;
   if (
     declaration?.context !== "leased" ||
     declaration.leaseMode === "acquire" ||
@@ -754,6 +769,12 @@ async function heldContext(
     typeof id !== "string"
   )
     return { context };
+  const entries = catalog.list();
+  const lookup = async (request: InvocationRequest) =>
+    entries.some((c) => c.op === request.op && c.declaration.foregroundOnly)
+      ? failure(foregroundRequired.code, foregroundRequired.message)
+      : catalog.invoke(request, options.signal);
+  const show = `${op.split(".")[0] ?? ""}.show`;
   // A failed hidden lookup (thrown or rejected) must not replace the write's own result or leak its diagnostics.
   let shown: ResultEnvelope | undefined;
   try {

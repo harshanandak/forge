@@ -235,9 +235,8 @@ export async function runCli(
           : JSON.parse(rawInput);
     }
     const describedOp = record(input)?.op;
-    const entries = catalog.list(
-      typeof describedOp === "string" ? describedOp : op,
-    );
+    const listedOp = typeof describedOp === "string" ? describedOp : op;
+    const entries = catalog.list(listedOp);
     const former = formerTarget(entries, op);
     if (former) op = cliOperation(former);
     const commands = entries.map((entry) => ({
@@ -417,6 +416,7 @@ export async function runCli(
             op,
             {},
             dryRun === undefined ? options : { ...options, dryRun },
+            listedOp === op ? entries : undefined,
           );
       if (unknown)
         notifyReportFailure(
@@ -446,12 +446,22 @@ export async function runCli(
       }
       input = mapArguments(tokens, entry);
     }
-    const dispatched = await dispatch(catalog, target ?? op, input, {
-      ...options,
-      foreground: true,
-      cacheReplies: true,
-      ...(dryRun === undefined ? {} : { dryRun }),
-    });
+    const dispatchOp = target ?? op;
+    const dispatched = await dispatch(
+      catalog,
+      dispatchOp,
+      input,
+      {
+        ...options,
+        foreground: true,
+        cacheReplies: true,
+        ...(dryRun === undefined ? {} : { dryRun }),
+      },
+      listedOp === dispatchOp ||
+        entries.some((candidate) => candidate.op === dispatchOp)
+        ? entries
+        : undefined,
+    );
     const envelope = warnFormer(
       dispatched,
       former,
