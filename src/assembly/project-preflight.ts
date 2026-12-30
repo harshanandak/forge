@@ -1,10 +1,6 @@
 import { canonicalJson } from "../core/config/pointer.ts";
 import { ForgeFailure } from "../contract/failure.ts";
-import {
-  packProjectPreflight,
-  type PreflightPacket,
-} from "../blocks/work/project-preflight.ts";
-import { preflightRows } from "../blocks/work/project-preflight-rows.ts";
+import { requireWorkReads, type PreflightPacket } from "../registration.ts";
 import { PROJECT_MANIFEST, readProjectManifest } from "./project-manifest.ts";
 
 const MAX_PAGES = 10;
@@ -133,6 +129,7 @@ export async function runProjectPreflight(input: {
   readonly issueListOp?: string | undefined;
   readonly invoke: Invoke;
 }): Promise<PreflightPacket> {
+  const { localPreflight } = requireWorkReads();
   if (input.memoryUnavailable)
     return fail("UNAVAILABLE", "memory block unavailable");
   if (input.decisionListOp === undefined || input.memoryListOp === undefined)
@@ -156,20 +153,10 @@ export async function runProjectPreflight(input: {
       input.invoke,
     ),
   ]);
-  const { decisions, docDrift, notes, priorities } = preflightRows({
+  const packed = localPreflight(project, manifest.id, {
     decisionRows,
     noteRows: notePage.rows,
     issueRows: issuePage.rows,
-  });
-  const packed = packProjectPreflight({
-    project,
-    incarnation: manifest.id,
-    visibility: "local",
-    decisions,
-    notes,
-    priorities,
-    doc_drift: docDrift,
-    mandatoryRules: [],
   });
   if (!packed.ok) return fail(packed.refusal.code, packed.refusal.message);
   return packed.packet;
