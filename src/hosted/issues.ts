@@ -1,6 +1,12 @@
 import type { WorkFamily } from "./families.ts";
 import { validateTrackerItem } from "../generated/validators.ts";
 import { validateWithSchema } from "../contract/schema.ts";
+export const prefixRule = {
+  type: "string",
+  minLength: 1,
+  maxLength: 32,
+  pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+} as const;
 const shownId = (stored: string, prefix: string) =>
   /^work-\d+$/.test(stored) ? prefix + "-" + stored.slice(5) : stored;
 export const storedIssues: Pick<
@@ -8,15 +14,7 @@ export const storedIssues: Pick<
   "prefixValid" | "shownId" | "storedId" | "project" | "slotValid"
 > = {
   prefixValid: (value: unknown) =>
-    validateWithSchema(
-      {
-        type: "string",
-        minLength: 1,
-        maxLength: 32,
-        pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$",
-      },
-      value,
-    ).length === 0,
+    validateWithSchema(prefixRule, value).length === 0,
   shownId,
   storedId(id: string) {
     const match = /^([a-z0-9]+(?:-[a-z0-9]+)*)-(\d+)$/i.exec(id);

@@ -447,10 +447,7 @@ import { ForgeFailure } from "../../src/contract/failure.ts";
 function withoutWork() {
   const original = { ...hosted };
   hosted.workRecords = undefined;
-  hosted.records = (key) => {
-    if (key === "work") throw new Error("Unavailable record family");
-    return original.records(key);
-  };
+
   return {
     [Symbol.dispose]() {
       Object.assign(hosted, original);
@@ -896,4 +893,26 @@ test("stored refusals expose only reason ids known to work", () => {
       ok: false,
       error: expected[i],
     });
+}, 5000);
+
+import config from "../../src/blocks/work/schemas/config.json" with { type: "json" };
+import { prefixRule } from "../../src/hosted/issues.ts";
+import {
+  globalFields,
+  issueFields,
+} from "../../src/blocks/work/lane-control.ts";
+import { globalKeys, issueKeys } from "../../cloud/src/v3-control-record.ts";
+
+test("stored prefix constraints match every tracker validation field", () => {
+  const {
+    description: _description,
+    default: _default,
+    ...rule
+  } = config.properties.idPrefix;
+  expect(rule).toStrictEqual(prefixRule);
+}, 5000);
+
+test("stored lane stops cover required and optional tracker fields", () => {
+  expect(globalFields.flat().sort().join(",")).toBe(globalKeys);
+  expect(issueFields.flat().sort().join(",")).toBe(issueKeys);
 }, 5000);

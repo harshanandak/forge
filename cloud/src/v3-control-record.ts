@@ -14,6 +14,8 @@ const time = (value: unknown): value is string =>
   new Date(value).toJSON() ===
     (value.length === 20 ? value.replace("Z", ".000Z") : value);
 
+export const globalKeys = "epoch,incarnation,resumeAllEpoch,stopAll,version";
+export const issueKeys = "epoch,id,incarnation,stoppedAt,version";
 export function storedControl(
   global: unknown,
   issue?: unknown,
@@ -23,7 +25,7 @@ export function storedControl(
   if (lanes) return lanes.read(global, issue, scope).ok;
   if (
     !isObject(global) ||
-    keysOf(global) !== "epoch,incarnation,resumeAllEpoch,stopAll,version" ||
+    keysOf(global) !== globalKeys ||
     global.version !== 1 ||
     !text(global.incarnation) ||
     !isNat(global.epoch) ||
@@ -41,7 +43,7 @@ export function storedControl(
   if (issue == null) return true;
   return (
     isObject(issue) &&
-    keysOf(issue) === "epoch,id,incarnation,stoppedAt,version" &&
+    keysOf(issue) === issueKeys &&
     issue.version === 1 &&
     issue.incarnation === global.incarnation &&
     (!scope || issue.id === scope.id) &&
