@@ -7,12 +7,13 @@ import { createProcessPort } from "../../adapters/process/index.ts";
 import { windowsPrivateFiles } from "../../adapters/process/windows-acl.ts";
 import { hardenPrivatePaths } from "../../adapters/store-sqlite/private-acl.ts";
 import {
+  privateEntry,
   privateFileGuard,
   requirePrivateEntry,
 } from "../../adapters/store-sqlite/private-files.ts";
 import { quoteArgument } from "../../adapters/node-runtime/catalog.ts";
 import { isIP } from "node:net";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { defaultCloudFetch } from "../../adapters/http/index.ts";
 import { isPrivateOriginHost } from "../../adapters/http/origin.ts";
 import {
@@ -442,14 +443,63 @@ function isServeHomeDatabaseFile(name: string): boolean {
   return isServeProjectName(base.slice(0, -".sqlite".length));
 }
 
-function serveHomeDatabaseFiles(dataDir: string): string[] {
+function serveHomeFiles(dataDir: string): string[] {
   return directoryEntries(dataDir)
-    .filter(
-      (name) =>
+    .filter((name) => {
+      const key = serveHomeEntryName(name);
+      return (
         isServeHomeDatabaseFile(name) ||
-        ADMIN_TOKEN_TEMP_FILE.test(serveHomeEntryName(name)),
-    )
+        key === "admin.token" ||
+        ADMIN_TOKEN_TEMP_FILE.test(key)
+      );
+    })
     .map((name) => join(dataDir, name));
+}
+
+function isMissingEntry(error: unknown): boolean {
+  const entry = error as { code?: unknown; cause?: unknown } | null;
+  return (
+    entry?.code === "ENOENT" ||
+    (entry?.cause !== undefined && isMissingEntry(entry.cause))
+  );
+}
+
+function checkServeHomeFiles(
+  dataDir: string,
+  native: ReturnType<typeof windowsPrivateFiles>,
+  verify: ReturnType<typeof privateFileGuard>,
+  fileEntries?: Map<string, ReturnType<typeof requirePrivateEntry>>,
+): { hasToken: boolean; toHarden: string[] } {
+  let hasToken = false;
+  const toHarden: string[] = [];
+  for (const file of serveHomeFiles(dataDir)) {
+    const token = serveHomeEntryName(basename(file)) === "admin.token";
+    let entry: ReturnType<typeof requirePrivateEntry>;
+    try {
+      entry = requirePrivateEntry(native, file, false, true);
+    } catch (error) {
+      if (isMissingEntry(error)) continue;
+      throw error;
+    }
+    if (token) hasToken = true;
+    fileEntries?.set(file, entry);
+    try {
+      verify.file(file);
+    } catch (error) {
+      if (isMissingEntry(error)) continue;
+      if (!fileEntries || token) throw error;
+      toHarden.push(file);
+    }
+  }
+  return { hasToken, toHarden };
+}
+
+function requirePrivateUnixHomeFiles(dataDir: string): void {
+  try {
+    for (const file of serveHomeFiles(dataDir)) privateEntry(file, false);
+  } catch {
+    refuse("UNAVAILABLE", SERVE_HOME_ACL_FAILURE);
+  }
 }
 
 async function secureServeUpHome(dataDir: string): Promise<void> {
@@ -457,54 +507,51 @@ async function secureServeUpHome(dataDir: string): Promise<void> {
     const native = windowsPrivateFiles();
     const created = !pathExists(dataDir);
     if (created) ensurePrivateDirectory(dataDir);
-    const tokenPath = join(dataDir, "admin.token");
-    const hasToken = !created && pathExists(tokenPath);
-    const protectDir = created || !hasToken;
     requirePrivateEntry(native, dataDir, true, true);
-    const databaseFiles = serveHomeDatabaseFiles(dataDir);
-    const checkedFiles = hasToken
-      ? [...databaseFiles, tokenPath]
-      : databaseFiles;
-    const fileEntries = new Map<
-      string,
-      ReturnType<typeof requirePrivateEntry>
-    >();
-    for (const file of checkedFiles)
-      fileEntries.set(file, requirePrivateEntry(native, file, false, true));
     const verify = privateFileGuard(native, {
       requireOwner: true,
       verifyOnly: true,
     });
-    if (!protectDir) verify.directory(dataDir);
-    if (hasToken) verify.file(tokenPath);
-    const toHarden: string[] = [];
-    for (const file of databaseFiles) {
-      try {
-        verify.file(file);
-      } catch {
-        toHarden.push(file);
-      }
-    }
-    if (protectDir)
-      privateFileGuard(native, { requireOwner: true }).directory(dataDir);
+    const fileEntries = new Map<
+      string,
+      ReturnType<typeof requirePrivateEntry>
+    >();
+    const { hasToken, toHarden } = checkServeHomeFiles(
+      dataDir,
+      native,
+      verify,
+      fileEntries,
+    );
+    if (!created && hasToken) verify.directory(dataDir);
+    else privateFileGuard(native, { requireOwner: true }).directory(dataDir);
     if (toHarden.length > 0) {
+      const remaining: string[] = [];
       for (const file of toHarden) {
         const before = fileEntries.get(file)!;
-        const after = requirePrivateEntry(native, file, false, true);
+        let after: ReturnType<typeof requirePrivateEntry>;
+        try {
+          after = requirePrivateEntry(native, file, false, true);
+        } catch (error) {
+          if (isMissingEntry(error)) continue;
+          throw error;
+        }
         if (after.dev !== before.dev || after.ino !== before.ino)
           throw new Error();
+        remaining.push(file);
       }
-      const processPort = createProcessPort({ supervision: ACL_SUPERVISION });
-      const env = process.env as Readonly<Record<string, string>>;
-      for (let i = 0; i < toHarden.length; i += ACL_TARGET_LIMIT)
-        await hardenPrivatePaths(
-          toHarden.slice(i, i + ACL_TARGET_LIMIT),
-          processPort,
-          env,
-        );
+      if (remaining.length > 0) {
+        const processPort = createProcessPort({ supervision: ACL_SUPERVISION });
+        const env = process.env as Readonly<Record<string, string>>;
+        for (let i = 0; i < remaining.length; i += ACL_TARGET_LIMIT)
+          await hardenPrivatePaths(
+            remaining.slice(i, i + ACL_TARGET_LIMIT),
+            processPort,
+            env,
+          );
+      }
     }
     verify.directory(dataDir);
-    for (const file of checkedFiles) verify.file(file);
+    checkServeHomeFiles(dataDir, native, verify);
   } catch {
     refuse("UNAVAILABLE", SERVE_HOME_ACL_FAILURE);
   }
@@ -558,6 +605,7 @@ const handler =
     if (op === "serve.up") {
       requireServeHomeFolder(dataDir);
       if (process.platform === "win32") await secureServeUpHome(dataDir);
+      else if (pathIsDirectory(dataDir)) requirePrivateUnixHomeFiles(dataDir);
     }
     const lock = await acquireServeSharedLock(dataDir);
     let meta: OpenMeta;
