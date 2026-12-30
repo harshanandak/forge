@@ -1,3 +1,4 @@
+import { hosted } from "./hosted-registration.ts";
 import {
   INTENT_ID_PATTERN,
   INTENT_ID_PROPERTY,
@@ -8,7 +9,7 @@ import type { McpTool } from "./mcp-read.ts";
 
 const NOT_IDEMPOTENT_OPS: ReadonlySet<string> = new Set([
   "cloud.block-invoke",
-  "feedback.submit",
+  ...hosted.tools.map((tool) => tool.op),
 ]);
 
 export const SNAPSHOT_REV_PATTERN: RegExp = /^sha256:[0-9a-f]{64}$/;

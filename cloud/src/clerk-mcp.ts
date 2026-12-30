@@ -5,11 +5,7 @@ import {
   roleAllows,
   type MemberRole,
 } from "./auth/directory.ts";
-import {
-  FEEDBACK_TOOL,
-  feedbackResponse,
-  submitFeedback,
-} from "./mcp-feedback.ts";
+import { hosted } from "./hosted-registration.ts";
 import {
   LIST_PROJECTS_TOOL,
   MCP_TOOLS,
@@ -178,14 +174,14 @@ const STATIC_TOOL_NAMES: ReadonlySet<string> = new Set(
     ...MEMORY_TOOLS,
     ...BLOCK_TOOLS,
     PROJECT_PREFLIGHT_TOOL,
-    FEEDBACK_TOOL,
+    ...hosted.tools,
   ].map((tool) => tool.name),
 );
 
 const UNIFIED_TOOLS: readonly McpTool[] = [
   LIST_PROJECTS_TOOL,
   ...PINNED_TOOLS.map(withProjectParameter),
-  withProjectParameter(FEEDBACK_TOOL),
+  ...hosted.tools.map(withProjectParameter),
 ];
 const UNIFIED_READONLY_TOOLS: readonly McpTool[] = UNIFIED_TOOLS.filter(
   (tool) => tool.annotations.readOnlyHint,
@@ -243,7 +239,7 @@ export const AGENT_MCP_TOOLS: ReadonlySet<string> = new Set([
   "block_show",
   "head_write",
   "project_preflight",
-  "submit_feedback",
+  ...hosted.tools.map((tool) => tool.name),
   "catalog_search",
   "catalog_describe",
   "catalog_call",
@@ -544,7 +540,9 @@ export async function clerkMcpRoute(
     input: unknown,
   ): Promise<Response> => {
     let rateLimited: Response | undefined;
-    const outcome = await submitFeedback(input, {
+    const handler = hosted.submission;
+    if (!handler) return notFound();
+    const outcome = await handler.run(input, {
       secretKey: config.secretKey,
       labels: [...admittedProjects(env), targetProject, "forge"],
       takeBucket: async () => {
@@ -580,7 +578,7 @@ export async function clerkMcpRoute(
       },
     });
     if (rateLimited !== undefined) return rateLimited;
-    return feedbackResponse(outcome);
+    return outcome;
   };
   const forward = (
     targetProject: string,
@@ -780,7 +778,7 @@ export async function clerkMcpRoute(
         [...allowedProjects].find(([, role]) => roleAllows(role, "write")) ??
         [...allowedProjects][0]!;
       const resolved: ProjectResolution =
-        op === FEEDBACK_TOOL.op && input.project === undefined
+        op === hosted.submission?.tool.op && input.project === undefined
           ? { project: first[0], role: first[1] }
           : resolveProject(input, admittedList, allowedProjects);
       if ("error" in resolved) return Promise.resolve(resolved.error);
@@ -789,7 +787,7 @@ export async function clerkMcpRoute(
         !roleAllows(resolved.role, "write")
       )
         return Promise.resolve(viewerWriteRefusal());
-      return op === FEEDBACK_TOOL.op
+      return op === hosted.submission?.tool.op
         ? submit(resolved.project, withoutProject(input))
         : forwardIntent(resolved.project, op, withoutProject(input));
     };
@@ -820,7 +818,7 @@ export async function clerkMcpRoute(
       if (target !== undefined)
         return forward(pinnedProject, op, { ...target, args: input });
     }
-    return op === FEEDBACK_TOOL.op
+    return op === hosted.submission?.tool.op
       ? submit(pinnedProject, input)
       : isObject(input)
         ? forwardIntent(pinnedProject, op, input)
