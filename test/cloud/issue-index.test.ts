@@ -51,6 +51,9 @@ function fixture(count = 0, upgraded = true) {
       exec: (text: string, ...params: (string | number | null)[]) => {
         const rows = db.query(text).all(...params) as object[];
         meter.rows += rows.length;
+        for (const row of rows)
+          if ("ids" in row && typeof row.ids === "string")
+            meter.rows += (JSON.parse(row.ids) as string[]).length;
         return { toArray: () => rows };
       },
     },
@@ -328,7 +331,18 @@ test("identical issue IDs in another project cannot resume a hosted cursor", () 
     undefined,
     "alpha",
   );
-  expect(page.next).toMatch(/^1:[a-f0-9]{64}$/);
+  expect(page.next).toMatch(/^work-1:[a-f0-9]{64}$/);
+  expect(() =>
+    listIssues(
+      views,
+      { after: page.next },
+      now,
+      "other",
+      undefined,
+      undefined,
+      "alpha",
+    ),
+  ).toThrow("Invalid or stale after cursor");
   expect(() =>
     listIssues(
       views,
@@ -340,4 +354,25 @@ test("identical issue IDs in another project cannot resume a hosted cursor", () 
       "beta",
     ),
   ).toThrow("Invalid or stale after cursor");
+}, 30000);
+
+test("first page reads stay flat as the issue index grows", () => {
+  const reads = [110, 660].map((count) => {
+    const f = fixture(count);
+    using _db = f.db;
+    return [{}, { status: "open" }].map(
+      (filters) => f.list({ ...filters, limit: 5 }).read,
+    );
+  });
+  expect(reads[1]).toEqual(reads[0]);
+}, 30000);
+
+test("a deleted boundary still positions the next page", () => {
+  const f = fixture(10);
+  using db = f.db;
+  const first = f.list({ limit: 1 });
+  db.run("DELETE FROM state_records WHERE key='issue:work-1'");
+  expect(f.list({ after: first.next }).ids).toEqual(
+    named(numbers(10).slice(1)),
+  );
 }, 30000);

@@ -8,7 +8,7 @@ import {
   commentsAfter,
   validateCommentsInput,
 } from "./issue-comments.ts";
-import { checkIssueRows, issueWindow } from "./issue-cursor.ts";
+import { issueCursor } from "./issue-cursor.ts";
 import { MAX_SCAN_BYTES, MAX_SCAN_ROWS } from "./issue-list.ts";
 import { commentSlotValid, linkSlotValid } from "./v3-authority.ts";
 import {
@@ -655,12 +655,20 @@ function byUpdatedOf(
   return (index.byUpdated ??= buildUpdatedOrder(db, image, index.rows));
 }
 
-function firstAfterId(sorted: readonly IndexedRow[], id: number): number {
+function firstAfterId(
+  sorted: readonly IndexedRow[],
+  id: number | string,
+): number {
   let low = 0;
   let high = sorted.length;
   while (low < high) {
     const mid = (low + high) >>> 1;
-    if (sorted[mid]!.numericId <= id) low = mid + 1;
+    if (
+      typeof id === "string"
+        ? sorted[mid]!.id <= id
+        : sorted[mid]!.numericId <= id
+    )
+      low = mid + 1;
     else high = mid;
   }
   return low;
@@ -725,7 +733,7 @@ function list(
       ? undefined
       : storedId(by.parent, prefix, minted(image));
   const since = by.createdSince === undefined ? 0 : Date.parse(by.createdSince);
-  if (paged) checkIssueRows(image.entries.record.size);
+  const position = paged ? issueCursor(project, prefix, query) : undefined;
   const index = issueReadIndex(db, image);
   const statusById = index.statusById;
   const closed = (dep: string) => statusById.get(dep) === "closed";
@@ -826,10 +834,12 @@ function list(
     }
     const source = onlyOpen ? openRowsOf(index) : index.rows;
     const picked: IndexedRow[] = [];
-    for (const row of source) {
+    const start = position?.id ? firstAfterId(source, position.id) : 0;
+    for (let i = start; i < source.length; i++) {
+      const row = source[i]!;
       if (!accepts(row)) continue;
       picked.push(row);
-      if (!paged && labelOrder.length === 0 && picked.length > limit) break;
+      if (labelOrder.length === 0 && picked.length > limit) break;
     }
     return labelOrder.length === 0
       ? picked
@@ -837,18 +847,10 @@ function list(
           (a, b) => rank(labelOrder, a.stored) - rank(labelOrder, b.stored),
         );
   })();
-  const window = paged
-    ? issueWindow(
-        project,
-        prefix,
-        query,
-        ranked.map((row) => row.id),
-      )
-    : undefined;
-  const page = ranked.slice(window?.start ?? 0, window?.end ?? limit);
+  const page = ranked.slice(0, limit);
   if (page.reduce((sum, row) => sum + row.size, 0) > MAX_SCAN_BYTES)
     throw fail("UNAVAILABLE", "Issue list is over its read budget");
-  const truncated = ranked.length > (window?.end ?? limit);
+  const truncated = ranked.length > limit;
   const last = page.at(-1);
   const next =
     truncated && listOrder !== undefined && last !== undefined
@@ -859,7 +861,9 @@ function list(
             ? Date.parse(indexedUpdatedAt(db, image, last))
             : 0,
         )
-      : window?.next;
+      : truncated && last
+        ? position?.encode(last.id)
+        : undefined;
   return {
     items: page.map((row) => {
       const value = store.readV3Value(db, image, "record", row.key);

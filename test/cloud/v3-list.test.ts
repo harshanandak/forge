@@ -269,6 +269,14 @@ test(
       expect(actual.status).toBe(200);
       expect(idsOf(resultOf(actual))).toBe(want);
     }
+    const first = resultOf(
+      await same(v2, v3, read("issue.list", { limit: 1 })),
+    );
+    expect(
+      idsOf(
+        resultOf(await same(v2, v3, read("issue.list", { after: first.next }))),
+      ),
+    ).toBe("10,2,3,4,5,6,7,8,9");
     const page = await same(v2, v3, read("issue.list"));
     expect(page.body).toMatchObject({ ok: true, op: "issue.list" });
     for (const item of resultOf(page).items)
@@ -345,6 +353,25 @@ test(
     ] as const) {
       const actual = await same(v2, v3, read(op));
       expect(idsOf(resultOf(actual))).toBe(want);
+    }
+    for (const [filters, want] of [
+      [{ ready: true }, "1,5"],
+      [{ blocked: true }, "3,4"],
+      [{ stale: true }, "1,5"],
+      [{ label: ["a"] }, "1,3"],
+      [{ labels: ["a"] }, "1,3"],
+      [{ kind: "bug" }, "4,5"],
+      [{ status: "closed" }, "2,6"],
+      [{ parent: "none" }, "1,2,3,5,6"],
+      [{ createdSince: iso(time) }, "3,4,5,6"],
+    ] as const) {
+      const page = (input: object) =>
+        same(v2, v3, read("issue.list", { ...filters, ...input })).then(
+          resultOf,
+        );
+      const first = await page({ limit: 1 });
+      expect(first.next).toBeString();
+      expect(idsOf(await page({ after: first.next }))).toBe(want.slice(2));
     }
     const stale = await same(v2, v3, read("issue.stale"));
     for (const item of resultOf(stale).items)
@@ -653,7 +680,7 @@ test(
 );
 
 test(
-  "hosted continuation binds ordered matches across writes and allows a new limit",
+  "hosted continuation resumes in stored order across writes and allows a new limit",
   async () => {
     const { v2, v3 } = await both();
     using _a = v2.f.db;
@@ -663,35 +690,44 @@ test(
         expect((await b.run(create(n, { kind: "bug" }))).status).toBe(200);
     const list = (input: object) => same(v2, v3, read("issue.list", input));
     const plain = resultOf(await list({ limit: 1 }));
-    expect(plain.next).toMatch(/^1:[a-f0-9]{64}$/);
+    expect(plain.next).toMatch(/^work-1:[a-f0-9]{64}$/);
     const middle = resultOf(await list({ limit: 1, after: plain.next }));
     expect(idsOf(middle)).toBe("2+");
     expect(idsOf(resultOf(await list({ after: middle.next })))).toBe("3");
     const first = resultOf(await list({ kind: "bug", limit: 1 }));
-    expect(first.next).toMatch(/^1:[a-f0-9]{64}$/);
+    expect(first.next).toMatch(/^work-1:[a-f0-9]{64}$/);
     const after = first.next;
     for (const input of [{ after }, { after: after + "x", kind: "bug" }])
       expect(codeOf(await list(input))).toBe("INPUT_INVALID");
     for (const b of [v2, v3])
       expect((await b.run(create(4, { kind: "task" }))).status).toBe(200);
-    expect(codeOf(await list({ after: plain.next }))).toBe("INPUT_INVALID");
+    expect(idsOf(resultOf(await list({ after: plain.next })))).toBe("2,3,4");
     for (const b of [v2, v3]) {
       expect((await b.run(claim(2))).status).toBe(200);
       expect((await b.run(update(2, { title: "Revised" }))).status).toBe(200);
     }
+    const open = resultOf(await list({ status: "open", limit: 1 }));
+    for (const b of [v2, v3])
+      expect(
+        (
+          await b.run({
+            op: "issue.close",
+            requestId: "close",
+            input: { id: "forge-2", withoutReceipt: "duplicate" },
+            context: { actor, session, leaseGeneration: 1 },
+          })
+        ).status,
+      ).toBe(200);
+    expect(
+      idsOf(resultOf(await list({ status: "open", after: open.next }))),
+    ).toBe("3,4");
     const last = resultOf(await list({ after, kind: "bug", limit: 2 }));
     expect(last.items[0]).toMatchObject({ title: "Revised" });
     expect(idsOf(last)).toBe("2,3");
     expect(last.next).toBeUndefined();
     for (const b of [v2, v3])
       expect((await b.run(create(5, { kind: "bug" }))).status).toBe(200);
-    expect((await list({ after, kind: "bug" })).body).toMatchObject({
-      error: {
-        code: "INPUT_INVALID",
-        message:
-          "Invalid or stale after cursor. Restart with the same filters.",
-      },
-    });
+    expect(idsOf(resultOf(await list({ after, kind: "bug" })))).toBe("2,3,5");
   },
   timeout,
 );

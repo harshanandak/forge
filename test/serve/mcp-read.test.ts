@@ -832,8 +832,14 @@ test("serve command continues the stored issue order", async () => {
     const first = await list({ limit: 1 });
     expect(first.result.items.map((item) => item.id)).toEqual([id]);
     expect(first.result.next).toBeString();
-    const last = await list({ after: first.result.next });
-    expect(last.result.items.map((item) => item.title)).toEqual(["Second"]);
+    expect(
+      (await command(h, token, "third", "issue.create", { title: "Third" }))
+        .status,
+    ).toBe(200);
+    const middle = await list({ after: first.result.next, limit: 1 });
+    expect(middle.result.items.map((item) => item.title)).toEqual(["Second"]);
+    const last = await list({ after: middle.result.next });
+    expect(last.result.items.map((item) => item.title)).toEqual(["Third"]);
     expect(last.result.truncated).toBe(false);
   });
 }, 30000);

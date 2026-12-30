@@ -2999,7 +2999,9 @@ function expectedHostedPage(
   return op === "issue.list" && _next
     ? {
         ...page,
-        next: expect.stringMatching(/^[1-9][0-9]*:[a-f0-9]{64}$/) as unknown,
+        next: expect.stringMatching(
+          /^work-[1-9][0-9]*:[a-f0-9]{64}$/,
+        ) as unknown,
       }
     : page;
 }
@@ -3695,7 +3697,7 @@ test("a project over 10,000 issues lists its first page, the same whatever the f
       {
         items: [shown({ title: "t", labels: [] })],
         truncated: true,
-        next: expect.stringMatching(/^1:[a-f0-9]{64}$/) as unknown,
+        next: expect.stringMatching(/^work-1:[a-f0-9]{64}$/) as unknown,
       },
     ]);
   }
