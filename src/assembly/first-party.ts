@@ -43,6 +43,7 @@ export type ForegroundHandler = (
     stateRoot: string;
     manifestRoot: string;
     deviceRoot: string;
+    candidates?: readonly McpCandidate[];
     noteUpgrade?: (warning: Warning) => void;
     openBlockTrust?: OpenBlockTrust | undefined;
     attendedApproval?: (

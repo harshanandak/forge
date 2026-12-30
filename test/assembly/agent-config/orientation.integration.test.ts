@@ -14,6 +14,7 @@ import {
   readIssueForMatch,
   readPreflight,
   recheckStop,
+  stopHook,
   startWithOrientation,
   settleClaims,
 } from "../../../src/assembly/agent-config/orientation.ts";
@@ -1267,3 +1268,60 @@ test(
   () => duringDecisionRead("stable"),
   5_000,
 );
+test("stop reuses the project catalog when two CLI starts exceed the deadline", async () => {
+  await withSession("one", async () => {
+    using f = fixture({ FORGE_SESSION: "one" });
+    await claimAndWriteBack(f.device, f.root, "one", "demo-1");
+    const cli = join(f.root, "slow.mjs");
+    const original = process.argv[1];
+    writeFileSync(
+      cli,
+      `
+      import { appendFileSync } from "node:fs";
+      const op = process.argv[2];
+      appendFileSync("calls", op + "\\n");
+      await new Promise(resolve => setTimeout(resolve, 1800));
+      const result = op === "--help"
+        ? { operations: [{ blockId: "forge/memory", declaredOp: "decision.list", op: "rule.list" }] }
+        : { decisions: [], truncated: false };
+      console.log(JSON.stringify({ok:true,result}));
+    `,
+    );
+    try {
+      process.argv[1] = cli;
+      const result = await stopHook(
+        f.root,
+        f.device,
+        { session_id: "one", cwd: f.root },
+        undefined,
+        {
+          operations: [
+            {
+              blockId: "forge/memory",
+              declaredOp: "decision.list",
+              op: "rule.list",
+              declaration: {
+                input: "schemas/list.input.json",
+                output: "schemas/list.output.json",
+                context: "project",
+                effects: [],
+                idempotent: true,
+                callers: ["agent", "human"],
+                stability: "stable",
+                timeoutMs: 5000,
+              },
+            },
+          ],
+          warn: () => {
+            throw new Error("Unexpected warning");
+          },
+        },
+      );
+      expect(readFileSync(join(f.root, "calls"), "utf8").trim()).toBe("rule");
+      expect(result).toEqual({ decision: "allow", message: "" });
+    } finally {
+      if (original === undefined) process.argv.splice(1, 1);
+      else process.argv[1] = original;
+    }
+  });
+}, 10000);
