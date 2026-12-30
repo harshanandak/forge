@@ -425,3 +425,21 @@ test("repeated shell names at 250 KB finish within budget without stalling", () 
 test("built-in commandRule refuses delete before a heredoc mentioning pwsh", () => {
   expect(commandRule(powerShellGuardCases.delBeforeHeredoc)).toBe("rm-root");
 });
+
+test("PowerShell leaves quoted text literals alone while cmd strips inner quotes", () => {
+  const rules = validateRules([
+    ask,
+    { ...ask, words: ["git", "push", "--force"] },
+  ]);
+  for (const command of [
+    powerShellGuardCases.commandLiteralNpm,
+    powerShellGuardCases.powershellCommandLiteralNpm,
+  ])
+    expect(checkCall(start(command), rules).result).toBe("run");
+  for (const command of [
+    `cmd /c '"git push --force"'`,
+    'pwsh -c "git push --force"',
+    powerShellGuardCases.commandCallForce,
+  ])
+    expect(checkCall(start(command), rules).result).toBe("require_approval");
+});

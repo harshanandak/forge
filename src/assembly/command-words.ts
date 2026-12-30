@@ -57,9 +57,17 @@ function powerShellStarts(segment: Segment, budget: Budget): Int32Array {
   return starts;
 }
 
-function joinTokens(segment: Segment, start: number, budget: Budget): string {
+function joinTokens(
+  shell: string,
+  segment: Segment,
+  start: number,
+  budget: Budget,
+): string {
   if (start + 1 === segment.length) {
-    const inner = stripOuterQuotes(segment[start]!.text);
+    const inner =
+      shell === "cmd"
+        ? stripOuterQuotes(segment[start]!.text)
+        : segment[start]!.text;
     spendChars(budget, inner.length);
     return inner;
   }
@@ -102,7 +110,7 @@ function forEachNested(
         start = psStarts[i + 1]!;
       }
       if (start >= 0 && start < segment.length)
-        visit(joinTokens(segment, start, budget));
+        visit(joinTokens(name, segment, start, budget));
     }
     if (/^-[^-]*c/.test(word)) nextC = i;
     if (/^\/[ck]$/i.test(word)) nextCmdFlag = i;

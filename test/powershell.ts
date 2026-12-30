@@ -40,6 +40,9 @@ export const powerShellGuardCases = {
   fileMixedQuotes: `powershell -File x.ps1 -Message "don't \\"git push --force\\"; \\$(git push --force)\nnext"`,
   commandForce: 'pwsh -Command "git push --force"',
   commandNestedBash: `pwsh -Command "bash -c 'git push --force'"`,
+  commandLiteralNpm: `pwsh -Command "'npm publish'"`,
+  powershellCommandLiteralNpm: `powershell -Command "'npm publish'"`,
+  commandCallForce: 'powershell -Command "& git push --force"',
   delBeforeHeredoc:
     "del /s ~\ncat <<E > notes.txt\nthe shell lives in /usr/bin/pwsh",
 } as const;
