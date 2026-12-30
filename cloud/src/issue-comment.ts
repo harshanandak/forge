@@ -1,23 +1,15 @@
+import { hosted } from "./hosted-registration.ts";
 // issue.comment at the project authority. The state owner numbers the comment above every number ever accepted
 // for its issue and moves that floor inside the transaction and writes the comment, its event and the command receipt together. Nothing the
 // caller sends names a key or a namespace: the input is checked against the work block's declared
 // schema, the id resolves to a stored issue, and the body is only bound as a value.
 import { canonicalJson } from "../../src/core/config/pointer.ts";
-import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
-import CommentInput from "../../src/blocks/work/schemas/CommentInput.json" with { type: "json" };
-import CommentOutput from "../../src/blocks/work/schemas/CommentOutput.json" with { type: "json" };
 import type { StateOwner } from "../../src/core/state/index.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
-import { fail, holds, minted, schemas, gone, storedId } from "./issue-read.ts";
+import { fail, holds, minted, gone, storedId } from "./issue-read.ts";
 import { receipted, type WriteCall } from "./issue-write.ts";
 
 const NAMESPACE = "forge/work";
-const comment = manifest.operations["issue.comment"];
-if (
-  comment.input !== "schemas/CommentInput.json" ||
-  comment.output !== "schemas/CommentOutput.json"
-)
-  throw new Error("issue.comment no longer declares its input and output");
 export interface Commented {
   id: string;
   commentId: string;
@@ -36,7 +28,7 @@ export function commentIssue(
     "issue.comment",
     call,
     (input, prefix) => {
-      if (schemas().validate(CommentInput.$ref, input).length > 0)
+      if (!hosted.records("work").writes.commentValid(input))
         throw fail(
           "INPUT_INVALID",
           "input must be { id, body } with a valid issue id and body",
@@ -63,13 +55,15 @@ export function commentIssue(
           "INTERNAL",
           "Accepted write did not match its readback; reconcile before retrying",
         );
-      const result = {
-        id: `${prefix}-${id.slice(5)}`,
-        commentId: written.key,
-        ...(live ? { generation: lease.generation } : {}),
-      };
-      if (schemas().validate(CommentOutput.$ref, result).length > 0)
-        throw fail("INTERNAL", "Comment result is not valid");
+      const result = hosted
+        .records("work")
+        .writes.commentResult(
+          id,
+          prefix,
+          written.key,
+          live ? lease.generation : undefined,
+        );
+      if (!result) throw fail("INTERNAL", "Comment result is not valid");
       return result;
     },
   );

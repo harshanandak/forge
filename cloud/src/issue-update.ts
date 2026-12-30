@@ -1,11 +1,9 @@
+import { hosted } from "./hosted-registration.ts";
 // issue.update at the project authority, for a caller that holds the issue's live lease. Title, body
 // and labels are the only fields: kind, parent and dependencies are refused by name, and an issue keeps
 // what it has. The state owner fences the write to the caller's device, session and lease generation,
 // then to the expected revision, inside the transaction that also writes the event and the receipt.
 // A replay checks the lease again, so a device that lost it never gets the old result back.
-import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
-import UpdateItemInput from "../../src/blocks/work/schemas/UpdateItemInput.json" with { type: "json" };
-import { normalizeFileDeclarations } from "../../src/blocks/work/file-declarations.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { decideLease } from "../../src/contract/lease.ts";
 import type { StateOwner } from "../../src/core/state/index.ts";
@@ -19,7 +17,6 @@ import {
   checkedValue,
   fail,
   minted,
-  schemas,
   shownItem,
   gone,
   storedId,
@@ -30,12 +27,6 @@ const NAMESPACE = "forge/work";
 export const UPDATE_GRAPH =
   "Kind, parent and dependencies are not supported in cloud yet";
 export const UPDATE_SCHEMA = "input must be a valid issue.update input";
-const update = manifest.operations["issue.update"];
-if (
-  update.input !== "schemas/UpdateItemInput.json" ||
-  update.output !== "schemas/TrackerItem.json"
-)
-  throw new Error("issue.update no longer declares its input and output");
 type Editable = Omit<UpdateInput, "kind" | "parent" | "dependsOn">;
 type Fields = {
   id: string;
@@ -108,12 +99,10 @@ export function checkedUpdateInput(input: unknown) {
     ("kind" in input || "parent" in input || "dependsOn" in input)
   )
     throw fail("INPUT_INVALID", UPDATE_GRAPH);
-  if (schemas().validate(UpdateItemInput.$ref, input).length > 0)
-    throw fail("INPUT_INVALID", UPDATE_SCHEMA);
-  const fields = input as Editable;
-  const declarations = normalizeFileDeclarations(fields);
-  if (!declarations.ok) throw fail("INPUT_INVALID", declarations.message);
-  return { ...fields, ...declarations.patch };
+  const fields = hosted.records("work").writes.update(input);
+  if (fields === undefined) throw fail("INPUT_INVALID", UPDATE_SCHEMA);
+  if (typeof fields === "string") throw fail("INPUT_INVALID", fields);
+  return fields;
 }
 
 /** Edits one issue's title, body or labels, or returns the recorded answer while the caller still holds its lease. */

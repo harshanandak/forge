@@ -1,3 +1,4 @@
+import { hosted } from "./hosted-registration.ts";
 // issue.dep at the project authority, for a caller that holds the issue's live lease. It adds or removes
 // one dependency with the local handler's rules, in its order: the issue must exist, the new list may
 // hold at most 256, and the graph it makes may not hold a cycle or a missing issue (so a removal can
@@ -5,9 +6,6 @@
 // graph and fence checks run in the transaction that also writes the event and the receipt, so their
 // refusals roll back and are not recorded. The graph walk is iterative and reads at most MAX_SCAN_ROWS
 // issues, a limit the local handler does not have.
-import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
-import DepInput from "../../src/blocks/work/schemas/dep.json" with { type: "json" };
-import { validateWithSchema } from "../../src/contract/schema.ts";
 import type { StateOwner } from "../../src/core/state/index.ts";
 import type { TrackerItem } from "../../src/generated/types.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
@@ -18,12 +16,6 @@ import { receipted, type WriteCall } from "./issue-write.ts";
 
 const NAMESPACE = "forge/work";
 const MAX_DEPENDENCIES = 256;
-const dep = manifest.operations["issue.dep"];
-if (
-  dep.input !== "schemas/dep.json" ||
-  dep.output !== "schemas/TrackerItem.json"
-)
-  throw new Error("issue.dep no longer declares its input and output");
 interface Fields {
   id: string;
   target: string;
@@ -79,7 +71,7 @@ function checkGraph(
 type DependencyReader = (id: string) => readonly string[] | undefined;
 
 export function checkedDepInput(input: unknown): Fields {
-  if (validateWithSchema(DepInput, input).length)
+  if (!hosted.records("work").writes.depValid(input))
     throw fail(
       "INPUT_INVALID",
       "input must be { id, target, action, expectRevision } with valid issue ids",
