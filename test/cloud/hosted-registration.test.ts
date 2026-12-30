@@ -631,3 +631,102 @@ test("stored receipts agree with work for nested evidence and digest damage", ()
     ),
   ).toThrow("RECEIPT_INVALID");
 }, 5000);
+
+import {
+  normalizeFileDeclarations,
+  FILE_DECLARATION_REFUSALS as messages,
+  overFileDeclarationBudget,
+} from "../../src/hosted/file-declarations.ts";
+import { INPUT_REFUSALS } from "../../cloud/src/v3-refusals.ts";
+import { validateUpdateItemInput } from "../../src/generated/validators.ts";
+
+const update = {
+  id: "work-1",
+  expectRevision: 1,
+  expectedFiles: ["./src//a"],
+  actualFiles: ["lib/b"],
+  filesAt: "a".repeat(40),
+};
+const paths = (n: number) => Array.from({ length: n }, (_, i) => "p" + i);
+const declarations = [
+  ...variants(update),
+  ...[
+    "..",
+    "a/../b",
+    "a\\b",
+    "C:/a",
+    "!a",
+    "/a",
+    "a/",
+    "a/.",
+    "a***",
+    "a\0b",
+    "a[b]",
+    "./a//b",
+    "中文/é",
+    "x".repeat(1024),
+    "x".repeat(1025),
+  ].map((path) => ({ ...update, expectedFiles: [path] })),
+  ...[256, 257].map((n) => ({ ...update, expectedFiles: paths(n) })),
+  ...[1024, 1025].map((n) => ({ ...update, actualFiles: paths(n) })),
+  ...["A".repeat(40), "g".repeat(40), "a".repeat(39), "a".repeat(41)].map(
+    (filesAt) => ({ ...update, filesAt }),
+  ),
+  { ...update, body: "é".repeat(41000) },
+];
+
+test("stored file declarations retain work normalization, budgets and refusal messages", () => {
+  const writes = hosted.records("work").writes;
+  const expected = declarations.map((row) => writes.update(row));
+  const budgets = [81919, 81920, 81921].map((bytes) => {
+    const base = { actualFiles: [], body: "" };
+    return { ...base, body: "x".repeat(bytes - JSON.stringify(base).length) };
+  });
+  const errors = budgets.map((row) => writes.fileError(row));
+  using _work = withoutWork();
+  expect(normalizeFileDeclarations(update)).toEqual({
+    ok: true,
+    patch: {
+      expectedFiles: ["src/a"],
+      actualFiles: ["lib/b"],
+      filesAt: update.filesAt,
+    },
+  });
+  for (const path of ["a/../b", "a\\b", "x".repeat(1025)])
+    expect(normalizeFileDeclarations({ expectedFiles: [path] })).toEqual({
+      ok: false,
+      message: messages.paths,
+    });
+  for (const row of [
+    { expectedFiles: paths(257) },
+    { actualFiles: paths(1025) },
+  ])
+    expect(normalizeFileDeclarations(row)).toEqual({
+      ok: false,
+      message: messages.paths,
+    });
+  expect(normalizeFileDeclarations({ filesAt: "A".repeat(40) })).toEqual({
+    ok: false,
+    message: messages.filesAt,
+  });
+  expect(errors).toEqual([undefined, undefined, messages.size]);
+  expect(
+    budgets.map((row) =>
+      overFileDeclarationBudget(row) ? messages.size : undefined,
+    ),
+  ).toEqual(errors);
+  for (const message of Object.values(messages))
+    expect(INPUT_REFUSALS["issue.update"]).toContainEqual({
+      code: "INPUT_INVALID",
+      message,
+      retry: "never",
+    });
+  expect(
+    declarations.map((row) => {
+      const checked = validateUpdateItemInput(row);
+      if (!checked.ok) return undefined;
+      const result = normalizeFileDeclarations(checked.value);
+      return result.ok ? { ...checked.value, ...result.patch } : result.message;
+    }),
+  ).toEqual(expected);
+}, 5000);

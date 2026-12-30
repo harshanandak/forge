@@ -21,9 +21,6 @@
   "cloud/src/v3-record-transitions.ts": {
     "work": 1
   },
-  "cloud/src/v3-refusals.ts": {
-    "work": 1
-  },
   "src/assembly/first-party.ts": {
     "accounts": 1,
     "agent": 1,

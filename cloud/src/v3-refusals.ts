@@ -1,4 +1,4 @@
-import { FILE_DECLARATION_REFUSALS } from "../../src/blocks/work/file-declarations.ts";
+import { FILE_DECLARATION_REFUSALS } from "../../src/hosted/file-declarations.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { decideLease } from "../../src/contract/lease.ts";
 import {
