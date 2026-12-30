@@ -1776,29 +1776,36 @@ test(
 
 test(
   "a held project authority reports a pending BEGIN and contention at timeout",
-  () =>
-    withBoard(
-      async (origin, { root, token }) => {
-        const holder = new Database(join(root, ".forge/authority.lock"));
-        try {
-          holder.run("BEGIN IMMEDIATE");
-          await expect(
-            postMessage(origin, token, { channel: "ops", text: "posted" }),
-          ).rejects.toThrow(
-            /project authority BEGIN pending for \d+ ms - busy at probe/,
-          );
-        } finally {
-          holder.close();
-        }
-        expect(
-          authorityDiagnostic(root, [
-            "BOARD_TIMING 1 project authority BEGIN start 1",
-          ])[0],
-        ).toContain("free at probe");
-      },
-      [],
-      "SIGTERM",
-      () => {},
-    ),
+  async () => {
+    const setup = fixture();
+    try {
+      await withBoard(
+        async (origin, { root, token }) => {
+          const holder = new Database(join(root, ".forge/authority.lock"));
+          try {
+            holder.run("BEGIN IMMEDIATE");
+            await expect(
+              postMessage(origin, token, { channel: "ops", text: "posted" }),
+            ).rejects.toThrow(
+              /project authority BEGIN pending for \d+ ms - busy at probe/,
+            );
+          } finally {
+            holder.close();
+          }
+        },
+        [],
+        "SIGTERM",
+        () => {},
+        setup,
+      );
+      expect(
+        authorityDiagnostic(setup.root, [
+          "BOARD_TIMING 1 project authority BEGIN start 1",
+        ])[0],
+      ).toContain("free at probe");
+    } finally {
+      removeQuietly(setup.root);
+    }
+  },
   timeout,
 );
