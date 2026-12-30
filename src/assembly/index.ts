@@ -704,7 +704,14 @@ function trustRecord(value: unknown): TrustRecord | undefined {
     !record.effects.every((effect: unknown) => typeof effect === "string")
   )
     refuse("INPUT_INVALID", "Invalid persisted trust record");
-  return { admitted: record.admitted, effects: record.effects };
+  return {
+    admitted: record.admitted,
+    effects: record.effects,
+    ...(Array.isArray(record.readScopes) &&
+      record.readScopes.every(
+        (scope: unknown) => typeof scope === "string",
+      ) && { readScopes: record.readScopes }),
+  };
 }
 function failure(op: string, error: unknown): ResultEnvelope {
   return {
@@ -806,6 +813,14 @@ async function assemble(
   outerNotice?: (warning: ResultEnvelope["warnings"][number]) => void,
 ): Promise<Assembly> {
   const root = resolve(options.root);
+  const routingScope = () =>
+    digest(
+      JSON.stringify([
+        "forge.routing-source@1",
+        root,
+        realpathSync.native(root),
+      ]),
+    );
   const deviceRoot = resolve(options.deviceRoot);
   const tty = () =>
     options.terminal?.tty() ?? {
@@ -4271,6 +4286,20 @@ async function assemble(
               if (effects.some((effect) => !declared.has(effect)))
                 refuse("INPUT_INVALID", "Grant contains an undeclared effect");
             }
+            const routingGrant =
+              effects.includes("files:read") &&
+              candidates.some(
+                (block) =>
+                  !block.shipped &&
+                  block.manifest.requires?.some((binding) =>
+                    interfaceSatisfies(
+                      "forge.routing-source@1.0.0",
+                      binding.interface,
+                    ),
+                  ),
+              )
+                ? routingScope()
+                : undefined;
             const blockIds = candidates.map((block) => block.manifest.id);
             const ask = (format: (text: string) => string) =>
               request.op === "block.admit"
@@ -4282,18 +4311,26 @@ async function assemble(
                   candidates
                     .map((block) => externalNotice(block, format))
                     .join("")
-                : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.`;
-            const approval = await approve(
-              request,
-              ask(String),
-              ask(quoteDisplayText),
-            );
+                : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.${routingGrant ? " It can read this project's routing settings and quota state." : ""}`;
+            const approval = routingGrant
+              ? await attendedApproval(
+                  request,
+                  ask(String),
+                  ask(quoteDisplayText),
+                  signal,
+                )
+              : await approve(request, ask(String), ask(quoteDisplayText));
+            if (!approval)
+              refuse(
+                "APPROVAL_REQUIRED",
+                "Routing access requires confirmation at an attended terminal.",
+              );
             checkCancellation(signal);
             trustActor = request.context.actor;
             try {
               if (request.op === "block.admit") trust.admit(approval, digest);
               else {
-                trust.grant(approval, digest, effects);
+                trust.grant(approval, digest, effects, routingGrant);
               }
             } finally {
               trustActor = undefined;
@@ -5411,10 +5448,23 @@ async function assemble(
                   )
                 ) {
                   const block = current.blocks.get(instance);
-                  if (!block?.shipped || block.manifest.id !== "forge/routing")
+                  if (
+                    !block ||
+                    (block.shipped && block.manifest.id !== "forge/routing")
+                  )
+                    refuse("PROVIDER_MISSING", "Routing input unavailable");
+                  if (
+                    !block.shipped &&
+                    !readTrust(block.digest)?.readScopes?.includes(
+                      routingScope(),
+                    )
+                  )
                     refuse(
-                      "PROVIDER_MISSING",
-                      "Routing input is reserved for the shipped forge/routing block.",
+                      "GRANT_REQUIRED",
+                      "Approve routing access for this project.",
+                      {
+                        repair: `forge config grant ${block.digest} --effects '["files:read"]'`,
+                      },
                     );
                   if (!providers.routingSource)
                     refuse("PROVIDER_MISSING", "Routing input unavailable");
