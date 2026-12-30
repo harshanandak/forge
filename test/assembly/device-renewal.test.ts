@@ -2425,15 +2425,43 @@ for (const shift of [-10, 10])
   );
 
 test("login recovery cleans a failed credential write", async () => {
-  const secrets = new Map<string,string>();
+  const secrets = new Map<string, string>();
   const f = await fixture({}, secrets);
   try {
     const write = f.files.write.bind(f.files);
-    f.files.write = (name,text) => {
-      if(name === CREDENTIAL_FILE) throw Error();
-      write(name,text);
+    f.files.write = (name, text) => {
+      if (name === CREDENTIAL_FILE) throw Error();
+      write(name, text);
     };
-    expect(await f.store().save(f.initial).then(()=>true,()=>false)).toBe(false);
+    expect(
+      await f
+        .store()
+        .save(f.initial)
+        .then(
+          () => true,
+          () => false,
+        ),
+    ).toBe(false);
     expect(secrets.size).toBe(1);
-  } finally { f.close(); }
+  } finally {
+    f.close();
+  }
+});
+
+test("login recovery removes the last login despite damaged renewal data", async () => {
+  const secrets = new Map<string, string>();
+  const f = await fixture({}, secrets);
+  try {
+    f.files.write("renewals.json", "{");
+    await f
+      .store()
+      .remove(f.initial, {
+        checkActive: () => {},
+        checkBinding: () => {},
+        removeBinding: () => {},
+      });
+    expect(secrets.size).toBe(0);
+  } finally {
+    f.close();
+  }
 });

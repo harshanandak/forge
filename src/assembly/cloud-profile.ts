@@ -1073,8 +1073,18 @@ export function credentialStore(
       const projectsText = files.read(PROJECT_CREDENTIAL_FILE);
       const projects =
         projectsText === undefined ? {} : parseProjectFile(projectsText);
-      const states = renewals(all, true);
       used = new Set([...refHandles(all), ...refHandles(projects)]);
+      let states: States;
+      try {
+        states = renewals(all, true);
+      } catch {
+        const owners = new Set(Object.values(all).map((entry) => entry.id));
+        for (const name of names) {
+          const id = TOKEN_REFERENCE.exec(HANDLE_HEAD + name)?.[1];
+          if (!id || owners.has(id)) used.add(name);
+        }
+        states = {};
+      }
       for (const [name, state] of Object.entries(states)) {
         const handle =
           state.pending === undefined
