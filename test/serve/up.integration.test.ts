@@ -476,6 +476,25 @@ test("only the owner can read the token and wider access prevents restart", asyn
   }
 }, 30000);
 
+for (const mode of [0o4755, 0o4700])
+  test.skipIf(process.platform !== "linux")(
+    `up explains how to clear setuid on an empty ${mode.toString(8)} home`,
+    async () => {
+      const f = fixture();
+      try {
+        mkdirSync(f.data);
+        chmodSync(f.data, mode);
+        const result = await f.run(0).closed;
+        expect(result.code).toBe(1);
+        expect(result.output).toContain("chmod u-s,go=");
+        expect(result.output).not.toContain(f.data);
+      } finally {
+        await f.cleanup();
+      }
+    },
+    30000,
+  );
+
 for (const mode of [0o2700, 0o1700, 0o4700])
   test.skipIf(process.platform !== "linux")(
     `up checks private home mode ${mode.toString(8)}`,

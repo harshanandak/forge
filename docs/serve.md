@@ -21,7 +21,9 @@ to one address of this device. Use `forge serve start` to listen on all addresse
 Keep `admin.token` inside the home private and outside version control.
 Keep a private copy of `admin.token` separate from your backup.
 On Windows, only your account may access the folder and file. On Unix,
-you must own both, with mode 0700 for the folder and 0600 for the file. For a home
+you must own both. The folder must grant you read, write and search access
+and grant no access to others. The setgid and sticky bits are allowed. Setuid
+is refused. The file must have mode 0600. For a home
 created with standalone `serve init`, run `serve up` once to secure the folder,
 then save the original token there as `admin.token` and retry.
 Forge cannot recover a missing token from its hash.
@@ -86,12 +88,12 @@ You can't undo the upgrade.
 
 `serve backup` and `serve restore` are offline operations. Locking is
 SQLite-file based on a dedicated `serve.lock.sqlite` in the data
-directory (`journal_mode=DELETE`): `serve start`, `serve init`,
-`serve register` and the `serve device` commands each
-hold a shared read transaction for the command or server lifetime, so
-they coexist with a running server. Backup and restore take
-`BEGIN EXCLUSIVE` instead and refuse with `INPUT_CONFLICT` while any
-shared holder exists; while backup or restore holds the exclusive
+directory (`journal_mode=DELETE`). Both `serve start` and `serve up` hold
+a reserved lock for the server lifetime, so a second server is refused.
+`serve init`, `serve register` and the `serve device` commands hold shared
+locks and can run alongside the server. Backup and restore take
+`BEGIN EXCLUSIVE` and refuse with `INPUT_CONFLICT` while either kind of
+lock is held. Likewise, while backup or restore holds the exclusive
 lock, the commands above refuse the same way (`busy_timeout=0`). The
 operating system releases the lock when a holder crashes, so no pid
 file or stale-lock takeover is involved. The lock database is not

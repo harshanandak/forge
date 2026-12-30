@@ -131,12 +131,15 @@ interface RunningServer {
   stop(): Promise<void>;
 }
 
-const startServer = async (dataDir: string): Promise<RunningServer> => {
+const startServer = async (
+  dataDir: string,
+  op = "serve.start",
+): Promise<RunningServer> => {
   const port = await freePort();
   const controller = new AbortController();
   const started = invoke(
-    "serve.start",
-    { dataDir, port },
+    op,
+    { dataDir, port, ...(op === "serve.up" ? { project: "proj" } : {}) },
     { signal: controller.signal },
   );
   const url = `http://127.0.0.1:${port}`;
@@ -295,6 +298,32 @@ test("backup and restore keep who placed a hold and the restored hold can be rel
   });
 }, 30_000);
 
+for (const [first, second] of [
+  ["serve.start", "serve.start"],
+  ["serve.up", "serve.start"],
+  ["serve.start", "serve.up"],
+] as const)
+  test(`${first} blocks ${second} until shutdown`, async () => {
+    await withTempDir(async (root) => {
+      const dataDir = join(root, "data");
+      if (first === "serve.start") await seeded(dataDir);
+      const server = await startServer(dataDir, first);
+      try {
+        const input = second === "serve.up" ? { project: "proj" } : {};
+        await expect(
+          invoke(
+            second,
+            { dataDir, port: 0, ...input },
+            { signal: AbortSignal.abort() },
+          ),
+        ).rejects.toThrow("already starting or running");
+      } finally {
+        await server.stop();
+      }
+      await (await startServer(dataDir)).stop();
+    });
+  }, 30_000);
+
 test("backup refuses while a server holds the data directory and succeeds after it stops", async () => {
   await withTempDir(async (root) => {
     const dataDir = join(root, "data");
@@ -363,7 +392,7 @@ test("restore refuses a non-empty destination, a tampered file and a traversal m
   });
 }, 30_000);
 
-test("register, device-mint and device-revoke succeed while a server holds a shared lock", async () => {
+test("register, device-mint and device-revoke succeed while a server holds a reserved lock", async () => {
   await withTempDir(async (root) => {
     const dataDir = join(root, "data");
     await seeded(dataDir);

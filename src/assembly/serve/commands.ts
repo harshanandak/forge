@@ -598,6 +598,15 @@ function requireServeHomeFolder(dataDir: string): void {
   requireServeHomeContents(entries);
   requireOwner();
   if (
+    process.platform === "linux" &&
+    entries.length === 0 &&
+    folder.mode & 0o4000n
+  )
+    refuse(
+      "UNAVAILABLE",
+      "This empty folder has the setuid bit set. Run chmod u-s,go=,u+rwx on it before starting.",
+    );
+  if (
     process.platform !== "win32" &&
     folder.mode & 0o044n &&
     !(folder.mode & 0o022n) &&
@@ -661,7 +670,9 @@ const handler =
       if (process.platform === "win32") await secureServeUpHome(dataDir);
     }
     const lock = await (
-      op === "serve.up" ? acquireServeUpLock : acquireServeSharedLock
+      op === "serve.up" || op === "serve.start"
+        ? acquireServeUpLock
+        : acquireServeSharedLock
     )(dataDir);
     let meta: OpenMeta;
     try {
