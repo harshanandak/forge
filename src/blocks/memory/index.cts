@@ -5362,6 +5362,8 @@ module.exports = {
             });
         }
       }
+      if (edits.length && nextNumber + edits.length > 999_999_999)
+        fail("INPUT_INVALID", "No note numbers remain for the waiting edits.");
       if (input.truncated !== true) {
         for (const { number, proposal } of edits) {
           const editNumber = ++nextNumber;

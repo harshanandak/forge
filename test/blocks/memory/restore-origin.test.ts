@@ -542,3 +542,17 @@ test(
     expect((await b.exported()).notes[1]).toMatchObject({ from: id, links });
   },
 );
+
+test(
+  "waiting backup refuses exhausted note numbers atomically",
+  { timeout },
+  async () => {
+    const page = await waitingBackup();
+    page.notes[0]!.id = "project/" + sourceId + "/note-999999999";
+    const b = fixture(targetId);
+    await expect(b.call("memory.restore", page)).rejects.toMatchObject({
+      error: { code: "INPUT_INVALID" },
+    });
+    expect((await b.exported()).notes).toEqual([]);
+  },
+);
