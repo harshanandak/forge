@@ -13143,3 +13143,217 @@ test("missing issues return the complete local error with the supplied alias", a
     twin.close();
   }
 }, 30_000);
+
+function directLease(status = "open") {
+  const f = fixture();
+  const db = sqlOf(f.db);
+  migrate(db, [...stateMigrations, ...domain.migrations]);
+  if (status !== "missing") f.put(stored({ status }));
+  const owner = owned(f);
+  const id = "forge-1";
+  function run(
+    op: "claim" | "renew" | "release",
+    requestId: string,
+    session = "s1",
+    generation = 1,
+    input: object = op === "release" ? { id } : { id, ttlSeconds: 1 },
+    expiresAt = start + day,
+  ) {
+    const base = {
+      variant: "leased",
+      actor,
+      project: { id: "p" },
+      session: { id: session, device: "laptop" },
+    } as const;
+    const execute = {
+      claim: claimIssue,
+      renew: renewIssue,
+      release: releaseIssue,
+    }[op];
+    return execute(db, owner, {
+      requestId,
+      input,
+      expiresAt,
+      context:
+        op === "claim"
+          ? { ...base, leaseMode: "acquire" }
+          : { ...base, leaseMode: "held", leaseGeneration: generation },
+      principal: receiptPrincipal,
+      device: "laptop",
+      prefix: "forge",
+      recheck: () => {},
+    });
+  }
+  function unchanged(
+    action: () => unknown,
+    code?: string,
+    snapshot = f.snapshot,
+  ) {
+    const before = snapshot();
+    if (code) {
+      let failure: unknown;
+      try {
+        action();
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      expect((failure as ForgeFailure).error.code).toBe(code);
+    } else action();
+    expect(snapshot()).toBe(before);
+  }
+  return {
+    f,
+    run,
+    unchanged,
+    id,
+    current: () => owner.lease("forge/work", "issue:work-1"),
+  };
+}
+
+test("direct hosted lease claim replay, competing sessions and expired takeover fence the old generation", () => {
+  const { f, run, unchanged, id, current } = directLease();
+  const first = { id, generation: 1, expiresAt: iso(start + 1000) };
+  expect(run("claim", "first")).toEqual(first);
+  f.advance(999);
+  unchanged(() => expect(run("claim", "first")).toEqual(first));
+  for (const session of ["s1", "s2"])
+    unchanged(() => run("claim", "busy", session), "LEASE_HELD");
+  for (const op of ["renew", "release"] as const)
+    unchanged(() => run(op, "wrong", "s2"), "LEASE_NOT_HELD");
+  f.advance(2);
+  expect(run("claim", "next", "s2")).toEqual({
+    id,
+    generation: 2,
+    expiresAt: iso(start + 2001),
+  });
+  expect(current()?.holder.session.id).toBe("s2");
+  unchanged(() => run("claim", "first"), "LEASE_STALE");
+  for (const op of ["renew", "release"] as const)
+    for (const session of ["s1", "s2"])
+      unchanged(() => run(op, "old", session), "LEASE_STALE");
+}, 5000);
+
+test("direct hosted lease renew replay requires the exact grant and release replay survives reacquisition", () => {
+  const { f, run, unchanged, id, current } = directLease();
+  run("claim", "first");
+  f.advance(999);
+  const renewed = { id, generation: 1, expiresAt: iso(start + 1999) };
+  expect(run("renew", "extend")).toEqual(renewed);
+  f.advance(1);
+  unchanged(() => expect(run("renew", "extend")).toEqual(renewed));
+  expect(run("renew", "again")).toEqual({
+    ...renewed,
+    expiresAt: iso(start + 2000),
+  });
+  unchanged(() => run("renew", "extend"), "LEASE_STALE");
+  expect(run("release", "drop")).toEqual({ id });
+  expect(current()?.releasedAt).toBe(iso(start + 1000));
+  unchanged(() => run("release", "repeat"), "LEASE_NOT_HELD");
+  unchanged(() => run("renew", "again"), "LEASE_STALE");
+  expect(run("claim", "new")).toEqual({
+    id,
+    generation: 2,
+    expiresAt: iso(start + 2000),
+  });
+  unchanged(() => expect(run("release", "drop")).toEqual({ id }));
+}, 5000);
+
+for (const elapsed of [1000, 1001])
+  test(`direct hosted lease lapses at 1000 ms, checked at ${elapsed} ms`, () => {
+    const { f, run, unchanged } = directLease();
+    run("claim", "first");
+    f.advance(elapsed);
+    for (const op of ["renew", "release"] as const)
+      unchanged(() => run(op, "late"), "LEASE_EXPIRED");
+    unchanged(() => run("claim", "first"), "LEASE_STALE");
+    expect(run("claim", "take", "s2")).toMatchObject({ generation: 2 });
+  }, 5000);
+
+for (const op of ["claim", "renew", "release"] as const) {
+  test(`direct hosted lease ${op} checks existence before the lease`, () => {
+    const { run, unchanged } = directLease("missing");
+    unchanged(() => run(op, "absent"), "NOT_FOUND");
+  }, 5000);
+
+  test(`direct hosted lease ${op} on a closed issue`, () => {
+    const { f, run, unchanged, id } = directLease("closed");
+    if (op === "claim") unchanged(() => run(op, "closed"), "INPUT_CONFLICT");
+    else {
+      f.lease({ holder, generation: 1 });
+      f.advance(10);
+      expect(run(op, "closed")).toEqual(
+        op === "release"
+          ? { id }
+          : { id, generation: 1, expiresAt: iso(start + 1010) },
+      );
+    }
+  }, 5000);
+
+  test(`direct hosted lease ${op} rejects malformed input and force overrides`, () => {
+    const { f, run, unchanged, id } = directLease();
+    run("claim", "first");
+    for (const input of [
+      { id, force: true },
+      op === "release" ? { id, ttlSeconds: 1 } : { id, ttlSeconds: 0 },
+    ]) {
+      const request = () => run(op, JSON.stringify(input), "s1", 1, input);
+      unchanged(request, "INPUT_INVALID", () => {
+        const state = JSON.parse(f.snapshot()) as {
+          sql: [string, { table_name?: string }[]][];
+        };
+        return JSON.stringify({
+          ...state,
+          sql: state.sql.flatMap(([name, rows]) => {
+            if (
+              name === "domain_cloud_command_receipts" ||
+              name === "domain_cloud_export"
+            )
+              return [];
+            return [
+              [
+                name,
+                name === "state_usage"
+                  ? rows.filter(
+                      (row) =>
+                        row.table_name !== "domain_cloud_command_receipts",
+                    )
+                  : rows,
+              ],
+            ];
+          }),
+        });
+      });
+      unchanged(request, "INPUT_INVALID");
+    }
+  }, 5000);
+}
+
+for (const op of ["claim", "renew"] as const)
+  test(`direct hosted lease ${op} checks server time and replay against token expiry`, () => {
+    const { f, run, unchanged, id } = directLease();
+    if (op === "renew") run("claim", "first");
+    f.advance(100);
+    const timed = (end: number) =>
+      run(op, "timed", "s1", 1, { id, ttlSeconds: 1 }, start + end);
+    unchanged(() => timed(1099), "INPUT_INVALID");
+    expect(timed(1100)).toEqual({
+      id,
+      generation: 1,
+      expiresAt: iso(start + 1100),
+    });
+    unchanged(() => timed(1099), "INPUT_INVALID");
+  }, 5000);
+
+test("direct hosted lease cleanup reservation ends exactly on the server clock and omitted ttl grants one hour", () => {
+  const { f, run, unchanged, id } = directLease();
+  f.put({ expiresAt: iso(start + 1) }, {}, "cleanup:work-1");
+  const acquire = () => run("claim", "cleanup", "s1", 1, { id });
+  unchanged(acquire, "INPUT_CONFLICT");
+  f.advance(1);
+  expect(acquire()).toEqual({
+    id,
+    generation: 1,
+    expiresAt: iso(start + 3600001),
+  });
+}, 5000);
