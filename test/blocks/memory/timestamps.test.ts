@@ -361,7 +361,7 @@ test("legacy age falls back to updatedAt when history needs a checkpoint", async
   });
 });
 
-test("rules reads legacy history once across pages and excludes archived notes", async () => {
+test("rules skips redundant legacy history across pages and excludes archived notes", async () => {
   const { state, call, setTime } = setup();
   setTime("2020-01-01T00:00:00Z");
   for (let i = 1; i <= 2500; i++)
@@ -380,6 +380,27 @@ test("rules reads legacy history once across pages and excludes archived notes",
     return [];
   };
   const result = (await call("memory.rules", {})) as { text: { text: string } };
-  expect(reads).toBe(1);
+  expect(reads).toBe(0);
   expect(result.text.text).toContain("general 0");
+});
+
+test("rules survive a namespace history above the service object limit", async () => {
+  const { state, call } = setup();
+  const value = { text: "legacy", tags: [], links: [], previous: [] };
+  state.put(key, value, { expectRevision: 0 });
+  state.put(
+    key,
+    { ...value, previous: [{ revision: 1 }] },
+    { expectRevision: 1 },
+  );
+  state.events = () => {
+    throw new Error("namespace history exceeds 100,000 objects");
+  };
+  const history = state.history.bind(state);
+  state.history = (options) => {
+    expect(options).toMatchObject({ key, limit: 1 });
+    return history(options);
+  };
+  const result = (await call("memory.rules", {})) as { text: { text: string } };
+  expect(result.text.text).toContain("general 1");
 });

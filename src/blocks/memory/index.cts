@@ -1393,53 +1393,24 @@ function checkpointRequired(error: unknown) {
   );
 }
 
-function ruleHistory(state: ExtendedStateClient) {
-  type Event = ReturnType<ExtendedStateClient["events"]>[number];
-  let events: Map<string, Map<number, Event>> | undefined;
-  let checkpoint: Error | undefined;
-  return (key: string, revision: number) => {
-    if (checkpoint) throw checkpoint;
-    if (!events) {
-      events = new Map();
-      try {
-        for (const event of state.events()) {
-          let versions = events.get(event.key);
-          if (!versions) {
-            versions = new Map<number, Event>();
-            events.set(event.key, versions);
-          }
-          versions.set(event.revision, event);
-        }
-      } catch (error) {
-        if (checkpointRequired(error))
-          checkpoint = new Error("CHECKPOINT_REQUIRED: history unavailable");
-        throw error;
-      }
-    }
-    return events.get(key)?.get(revision);
-  };
-}
-
 function contentTime(
   state: ExtendedStateClient,
   record: StateRecord,
   value: NoteValue,
-  lookup?: ReturnType<typeof ruleHistory>,
 ) {
   if (value.changedAt !== undefined) return value.changedAt;
   try {
     const versions = versionsOf(record, value);
     const first = versions[0]!;
     let changed = value.createdAt ?? first.at ?? record.updatedAt;
+    if (versions.length === 1 && (value.createdAt || first.at)) return changed;
     let previous: string | undefined;
     for (const { revision } of versions) {
-      const event = lookup
-        ? lookup(record.key, revision)
-        : state.history({
-            key: record.key,
-            before: revision + 1,
-            limit: 1,
-          })[0];
+      const event = state.history({
+        key: record.key,
+        before: revision + 1,
+        limit: 1,
+      })[0];
       if (
         revision === first.revision &&
         value.createdAt === undefined &&
@@ -1643,10 +1614,9 @@ function freshness(
   source: Source,
   { record, value, number }: Note,
   now: number,
-  lookup?: ReturnType<typeof ruleHistory>,
 ) {
   if (value.tags?.includes("rule")) return {};
-  const changed = Date.parse(contentTime(source.state, record, value, lookup));
+  const changed = Date.parse(contentTime(source.state, record, value));
   if (now < changed + 90 * dayMs) return { next: changed + 90 * dayMs };
   if (!Number.isFinite(changed)) return {};
   const verified = verifiedAt(source, number, record);
@@ -2424,7 +2394,6 @@ module.exports = {
       groupKey: string;
     }[] = [];
     for (const [sourceIndex, source] of sources.entries()) {
-      const lookup = ruleHistory(source.state);
       const replacements: Replacements = new Map();
       let before: number | undefined;
       for (;;) {
@@ -2441,7 +2410,7 @@ module.exports = {
             typeof value.text !== "string" ||
             value.deleted === true ||
             isExpired(value, nowMs) ||
-            freshness(source, note, nowMs, lookup).age === "archived"
+            freshness(source, note, nowMs).age === "archived"
           )
             continue;
           if (waitingRule(value)) waiting++;
