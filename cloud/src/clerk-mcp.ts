@@ -12,7 +12,7 @@ import {
   withProjectParameter,
   type McpTool,
 } from "./mcp-read.ts";
-import { customBlockTools, type CustomBlockTarget } from "./mcp-blocks.ts";
+import type { CustomBlockTarget } from "../../src/hosted/families.ts";
 import {
   CATALOG_TOOL_NAMES,
   compactProfileTools,
@@ -24,13 +24,17 @@ import {
   resolveIntent,
   resolveSnapshotRev,
 } from "./mcp-idempotency.ts";
-import { PINNED_ALL_MCP_TOOLS, PINNED_MCP_TOOLS } from "./mcp-pinned-tools.ts";
+import {
+  pinnedTools,
+  PINNED_ALL_MCP_TOOLS,
+  PINNED_MCP_TOOLS,
+} from "./mcp-pinned-tools.ts";
 import {
   ifNoneMatchMatches,
   notModifiedResponse,
   weakEtag,
 } from "./mcp-etag.ts";
-import { compareVersions, type BlockValue } from "./v3-block.ts";
+import type { BlockValue } from "../../src/hosted/families.ts";
 import {
   PROMPT_METHODS,
   SKILL_RESOURCE_METHODS,
@@ -165,7 +169,7 @@ export function reservedToolNames(
   registration: typeof hosted,
 ): ReadonlySet<string> {
   return new Set([
-    ...PINNED_TOOLS.flatMap((tool) => [tool.name, tool.op]),
+    ...pinnedTools(registration).flatMap((tool) => [tool.name, tool.op]),
     ...registration.reserved,
   ]);
 }
@@ -657,7 +661,7 @@ export async function clerkMcpRoute(
             (peeked.method === "tools/call" &&
               peeked.name !== undefined &&
               !staticNames.has(peeked.name));
-      if (shouldFetchBlocks) {
+      if (hosted.blocks && shouldFetchBlocks) {
         try {
           const blocks: (BlockValue & { readonly latest?: boolean })[] = [];
           let complete = false;
@@ -712,12 +716,14 @@ export async function clerkMcpRoute(
               const current = latestById.get(block.id);
               if (
                 current === undefined ||
-                compareVersions(block.version, current) > 0
+                hosted
+                  .records("block")
+                  .compareVersions(block.version, current) > 0
               )
                 latestById.set(block.id, block.version);
             }
           }
-          const built = customBlockTools(
+          const built = hosted.records("block").customTools(
             complete
               ? blocks.map((block) => ({
                   ...block,

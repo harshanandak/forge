@@ -1,3 +1,4 @@
+import { hosted } from "./hosted-registration.ts";
 import { readLaneControl } from "../../src/blocks/work/lane-control.ts";
 import {
   canonicalJson,
@@ -16,7 +17,7 @@ import {
   memorySlotValid,
   noteOutcomeValid,
 } from "./v3-memory.ts";
-import { blockOutcomeValid, blockSlotValid } from "./v3-block.ts";
+
 import { headOutcomeValid, headSlotValid } from "./v3-issue-head.ts";
 
 export const isDigest = (value: unknown): value is string =>
@@ -272,8 +273,8 @@ function outcomeFault(
       return forgetOutcomeValid(result) ? undefined : "command result";
     if (op === "decision.propose")
       return decisionOutcomeValid(result) ? undefined : "command result";
-    if (op === "cloud.block-register")
-      return blockOutcomeValid(result) ? undefined : "command result";
+    const check = hosted.outcomeCheck(op);
+    if (check) return check(result) ? undefined : "command result";
     if (op === "cloud.head-write")
       return headOutcomeValid(result) ? undefined : "command result";
     return validators.validateTrackerItem(result).ok ||
@@ -514,7 +515,8 @@ export function sealedAuthorityValid(
   if (collection === "evidence") return evidenceSlotValid(key, value);
   if (collection === "link") return linkSlotValid(key, value);
   if (collection === "memory") return memorySlotValid(key, value);
-  if (collection === "block") return blockSlotValid(key, value);
+  if (collection === "block")
+    return hosted.records("block").slotValid(key, value);
   if (collection === "issuehead") return headSlotValid(key, value);
   if (collection === "lease") return value.subject === key && validLease(value);
   const { lease, outcome, time, witness } = value;
@@ -550,11 +552,12 @@ export function sealedAuthorityValid(
               ? "memory.propose-forget"
               : outcome.status === "ok" && decisionOutcomeValid(outcome.result)
                 ? "decision.propose"
-                : outcome.status === "ok" && blockOutcomeValid(outcome.result)
-                  ? "cloud.block-register"
-                  : outcome.status === "ok" && headOutcomeValid(outcome.result)
-                    ? "cloud.head-write"
-                    : undefined;
+                : outcome.status === "ok"
+                  ? (hosted.outcomeOperation(outcome.result) ??
+                    (headOutcomeValid(outcome.result)
+                      ? "cloud.head-write"
+                      : undefined))
+                  : undefined;
   const grant =
     (lease !== undefined && !released) ||
     (typeof outcome.status === "string" &&

@@ -1,3 +1,4 @@
+import { hosted } from "./hosted-registration.ts";
 import { stampFormat } from "./format-guard.ts";
 import { checkedDepInput } from "./issue-dep.ts";
 import { readLaneControl } from "../../src/blocks/work/lane-control.ts";
@@ -69,15 +70,8 @@ import {
   HEAD_REFUSALS,
   MEMORY_REFUSALS,
 } from "./v3-authority.ts";
-import {
-  blockEffect,
-  blockResult,
-  blockSlotKey,
-  blockSlotValid,
-  registryAccepts,
-  validateBlockManifest,
-  type BlockValue,
-} from "./v3-block.ts";
+import type { BlockValue } from "../../src/hosted/families.ts";
+import { registryAccepts } from "./issue-list.ts";
 import { invokeV3Block, listV3Blocks, showV3Block } from "./v3-block-reads.ts";
 import {
   decisionEffect,
@@ -283,13 +277,15 @@ const commands: Readonly<Record<string, Command>> = {
     refusalCodes: BLOCK_REFUSALS,
     write(state) {
       store.countWork(state.image, "decisions.typed");
-      const manifest = validateBlockManifest(state.call.input);
+      const blocks = hosted.records("block");
+      const register = blocks.actions["cloud.block-register"];
+      const manifest = register.validate(state.call.input);
       if (manifest === undefined)
         throw store.fail("INPUT_INVALID", BLOCK_REGISTER_INVALID);
-      const key = blockSlotKey(manifest.id, manifest.version);
+      const key = register.id(manifest.id, manifest.version);
       const existing = state.image.load("block", key);
       if (existing !== undefined) {
-        if (!isObject(existing) || !blockSlotValid(key, existing))
+        if (!isObject(existing) || !blocks.slotValid(key, existing))
           throw store.unavailable();
         if (existing.digest !== manifest.digest)
           throw store.fail(
@@ -298,12 +294,12 @@ const commands: Readonly<Record<string, Command>> = {
           );
         return {
           events: [{ key }],
-          result: blockResult(existing as unknown as BlockValue, "exists"),
+          result: blocks.result(existing as unknown as BlockValue, "exists"),
         };
       }
       if (!registryAccepts(state.image.entries.block.size, false))
         throw store.fail("INPUT_INVALID", BLOCK_REGISTRY_FULL);
-      const effect = blockEffect(manifest, state.now);
+      const effect = register.effect(manifest, state.now);
       return { events: effect.events, result: effect.result };
     },
   },

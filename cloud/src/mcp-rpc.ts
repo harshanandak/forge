@@ -1,6 +1,6 @@
 import { mcpGuide } from "../../src/contract/mcp-guide.ts";
 import { hosted } from "./hosted-registration.ts";
-import { BLOCK_TOOLS, ORIENT_AND_CLAIM_OP } from "./mcp-blocks.ts";
+import { BLOCK_TOOLS, ORIENT_AND_CLAIM_OP } from "./hosted-registration.ts";
 import {
   ifNoneMatchMatches,
   notModifiedResponse,

@@ -3,7 +3,7 @@
 // project from the server, and no caller value becomes an SQL identifier, a namespace or a key.
 import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
 import memoryManifest from "../../src/blocks/memory/forge.block.json" with { type: "json" };
-import cloudManifest from "../../src/blocks/cloud/forge.block.json" with { type: "json" };
+import { hosted } from "./hosted-registration.ts";
 import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { isCloudRefusalReasonId } from "../../src/blocks/work/cloud-refusal.ts";
 import { bindContext } from "../../src/contract/context.ts";
@@ -105,10 +105,6 @@ const EXPOSED: readonly string[] = [
   "decision.propose",
   "decision.list",
   "cloud.decision-show",
-  "cloud.block-register",
-  "cloud.block-list",
-  "cloud.block-show",
-  "cloud.block-invoke",
   "cloud.head-write",
   "cloud.head-show",
 ];
@@ -118,11 +114,13 @@ const operations = manifest.operations as unknown as Readonly<
 const memoryOperations = memoryManifest.operations as unknown as Readonly<
   Record<string, OperationDeclaration>
 >;
-const cloudOperations = cloudManifest.operations as unknown as Readonly<
-  Record<string, OperationDeclaration>
->;
-const declarationOf = (op: string): OperationDeclaration | undefined =>
-  operations[op] ?? memoryOperations[op] ?? cloudOperations[op];
+const exposed = (op: string, registration: typeof hosted) =>
+  EXPOSED.includes(op) || registration.blockCommands.includes(op);
+const declarationOf = (
+  op: string,
+  registration: typeof hosted,
+): OperationDeclaration | undefined =>
+  operations[op] ?? memoryOperations[op] ?? registration.operation(op);
 
 /** The project a command route names, or undefined when the path is not the command route. */
 export const commandProject = (request: Request): string | undefined =>
@@ -130,7 +128,7 @@ export const commandProject = (request: Request): string | undefined =>
 
 export type CommandKind = "read" | "write" | "stop";
 
-export function commandKind(text: string): CommandKind {
+export function commandKind(text: string, registration = hosted): CommandKind {
   const parsed = parseUntrustedJson(text, LIMITS);
   if (
     !parsed.ok ||
@@ -145,10 +143,12 @@ export function commandKind(text: string): CommandKind {
     typeof op !== "string" ||
     op === "cloud.block-invoke" ||
     Object.hasOwn(issueWriters, op) ||
-    !EXPOSED.includes(op)
+    !exposed(op, registration)
   )
     return "write";
-  return declarationOf(op)?.effects.length === 0 ? "read" : "write";
+  return declarationOf(op, registration)?.effects.length === 0
+    ? "read"
+    : "write";
 }
 
 export const failed = (
@@ -193,7 +193,11 @@ export interface PreparedCommand {
  * Checks one command text and binds the context its operation declares. Throws ForgeFailure when
  * refused. Messages are fixed text or name a limit: they never repeat what the caller sent.
  */
-export function parseCommand(text: string, host: CommandHost): PreparedCommand {
+export function parseCommand(
+  text: string,
+  host: CommandHost,
+  registration = hosted,
+): PreparedCommand {
   const parsed = parseUntrustedJson(text, LIMITS);
   if (!parsed.ok)
     throw fail(
@@ -223,8 +227,8 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
     );
   const op = call.op as string;
   if (
-    (!Object.hasOwn(issueWriters, op) && !EXPOSED.includes(op)) ||
-    declarationOf(op) === undefined
+    (!Object.hasOwn(issueWriters, op) && !exposed(op, registration)) ||
+    declarationOf(op, registration) === undefined
   )
     throw fail("UNKNOWN_COMMAND", "No such command");
   const { closeRevision, includeDeliveryPolicy, snapshotRev, input } = call;
@@ -290,7 +294,7 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
     );
   if (call.dryRun === true && op !== "lane.stop" && op !== "memory.add")
     throw fail("UNAVAILABLE", "this profile has no dry-run execution contract");
-  const bound = bindContext(declarationOf(op)!, {
+  const bound = bindContext(declarationOf(op, registration)!, {
     ...rest,
     device: { id: host.device },
     project: { id: host.project },

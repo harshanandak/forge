@@ -46,6 +46,9 @@ export type ReadyMode = { readonly labelOrder: readonly string[] };
 /** Blocked: open with a dependency that is missing or not closed. Stale: open with an unreleased, expired lease. */
 export type ListMode = "blocked" | "stale";
 export const MAX_SCAN_ROWS = 10_000;
+export const registryAccepts = (slotCount: number, exists: boolean): boolean =>
+  exists || slotCount < MAX_SCAN_ROWS;
+
 export const MAX_SCAN_BYTES = 8 * 1024 * 1024;
 for (const op of [
   "issue.list",

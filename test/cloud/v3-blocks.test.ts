@@ -10,9 +10,9 @@ import {
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import {
   blockEffect,
-  registryAccepts,
   validateBlockManifest,
-} from "../../cloud/src/v3-block.ts";
+} from "../../src/blocks/cloud/hosted-records.ts";
+import { registryAccepts } from "../../cloud/src/issue-list.ts";
 import { listV3Blocks } from "../../cloud/src/v3-block-reads.ts";
 import type { V3Image } from "../../cloud/src/v3-store.ts";
 import { guardFixture, newKey, probe } from "./v3-project.fixture.ts";

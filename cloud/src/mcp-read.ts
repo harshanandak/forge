@@ -20,9 +20,10 @@ import {
   READ_ONLY_TOOL_ANNOTATIONS,
   ADDITIVE_WRITE_TOOL_ANNOTATIONS,
   IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
-  type McpToolAnnotations,
+  type McpTool,
 } from "../../src/contract/mcp-annotations.ts";
-import { BLOCK_TOOLS } from "./mcp-blocks.ts";
+import { hosted } from "./hosted-registration.ts";
+import { BLOCK_TOOLS } from "./hosted-registration.ts";
 import { splitLeaseGeneration, requiringLeaseGeneration } from "./mcp-lease.ts";
 import { MEMORY_TOOLS } from "./mcp-memory.ts";
 import { PROJECT_NAME } from "./project-name.ts";
@@ -39,13 +40,7 @@ const FEEDBACK_BUCKET_ROUTE = new RegExp(
 export const feedbackBucketProject = (request: Request): string | undefined =>
   FEEDBACK_BUCKET_ROUTE.exec(new URL(request.url).pathname)?.[1];
 
-export interface McpTool {
-  readonly op: string;
-  readonly name: string;
-  readonly description: string;
-  readonly inputSchema: Readonly<Record<string, unknown>>;
-  readonly annotations: McpToolAnnotations;
-}
+export type { McpTool } from "../../src/contract/mcp-annotations.ts";
 
 const INPUTS: Readonly<Record<string, SchemaObject>> = {
   "schemas/ListItemsInput.json": ListItemsInput,
@@ -331,7 +326,7 @@ export const isMcpOp = (op: unknown): boolean =>
   MEMORY_TOOLS.some((tool) => tool.op === op) ||
   BLOCK_TOOLS.some((tool) => tool.op === op) ||
   op === PROJECT_PREFLIGHT_TOOL.op ||
-  op === "cloud.block-invoke";
+  (hosted.blocks && op === "cloud.block-invoke");
 
 export function mcpCommandBody(
   op: string,

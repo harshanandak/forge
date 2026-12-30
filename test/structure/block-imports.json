@@ -1,5 +1,6 @@
 {
   "cloud/src/hosted-registration.ts": {
+    "cloud": 1,
     "report": 1,
     "routing": 1
   },
@@ -13,7 +14,6 @@
     "work": 1
   },
   "cloud/src/issue-commands.ts": {
-    "cloud": 1,
     "memory": 1,
     "work": 3
   },
@@ -62,9 +62,6 @@
   },
   "cloud/src/lane-dispatch.ts": {
     "work": 2
-  },
-  "cloud/src/mcp-blocks.ts": {
-    "cloud": 7
   },
   "cloud/src/mcp-memory.ts": {
     "memory": 8

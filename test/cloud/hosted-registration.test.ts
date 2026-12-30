@@ -5,12 +5,12 @@ import {
   reservedToolNames,
 } from "../../cloud/src/clerk-mcp.ts";
 import { registerHosted } from "../../cloud/src/hosted-registration.ts";
-import { PINNED_MCP_TOOLS } from "../../cloud/src/mcp-pinned-tools.ts";
-import { customBlockTools } from "../../cloud/src/mcp-blocks.ts";
 import {
   LIST_PROJECTS_TOOL,
   withProjectParameter,
 } from "../../cloud/src/mcp-read.ts";
+import { parseCommand } from "../../cloud/src/issue-commands.ts";
+import { pinnedTools } from "../../cloud/src/mcp-pinned-tools.ts";
 import { mcpRpc } from "../../cloud/src/mcp-rpc.ts";
 
 test("shipped pinned and unified descriptors match the pre-registration bytes", () => {
@@ -31,10 +31,10 @@ for (const surface of ["pinned", "unified"] as const) {
     surface + " keeps omitted feedback unavailable to custom blocks",
     async () => {
       const registration = registerHosted({ routing: true, feedback: false });
-      const builtins = [...PINNED_MCP_TOOLS, ...registration.tools];
+      const builtins = [...pinnedTools(registration), ...registration.tools];
       const reserved = reservedToolNames(registration);
       expect(reserved.has("feedback.submit")).toBe(true);
-      const custom = customBlockTools(
+      const custom = registration.records("block").customTools(
         [
           {
             id: "submit",
@@ -85,15 +85,16 @@ for (const surface of ["pinned", "unified"] as const) {
   );
 }
 
-for (const omitted of ["routing", "feedback"] as const) {
+for (const omitted of ["routing", "feedback", "blocks"] as const) {
   test(
     "server without " + omitted + " rejects absent tools before dispatch",
     async () => {
       const registration = registerHosted({
+        blocks: omitted !== "blocks",
         routing: omitted !== "routing",
         feedback: omitted !== "feedback",
       });
-      const tools = [...PINNED_MCP_TOOLS, ...registration.tools];
+      const tools = [...pinnedTools(registration), ...registration.tools];
       expect(registration.routing === undefined).toBe(omitted === "routing");
       expect(tools.some((t) => t.name === "submit_feedback")).toBe(
         omitted !== "feedback",
@@ -118,6 +119,17 @@ for (const omitted of ["routing", "feedback"] as const) {
           )
         ).text();
       const unknown = await call("unknown");
+      if (omitted === "blocks") {
+        for (const name of ["block_list", "block_register", "block_show"])
+          expect(await call(name)).toBe(unknown);
+        for (const op of [
+          "cloud.block-list",
+          "cloud.block-register",
+          "cloud.block-show",
+          "cloud.block-invoke",
+        ])
+          expectUnknown(op, registration);
+      }
       expect(unknown).toContain("Unknown tool");
       expect(
         await call(omitted === "feedback" ? "submit_feedback" : "route_get"),
@@ -153,4 +165,54 @@ test("registered feedback preserves success and refusal response bytes", async (
   ).toBe(
     '{"ok":false,"error":{"code":"rate_limited","message":"rate_limited"},"result":{"status":"rate_limited","reason":"local_rate_limit"}}',
   );
+}, 5000);
+
+function expectUnknown(
+  op: string,
+  registration: ReturnType<typeof registerHosted>,
+) {
+  const parse = (name: string) =>
+    parseCommand(
+      JSON.stringify({
+        requestId: "fixture",
+        op: name,
+        input: {},
+        context: { actor: { kind: "agent", id: "fixture" } },
+      }),
+      { device: "laptop", project: "a" },
+      registration,
+    );
+  expect(() => parse("unknown.command")).toThrow("No such command");
+  expect(() => parse(op)).toThrow("No such command");
+}
+
+test("omitted blocks still reserves block_list", () => {
+  const registration = registerHosted({
+    routing: true,
+    feedback: true,
+    blocks: false,
+  });
+  const reserved = reservedToolNames(registration);
+  expect(registration.reserved).toContain("block_list");
+  const custom = registration
+    .records("block")
+    .customTools(
+      [
+        {
+          id: "block",
+          version: "1.0.0",
+          digest: "test",
+          registeredAt: "",
+          updatedAt: "",
+          operations: ["list", "other"].map((name) => ({
+            name,
+            description: name,
+            inputSchema: { type: "object" },
+            readOnly: true,
+          })),
+        },
+      ],
+      reserved,
+    );
+  expect([...custom.targets.keys()]).toEqual(["block_other"]);
 }, 5000);
