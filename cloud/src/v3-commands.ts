@@ -87,7 +87,6 @@ import {
   assertProofCurrent,
   buildEvidenceReceipt,
   deliveryMatches,
-  evidenceReceiptId,
   prepareMergeProof,
   type EvidencePorts,
   type MergeProof,
@@ -595,12 +594,14 @@ const commands: Readonly<Record<string, Command>> = {
         );
         const actor = "actor" in call.context ? call.context.actor : undefined;
         if (actor === undefined) throw store.fail("INTERNAL", "Invalid issue");
+        const evidence = hosted.workRecords?.evidence;
+        if (!evidence) throw store.fail("UNKNOWN_COMMAND", "No such command");
         const receipt = buildEvidenceReceipt(
           { ...prepared.proof, repository: prepared.repository },
           actor.id,
           state.device,
           state.evidence.verifierVersion ?? "1",
-          evidenceReceiptId(prefix, id, state.outcomeId),
+          evidence.id(prefix, id, state.outcomeId),
         );
         const effect = closeEffect(
           {

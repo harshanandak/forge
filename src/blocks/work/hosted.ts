@@ -87,7 +87,7 @@ import {
   type PreflightDecisionInput,
 } from "./project-preflight-rev.ts";
 import { preflightRows } from "./project-preflight-rows.ts";
-
+import { storedEvidence } from "../../hosted/evidence.ts";
 export const hostedWork: WorkFamily = defineHostedFamily({
   operations,
   commands: EXPOSED,
@@ -95,7 +95,7 @@ export const hostedWork: WorkFamily = defineHostedFamily({
   preflight: PROJECT_PREFLIGHT_TOOL,
   ...storedIssues,
   actions: {},
-
+  evidence: storedEvidence,
   snapshot(incarnation: string, rows: readonly PreflightDecisionInput[]) {
     const active = activeOrderedDecisions(rows);
     return {

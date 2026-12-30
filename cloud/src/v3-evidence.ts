@@ -1,8 +1,6 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
-import { SchemaRegistry } from "../../src/contract/schema.ts";
 import { parseUntrustedJson } from "../../src/contract/untrusted.ts";
-import { canonicalJson, digestValue } from "../../src/core/config/pointer.ts";
-import receiptSchema from "../../src/blocks/work/schemas/receipt.output.json" with { type: "json" };
+import { canonicalJson } from "../../src/core/config/pointer.ts";
 import { readGithubMergeEvidence } from "./github-evidence.ts";
 import {
   evaluateMergeEvidence,
@@ -57,7 +55,7 @@ export type EvidencePorts = Parameters<typeof readGithubMergeEvidence>[1] &
   }>;
 
 export const MAX_EVIDENCE_BYTES = 16 * 1024;
-const registry = new SchemaRegistry([receiptSchema]);
+import { storedEvidence } from "../../src/hosted/evidence.ts";
 const fail = (code = "RECEIPT_INVALID", message = code): ForgeFailure =>
   new ForgeFailure({ code, message, retry: "never" });
 
@@ -167,7 +165,7 @@ export function decodeEvidence(text: string): EvidenceReceipt {
   if (
     !parsed.ok ||
     !isPlainJson(parsed.value) ||
-    registry.validate("#", parsed.value).length
+    !storedEvidence.valid(parsed.value)
   )
     throw fail();
   const receipt = parsed.value as EvidenceReceipt;
@@ -198,15 +196,7 @@ export const evidenceReceiptId = (
   prefix: string,
   issueId: string,
   outcomeId: string,
-): string => {
-  const hex = digestValue([
-    "forge/v3/receipt/1",
-    prefix,
-    issueId,
-    outcomeId,
-  ]).slice(7, 39);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-};
+): string => storedEvidence.id(prefix, issueId, outcomeId);
 
 export function buildEvidenceReceipt(
   proof: ReceiptProof,

@@ -1,3 +1,4 @@
+import { hosted } from "./hosted-registration.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { StateOwner } from "../../src/core/state/index.ts";
 import type { StateRecord, TrackerItem } from "../../src/generated/types.ts";
@@ -176,6 +177,7 @@ export async function admitReceipt(
         );
       const current = delivery();
       assertProofCurrent(proof, current, p1, ports.mergePolicyBinding());
+      if (!hosted.workRecords) throw fail("UNKNOWN_COMMAND", "No such command");
       const receipt = buildEvidenceReceipt(
         { ...proof, repository },
         context.actor.id,

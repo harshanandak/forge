@@ -466,7 +466,7 @@ function variants(row: Row): Row[] {
   for (const key of Object.keys(row)) {
     const missing = { ...row };
     delete missing[key];
-    rows.push(missing, { ...row, [key]: null });
+    rows.push(missing, { ...row, [key]: false });
   }
   return rows;
 }
@@ -549,4 +549,85 @@ test("stored preflight issues agree with work during replay", () => {
   const expected = read();
   using _work = withoutWork();
   expect(read()).toEqual(expected);
+}, 5000);
+
+import { fixture, now } from "./merge-evidence.fixture.ts";
+import { evaluateMergeEvidence } from "../../cloud/src/merge-evidence.ts";
+import {
+  decodeEvidence,
+  evidenceReceiptId,
+} from "../../cloud/src/v3-evidence.ts";
+
+function nestedDamage(value: unknown): unknown[] {
+  if (Array.isArray(value))
+    return value.flatMap((item: unknown, index) =>
+      nestedDamage(item).map((damaged) =>
+        (value as unknown[]).with(index, damaged),
+      ),
+    );
+  if (!value || typeof value !== "object") return [];
+  const row = value as Row;
+  return [
+    ...variants(row).slice(1),
+    ...Object.entries(row).flatMap(([key, item]) =>
+      nestedDamage(item).map((damaged) => ({ ...row, [key]: damaged })),
+    ),
+  ];
+}
+
+test("stored receipts agree with work for nested evidence and digest damage", () => {
+  const f = fixture();
+  const evaluated = evaluateMergeEvidence(
+    f.policy,
+    f.expected,
+    f.observation,
+    now,
+  );
+  if (!evaluated.eligible) throw new Error("Invalid evidence fixture");
+  const work = hosted.records("work").evidence;
+  const id = work.id("app", "work-1", "result");
+  expect(id).toBe("3cc12b2b-3a36-8d54-6b7b-1953d5caf2b9");
+  const candidate = evaluated.candidate;
+  const receipt = {
+    format: "forge.cloud-evidence-receipt/1",
+    id,
+    origin: "verified",
+    subjectKind: "merge-commit",
+    candidate,
+    policy: f.policy,
+    repository: { host: "github.com", owner: "owner", repo: "app" },
+    actor: "builder",
+    device: "pc",
+    verifierVersion: "1",
+  };
+  const rows = [
+    receipt,
+    { ...receipt, origin: "imported" },
+    { ...receipt, actor: "é".repeat(256) },
+    ...nestedDamage(receipt),
+    { ...receipt, actor: "" },
+    { ...receipt, actor: "x".repeat(257) },
+    { ...receipt, id: id.toUpperCase() },
+    ...["a".repeat(63), "G".repeat(64), "0".repeat(65)].map((policyDigest) => ({
+      ...receipt,
+      candidate: { ...candidate, policyDigest },
+    })),
+  ];
+  const expected = rows.map((row) => work.valid(row));
+  expect(expected).toEqual(rows.map((_, i) => i < 3));
+  using _work = withoutWork();
+  expect(evidenceReceiptId("app", "work-1", "result")).toBe(id);
+  for (const [i, row] of rows.entries()) {
+    const read = () => decodeEvidence(JSON.stringify(row));
+    if (expected[i]) expect<unknown>(read()).toEqual(row);
+    else expect(read).toThrow("RECEIPT_INVALID");
+  }
+  expect(() =>
+    decodeEvidence(
+      JSON.stringify({
+        ...receipt,
+        candidate: { ...candidate, policyDigest: "0".repeat(64) },
+      }),
+    ),
+  ).toThrow("RECEIPT_INVALID");
 }, 5000);
