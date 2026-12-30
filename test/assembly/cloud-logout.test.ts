@@ -74,6 +74,25 @@ const read = (path: string): string | null =>
 const bind = (sb: Sandbox) =>
   writeFileSync(sb.binding, `${JSON.stringify(bindingFor(), null, 2)}\n`);
 
+test("logout without a manifest explains how to sign out each project", async () => {
+  const sb = sandbox({ manifest: false });
+  try {
+    await store(sb).save(entry(now));
+    const before = read(sb.credentials);
+    const lines: string[] = [];
+    const result = await serviceFor(sb, {
+      progress: (line) => lines.push(line),
+    }).logout({});
+    expect(result).toEqual({ status: "not-bound", tokenRevoked: false });
+    expect(read(sb.credentials)).toBe(before);
+    expect(lines.join(" ")).toMatch(
+      /\.forge\/project\.json.*forge auth logout.*all saved logins for that project on this device.*each project/i,
+    );
+  } finally {
+    sb.close();
+  }
+});
+
 test("logout removes this project's credential and the binding, keeps other projects, and prints no secret", async () => {
   const sb = sandbox();
   try {
