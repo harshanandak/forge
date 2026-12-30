@@ -801,7 +801,8 @@ export async function fetchSettingsBundle(
     )
       bad("Changed during transfer.");
     const p = r.piece!;
-    if (!p.length || off + p.length > sz) bad("Invalid bundle piece size.");
+    if (p.length !== Math.min(sz - off, MESSAGE_BYTES - 1024))
+      bad("Invalid bundle piece size.");
     ps.push(p);
     if ((off += p.length) < sz) continue;
     const body = Buffer.concat(ps);
@@ -859,11 +860,16 @@ export async function fetchFromDevice(
           `Device history no longer proves ancestry from ${previous}. Inspect the history with git log and verify it with the owner.`,
         );
   };
-  const cancel = signal ?? new AbortController().signal;
+  const deadline = AbortSignal.timeout(60_000);
+  const cancel = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const { connectTrusted } = await import("../mesh-commands.ts");
   const got = await connectTrusted(deviceRoot)(from, cancel, (ch) =>
     fetchSettingsBundle((q, s) => ch.exchange(q, s), before, cancel),
-  );
+  ).catch((error: unknown) => {
+    if (deadline.aborted && !signal?.aborted)
+      refuse("UNAVAILABLE", "Settings transfer timed out after 60 seconds.");
+    throw error;
+  });
   if (got.branch !== branch)
     bad(`Expected branch ${branch} from ${from}, got ${got.branch}.`);
   if (got.kind === "same") {

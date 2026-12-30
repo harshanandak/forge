@@ -20,6 +20,7 @@ import { gitRunner } from "../../../src/assembly/agent-config/git-sync.ts";
 import { foreground as setupOps } from "../../../src/assembly/agent-config/commands.ts";
 import {
   fetchFromDevice,
+  fetchSettingsBundle,
   answerSettingsBundle,
   SETTINGS_BUNDLE_BYTES,
   SETTINGS_PULL_DIR,
@@ -30,6 +31,7 @@ import { compileBundle } from "../../../src/blocks/agent-config/index.ts";
 import { PIN_PATH } from "../../../src/blocks/agent-config/source.ts";
 import { yamlConfigCodec } from "../../../src/adapters/config-yaml/index.ts";
 import { readNamedFiles } from "../../../src/adapters/fs/named-files.ts";
+import { MESSAGE_BYTES } from "../../../src/assembly/artifact-transfer/format.ts";
 import { answerByStart } from "../../../src/assembly/mesh-answer.ts";
 import {
   readMeshNodeConfig,
@@ -682,6 +684,30 @@ test("receiver refuses wrong signature and missing signature without changing re
   }
 });
 
+test("a short settings piece is refused before asking for another", async () => {
+  let calls = 0;
+  const body = Buffer.from("ab");
+  await expect(
+    fetchSettingsBundle(
+      async () => {
+        calls++;
+        return bundleFrame(
+          {
+            commit: "a".repeat(40),
+            branch: "refs/heads/main",
+            digest: digest(body),
+            size: body.length,
+          },
+          body.subarray(calls - 1, calls),
+        );
+      },
+      undefined,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow("Invalid bundle piece size");
+  expect(calls).toBe(1);
+});
+
 test("device import refuses a compressed Git object above the allocation limit and cleans up", async () => {
   const w = await makeWorld();
   using _home = spyOn(os, "homedir").mockReturnValue(w.laptopHome);
@@ -791,9 +817,9 @@ test("receiver refuses changed byte, second ref, above limit, and connection cut
               commit: bundle.commit,
               branch: "refs/heads/main",
               digest: bundle.digest,
-              size: bundle.body.length,
+              size: MESSAGE_BYTES,
             },
-            bundle.body.subarray(0, 10),
+            Buffer.alloc(MESSAGE_BYTES - 1024),
           ),
         );
       return Promise.reject(new Error("cut"));
