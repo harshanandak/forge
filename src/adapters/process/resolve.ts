@@ -64,12 +64,21 @@ export function processScope(): string | undefined {
   }
 }
 
+export function linuxProcessIdentity(stat: string): string | null | undefined {
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  if (fields[0] === "Z" || fields[0] === "X") return null;
+  const value = fields[19];
+  return value && /^[1-9]\d*$/.test(value)
+    ? `linux-starttime-v1:${value}`
+    : undefined;
+}
+
 export function processIsGone(pid: unknown, started: unknown): boolean {
   if (typeof pid !== "number" || pid !== (pid | 0) || pid <= 1) return false;
   if (typeof started !== "string") return false;
   try {
     process.kill(pid, 0);
-    const current = processStartTime(pid);
+    const current = processIdentity(pid);
     return current !== undefined && current !== started;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ESRCH";
@@ -78,6 +87,10 @@ export function processIsGone(pid: unknown, started: unknown): boolean {
 
 /** Unknown identities preserve the lock; only two observed start times can prove reuse. */
 export function processStartTime(pid: number): string | undefined {
+  return processIdentity(pid) ?? undefined;
+}
+
+function processIdentity(pid: number): string | null | undefined {
   if (!Number.isSafeInteger(pid) || pid < 1) return undefined;
   try {
     if (process.platform === "win32") {
@@ -86,10 +99,7 @@ export function processStartTime(pid: number): string | undefined {
     }
     if (process.platform === "linux") {
       const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-      const value = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-      return value && /^[1-9]\d*$/.test(value)
-        ? `linux-starttime-v1:${value}`
-        : undefined;
+      return linuxProcessIdentity(stat);
     }
     if (process.platform === "darwin") {
       const result = spawnSync(
