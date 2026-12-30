@@ -66,7 +66,7 @@ export async function withFolder<T>(
     };
     const locks: { close(): void }[] = [];
     try {
-      if (process.platform === "win32") {
+      if (local && process.platform === "win32") {
         const native = windowsPrivateFiles();
         const parts = [folder];
         while (dirname(parts[0]!) !== parts[0])
