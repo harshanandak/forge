@@ -136,3 +136,5 @@ export function routingStorage<Stored extends { readonly revision: number }>(
     },
   };
 }
+
+export { HOSTED_ROUTING_KIND, HOSTED_ROUTING_TABLE };

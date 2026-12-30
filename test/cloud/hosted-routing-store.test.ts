@@ -6,7 +6,11 @@ import {
 import { Database } from "bun:sqlite";
 import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { hostedRoutingRowId } from "../../cloud/src/hosted-routing-store.ts";
+import {
+  hostedRoutingRowId,
+  HOSTED_ROUTING_KIND,
+  HOSTED_ROUTING_TABLE,
+} from "../../cloud/src/hosted-routing-store.ts";
 import {
   canonicalHostedRoutingJson,
   HOSTED_ROUTING_BODY_BYTES,
@@ -20,7 +24,6 @@ import { Project } from "../../cloud/src/project.ts";
 import { inheritRowStore, writableStore } from "../../cloud/src/store.ts";
 import { exportV3 } from "./v3-export-helper.ts";
 import {
-  HOSTED_ROUTING_KIND,
   plaintextRowsRemain,
   resealPlaintextRows,
 } from "../../cloud/src/v3-reseal.ts";
@@ -29,10 +32,7 @@ import {
   sealBody,
   type RowCipher,
 } from "../../cloud/src/v3-rows.ts";
-import {
-  hasPriorV3RestoreState,
-  HOSTED_ROUTING_TABLE,
-} from "../../cloud/src/v3-store.ts";
+import { hasPriorV3RestoreState } from "../../cloud/src/v3-store.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { browserStorage } from "./browser-storage.fixture.ts";

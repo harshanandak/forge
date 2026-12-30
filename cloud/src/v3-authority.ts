@@ -1,5 +1,5 @@
+import { storedControl } from "./v3-control-record.ts";
 import { hosted } from "./hosted-registration.ts";
-import { readLaneControl } from "../../src/blocks/work/lane-control.ts";
 import {
   canonicalJson,
   digestBytes,
@@ -394,9 +394,9 @@ function witnessMatches(
 function controlSlotValid(key: string, value: Record<string, unknown>) {
   const valid =
     key === "global"
-      ? readLaneControl(value, undefined).ok
+      ? storedControl(value)
       : key.startsWith("issue:") &&
-        readLaneControl(
+        storedControl(
           {
             version: 1,
             incarnation: value.incarnation,
@@ -406,7 +406,7 @@ function controlSlotValid(key: string, value: Record<string, unknown>) {
           },
           value,
           { id: key.slice("issue:".length) },
-        ).ok;
+        );
   return valid && Buffer.byteLength(canonicalJson(value)) <= 1_024;
 }
 

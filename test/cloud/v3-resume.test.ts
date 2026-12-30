@@ -1,3 +1,10 @@
+import { hosted } from "../../cloud/src/hosted-registration.ts";
+import {
+  storedControl,
+  activationStop,
+  replayResume,
+} from "../../cloud/src/v3-control-record.ts";
+import type { LaneControlGlobal } from "../../src/hosted/families.ts";
 import {
   add,
   cap,
@@ -1324,4 +1331,181 @@ test("promotion and resume fit the final reserved rows and bytes at admission li
       MINIMUM_SNAPSHOT_BUCKETS,
     ),
   ).toBe(true);
+});
+
+function withoutWork() {
+  const original = { ...hosted };
+  hosted.workRecords = undefined;
+  hosted.records = (key) => {
+    if (key === "work") throw new Error("Unavailable record family");
+    return original.records(key);
+  };
+  return {
+    [Symbol.dispose]() {
+      Object.assign(hosted, original);
+    },
+  };
+}
+
+test("stored controls agree with work during replay", () => {
+  const now = new Date(base).toISOString();
+  const later = new Date(base + 1).toISOString();
+  const global: LaneControlGlobal = {
+    version: 1,
+    incarnation: "a",
+    epoch: 2,
+    resumeAllEpoch: 1,
+    stopAll: now,
+  };
+  const issue = {
+    version: 1,
+    incarnation: "a",
+    id: "work-1",
+    epoch: 2,
+    stoppedAt: now,
+  };
+  const scope = { id: issue.id };
+  const cases: (() => unknown)[] = [];
+  function variants(row: object) {
+    const rows = [row, { ...row, extra: true }];
+    for (const key of Object.keys(row)) {
+      const missing: Json = { ...row };
+      delete missing[key];
+      rows.push(missing, { ...row, [key]: false });
+    }
+    return rows;
+  }
+  for (const row of variants(global)) cases.push(() => storedControl(row));
+  for (const row of variants(issue))
+    cases.push(() => storedControl(global, row, scope));
+  const max = Number.MAX_SAFE_INTEGER;
+  for (const epoch of [-1, 0, 1, 2, 3, 1.5, max, max + 1]) {
+    cases.push(
+      () =>
+        storedControl({ ...global, epoch, resumeAllEpoch: 0, stopAll: null }),
+      () => storedControl({ ...global, resumeAllEpoch: epoch }),
+      () => storedControl({ ...global, resumeAllEpoch: epoch, stopAll: null }),
+      () => storedControl(global, { ...issue, epoch }, scope),
+    );
+  }
+  for (const incarnation of [
+    "",
+    " a",
+    "a ",
+    "a\nb",
+    "a\u007fb",
+    "a".repeat(256),
+    "a".repeat(257),
+  ]) {
+    cases.push(
+      () => storedControl({ ...global, incarnation }),
+      () => activationStop(incarnation, now),
+    );
+  }
+  for (const id of [
+    "bad",
+    "work-",
+    "work-0",
+    "work-" + "1".repeat(251),
+    "work-" + "1".repeat(252),
+  ]) {
+    cases.push(() => storedControl(global, { ...issue, id }, { id }));
+  }
+  cases.push(
+    () => storedControl(global, issue, { id: "work-2" }),
+    () => storedControl(global, { ...issue, incarnation: "b" }, scope),
+    () => storedControl(global, { ...issue, stoppedAt: null }, scope),
+    () => storedControl(global, issue),
+    () => storedControl(global, null, scope),
+    () => storedControl(global, undefined, scope),
+  );
+  const extraScope = { ...scope, extra: true };
+  cases.push(
+    () => storedControl(global, undefined, { id: "bad" }),
+    () => storedControl(global, issue, extraScope),
+    () =>
+      storedControl(
+        { ...global, epoch: max, resumeAllEpoch: max, stopAll: null },
+        { ...issue, epoch: max },
+        scope,
+      ),
+    () => storedControl({ ...global, version: 2 }),
+    () => storedControl(global, { ...issue, version: 2 }, scope),
+  );
+  const lanes = hosted.records("work").lanes;
+  function resumeCase(state: LaneControlGlobal, at: string, expiresAt: string) {
+    cases.push(() => {
+      if (!hosted.workRecords) return replayResume(state, at, expiresAt);
+      const identity = { project: state.incarnation, policyIdentity: "owner" };
+      const all = { all: true } as const;
+      const result = lanes.transition(
+        state,
+        undefined,
+        { action: "resume", scope: all },
+        { ...identity, now: at },
+        {
+          ...identity,
+          status: "verified",
+          scope: all,
+          incarnation: state.incarnation,
+          epoch: state.epoch,
+          expiresAt,
+        },
+      );
+      return result.ok ? result.result.candidate.global : undefined;
+    });
+  }
+  for (const time of [
+    now,
+    later,
+    new Date(base - 1).toISOString(),
+    "2026-11-20T12:00:00Z",
+    "2026-02-30T00:00:00Z",
+    "2026-11-20T14:00:00+02:00",
+    "2026-11-20T12:00:00.1Z",
+  ]) {
+    cases.push(
+      () => storedControl({ ...global, stopAll: time }),
+      () => storedControl(global, { ...issue, stoppedAt: time }, scope),
+      () => activationStop("a", time),
+    );
+    resumeCase(global, now, time);
+    resumeCase(global, time, later);
+  }
+  resumeCase({ ...global, stopAll: null }, now, later);
+  resumeCase({ ...global, epoch: max }, now, later);
+  const answers = () => cases.map((run) => run());
+  expect(cases.length).toBeGreaterThanOrEqual(60);
+  const expected = answers();
+  using _work = withoutWork();
+  expect(answers()).toEqual(expected);
+});
+
+test("restore stop and resume replay without work but live resume needs work", async () => {
+  const { f, token, approval } = await resumed();
+  using _db = f.db;
+  const db = writableStore(f.storage);
+  const replay = () => {
+    const image = recovered(db, f.seal());
+    return { view: viewV3(image), control: readV3GlobalControl(db, image) };
+  };
+  const stopped = replay();
+  expect(stopped.control.stopAll).toBeString();
+  {
+    using _work = withoutWork();
+    expect(replay()).toEqual(stopped);
+    const effects = f.observeEffects();
+    expect(await resume(f, token.token, approval.id)).toMatchObject({
+      status: 500,
+      body: { error: { code: "INTERNAL" } },
+    });
+    expect(effects().sqlAndKvIntact).toBe(true);
+  }
+  expect((await resume(f, token.token, approval.id)).status).toBe(200);
+  await settleCheckpoint(f);
+  expect(commitRows(f)).toHaveLength(0);
+  const running = replay();
+  expect(running.control.stopAll).toBeNull();
+  using _work = withoutWork();
+  expect(replay()).toEqual(running);
 });

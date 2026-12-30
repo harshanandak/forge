@@ -12,9 +12,6 @@
   "cloud/src/v3-apply.ts": {
     "work": 1
   },
-  "cloud/src/v3-authority.ts": {
-    "work": 1
-  },
   "cloud/src/v3-commands.ts": {
     "work": 4
   },
@@ -31,9 +28,6 @@
     "work": 1
   },
   "cloud/src/v3-refusals.ts": {
-    "work": 1
-  },
-  "cloud/src/v3-store.ts": {
     "work": 1
   },
   "src/assembly/first-party.ts": {
