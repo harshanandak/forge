@@ -1123,9 +1123,9 @@ test("unfinished scope moves suggest the configured memory noun", () => {
   }
 }, 30_000);
 
-test("issue list documents local cursor continuation", () => {
+test("issue list documents local and hosted cursor continuation", () => {
   const docs = readFileSync("src/blocks/work/docs.json", "utf8");
-  expect(docs.match(/local: next as after/g)).toHaveLength(2);
+  expect(docs.match(/local and hosted: next as after/g)).toHaveLength(2);
 }, 30_000);
 
 test("renamed groups supply startup, moved note, guard and help commands", () => {
