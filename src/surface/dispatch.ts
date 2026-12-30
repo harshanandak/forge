@@ -298,19 +298,30 @@ async function dispatchKeyed(
   const { intent_id: intentId, ...rest } = record(input) ?? {};
   const entry = catalog.list(op).find((candidate) => candidate.op === op);
   if (intentId === undefined || entry?.declaration.retryKey !== true)
-    return dispatchRaw(catalog, op, input, options);
+    return dispatchRaw(catalog, op, input, options, entry);
   if (typeof intentId !== "string" || !INTENT_ID_PATTERN.test(intentId))
     return failure("INPUT_INVALID", INTENT_INVALID_MESSAGE);
-  const result = await dispatchRaw(catalog, op, rest, {
-    ...options,
-    requestId: intentRequestId(
-      createHash("sha256")
-        .update(
-          JSON.stringify(["forge-intent", 1, entry.declaredOp ?? op, intentId]),
-        )
-        .digest("hex"),
-    ),
-  });
+  const result = await dispatchRaw(
+    catalog,
+    op,
+    rest,
+    {
+      ...options,
+      requestId: intentRequestId(
+        createHash("sha256")
+          .update(
+            JSON.stringify([
+              "forge-intent",
+              1,
+              entry.declaredOp ?? op,
+              intentId,
+            ]),
+          )
+          .digest("hex"),
+      ),
+    },
+    entry,
+  );
   const message = result.ok ? undefined : intentMessage(result.error.message);
   return result.ok || message === undefined
     ? result
@@ -322,6 +333,7 @@ async function dispatchRaw(
   op: string,
   input: unknown,
   options: CallOptions,
+  listed?: McpCandidate,
 ): Promise<ResultEnvelope> {
   if (
     options.readOnly &&
@@ -485,9 +497,8 @@ async function dispatchRaw(
       ...(options.cacheReplies === true ? { cacheReplies: true } : {}),
     });
   }
-  const entry = [...discoveryOperations, ...catalog.list(op)].find(
-    (entry) => entry.op === op,
-  );
+  const entry =
+    discoveryOperations.find((candidate) => candidate.op === op) ?? listed;
   const declaration = entry?.declaration;
   if (declaration?.foregroundOnly && !options.foreground)
     return {

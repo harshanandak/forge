@@ -235,9 +235,8 @@ export async function runCli(
           : JSON.parse(rawInput);
     }
     const describedOp = record(input)?.op;
-    const entries = catalog.list(
-      typeof describedOp === "string" ? describedOp : op,
-    );
+    const listedOp = typeof describedOp === "string" ? describedOp : op;
+    const entries = catalog.list(listedOp);
     const former = formerTarget(entries, op);
     if (former) op = cliOperation(former);
     const commands = entries.map((entry) => ({
@@ -344,6 +343,17 @@ export async function runCli(
             }),
       };
     }
+    let reused = false;
+    const dispatchCatalog: SurfaceCatalog = {
+      ...catalog,
+      list(requestedOp?: string) {
+        if (!reused && requestedOp !== undefined && requestedOp === listedOp) {
+          reused = true;
+          return entries;
+        }
+        return catalog.list(requestedOp);
+      },
+    };
     if (helpRequested || op === undefined) {
       const result = help({ ...catalog, list: () => commands }, options, op);
       const noun = op?.split(".")[0];
@@ -413,7 +423,7 @@ export async function runCli(
       const result = unknown
         ? failure("UNKNOWN_COMMAND", unknown.message)
         : await dispatch(
-            catalog,
+            dispatchCatalog,
             op,
             {},
             dryRun === undefined ? options : { ...options, dryRun },
@@ -446,7 +456,7 @@ export async function runCli(
       }
       input = mapArguments(tokens, entry);
     }
-    const dispatched = await dispatch(catalog, target ?? op, input, {
+    const dispatched = await dispatch(dispatchCatalog, target ?? op, input, {
       ...options,
       foreground: true,
       cacheReplies: true,
