@@ -5,7 +5,7 @@ import type { MemberRole } from "../../cloud/src/auth/directory.ts";
 import { AGENT_MCP_TOOLS } from "../../cloud/src/clerk-mcp.ts";
 import { BLOCK_TOOLS } from "../../cloud/src/hosted-registration.ts";
 import { FEEDBACK_TOOL } from "../../cloud/src/hosted-registration.ts";
-import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
+import { MEMORY_TOOLS } from "../../cloud/src/hosted-registration.ts";
 import {
   LIST_PROJECTS_TOOL,
   MCP_TOOLS,

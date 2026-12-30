@@ -13,7 +13,7 @@ import {
   memorySlotValid,
   validateDecisionInput,
   type DecisionValue,
-} from "../../cloud/src/v3-memory.ts";
+} from "../../src/blocks/memory/hosted-records.ts";
 import {
   listV3Decisions,
   showV3Decision,

@@ -75,7 +75,7 @@ import {
   verifyRecordFrame,
 } from "./v3-record-transitions.ts";
 import { recordAlias, refusalOf } from "./v3-refusals.ts";
-import type { MemorySlot, MemoryWrite } from "./v3-memory.ts";
+import type { MemorySlot, MemoryWrite } from "../../src/hosted/families.ts";
 import type { BlockSlot, BlockWrite } from "../../src/hosted/families.ts";
 import type { HeadSlot, HeadWrite } from "./v3-issue-head.ts";
 import { isV3Held } from "./v3-hold.ts";

@@ -25,7 +25,7 @@ import {
 import { hosted } from "./hosted-registration.ts";
 import { BLOCK_TOOLS } from "./hosted-registration.ts";
 import { splitLeaseGeneration, requiringLeaseGeneration } from "./mcp-lease.ts";
-import { MEMORY_TOOLS } from "./mcp-memory.ts";
+import { MEMORY_TOOLS } from "./hosted-registration.ts";
 import { PROJECT_NAME } from "./project-name.ts";
 
 const ROUTE = new RegExp(`^/p/(${PROJECT_NAME})/mcp$`);

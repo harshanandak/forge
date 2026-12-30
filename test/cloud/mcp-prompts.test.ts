@@ -3,7 +3,7 @@ import { createClerkMcpPort } from "../../cloud/src/adapters/clerk-mcp/index.ts"
 import type { MemberRole } from "../../cloud/src/auth/directory.ts";
 import { BLOCK_TOOLS } from "../../cloud/src/hosted-registration.ts";
 import { FEEDBACK_TOOL } from "../../cloud/src/hosted-registration.ts";
-import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
+import { MEMORY_TOOLS } from "../../cloud/src/hosted-registration.ts";
 import {
   MCP_TOOLS,
   PROJECT_PROPERTY,

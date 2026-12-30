@@ -1,25 +1,27 @@
-import manifest from "../../src/blocks/memory/forge.block.json" with { type: "json" };
-import AddInput from "../../src/blocks/memory/schemas/add.input.json" with { type: "json" };
-import Defs from "../../src/blocks/memory/schemas/defs.json" with { type: "json" };
-import ListInput from "../../src/blocks/memory/schemas/list.input.json" with { type: "json" };
-import ProposeInput from "../../src/blocks/memory/schemas/propose.input.json" with { type: "json" };
-import ProposeForgetInput from "../../src/blocks/memory/schemas/propose-forget.input.json" with { type: "json" };
-import SearchInput from "../../src/blocks/memory/schemas/search.input.json" with { type: "json" };
-import ShowInput from "../../src/blocks/memory/schemas/show.input.json" with { type: "json" };
-import { mcpToolName } from "../../src/contract/naming.ts";
-import { bundleSchema } from "../../src/contract/schema-bundle.ts";
+import type { MemoryFamily } from "../../hosted/families.ts";
+import manifest from "./forge.block.json" with { type: "json" };
+import AddInput from "./schemas/add.input.json" with { type: "json" };
+import Defs from "./schemas/defs.json" with { type: "json" };
+import ListInput from "./schemas/list.input.json" with { type: "json" };
+import ProposeInput from "./schemas/propose.input.json" with { type: "json" };
+import ProposeForgetInput from "./schemas/propose-forget.input.json" with { type: "json" };
+import SearchInput from "./schemas/search.input.json" with { type: "json" };
+import ShowInput from "./schemas/show.input.json" with { type: "json" };
+import { mcpToolName } from "../../contract/naming.ts";
+import { bundleSchema } from "../../contract/schema-bundle.ts";
 import {
+  validateWithSchema,
   SchemaRegistry,
   type SchemaObject,
-} from "../../src/contract/schema.ts";
-import { SCHEMA_DOCUMENTS } from "../../src/generated/schemas.ts";
+} from "../../contract/schema.ts";
+import { SCHEMA_DOCUMENTS } from "../../generated/schemas.ts";
 import {
   ADDITIVE_WRITE_TOOL_ANNOTATIONS,
   IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
   READ_ONLY_TOOL_ANNOTATIONS,
   type McpToolAnnotations,
-} from "../../src/contract/mcp-annotations.ts";
-import type { McpTool } from "./mcp-read.ts";
+} from "../../contract/mcp-annotations.ts";
+import type { McpTool } from "../../contract/mcp-annotations.ts";
 
 const INPUTS: Readonly<Record<string, SchemaObject>> = {
   "schemas/add.input.json": AddInput,
@@ -267,7 +269,7 @@ function narrowed(
   };
 }
 
-export const MEMORY_TOOLS: readonly McpTool[] = DECLARED.flatMap((tool) => {
+const MEMORY_TOOLS: readonly McpTool[] = DECLARED.flatMap((tool) => {
   const declaration = operations[tool.op];
   const name = mcpToolName(tool.op);
   return declaration?.callers.includes("agent") === true && name !== undefined
@@ -286,6 +288,52 @@ export const MEMORY_TOOLS: readonly McpTool[] = DECLARED.flatMap((tool) => {
     : [];
 });
 
-export const MEMORY_TOOL_OPS: ReadonlySet<string> = new Set(
-  MEMORY_TOOLS.map((tool) => tool.op),
-);
+import * as records from "./hosted-records.ts";
+import { defineHostedFamily } from "../../contract/hosted-records.ts";
+import type { OperationDeclaration } from "../../generated/types.ts";
+const memoryOperations: Readonly<Record<string, OperationDeclaration>> =
+  manifest.operations as unknown as Readonly<
+    Record<string, OperationDeclaration>
+  >;
+const memoryCommands: readonly string[] = [
+  ...DECLARED.map((tool) => tool.op),
+  "cloud.memory-list",
+  "cloud.decision-show",
+];
+const validRelayedApproval = (value: unknown): boolean =>
+  validateWithSchema(Defs.$defs.RelayedApproval, value).length === 0;
+
+export const hostedMemory: MemoryFamily = defineHostedFamily({
+  operations: memoryOperations,
+  commands: memoryCommands,
+  tools: MEMORY_TOOLS,
+  slotValid: records.memorySlotValid,
+  validRelayedApproval,
+  actions: {
+    "memory.add": {
+      validate: records.validateNoteInput,
+      id: records.cloudNoteId,
+      effect: records.noteEffect,
+      event: records.noteEvent,
+      outcomeValid: records.noteOutcomeValid,
+      scope: records.SCOPE,
+      tag: records.TAG,
+    },
+    "memory.propose-forget": {
+      validate: records.validateForgetInput,
+      id: records.cloudNoteId,
+      effect: records.forgetEffect,
+      event: records.forgetEvent,
+      outcomeValid: records.forgetOutcomeValid,
+    },
+    "decision.propose": {
+      validate: records.validateDecisionInput,
+      id: records.decisionId,
+      effect: records.decisionEffect,
+      event: records.decisionEvent,
+      outcomeValid: records.decisionOutcomeValid,
+      number: records.decisionNumber,
+      revision: records.decisionRevision,
+    },
+  },
+});

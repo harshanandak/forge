@@ -73,16 +73,7 @@ import {
 import type { BlockValue } from "../../src/hosted/families.ts";
 import { registryAccepts } from "./issue-list.ts";
 import { invokeV3Block, listV3Blocks, showV3Block } from "./v3-block-reads.ts";
-import {
-  decisionEffect,
-  forgetEffect,
-  memorySlotValid,
-  noteEffect,
-  validateDecisionInput,
-  validateForgetInput,
-  validateNoteInput,
-  type NoteValue,
-} from "./v3-memory.ts";
+import type { NoteValue } from "../../src/hosted/families.ts";
 import {
   checkSharedNote,
   NOTE_CHECK_INVALID,
@@ -360,18 +351,19 @@ const commands: Readonly<Record<string, Command>> = {
   "memory.add": {
     refusalCodes: MEMORY_REFUSALS,
     write(state) {
+      const action = hosted.records("memory").actions["memory.add"];
       store.countWork(state.image, "decisions.typed");
       const { input } = state.call;
       if (isObject(input) && input.level === "device")
         throw store.fail("INPUT_INVALID", MEMORY_DEVICE_LEVEL);
       const { note, requested, check } = splitNoteCheck(input);
-      const fields = validateNoteInput(note, state.now);
+      const fields = action.validate(note, state.now);
       if (requested && (fields === undefined || check === undefined))
         throw refuseUnrecorded(NOTE_CHECK_INVALID);
       if (fields === undefined)
         throw store.fail("INPUT_INVALID", MEMORY_ADD_INVALID);
       checkSharedNote(state.db, state.image, fields, check);
-      const effect = noteEffect({
+      const effect = action.effect({
         ...fields,
         number: memoryFloor(state, "notes") + 1,
         time: state.now,
@@ -382,14 +374,18 @@ const commands: Readonly<Record<string, Command>> = {
   "memory.propose-forget": {
     refusalCodes: MEMORY_REFUSALS,
     write(state) {
+      const action = hosted.records("memory").actions["memory.propose-forget"];
       store.countWork(state.image, "decisions.typed");
-      const input = validateForgetInput(state.call.input);
+      const input = action.validate(state.call.input);
       if (input === undefined)
         throw store.fail("INPUT_INVALID", MEMORY_FORGET_INVALID);
       const existing = state.image.load("memory", input.id);
-      if (existing !== undefined && !memorySlotValid(input.id, existing))
+      if (
+        existing !== undefined &&
+        !hosted.records("memory").slotValid(input.id, existing)
+      )
         throw store.unavailable();
-      const effect = forgetEffect({
+      const effect = action.effect({
         ...input,
         time: state.now,
         existing: existing as NoteValue | undefined,
@@ -400,11 +396,12 @@ const commands: Readonly<Record<string, Command>> = {
   "decision.propose": {
     refusalCodes: MEMORY_REFUSALS,
     write(state) {
+      const action = hosted.records("memory").actions["decision.propose"];
       store.countWork(state.image, "decisions.typed");
-      const fields = validateDecisionInput(state.call.input);
+      const fields = action.validate(state.call.input);
       if (fields === undefined)
         throw store.fail("INPUT_INVALID", DECISION_PROPOSE_INVALID);
-      const effect = decisionEffect({
+      const effect = action.effect({
         ...fields,
         number: memoryFloor(state, "decisions") + 1,
         time: state.now,

@@ -25,7 +25,7 @@ import {
 } from "../../../cloud/src/mcp-idempotency.ts";
 import { MCP_TOOLS, mcpCommandBody } from "../../../cloud/src/mcp-read.ts";
 import { BLOCK_TOOLS } from "../../../cloud/src/hosted-registration.ts";
-import { MEMORY_TOOLS } from "../../../cloud/src/mcp-memory.ts";
+import { MEMORY_TOOLS } from "../../../cloud/src/hosted-registration.ts";
 import { serveStorageFor } from "../../../cloud/src/serve-bridge.ts";
 import type { SqlDatabase, SqlRow } from "../../../src/ports/store.ts";
 
