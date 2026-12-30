@@ -46,15 +46,38 @@ const unsafe: Reading = {
     "Use a private local device folder outside Git work trees, accessible only to your account.",
 };
 
-function inspectRoot(device: string, absent: boolean): Reading {
+async function inspectRoot(
+  device: string,
+  absent: boolean,
+  signal?: AbortSignal,
+  timeout?: number,
+): Promise<Reading> {
   try {
     const held = openPrivateDeviceRoot(device);
     try {
       if (!absent && sharedOrForeign(join(held.root, "records.sqlite"), "file"))
         return unsafe;
-      return absent && privateNames(held.root).length === 0
-        ? uninitialized
-        : uncertain;
+      if (!absent) return uncertain;
+      const names = privateNames(held.root);
+      if (!names.length) return uninitialized;
+      if (
+        !names.includes("trust.sqlite") ||
+        names.some(
+          (name) => name !== "trust.sqlite" && name !== "trust.sqlite.lock",
+        )
+      )
+        return uncertain;
+      const trust = LocalState.inspectDevice(held.root, "trust");
+      try {
+        if (!(await trust.open(false, signal, true, timeout))) return uncertain;
+        return {
+          ...uninitialized,
+          detail:
+            "Device records uninitialized, writes untested. Run forge up to continue setup.",
+        };
+      } finally {
+        await trust.close();
+      }
     } finally {
       held.close();
     }
@@ -70,14 +93,14 @@ async function storageReading(
   signal: AbortSignal | undefined,
   remaining: () => number,
 ): Promise<Reading> {
-  const state = LocalState.deviceRecords(device, true);
+  const state = LocalState.inspectDevice(device, "records");
   try {
     const timeout = Math.min(1000, Math.floor(remaining()));
     if (signal?.aborted || timeout <= 0) return uncertain;
     const owner = await state.open(false, signal, true, timeout);
     if (signal?.aborted || remaining() <= 0) return uncertain;
     if (owner) return { status: "pass" };
-    return inspectRoot(device, true);
+    return await inspectRoot(device, true, signal, timeout);
   } catch (error) {
     if (signal?.aborted || remaining() <= 0) return uncertain;
     if (error instanceof StateUnavailable) {
