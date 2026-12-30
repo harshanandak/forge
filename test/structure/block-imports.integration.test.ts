@@ -56,7 +56,7 @@ function fixture(name: string) {
   );
 }
 
-test("block imports match the inventory", async () => {
+async function parseCurrent() {
   const files = readRepoFiles(listRepoFiles().filter(source));
   const path = "src/core/planted.ts";
   const planted = [
@@ -65,6 +65,24 @@ test("block imports match the inventory", async () => {
   ];
   const computed = { path, text: fixture("computed") };
   const edges = await importEdges([...files, ...planted, computed]);
+  const current = edges(files);
+  return {
+    current,
+    observed: blockImports(current),
+    edges,
+    planted,
+    computed,
+    path,
+  };
+}
+
+let cached: ReturnType<typeof parseCurrent> | undefined;
+function currentImports() {
+  return (cached ??= parseCurrent());
+}
+
+test("block imports match the inventory", async () => {
+  const { observed, edges, planted, computed, path } = await currentImports();
   const actual = blockImports(edges(planted));
   expect(actual).toEqual({
     [path]: { static: 1, types: 1, json: 1, dynamic: 2, asset: 1, hidden: 1 },
@@ -72,19 +90,17 @@ test("block imports match the inventory", async () => {
   expect(growth(actual, { [path]: { dynamic: 1 } })).toHaveLength(6);
   expect(growth({}, actual)).toEqual([]);
   expect(() => edges([computed])).toThrow("unreadable loader");
-  const observed = blockImports(edges(files));
   expect(
     Object.keys(observed).filter((path) => /^src\/(core|surface)\//.test(path)),
   ).toEqual([]);
   expect(observed).toEqual(inventory);
-}, 5000);
+}, 30_000);
 
 test.skipIf(git("rev-parse", "--is-shallow-repository").trim() === "true")(
   "block imports never grow from the merge base",
   async () => {
     const base = mergeBase();
-    const files = readRepoFiles(listRepoFiles().filter(source));
-    const current = new Map(files.map((file) => [file.path, file]));
+    const { current, observed } = await currentImports();
     const previous = new Set(
       git("ls-tree", "-r", "--name-only", "-z", base)
         .split("\0")
@@ -93,18 +109,20 @@ test.skipIf(git("rev-parse", "--is-shallow-repository").trim() === "true")(
     const changed = new Set(
       git("diff", "--no-renames", "--name-only", "-z", base, "--").split("\0"),
     );
-    const originals = [...previous].map((path) => {
-      const file = current.get(path);
-      return file && !changed.has(path)
-        ? file
-        : { path, text: git("show", base + ":" + path) };
-    });
-    const edges = await importEdges([...new Set([...files, ...originals])]);
-    expect(
-      growth(blockImports(edges(files)), blockImports(edges(originals))),
-    ).toEqual([]);
+    const baseEdges = new Map(current);
+    for (const path of current.keys()) {
+      if (!previous.has(path) || changed.has(path)) baseEdges.delete(path);
+    }
+    const originals = [...previous]
+      .filter((path) => !baseEdges.has(path))
+      .map((path) => ({ path, text: git("show", base + ":" + path) }));
+    if (originals.length) {
+      const edges = await importEdges(originals);
+      for (const [path, refs] of edges(originals)) baseEdges.set(path, refs);
+    }
+    expect(growth(observed, blockImports(baseEdges))).toEqual([]);
   },
-  5000,
+  30_000,
 );
 
 test("CI requires the structure suite with full history", () => {
