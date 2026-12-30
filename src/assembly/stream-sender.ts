@@ -39,9 +39,7 @@ export function streamSender({
     const { device, token } = await resolveCredential(credentials, key, now());
     if (batch?.some((item) => item.device !== device))
       throw new Error("Stream credential belongs to a different device");
-    const items = batch?.map(
-      ({ device: _device, author: _author, ...item }) => item,
-    );
+    const items = batch?.map(({ device: _device, ...item }) => item);
     const { status, value } = await http.stream(
       token,
       batch ? "append" : "read",

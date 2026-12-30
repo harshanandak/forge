@@ -96,8 +96,22 @@ export function streamReply(
       throw fail("INPUT_INVALID", "Invalid expected epoch");
     if (!Array.isArray(items) || !items.length || items.length > BATCH_SIZE)
       throw fail("INPUT_INVALID", "Invalid stream batch size");
+    if (
+      items.some(
+        (item: unknown) =>
+          item &&
+          typeof item === "object" &&
+          "author" in item &&
+          item.author !== author,
+      )
+    )
+      return refusal(
+        "INPUT_INVALID",
+        "Stream author does not match the signed-in account",
+      );
     const batch = items.map((raw: unknown) => {
       const item = fields(raw, [
+        "author",
         "scope",
         "block",
         "name",

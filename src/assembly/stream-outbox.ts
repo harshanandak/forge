@@ -8,6 +8,7 @@ import { ForgeFailure } from "../contract/failure.ts";
 import {
   BATCH_SIZE,
   EPOCH_CHANGED,
+  parseStreamBody,
   RevisionConflict,
   type StreamItem,
   type StreamReceipt as Receipt,
@@ -69,20 +70,38 @@ function initialize(db: SqlDatabase, device: string, epoch: string) {
   if (!old) db.run("INSERT INTO cursor VALUES(?,?,0,0)", [device, epoch]);
 }
 
+function screen(key: string, value: unknown) {
+  if (secretShape(key) || (typeof value === "string" && secretShape(value)))
+    throw new Error("Refusing secret in offline edit");
+  if (
+    typeof value === "number" &&
+    (!Number.isFinite(value) ||
+      (Number.isInteger(value) && !Number.isSafeInteger(value)))
+  )
+    throw new Error("Unsafe number in offline edit");
+  return value;
+}
+
+function screenedBody(body: string) {
+  const text = JSON.stringify(parseStreamBody(body), screen);
+  if (secretShape(text)) throw new Error("Refusing secret in offline edit");
+  return text;
+}
+
+function winnerBody(body: string | null) {
+  try {
+    return body === null ? null : screenedBody(body);
+  } catch {
+    return null;
+  }
+}
+
 function enqueue(db: SqlDatabase, device: string, edit: Edit) {
   const sequence = Number(db.get("SELECT sequence FROM cursor")?.sequence) + 1;
   const item = validateStreamItem({ ...edit, device, sequence });
-  function screen(key: string, value: unknown) {
-    if (secretShape(key) || (typeof value === "string" && secretShape(value)))
-      throw new Error("Refusing secret in offline edit");
-    return value;
-  }
+  item.body = screenedBody(item.body);
   const text = JSON.stringify(item, screen);
-  if (
-    secretShape(text) ||
-    secretShape(JSON.stringify(JSON.parse(item.body), screen))
-  )
-    throw new Error("Refusing secret in offline edit");
+  if (secretShape(text)) throw new Error("Refusing secret in offline edit");
   const usage = db.get(
     "SELECT count(*) AS n,total(length(CAST(item AS BLOB))) AS bytes FROM pending",
   );
@@ -182,7 +201,7 @@ async function drain(db: SqlDatabase, send: Sender, device: string) {
       try {
         db.transaction(() =>
           db.run("UPDATE pending SET winner=? WHERE seq=?", [
-            JSON.stringify({ revision, body }),
+            JSON.stringify({ revision, body: winnerBody(body) }),
             first.sequence,
           ]),
         );

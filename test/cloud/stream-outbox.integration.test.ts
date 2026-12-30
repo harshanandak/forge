@@ -522,6 +522,7 @@ function freshFixture() {
     device = "me",
     opts: {
       beforeWrite?: () => void;
+      approver?: string;
       afterRead?: () => void;
       afterAppend?: () => void;
     } = {},
@@ -536,7 +537,7 @@ function freshFixture() {
           db,
           route,
           init.body!,
-          { device, approver: "owner" },
+          { device, approver: opts.approver ?? "owner" },
           true,
           opts.beforeWrite,
         );
@@ -1322,4 +1323,75 @@ test("failed epoch persistence prevents the first append", async () => {
   await expect(box.drain(send)).rejects.toThrow("disk full");
   expect(batches).toEqual([]);
   expect(box.waiting()).toHaveLength(1);
+});
+
+for (const scope of ["user", "project"] as const)
+  test(`same device cannot send another person's ${scope} queue`, async () => {
+    const { open, connect, changes } = freshFixture();
+    const box = await open();
+    box.enqueue("queue", { ...log, scope });
+    await expect(
+      box.drain(connect("me", { approver: "other" })),
+    ).rejects.toThrow("Stream author");
+    expect(changes()).toEqual([]);
+    expect(box.waiting()).toHaveLength(1);
+    await box.drain(connect());
+    await box.drain(connect());
+    expect(changes()).toEqual([{ ...log, scope, device: "me", sequence: 1 }]);
+  });
+
+test("authorless items inherit token identity and a later mismatch blocks the batch", () => {
+  const { db, changes } = freshFixture();
+  const { author: _author, ...legacy } = log;
+  const first = { ...legacy, sequence: 1 };
+  const append = (items: unknown[]) =>
+    streamReply(
+      db,
+      "streams/append",
+      JSON.stringify({ items }),
+      { device: "me", approver: "owner" },
+      true,
+    );
+  const reply = append([first, { ...log, sequence: 2, author: "other" }]);
+  expect(reply.status).toBe(400);
+  expect(JSON.stringify(reply.body)).not.toMatch(/owner|other/);
+  expect(changes()).toEqual([]);
+  expect(append([first]).status).toBe(200);
+  expect(changes()[0]?.author).toBe("owner");
+});
+
+for (const prefix of ["g", "\\u0067"])
+  test(`only screened JSON survives duplicate keys with prefix ${prefix}`, async () => {
+    const { open, send, changes } = fixture();
+    const box = await open();
+    const body = `{"x":"${prefix}hp_${"b".repeat(24)}","x":2.5,"a":1e3}`;
+    box.enqueue("queue", { ...log, body });
+    const clean = '{"x":2.5,"a":1000}';
+    expect(box.waiting()[0]?.item.body).toBe(clean);
+    await box.drain(send);
+    expect(changes()[0]?.body).toBe(clean);
+  });
+
+test("unsafe integers cannot silently round", async () => {
+  const box = await fixture().open();
+  expect(() =>
+    box.enqueue("queue", { ...log, body: "9007199254740993" }),
+  ).toThrow();
+});
+
+test("a secret winner leaves only its revision alongside the pending edit", async () => {
+  const { open, send, write } = fixture();
+  write([
+    {
+      ...record,
+      device: "other",
+      sequence: 2,
+      base: 1,
+      body: JSON.stringify("ghp_" + "b".repeat(24)),
+    },
+  ]);
+  const box = await open();
+  box.enqueue("queue", record);
+  await box.drain(send);
+  expect(box.waiting()[0]?.conflict).toEqual({ revision: 2, body: null });
 });

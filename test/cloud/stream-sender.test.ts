@@ -225,6 +225,7 @@ test("appendIfEpoch sends empty expectedEpoch for initial unbound append", async
       items: [
         {
           scope: item.scope,
+          author: item.author,
           block: item.block,
           name: item.name,
           sequence: item.sequence,
