@@ -410,7 +410,10 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     if (!head) return err("detached");
     if (sec.secretShape(head.branch))
       return err("secret", [head.commit.slice(0, 7)]);
-    if (req.have === head.commit) return frame({ ...head, same: true });
+    if (req.have === head.commit) {
+      if (live() !== dir) return (cached.clear(), err("off"));
+      return frame({ ...head, same: true });
+    }
     const known =
       req.have &&
       (await run(["cat-file", "-e", `${req.have}^{commit}`])).exitCode === 0;

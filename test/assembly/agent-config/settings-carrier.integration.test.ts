@@ -2140,3 +2140,28 @@ test("overlapping settings offers share one preparation", async () => {
     w.cleanup();
   }
 }, 30_000);
+
+test("settings offer rechecks sharing before confirming the same commit", async () => {
+  const { w, ask } = settingsOffer();
+  const create = processes.createProcessPort;
+  const spy = spyOn(processes, "createProcessPort").mockImplementation(
+    (options) => {
+      const port = create(options);
+      return {
+        ...port,
+        run(command, args, settings) {
+          if (args.includes("--verify")) w.enableSettings(null);
+          return port.run(command, args, settings);
+        },
+      };
+    },
+  );
+  try {
+    expect(await ask(encodeSettingsRequest(w.seedSha))).toEqual({
+      error: "off",
+    });
+  } finally {
+    spy.mockRestore();
+    w.cleanup();
+  }
+}, 30_000);
