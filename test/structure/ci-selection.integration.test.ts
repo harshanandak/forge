@@ -1021,7 +1021,7 @@ test.each([
         testedSha: tested,
         mergeBaseSha: ancestor,
         scope: "full",
-        windows: true,
+        windows: path === "package.json",
       });
       if (path === "package.json") {
         expect(result).toMatchObject({
