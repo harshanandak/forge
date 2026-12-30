@@ -504,7 +504,17 @@ export async function selectCloud(
           },
         ]
       : [];
-  const cacheable = CACHED_READS.has(declared) && invoked.cacheReplies === true;
+  const continuation =
+    declared === "issue.list" &&
+    (request.input as { after?: unknown })?.after !== undefined;
+  const cacheable =
+    !continuation &&
+    CACHED_READS.has(declared) &&
+    invoked.cacheReplies === true;
+  const legacyCut = (value: unknown) =>
+    declared === "issue.list" &&
+    (value as { truncated?: boolean })?.truncated === true &&
+    !(value as { next?: string }).next;
   const invalidates = INVALIDATING_WRITES.has(declared);
   const cacheWarnings: Warning[] = [];
   const cacheUnavailable = () => {
@@ -605,7 +615,12 @@ export async function selectCloud(
         readAt,
       );
       const age = hit === undefined ? -1 : readAt - hit.fetchedAt;
-      if (hit !== undefined && age >= 0 && age < CLOUD_REPLY_FRESH_MS) {
+      if (
+        hit !== undefined &&
+        !legacyCut(hit.result) &&
+        age >= 0 &&
+        age < CLOUD_REPLY_FRESH_MS
+      ) {
         await resolveCredential(
           credentials,
           { origin, identity, project },
@@ -892,6 +907,12 @@ export async function selectCloud(
         };
       throw timeout;
     }
+    if (legacyCut(result))
+      cacheWarnings.push({
+        code: "ISSUE_LIST_CURSOR_UNAVAILABLE",
+        message:
+          "This home returned a partial issue list without a cursor. Upgrade the home to continue.",
+      });
     cacheWarnings.push(...orderWarnings);
     const saved = pending;
     if (saved) await confirmWrite((outcome) => saved.clear(outcome));

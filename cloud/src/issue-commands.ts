@@ -455,7 +455,21 @@ export function runCommand(
         : op === "issue.links"
           ? listLinks
           : op === "issue.list"
-            ? listIssues
+            ? (
+                views: IssueViews,
+                input: unknown,
+                now: number,
+                prefix: string,
+              ) =>
+                listIssues(
+                  views,
+                  input,
+                  now,
+                  prefix,
+                  undefined,
+                  undefined,
+                  host.project,
+                )
             : op === "issue.ready"
               ? readyIssues
               : op === "issue.blocked"

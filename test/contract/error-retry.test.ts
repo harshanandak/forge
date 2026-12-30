@@ -132,6 +132,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   INVALID_QUOTA: ["never"],
   ISSUE_NOT_COLLABORATIVE: ["never"],
   ISSUE_NOT_COMPETING: ["never"],
+  ISSUE_LIST_CURSOR_UNAVAILABLE: ["never"],
   ISSUE_TOO_LARGE: ["never"],
   KMS_UNAVAILABLE: ["never"],
   LABEL_ORDER_TOO_LONG: ["never"],

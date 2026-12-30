@@ -8,6 +8,7 @@ import {
   commentsAfter,
   validateCommentsInput,
 } from "./issue-comments.ts";
+import { issueCursor } from "./issue-cursor.ts";
 import { MAX_SCAN_BYTES, MAX_SCAN_ROWS } from "./issue-list.ts";
 import { commentSlotValid, linkSlotValid } from "./v3-authority.ts";
 import {
@@ -654,12 +655,20 @@ function byUpdatedOf(
   return (index.byUpdated ??= buildUpdatedOrder(db, image, index.rows));
 }
 
-function firstAfterId(sorted: readonly IndexedRow[], id: number): number {
+function firstAfterId(
+  sorted: readonly IndexedRow[],
+  id: number | string,
+): number {
   let low = 0;
   let high = sorted.length;
   while (low < high) {
     const mid = (low + high) >>> 1;
-    if (sorted[mid]!.numericId <= id) low = mid + 1;
+    if (
+      typeof id === "string"
+        ? sorted[mid]!.id <= id
+        : sorted[mid]!.numericId <= id
+    )
+      low = mid + 1;
     else high = mid;
   }
   return low;
@@ -695,17 +704,21 @@ function list(
   forceReady = false,
   includeLeaseState = false,
   labelOrder: readonly string[] = [],
+  project?: string,
 ): { items: TrackerItem[]; truncated: boolean; next?: string } {
   configured(prefix);
   if (!isObject(input)) throw fail("INPUT_INVALID", "Invalid issue list input");
-  const { order, after, ...coreInput } = input;
+  const { order, ...query } = input;
+  const paged = project !== undefined && order === undefined;
+  const { after: supplied, ...coreInput } = query;
+  const after = paged ? undefined : supplied;
   if (
     (order !== undefined && order !== "updated" && order !== "id") ||
     (after !== undefined &&
       (typeof after !== "string" || (order !== "updated" && order !== "id")))
   )
     throw fail("INPUT_INVALID", "Invalid issue list input");
-  if (schemas().validate("#", coreInput).length > 0)
+  if (schemas().validate("#", paged ? query : coreInput).length > 0)
     throw fail("INPUT_INVALID", "Invalid issue list input");
   const listOrder = order;
   const cursor =
@@ -720,6 +733,7 @@ function list(
       ? undefined
       : storedId(by.parent, prefix, minted(image));
   const since = by.createdSince === undefined ? 0 : Date.parse(by.createdSince);
+  const position = paged ? issueCursor(project, prefix, query) : undefined;
   const index = issueReadIndex(db, image);
   const statusById = index.statusById;
   const closed = (dep: string) => statusById.get(dep) === "closed";
@@ -820,7 +834,9 @@ function list(
     }
     const source = onlyOpen ? openRowsOf(index) : index.rows;
     const picked: IndexedRow[] = [];
-    for (const row of source) {
+    const start = position?.id ? firstAfterId(source, position.id) : 0;
+    for (let i = start; i < source.length; i++) {
+      const row = source[i]!;
       if (!accepts(row)) continue;
       picked.push(row);
       if (labelOrder.length === 0 && picked.length > limit) break;
@@ -845,7 +861,9 @@ function list(
             ? Date.parse(indexedUpdatedAt(db, image, last))
             : 0,
         )
-      : undefined;
+      : truncated && last
+        ? position?.encode(last.id)
+        : undefined;
   return {
     items: page.map((row) => {
       const value = store.readV3Value(db, image, "record", row.key);
@@ -883,8 +901,20 @@ export function listV3Issues(
   input: unknown,
   now: number,
   prefix: string,
+  project = prefix,
 ) {
-  return list(db, image, input, now, prefix);
+  return list(
+    db,
+    image,
+    input,
+    now,
+    prefix,
+    undefined,
+    false,
+    false,
+    [],
+    project,
+  );
 }
 
 export function readyV3Issues(
