@@ -48,6 +48,7 @@ function makeDeps(root: string, overrides: Partial<UpDeps> = {}): UpDeps {
         valid: true,
         problems: [],
       }),
+    validateTemplate: () => Promise.resolve(),
     importTemplate: (template) => {
       mkdirSync(join(root, ".forge"), { recursive: true });
       writeFileSync(
@@ -128,6 +129,27 @@ test("forge up --dry-run plans setup steps without creating .forge files", async
     repo.close();
   }
 }, 30_000);
+
+test("forge up rejects an unknown template before approval even in check mode", async () => {
+  const repo = tempRepo();
+  try {
+    const deps = makeDeps(repo.root, {
+      validateTemplate: (name) => {
+        throw new Error(`unknown ${name}`);
+      },
+      approveManifest: () => {
+        throw new Error("asked for approval");
+      },
+    });
+    for (const check of [false, true])
+      await expect(runUp(deps, { template: "nope", check })).rejects.toThrow(
+        "unknown nope",
+      );
+    expect(existsSync(join(repo.root, ".forge"))).toBe(false);
+  } finally {
+    repo.close();
+  }
+});
 
 test("forge up asks approval before writing anything so refusal leaves no files", async () => {
   const repo = tempRepo();
@@ -518,6 +540,16 @@ test("forge up --check exits incomplete until setup is done, and writes nothing"
   try {
     const step = (envelope: { result: UpResult }, id: string) =>
       envelope.result.steps.find((item) => item.id === id)?.status;
+    for (const flags of [[], ["--check"]])
+      expect(
+        invokeUp(repo.root, "--template", "nope", ...flags).envelope,
+      ).toMatchObject({
+        ok: false,
+        error: {
+          code: "INPUT_INVALID",
+          message: "no installed template is named nope",
+        },
+      });
     const fresh = invokeUp(repo.root, "--check");
     expect(fresh.code).toBe(2);
     expect(fresh.envelope).toMatchObject({
@@ -617,6 +649,9 @@ test("forge up --check plans the same storage step a real run reports", async ()
   const repo = tempRepo();
   try {
     initProjectManifest(repo.root);
+    expect((await runUp(makeDeps(repo.root), { check: true })).next).toContain(
+      "forge up",
+    );
     const storage = async (check: boolean) =>
       (await runUp(makeDeps(repo.root), { check })).steps.find(
         (step) => step.id === "storage",
