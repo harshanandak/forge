@@ -3,7 +3,7 @@
   "properties": {
     "full": {
       "type": "boolean",
-      "description": "Return every command's declaration, docs and schemas instead of its name and first summary sentence."
+      "description": "Return each command's declaration, docs and schemas instead of its name and summary."
     }
   },
   "additionalProperties": false
