@@ -1326,7 +1326,7 @@ async function previewTree(
   const incoming = await tree(target);
   if (from) {
     const entries = new Map<string, string>();
-    const register = (path: string, check: boolean) => {
+    for (const [path, file] of incoming) {
       for (
         let end = path.length;
         end > 0;
@@ -1336,16 +1336,13 @@ async function previewTree(
         const key = name.toLowerCase();
         const entry = end === path.length ? name : name + "/";
         const previous = entries.get(key);
-        if (check && previous && previous !== entry)
+        if (previous && previous !== entry)
           conflict(
             `Conflicting file or folder ${visible(path)} and ${visible(previous)}.`,
           );
         if (previous === entry) break;
         entries.set(key, entry);
       }
-    };
-    for (const path of local.keys()) register(path, false);
-    for (const [path, file] of incoming) {
       if (
         local.get(path)?.id === file.id &&
         local.get(path)?.mode === file.mode
@@ -1373,7 +1370,6 @@ async function previewTree(
           "INPUT_INVALID",
           `Rename Windows-incompatible path ${visible(path)} before preview.`,
         );
-      register(path, true);
     }
   }
   const removed = new Map<string, string[]>();

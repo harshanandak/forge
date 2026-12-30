@@ -158,7 +158,7 @@ const bundleFrame = (meta: object, piece: Uint8Array = Buffer.alloc(0)) =>
     piece,
   ]);
 
-async function makeWorld(folder = "") {
+async function makeWorld(folder = "", tracked?: string) {
   const work = realpathSync.native(
     mkdtempSync(join(tmpdir(), "forge-settings-receive-")),
   );
@@ -170,6 +170,7 @@ async function makeWorld(folder = "") {
   git(work, gitHome, ["init", "--bare", "-b", "main", bare]);
   writeText(join(seed, folder, "agent-config.yaml"), MANIFEST);
   writeText(join(seed, folder, BEHAVIOR), "Be direct.\n");
+  if (tracked) writeText(join(seed, folder, tracked), "original\n");
   git(seed, gitHome, ["init", "-b", "main"]);
   git(seed, gitHome, ["config", "user.name", "Seed"]);
   git(seed, gitHome, ["config", "user.email", "seed@example.test"]);
@@ -1085,3 +1086,103 @@ test("a held dead pull folder is retried on the next device preview", async () =
     w.cleanup();
   }
 });
+
+for (const [oldPath, nextPath] of [
+  ["item", "item/child.md"],
+  ["item/child.md", "item"],
+  ["Notes.md", "notes.md"],
+] as const) {
+  test(`device pull replaces tracked ${oldPath} with ${nextPath}`, async () => {
+    const w = await makeWorld("", oldPath);
+    using _home = spyOn(os, "homedir").mockReturnValue(w.laptopHome);
+    const stop = await w.startServer();
+    try {
+      expect((await w.runSetup("setup.init")).ok).toBe(true);
+      git(w.deskRepo, w.gitHome, ["rm", oldPath]);
+      writeText(join(w.deskRepo, nextPath), "replacement\n");
+      const after = w.commitDesk("Be direct.\n", "replace tracked entry");
+      expect(
+        await w.runSetup("setup.pull", { from: "desk", apply: true }),
+      ).toMatchObject({
+        ok: true,
+        result: { after },
+      });
+      expect(readFileSync(join(w.laptopRepo, nextPath), "utf8")).toBe(
+        "replacement\n",
+      );
+    } finally {
+      await stop();
+      w.cleanup();
+    }
+  });
+}
+
+test("device pull refuses a case collision with an unchanged incoming file", async () => {
+  const w = await makeWorld("", "notes.md");
+  using _home = spyOn(os, "homedir").mockReturnValue(w.laptopHome);
+  const stop = await w.startServer();
+  try {
+    expect((await w.runSetup("setup.init")).ok).toBe(true);
+    const blob = git(w.deskRepo, w.gitHome, [
+      "rev-parse",
+      "HEAD:notes.md",
+    ]).trim();
+    git(w.deskRepo, w.gitHome, [
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      "100644",
+      blob,
+      "Notes.md",
+    ]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "add case collision"]);
+    const result = await w.runSetup("setup.pull", { from: "desk" });
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "INPUT_CONFLICT" },
+    });
+    expect(!result.ok && result.error.message).toContain(
+      "Conflicting file or folder",
+    );
+  } finally {
+    await stop();
+    w.cleanup();
+  }
+});
+
+for (const kind of ["ignored", "untracked"]) {
+  for (const name of ["notes.md", "Notes.md"]) {
+    test.skipIf(
+      name === "Notes.md" &&
+        process.platform !== "win32" &&
+        process.platform !== "darwin",
+    )(
+      `device pull protects ${kind} ${name} from incoming notes.md`,
+      async () => {
+        const w = await makeWorld();
+        using _home = spyOn(os, "homedir").mockReturnValue(w.laptopHome);
+        const stop = await w.startServer();
+        try {
+          expect((await w.runSetup("setup.init")).ok).toBe(true);
+          writeText(join(w.deskRepo, "notes.md"), "incoming\n");
+          w.commitDesk("Be direct.\n", "add notes");
+          if (kind === "ignored")
+            writeText(join(w.laptopRepo, ".git/info/exclude"), name + "\n");
+          const local = join(w.laptopRepo, name);
+          writeText(local, "mine\n");
+          expect(
+            await w.runSetup("setup.pull", { from: "desk", apply: true }),
+          ).toMatchObject({
+            ok: false,
+            error: { code: "INPUT_CONFLICT" },
+          });
+          expect(readFileSync(local, "utf8")).toBe("mine\n");
+          expect(w.stateOf().head).toBe(w.seedSha);
+        } finally {
+          await stop();
+          w.cleanup();
+        }
+      },
+    );
+  }
+}
