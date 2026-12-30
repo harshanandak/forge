@@ -12,17 +12,11 @@
   "cloud/src/issue-claim.ts": {
     "work": 3
   },
-  "cloud/src/issue-close.ts": {
-    "work": 1
-  },
   "cloud/src/issue-commands.ts": {
     "work": 2
   },
   "cloud/src/issue-comment.ts": {
     "work": 3
-  },
-  "cloud/src/issue-comments.ts": {
-    "work": 2
   },
   "cloud/src/issue-create.ts": {
     "work": 3
@@ -35,9 +29,6 @@
   },
   "cloud/src/issue-link.ts": {
     "work": 3
-  },
-  "cloud/src/issue-read.ts": {
-    "work": 6
   },
   "cloud/src/issue-update.ts": {
     "work": 3
@@ -74,9 +65,6 @@
   },
   "cloud/src/v3-preflight.ts": {
     "work": 3
-  },
-  "cloud/src/v3-reads.ts": {
-    "work": 1
   },
   "cloud/src/v3-record-transitions.ts": {
     "work": 1

@@ -1,3 +1,4 @@
+import { hosted } from "./hosted-registration.ts";
 import type { TrackerItem } from "../../src/generated/types.ts";
 import type { SqlRow } from "../../src/ports/store.ts";
 import { issueCursor } from "./issue-cursor.ts";
@@ -10,7 +11,6 @@ import {
   issueRecord,
   leaseOf,
   minted,
-  schemas,
   shownId,
   shownItem,
   storedId,
@@ -108,7 +108,7 @@ export function listIssues(
   configured(prefix);
   const paged = ready === undefined && mode === undefined;
   if (
-    schemas().validate("#", input).length > 0 ||
+    !hosted.records("work").listValid(input) ||
     (!paged && (input as Input).after !== undefined)
   )
     throw fail("INPUT_INVALID", "Invalid issue list input");

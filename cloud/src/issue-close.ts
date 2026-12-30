@@ -4,7 +4,6 @@
 // (recorded as a refusal), then in the transaction a competing issue with no selection is refused after the
 // lease is checked (an empty write fenced on the lease), then a missing reason, then the fenced write.
 // Those refusals roll back and are not recorded. The lease stays held after the close, as locally.
-import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { StateOwner } from "../../src/core/state/index.ts";
 import type { TrackerItem } from "../../src/generated/types.ts";
@@ -21,12 +20,6 @@ import { fence, heldReplay, shownWrite } from "./issue-update.ts";
 import { boundedResult, receipted, type WriteCall } from "./issue-write.ts";
 
 const NAMESPACE = "forge/work";
-const close = manifest.operations["issue.close"];
-if (
-  close.input !== "schemas/CloseInput.json" ||
-  close.output !== "schemas/TrackerItem.json"
-)
-  throw new Error("issue.close no longer declares its input and output");
 interface Fields {
   id: string;
   reason?: string | undefined;

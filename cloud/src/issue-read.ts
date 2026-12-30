@@ -1,20 +1,12 @@
+import { hosted } from "./hosted-registration.ts";
 // Reads one work issue from the state tables and writes nothing: read-only views, only the fixed
 // SELECTs below, every stored value untrusted (bytes bounded before a body is loaded, identity
 // checked against the key the server derived). Caller text only becomes a bound SQL value, and
 // only after it matches `<prefix>-<digits>`.
-import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
-import CloseInput from "../../src/blocks/work/schemas/CloseInput.json" with { type: "json" };
-import config from "../../src/blocks/work/schemas/config.json" with { type: "json" };
-import ItemRef from "../../src/blocks/work/schemas/ItemRef.json" with { type: "json" };
-import ListItemsInput from "../../src/blocks/work/schemas/ListItemsInput.json" with { type: "json" };
-import TrackerItemSchema from "../../src/blocks/work/schemas/TrackerItem.json" with { type: "json" };
 import { ForgeFailure } from "../../src/contract/failure.ts";
-import {
-  SchemaRegistry,
-  validateWithSchema,
-} from "../../src/contract/schema.ts";
-import { parseUntrustedJson } from "../../src/contract/untrusted.ts";
+import { SchemaRegistry } from "../../src/contract/schema.ts";
 import { SCHEMA_DOCUMENTS } from "../../src/generated/schemas.ts";
+import { parseUntrustedJson } from "../../src/contract/untrusted.ts";
 import type { TrackerItem } from "../../src/generated/types.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { INDEX_PAGE, INDEX_STATUS, MAX_RECORD_BYTES } from "./issue-index.ts";
@@ -67,19 +59,10 @@ export interface IssueViews {
   readonly leases: SqlDatabase | undefined;
 }
 type Json = Record<string, unknown>;
-if (manifest.operations["issue.show"].input !== "schemas/ItemRef.json")
-  throw new Error("issue.show no longer declares schemas/ItemRef.json");
-if (manifest.operations["issue.show"].output !== "schemas/TrackerItem.json")
-  throw new Error("issue.show no longer declares schemas/TrackerItem.json");
-let registry: SchemaRegistry | undefined;
-/** The declared schemas, built once: the shared documents and the list input. */
-export const schemas = (): SchemaRegistry =>
-  (registry ??= new SchemaRegistry([...SCHEMA_DOCUMENTS, ListItemsInput]));
-const { leaseGeneration: _namedInContext, ...closeProperties } =
-  CloseInput.properties;
-const CommandCloseInput = { ...CloseInput, properties: closeProperties };
+const registry = new SchemaRegistry(SCHEMA_DOCUMENTS);
+export const schemas = () => registry;
 export const validateCloseInput = (input: unknown) =>
-  validateWithSchema(CommandCloseInput, input);
+  hosted.records("work").validateClose(input);
 export const fail = (code: string, message: string): ForgeFailure =>
   new ForgeFailure({ code, message, retry: "never" });
 export const invalid = () => fail("INTERNAL", "Stored issue is not valid");
@@ -88,7 +71,7 @@ const object = (value: unknown): value is Json =>
 
 /** The server's own prefix setting, checked with the work block's idPrefix rule before any input. */
 export function configured(prefix: unknown): void {
-  if (validateWithSchema(config.properties.idPrefix, prefix).length > 0)
+  if (!hosted.records("work").prefixValid(prefix))
     throw fail("UNAVAILABLE", "Server configuration is not valid");
 }
 
@@ -185,7 +168,7 @@ export function readIssue(
   prefix: string,
 ): TrackerItem {
   configured(prefix);
-  if (schemas().validate(ItemRef.$ref, input).length > 0)
+  if (!hosted.records("work").refValid(input))
     throw fail("INPUT_INVALID", "input must be { id } with a valid issue id");
   const { id: given } = input as { id: string };
   const id = storedId(given, prefix, minted(views.records));
@@ -259,9 +242,8 @@ export function shownItem(
     ...(holds(lease, now) ? { lease } : {}),
   };
   // Everything projected above, including the wrapper's revision and updatedAt and the live lease.
-  if (schemas().validate(TrackerItemSchema.$ref, item).length > 0)
-    throw invalid();
-  return item as unknown as TrackerItem;
+  if (!hosted.records("work").itemValid(item)) throw invalid();
+  return item;
 }
 
 export const gone = (given: string) =>

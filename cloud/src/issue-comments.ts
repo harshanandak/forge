@@ -1,8 +1,5 @@
-import CommentsInput from "../../src/blocks/work/schemas/comments.input.json" with { type: "json" };
-import CommentsOutput from "../../src/blocks/work/schemas/comments.output.json" with { type: "json" };
-import { SchemaRegistry } from "../../src/contract/schema.ts";
+import { hosted } from "./hosted-registration.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
-import { SCHEMA_DOCUMENTS } from "../../src/generated/schemas.ts";
 import { MAX_SCAN_ROWS } from "./issue-list.ts";
 import {
   commentRecord,
@@ -24,16 +21,6 @@ export const COMMENTS_PAGE_BYTES =
   MAX_SHOW_RESPONSE_BYTES - COMMENTS_ENVELOPE_HEADROOM;
 const encoder = new TextEncoder();
 
-let inputRegistry: SchemaRegistry | undefined;
-let outputRegistry: SchemaRegistry | undefined;
-const inputs = (): SchemaRegistry =>
-  (inputRegistry ??= new SchemaRegistry([...SCHEMA_DOCUMENTS, CommentsInput]));
-const outputs = (): SchemaRegistry =>
-  (outputRegistry ??= new SchemaRegistry([
-    ...SCHEMA_DOCUMENTS,
-    CommentsOutput,
-  ]));
-
 export interface CommentsQuery {
   readonly id: string;
   readonly limit?: number;
@@ -41,7 +28,7 @@ export interface CommentsQuery {
 }
 
 export function validateCommentsInput(input: unknown): CommentsQuery {
-  if (inputs().validate("#", input).length > 0)
+  if (!hosted.records("work").commentsValid(input))
     throw fail(
       "INPUT_INVALID",
       "input must be { id, limit?, cursor? } with a valid issue id",
@@ -124,6 +111,6 @@ export function listComments(
         cursor: last!,
       }
     : { records };
-  if (outputs().validate("#", result).length > 0) throw invalid();
+  if (!hosted.records("work").commentsResultValid(result)) throw invalid();
   return result;
 }
