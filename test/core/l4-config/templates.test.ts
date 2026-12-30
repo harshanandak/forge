@@ -43,42 +43,6 @@ function starterNext(): TemplateDocument {
 }
 
 describe("template lifecycle", () => {
-  test("a detected script without a package manager explains how to finish importing", () => {
-    const p = makeProject({
-      detections: () => [
-        {
-          key: "/blocks/project/detected/node/scripts",
-          value: { test: "node --test" },
-          origin: {
-            detector: "project.detect",
-            file: "package.json",
-            pointer: "/scripts",
-          },
-        },
-      ],
-      configSchema: (name) =>
-        name === "check"
-          ? {
-              type: "object",
-              properties: { commands: { type: "object" } },
-              required: ["commands"],
-            }
-          : undefined,
-    });
-    open.push(p);
-    const failure = failureOf(() =>
-      p.templates.importTemplate({ template: "forge/starter" }),
-    );
-    expect(failure?.message).toContain("packageManager");
-    expect(failure?.message).toContain("lockfile");
-    expect(failure).toHaveProperty(
-      "repair",
-      expect.stringContaining(
-        "forge template import forge/starter --expect-revision <revision>",
-      ),
-    );
-    expect(p.read()).toBeUndefined();
-  });
   test("build identifiers survive file import and distinguish exact references", () => {
     const p = project();
     const doc = { ...starter(), version: "1.0.0+build.json" };

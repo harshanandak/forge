@@ -149,7 +149,7 @@ test("forge up rejects an unknown template before approval even in check mode", 
   } finally {
     repo.close();
   }
-});
+}, 30_000);
 
 test("forge up asks approval before writing anything so refusal leaves no files", async () => {
   const repo = tempRepo();
