@@ -104,8 +104,8 @@ export const counterfactuals: readonly Counterfactual[] = [
   {
     // Another project's notes would come back as if they were the caller's own.
     file: "blocks/memory/index.cjs",
-    from: "return projectSource(found.identity, found.state, true);",
-    to: "return projectSource(found.identity, found.state, false);",
+    from: "return projectSource(services, found.identity, found.state, true);",
+    to: "return projectSource(services, found.identity, found.state, false);",
     journey: "levels",
     evidence: "pulled notes are read-only",
   },
