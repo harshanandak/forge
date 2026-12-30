@@ -55,14 +55,14 @@ test.skipIf(process.platform !== "win32")(
   "a listed SQLite journal pending deletion no longer needs owner verification",
   async () => {
     const { default: koffi } = await import("koffi");
-    const kernel = koffi.load("kernel32.dll");
-    const open = kernel.func(
+    const kernel32 = koffi.load("kernel32.dll");
+    const open = kernel32.func(
       "intptr_t __stdcall CreateFileW(str16,uint32_t,uint32_t,void*,uint32_t,uint32_t,void*)",
     );
-    const dispose = kernel.func(
+    const dispose = kernel32.func(
       "bool __stdcall SetFileInformationByHandle(intptr_t,int,void*,uint32_t)",
     );
-    const close = kernel.func("bool __stdcall CloseHandle(intptr_t)");
+    const close = kernel32.func("bool __stdcall CloseHandle(intptr_t)");
     const root = mkdtempSync(join(tmpdir(), "side-"));
     const file = join(root, "serve.lock.sqlite-journal");
     const held = openSync(file, "w+");
