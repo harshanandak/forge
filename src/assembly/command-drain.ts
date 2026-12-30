@@ -1,3 +1,4 @@
+import { ForgeFailure } from "../contract/failure.ts";
 import { resolveCredential } from "./cloud-credential.ts";
 import { createStoredEditClient } from "./cloud-state-client.ts";
 import type { CommandOutbox } from "./command-outbox.ts";
@@ -77,10 +78,18 @@ export async function drainCommands(options: Options): Promise<Report> {
         box.block(ref, reason);
         row.state = "blocked";
       }
-      const current = await Promise.race([
-        expired,
-        resolveCredential(credentials, key, now()),
-      ]).catch(() => undefined);
+      let current: Awaited<ReturnType<typeof resolveCredential>> | undefined;
+      try {
+        current = await Promise.race([
+          expired,
+          resolveCredential(credentials, key, now()),
+        ]);
+      } catch (error) {
+        if (signal.aborted) return finish(stop());
+        const ended =
+          error instanceof ForgeFailure && error.error.code.startsWith("AUTH_");
+        return finish(ended ? "sign_in_ended" : "unavailable");
+      }
       if (signal.aborted) return finish(stop());
       if (!current) return finish("sign_in_ended");
       if (entry.tokenId !== current.id || session.device !== current.device) {
@@ -133,7 +142,11 @@ export async function drainCommands(options: Options): Promise<Report> {
           block("Home refused the command");
           break;
         case "deadline_passed":
-          block("not delivered in time");
+          block(
+            entry.state === "attempting"
+              ? "may have arrived, check before sending again"
+              : "not delivered in time",
+          );
           break;
         case "epoch_changed":
           block("Home was restored, check it before sending again");

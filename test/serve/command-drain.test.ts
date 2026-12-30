@@ -1,8 +1,10 @@
 import { expect, test, setDefaultTimeout, afterEach } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createV3Host } from "../../cloud/src/serve-bridge.ts";
+import { sealOf, signToken } from "../../cloud/src/v3-seal.ts";
 import { createCloudHttp } from "../../src/adapters/http/index.ts";
 import { cloudCommandPolicy } from "../../src/assembly/cloud-state-client.ts";
 import { openCommandOutbox } from "../../src/assembly/command-outbox.ts";
@@ -17,7 +19,7 @@ afterEach(async () => {
   await cleanup.pop()?.();
 });
 
-async function fixture() {
+async function fixture(ttlMs = 3600000) {
   const root = mkdtempSync(join(tmpdir(), "forge-drain-"));
   const box = await openCommandOutbox(root);
   const db = makeDatabase();
@@ -38,7 +40,7 @@ async function fixture() {
   const token = await host.tokens.issue(
     db,
     seal,
-    { device: "laptop", session: "s1", ttlMs: 3600000 },
+    { device: "laptop", session: "s1", ttlMs },
     now,
   );
   const { tokenId, device, session, expiresAt } = token;
@@ -46,6 +48,7 @@ async function fixture() {
   const control = {
     time: now,
     drop: false,
+    late: false,
     old: false,
     restore: false,
     cancel: false,
@@ -61,6 +64,7 @@ async function fixture() {
       if (control.old) return new Response(null, { status: 404 });
       if (write) {
         control.posts++;
+        if (control.late) control.time = now + 86400000 + 60000;
         if (control.restore) host.sync.rotateEpoch(db);
       }
       try {
@@ -118,19 +122,42 @@ async function fixture() {
       },
       () => true,
     );
-  const run = () =>
+  const credentials = {
+    lookup: () => ({ id: tokenId, device, token: token.token }),
+  };
+  const run = (override?: typeof credentials) =>
     drainCommands({
       box,
       key,
       http,
       signal: abort.signal,
       now: () => now,
-      credentials: {
-        lookup: () => ({ id: tokenId, device, token: token.token }),
-      },
+      credentials: override ?? credentials,
       validate: (_op, side) => side === "input" || control.valid,
     });
   const head = () => host.sync.info(db, seal)!.head;
+  function extendToken(to: number) {
+    const row = db.get("SELECT * FROM cloud_v3_tokens WHERE id=?", [tokenId]);
+    if (!row) throw new Error("token missing");
+    const scope = createHash("sha256").update(seal, "utf8").digest("hex");
+    const sealed = sealOf({ V3_SEAL_KEY: seal }, { toString: () => scope });
+    const fields = {
+      id: tokenId,
+      hash: String(row.hash),
+      device: String(row.device),
+      session: String(row.session),
+      agent: row.agent === null ? null : String(row.agent),
+      harness: row.harness === null ? null : String(row.harness),
+      expiresAt: to,
+      revokedAt: row.revoked_at === null ? null : Number(row.revoked_at),
+      approver: row.approver === null ? null : String(row.approver),
+    };
+    db.run("UPDATE cloud_v3_tokens SET expires_at=?, mac=? WHERE id=?", [
+      to,
+      signToken(sealed, fields),
+      tokenId,
+    ]);
+  }
   async function seed() {
     const ref = enqueue();
     await run();
@@ -139,7 +166,18 @@ async function fixture() {
       throw new Error("seed failed: " + entry?.state);
     return entry.permanentId;
   }
-  return { box, run, control, head, enqueue, seed, now, expiresAt, note };
+  return {
+    box,
+    run,
+    control,
+    head,
+    enqueue,
+    seed,
+    now,
+    expiresAt,
+    note,
+    extendToken,
+  };
 }
 
 for (const fault of ["drop", "sent", "invalid", "before"]) {
@@ -205,7 +243,9 @@ test("expired attempts still ask Home and changed credentials never send", async
   box.attempt(late, now - 100, now - 1);
   const changed = enqueue(undefined, "other");
   expect((await run()).blocked).toBe(2);
-  expect(box.get(late)).toMatchObject({ reason: "not delivered in time" });
+  expect(box.get(late)).toMatchObject({
+    reason: "may have arrived, check before sending again",
+  });
   expect(box.get(changed)?.state).toBe("blocked");
   expect(control.posts).toBe(1);
 });
@@ -266,6 +306,70 @@ test("one batch stops at 25 and the next pass skips blocked rows", async () => {
   expect(await run()).toMatchObject({ state: "limit", blocked: 25, sent: 0 });
   expect(await run()).toMatchObject({ state: "complete", blocked: 0, sent: 1 });
   expect(control.posts).toBe(1);
+});
+
+test("an expired retry is reported as possibly delivered", async () => {
+  const {
+    box,
+    run,
+    control,
+    head,
+    enqueue,
+    seed,
+    now,
+    expiresAt,
+    extendToken,
+  } = await fixture();
+  const ref = enqueue(await seed());
+  const start = head();
+  control.drop = true;
+  expect((await run()).state).toBe("unknown");
+  expect(head()).toBe(start + 1);
+  extendToken(now + 86400000);
+  control.drop = false;
+  control.time = expiresAt + 1;
+  expect(await run()).toMatchObject({
+    state: "complete",
+    blocked: 1,
+    entries: [{ ref, state: "blocked" }],
+  });
+  expect(box.get(ref)).toMatchObject({
+    state: "blocked",
+    reason: "may have arrived, check before sending again",
+  });
+  expect(head()).toBe(start + 1);
+});
+
+test("a first attempt with a passed deadline keeps the old reason", async () => {
+  const { box, run, control, enqueue } = await fixture(2 * 86400000);
+  const ref = enqueue();
+  control.late = true;
+  expect(await run()).toMatchObject({
+    state: "complete",
+    blocked: 1,
+    entries: [{ ref, state: "blocked" }],
+  });
+  expect(box.get(ref)).toMatchObject({
+    state: "blocked",
+    reason: "not delivered in time",
+  });
+});
+
+test("an unavailable credential store ends the pass and leaves the entry unchanged", async () => {
+  const { box, run, control, enqueue } = await fixture();
+  const ref = enqueue();
+  const result = await run({
+    lookup: () => {
+      throw new ForgeFailure({
+        code: "UNAVAILABLE",
+        message: "The credential store is unavailable.",
+        retry: "never",
+      });
+    },
+  });
+  expect(result).toMatchObject({ state: "unavailable", blocked: 0 });
+  expect(box.get(ref)?.state).toBe("waiting");
+  expect(control.posts).toBe(0);
 });
 
 test("Home returns an existing note receipt after its guard expired", async () => {
