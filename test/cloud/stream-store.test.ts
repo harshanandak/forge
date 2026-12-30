@@ -1033,12 +1033,14 @@ test("reclaim drops to at most three quarters of the limit and the next append d
 });
 
 test("rotation checks the format of a stream-only home", () => {
-  const { db, write } = fixture();
+  const { db, sql, write } = fixture();
   write(record);
   const before = streamState(db);
   stampFormat(db, 99);
+  const image = sql.serialize();
   expect(() => createV3Host().sync.rotateEpoch(db)).toThrow("older");
   expect(streamState(db)).toBe(before);
+  expect(sql.serialize()).toEqual(image);
 });
 test("stream admission scales with the portable export budget", () => {
   expect(streamChangeBudget(EXPORT_BYTES)).toBe(STREAM_LIMITS.changeBytes);

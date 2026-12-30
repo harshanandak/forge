@@ -584,6 +584,16 @@ export function checkServeFormat(storage: ReadableStorage, version?: number) {
     });
 }
 
+function checkFormat(db: SqlDatabase) {
+  checkServeFormat({
+    sql: {
+      exec: (sql, ...bindings) => ({
+        toArray: () => eagerExec(db, sql, bindings),
+      }),
+    },
+  });
+}
+
 function stateFor(db: SqlDatabase): HostState {
   const state = storageState(db);
   checkServeFormat(state.storage);
@@ -1245,15 +1255,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       }
       return { id };
     },
-    checkFormat(db) {
-      checkServeFormat({
-        sql: {
-          exec: (sql, ...bindings) => ({
-            toArray: () => eagerExec(db, sql, bindings),
-          }),
-        },
-      });
-    },
+    checkFormat,
     async authorize(db, sealText, presented, now, project) {
       const parts = await tokenParts(presented);
       const readable = states.get(db)?.db ?? savepointTransactions(db);
@@ -1359,11 +1361,12 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       return stateFor(db).presence.sweep(now);
     },
     rotateEpoch(db) {
-      const target = stateFor(db).db;
-      if (!hasV3Root(target)) {
-        rotateStreamEpoch(target);
+      if (!hasV3Root(db)) {
+        checkFormat(db);
+        rotateStreamEpoch(db);
         return;
       }
+      const target = stateFor(db).db;
       target.transaction(() => {
         rotateStreamEpoch(target);
         target.run(
