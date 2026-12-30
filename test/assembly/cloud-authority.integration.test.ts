@@ -1051,28 +1051,52 @@ for (const op of ["lane.show", "lane.status"])
       },
     ));
 
-test("a connected project rejects invalid issue ids before sending a request", () =>
-  using({ config: yaml({ config: { idPrefix: "beta" } }) }, async (r) => {
-    for (const [id, message] of [
-      [
-        "alpha-1",
-        "Unknown id prefix alpha in alpha-1; this project's ids carry beta",
-      ],
-      [
-        "nonsense",
-        'Invalid issue id "nonsense"; expected <prefix>-<n> (for example beta-1)',
-      ],
-    ] as const) {
+const renamedProject = yaml({ config: { idPrefix: "beta" } });
+
+test("connected issue show resolves a prefix used before the project was renamed", () =>
+  using({ config: renamedProject }, async (r) => {
+    expect(
+      await r.assembly.catalog.invoke(
+        r.request("issue.show", { id: "alpha-1" }),
+      ),
+    ).toMatchObject({ ok: true, result: ISSUE });
+    expect(r.net.calls[0]?.body).toMatchObject({ input: { id: "alpha-1" } });
+  }));
+
+test("connected issue show explains an unknown prefix after cloud refusal", () =>
+  using(
+    { config: renamedProject, steps: [() => refusing("INPUT_INVALID")] },
+    async (r) => {
       expect(
-        await r.assembly.catalog.invoke(r.request("issue.show", { id })),
+        await r.assembly.catalog.invoke(
+          r.request("issue.show", { id: "alpha-1" }),
+        ),
       ).toMatchObject({
         ok: false,
         error: {
           code: "INPUT_INVALID",
-          message,
+          message:
+            "Unknown id prefix alpha in alpha-1; this project's ids carry beta",
         },
       });
-    }
+      expect(r.net.calls).toHaveLength(1);
+    },
+  ));
+
+test("connected issue show rejects malformed ids without a request", () =>
+  using({ config: renamedProject }, async (r) => {
+    expect(
+      await r.assembly.catalog.invoke(
+        r.request("issue.show", { id: "nonsense" }),
+      ),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "INPUT_INVALID",
+        message:
+          'Invalid issue id "nonsense"; expected <prefix>-<n> (for example beta-1)',
+      },
+    });
     expect(r.net.calls).toHaveLength(0);
   }));
 

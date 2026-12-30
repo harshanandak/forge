@@ -7,10 +7,8 @@ import { ForgeFailure } from "../../src/contract/failure.ts";
 
 setDefaultTimeout(5_000);
 
-test("connected issue reads explain malformed and foreign ids using only a known project prefix", () => {
-  expect(() => checkConnectedIssueId("alpha-1", "beta")).toThrow(
-    "Unknown id prefix alpha in alpha-1; this project's ids carry beta",
-  );
+test("connected issue reads explain malformed ids using only a known project prefix", () => {
+  checkConnectedIssueId("alpha-1", "beta");
   expect(() => checkConnectedIssueId("nonsense", "beta")).toThrow(
     'Invalid issue id "nonsense"; expected <prefix>-<n> (for example beta-1)',
   );

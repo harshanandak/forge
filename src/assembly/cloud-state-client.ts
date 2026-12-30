@@ -104,10 +104,12 @@ const reasonMessages: Readonly<Record<CloudRefusalReasonId, string>> =
       "The cloud project contains an unregistered storage table. Ask the project owner to inspect the store.",
   });
 
+export const invalidCloudInput = "The Forge cloud rejected the command input.";
+
 const refusalMessages = Object.freeze({
   APPROVAL_REQUIRED:
     "Owner approval is still required. Run lane resume without an approval to get a new request.",
-  INPUT_INVALID: "The Forge cloud rejected the command input.",
+  INPUT_INVALID: invalidCloudInput,
   CONTEXT_MISSING: "The request is missing required context.",
   UNKNOWN_COMMAND: "This command is unavailable in the Forge cloud.",
   NOT_FOUND: "The requested item was not found in the Forge cloud.",
