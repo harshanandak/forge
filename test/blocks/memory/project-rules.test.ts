@@ -325,6 +325,9 @@ test("an unreadable project rule list says the note was saved and how to repair 
     expect(message).toMatch(
       /note was saved.*does not load yet.*memory convert --confirm-rules --level project/i,
     );
+    expect(() => upgrade.seal(true, {})).toThrow(
+      /^INPUT_INVALID: Rule confirmation failed.*unreadable/i,
+    );
     expect(message).toContain(`memory-rules-${id}`);
     expect(message).not.toContain(dir);
     expect(existsSync(file + ".strict")).toBe(false);
