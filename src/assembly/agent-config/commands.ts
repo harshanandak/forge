@@ -1933,7 +1933,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
             ),
             warn: (message) =>
               warnings.push({
-                code: "OBLIGATION_RECHECK_UNAVAILABLE",
+                code: "UNAVAILABLE",
                 message,
               }),
           }),
