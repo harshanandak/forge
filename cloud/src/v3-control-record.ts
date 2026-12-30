@@ -33,13 +33,18 @@ export function storedControl(
       (!time(global.stopAll) || global.resumeAllEpoch === global.epoch))
   )
     return false;
-  if (!scope) return issue === undefined;
+  if (
+    scope &&
+    (keysOf(scope) !== "id" || !text(scope.id) || !/^work-\d+$/.test(scope.id))
+  )
+    return false;
+  if (issue == null) return true;
   return (
     isObject(issue) &&
     keysOf(issue) === "epoch,id,incarnation,stoppedAt,version" &&
     issue.version === 1 &&
     issue.incarnation === global.incarnation &&
-    issue.id === scope.id &&
+    (!scope || issue.id === scope.id) &&
     text(issue.id) &&
     /^work-\d+$/.test(issue.id) &&
     isNat(issue.epoch) &&

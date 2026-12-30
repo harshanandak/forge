@@ -1,3 +1,4 @@
+import { storedControl } from "./v3-control-record.ts";
 import { hosted } from "./hosted-registration.ts";
 import {
   canonicalJson,
@@ -390,7 +391,6 @@ function witnessMatches(
   );
 }
 
-import { storedControl } from "./v3-control-record.ts";
 function controlSlotValid(key: string, value: Record<string, unknown>) {
   const valid =
     key === "global"
