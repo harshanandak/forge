@@ -3,7 +3,7 @@ import { join } from "node:path";
 import * as io from "../../adapters/fs/durable-io.ts";
 import { nodeConfigFiles } from "../../adapters/fs/index.ts";
 import * as sec from "../../blocks/agent-config/secrets.ts";
-import { scanFileBytes } from "../../blocks/agent-config/source.ts";
+import { PIN_PATH, scanFileBytes } from "../../blocks/agent-config/source.ts";
 import { digest } from "../../core/trust/index.ts";
 import { MESSAGE_BYTES } from "../artifact-transfer/format.ts";
 import { readLiveMeshNodeConfig } from "../mesh-config.ts";
@@ -15,10 +15,50 @@ export const SETTINGS_BUNDLE_BYTES: number = 8 * 1024 * 1024;
 const HARDENED = [
   "--no-optional-locks",
   "--no-replace-objects",
-  ..."core.fsmonitor=false core.hooksPath=/dev/null core.autocrlf=false core.pager=cat protocol.allow=never submodule.recurse=false gc.auto=0 maintenance.auto=false"
+  ..."core.fsmonitor=false core.hooksPath=/dev/null core.autocrlf=false core.pager=cat protocol.allow=never submodule.recurse=false gc.auto=0 maintenance.auto=false log.showSignature=false log.diffMerges=separate diff.renames=false core.quotePath=false diff.orderFile=/dev/null"
     .split(" ")
     .flatMap((v) => ["-c", v]),
 ];
+const RAW_ENTRY =
+  /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40}(?:[0-9a-f]{24})?) ([0-9a-f]{40}(?:[0-9a-f]{24})?) ([AMDTUX])$/;
+
+function parseRawChanges(
+  body: Buffer,
+  toScanPath: (path: string) => string,
+):
+  | {
+      readonly ok: true;
+      readonly hasSecretPath: boolean;
+      readonly pinBlobs: ReadonlySet<string>;
+      readonly nonPinBlobs: ReadonlySet<string>;
+    }
+  | { readonly ok: false } {
+  const pinBlobs = new Set<string>();
+  const nonPinBlobs = new Set<string>();
+  let hasSecretPath = false;
+  if (body.length === 0)
+    return { ok: true, hasSecretPath, pinBlobs, nonPinBlobs };
+  if (body[body.length - 1] !== 0) return { ok: false };
+  const tokens = body
+    .subarray(0, body.length - 1)
+    .toString("utf8")
+    .split("\0");
+  if (tokens.length % 2 !== 0) return { ok: false };
+  for (let i = 0; i < tokens.length; i += 2) {
+    const match = RAW_ENTRY.exec(tokens[i]!);
+    const path = tokens[i + 1]!;
+    if (!match || !path) return { ok: false };
+    const [, , dstMode, , dstOid, status] = match;
+    if (status === "U" || status === "X") return { ok: false };
+    if (status === "D") continue;
+    if (sec.secretShape(path)) hasSecretPath = true;
+    if (dstMode === "000000" || dstMode === "160000" || /^0+$/.test(dstOid!))
+      continue;
+    if (toScanPath(path) === PIN_PATH) pinBlobs.add(dstOid!);
+    else nonPinBlobs.add(dstOid!);
+  }
+  return { ok: true, hasSecretPath, pinBlobs, nonPinBlobs };
+}
 export const encodeSettingsRequest = (
   h?: string,
   o = 0,
@@ -278,7 +318,32 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
       const oid = sp > 0 ? l.slice(0, sp) : l;
       if (COMMIT_SHA.test(oid)) seen.set(oid, sp > 0 ? l.slice(sp + 1) : "");
     }
+    const toScanPath = (p: string) =>
+      prefix === ""
+        ? p
+        : p.startsWith(prefix)
+          ? p.slice(prefix.length)
+          : `/${p}`;
     if (seen.size) {
+      const raw = await bytes(
+        [
+          "log",
+          "-m",
+          "--root",
+          "--no-renames",
+          "--raw",
+          "--no-abbrev",
+          "-z",
+          "--format=",
+          ...scanRange,
+          "--",
+        ],
+        1024 * 1024,
+      );
+      if (raw.over || raw.exitCode !== 0) return err("failed");
+      const changes = parseRawChanges(raw.body, toScanPath);
+      if (!changes.ok) return err("failed");
+      if (changes.hasSecretPath) return err("secret", ["[redacted]"]);
       const chk = await bytes(
         ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"],
         1024 * 1024,
@@ -308,13 +373,12 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
         let bad: boolean;
         if (!b) bad = true;
         else if (type === "blob") {
-          const scanPath =
-            prefix === ""
-              ? p
-              : p.startsWith(prefix)
-                ? p.slice(prefix.length)
-                : `/${p}`;
-          bad = scanFileBytes(scanPath, b.body).length > 0;
+          const scanPath = toScanPath(p);
+          const pinOnly =
+            scanPath === PIN_PATH &&
+            changes.pinBlobs.has(oid) &&
+            !changes.nonPinBlobs.has(oid);
+          bad = scanFileBytes(pinOnly ? PIN_PATH : `/${p}`, b.body).length > 0;
         } else {
           const rand = tree || !b.body.includes(0);
           const rawText = b.body.toString("utf8");

@@ -34,8 +34,12 @@ import {
 import { parseJsonWithUniqueNames } from "../../../src/contract/json-unique-names.ts";
 import { MESSAGE_BYTES } from "../../../src/assembly/artifact-transfer/format.ts";
 import { digest, refuse } from "../../../src/core/trust/index.ts";
-import { readSources } from "../../../src/blocks/agent-config/source.ts";
+import {
+  PIN_PATH,
+  readSources,
+} from "../../../src/blocks/agent-config/source.ts";
 import { secretShape } from "../../../src/blocks/agent-config/secrets.ts";
+import { signBundlePin } from "../../../src/blocks/agent-config/trust.ts";
 
 const SETTINGS_ERRORS: Record<string, string> = {
   off: "Settings sharing is turned off on that device.",
@@ -1324,6 +1328,217 @@ test("sender matches the existing file scan across encodings and pin paths", asy
       outsideMessage = String(error);
     }
     expect(outsideMessage).toMatch(/Secret found/i);
+  } finally {
+    w.cleanup();
+  }
+});
+
+function runtimeRandomValue(seed: string): string {
+  const value = createHash("sha512")
+    .update(seed)
+    .digest("base64")
+    .replace(/[^A-Za-z0-9]/g, "")
+    .slice(0, 40);
+  expect(secretShape(value, true)).toBe("random-looking value");
+  return value;
+}
+
+function runtimeEnvPath(dir: string, file: string): string {
+  const full = `${dir}/${file}`;
+  expect(secretShape(dir, true)).toBeUndefined();
+  expect(secretShape(file, true)).toBeUndefined();
+  expect(secretShape(full, true)).toBe("literal credential");
+  return full;
+}
+
+function makeSignedPinJson(): string {
+  const bundleDigest = `sha256:${"a".repeat(64)}`;
+  for (let revision = 1; revision <= 20; revision++) {
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const json = `${JSON.stringify(
+      signBundlePin("personal", revision, bundleDigest, pem),
+      null,
+      2,
+    )}\n`;
+    if (secretShape(json, true) === "random-looking value") return json;
+  }
+  throw new Error("Could not generate a signed pin that triggers randomness.");
+}
+
+function setHostileLogConfig(repo: string, gitHome: string, work: string) {
+  const orderFile = join(work, "order-file");
+  writeText(orderFile, "README.md\n");
+  git(repo, gitHome, ["config", "log.showSignature", "true"]);
+  git(repo, gitHome, ["config", "log.diffMerges", "off"]);
+  git(repo, gitHome, ["config", "diff.renames", "true"]);
+  git(repo, gitHome, ["config", "core.quotePath", "true"]);
+  git(repo, gitHome, ["config", "diff.orderFile", orderFile]);
+}
+
+async function expectSettingsRefused(
+  w: ReturnType<typeof makeWorld>,
+  have: string | undefined,
+  secret: string,
+): Promise<void> {
+  let message = "";
+  try {
+    await w.askInProcess({}, (ex, sig) => fetchSettingsBundle(ex, have, sig));
+  } catch (error) {
+    message = String(error);
+  }
+  expect(message).toMatch(/Secret found/i);
+  expect(message).not.toContain(secret);
+}
+
+test("same random-looking bytes in z.txt and bundle.pin.json are refused in one commit", async () => {
+  const w = makeWorld();
+  try {
+    const secret = runtimeRandomValue("settings-pin-duplicate");
+    const payload = `${secret}\n`;
+    w.enableSettings();
+    writeText(join(w.deskRepo, "z.txt"), payload);
+    writeText(join(w.deskRepo, PIN_PATH), payload);
+    git(w.deskRepo, w.gitHome, ["add", "-A"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "dup"]);
+    await expectSettingsRefused(w, undefined, secret);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("random-looking bytes in a.txt renamed to bundle.pin.json are refused", async () => {
+  const w = makeWorld();
+  try {
+    const secret = runtimeRandomValue("settings-pin-rename");
+    const payload = `${secret}\n`;
+    w.enableSettings();
+    writeText(join(w.deskRepo, "a.txt"), payload);
+    git(w.deskRepo, w.gitHome, ["add", "-A"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "add secret"]);
+    git(w.deskRepo, w.gitHome, ["mv", "a.txt", PIN_PATH]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "rename to pin"]);
+    await expectSettingsRefused(w, undefined, secret);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("a real signed pin is sent at the folder root and in a subfolder repository", async () => {
+  const w = makeWorld();
+  try {
+    const pinJson = makeSignedPinJson();
+    w.enableSettings();
+    writeText(join(w.deskRepo, PIN_PATH), pinJson);
+    git(w.deskRepo, w.gitHome, ["add", "-A"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "signed pin root"]);
+    const rootReply = await w.askInProcess({}, (ex, sig) =>
+      fetchSettingsBundle(ex, undefined, sig),
+    );
+    expect(rootReply.kind).toBe("bundle");
+
+    const repo = join(w.work, "subpin-repo");
+    const settingsDir = join(repo, "settings");
+    mkdirSync(settingsDir, { recursive: true });
+    writeText(join(settingsDir, "keep.md"), "ok\n");
+    writeText(join(settingsDir, PIN_PATH), pinJson);
+    git(repo, w.gitHome, ["init", "-b", "main"]);
+    git(repo, w.gitHome, ["config", "user.name", "sub"]);
+    git(repo, w.gitHome, ["config", "user.email", "sub@example.test"]);
+    git(repo, w.gitHome, ["config", "commit.gpgsign", "false"]);
+    git(repo, w.gitHome, ["add", "-A"]);
+    git(repo, w.gitHome, ["commit", "-m", "signed pin sub"]);
+    w.enableSettings(settingsDir);
+    const subReply = await w.askInProcess({}, (ex, sig) =>
+      fetchSettingsBundle(ex, undefined, sig),
+    );
+    expect(subReply.kind).toBe("bundle");
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("incremental send refuses a secret full path whose blob the receiver already has", async () => {
+  const w = makeWorld();
+  try {
+    const secretDir = ["API", "KEY=abcde"].join("_");
+    const full = runtimeEnvPath(secretDir, "12345678.md");
+    w.enableSettings();
+    writeText(join(w.deskRepo, "plain.md"), "shared\n");
+    git(w.deskRepo, w.gitHome, ["add", "-A"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "base"]);
+    const have = git(w.deskRepo, w.gitHome, ["rev-parse", "HEAD"]).trim();
+
+    writeText(join(w.deskRepo, full), "shared\n");
+    git(w.deskRepo, w.gitHome, ["add", "-A"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "secret full path"]);
+    setHostileLogConfig(w.deskRepo, w.gitHome, w.work);
+    await expectSettingsRefused(w, have, secretDir);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("renaming a folder so the full path matches a secret is refused", async () => {
+  const w = makeWorld();
+  try {
+    const secretDir = ["API", "KEY=abcde"].join("_");
+    runtimeEnvPath(secretDir, "1234caf\u00e9.md");
+    w.enableSettings();
+    writeText(join(w.deskRepo, "sub", "1234caf\u00e9.md"), "ok\n");
+    git(w.deskRepo, w.gitHome, ["add", "-A"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "base"]);
+    const have = git(w.deskRepo, w.gitHome, ["rev-parse", "HEAD"]).trim();
+
+    git(w.deskRepo, w.gitHome, ["mv", "sub", secretDir]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "rename folder"]);
+    setHostileLogConfig(w.deskRepo, w.gitHome, w.work);
+    await expectSettingsRefused(w, have, secretDir);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("merge commit refuses a secret full path and a reused pin blob with hostile git settings", async () => {
+  const w = makeWorld();
+  try {
+    const secretDir = ["API", "KEY=abcde"].join("_");
+    runtimeEnvPath(secretDir, "12345678.md");
+    w.enableSettings();
+    writeText(join(w.deskRepo, "base.md"), "shared\n");
+    git(w.deskRepo, w.gitHome, ["add", "-A"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "base"]);
+    const base = git(w.deskRepo, w.gitHome, ["rev-parse", "HEAD"]).trim();
+
+    git(w.deskRepo, w.gitHome, ["checkout", "-b", "side-path", base]);
+    writeText(join(w.deskRepo, "sub", "12345678.md"), "shared\n");
+    git(w.deskRepo, w.gitHome, ["add", "-A"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "side clean"]);
+    git(w.deskRepo, w.gitHome, ["checkout", "main"]);
+    git(w.deskRepo, w.gitHome, [
+      "merge",
+      "--no-ff",
+      "--no-commit",
+      "side-path",
+    ]);
+    git(w.deskRepo, w.gitHome, ["mv", "sub", secretDir]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "merge path"]);
+    setHostileLogConfig(w.deskRepo, w.gitHome, w.work);
+    await expectSettingsRefused(w, base, secretDir);
+
+    git(w.deskRepo, w.gitHome, ["reset", "--hard", base]);
+    const secret = runtimeRandomValue("settings-merge-pin");
+    const payload = `${secret}\n`;
+    git(w.deskRepo, w.gitHome, ["checkout", "-b", "side-pin", base]);
+    writeText(join(w.deskRepo, "a.txt"), payload);
+    git(w.deskRepo, w.gitHome, ["add", "-A"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "side pin blob"]);
+    git(w.deskRepo, w.gitHome, ["checkout", "main"]);
+    git(w.deskRepo, w.gitHome, ["merge", "--no-ff", "--no-commit", "side-pin"]);
+    git(w.deskRepo, w.gitHome, ["mv", "a.txt", PIN_PATH]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "merge pin rename"]);
+    setHostileLogConfig(w.deskRepo, w.gitHome, w.work);
+    await expectSettingsRefused(w, base, secret);
   } finally {
     w.cleanup();
   }
