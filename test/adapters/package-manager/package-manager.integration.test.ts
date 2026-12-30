@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createPackageManagerPort } from "../../../src/adapters/package-manager/index.ts";
+import { createPackageManagerPort } from "../../../src/assembly/index.ts";
 import { createProcessPort } from "../../../src/adapters/process/index.ts";
 
 let project: string;

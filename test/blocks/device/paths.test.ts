@@ -1,9 +1,7 @@
 import type { ReadOnlyDeviceFiles } from "../../../src/ports/device-files.ts";
 import { test, expect } from "bun:test";
-import {
-  plainChildName,
-  eligibleFolder,
-} from "../../../src/blocks/device/paths.ts";
+import { plainChildName } from "../../../src/contract/file-names.ts";
+import { eligibleFolder } from "../../../src/blocks/device/paths.ts";
 const home = "/home/alice";
 const path = home + "/work";
 const context = {
