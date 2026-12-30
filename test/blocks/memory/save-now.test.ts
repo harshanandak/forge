@@ -91,7 +91,7 @@ interface Note {
 }
 
 for (const route of ["cli", "mcp"] as const)
-  test(`${route}: a newer saved edit clears an older waiting edit`, async () => {
+  test(`${route}: a newer saved edit splits an older waiting edit`, async () => {
     using _session = attendedSession();
     const h = await openHarness(["memory"]);
     try {
@@ -185,7 +185,18 @@ for (const route of ["cli", "mcp"] as const)
             hits: unknown[];
           }
         ).hits,
-      ).toEqual([]);
+      ).toMatchObject([{ id: "device/note-2" }]);
+      expect(
+        done(await send("memory.show", { id: "device/note-2" })),
+      ).toMatchObject({
+        note: {
+          from: id,
+          status: "proposed",
+          text: { text: "waiting beta" },
+          links: ["device/note-888"],
+          validTo: "2098-01-01T00:00:00.000Z",
+        },
+      });
       expect(
         (
           done(await send("memory.search", { query: "gamma" })) as {
@@ -199,7 +210,7 @@ for (const route of ["cli", "mcp"] as const)
   });
 
 for (const route of ["cli", "mcp"] as const)
-  test(`${route}: a validTo-only saved edit clears an older waiting edit`, async () => {
+  test(`${route}: a validTo-only saved edit splits an older waiting edit`, async () => {
     using _session = attendedSession();
     const h = await openHarness(["memory"]);
     try {
@@ -286,7 +297,18 @@ for (const route of ["cli", "mcp"] as const)
             hits: unknown[];
           }
         ).hits,
-      ).toEqual([]);
+      ).toMatchObject([{ id: "device/note-2" }]);
+      expect(
+        done(await send("memory.show", { id: "device/note-2" })),
+      ).toMatchObject({
+        note: {
+          from: id,
+          status: "proposed",
+          text: { text: "waiting beta" },
+          links: ["device/note-888"],
+          validTo: "2098-01-01T00:00:00.000Z",
+        },
+      });
     } finally {
       await h.close();
     }

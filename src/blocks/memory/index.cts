@@ -3278,11 +3278,52 @@ module.exports = {
           ? checkNewNote(source, value, config, Date.parse(at), number)
           : undefined;
       const expected = canonical(value);
-      const record = source.state.put(key, value, {
-        expectRevision: input.expectRevision ?? existing.revision,
-      });
+      const expectRevision = input.expectRevision ?? existing.revision;
+      const save = () => {
+        if (!old.proposal || old.proposal.withdrawn)
+          return source.state.put(key, value, { expectRevision });
+        const {
+          at: createdAt,
+          validTo = old.validTo,
+          ...waiting
+        } = old.proposal;
+        if (
+          !validUtcIso(createdAt) ||
+          Date.parse(createdAt) > (services.now?.() ?? Date.now())
+        )
+          fail(
+            "INPUT_INVALID",
+            "Invalid or future waiting edit for " + editing,
+          );
+        const counter = readCounter(source.state, NOTE_COUNTER);
+        const last = counter.last + 1;
+        if (last > 999_999_999)
+          fail("INPUT_INVALID", "No note numbers remain for the waiting edit.");
+        const split: NoteValue = {
+          ...waiting,
+          createdAt,
+          ...(validTo ? { validTo } : {}),
+          from: editing,
+          previous: [],
+          status: "proposed",
+        };
+        return retrying(source.state).putMany(
+          [
+            { key, value, expectRevision },
+            {
+              key: NOTE_COUNTER,
+              value: { last },
+              expectRevision: counter.revision,
+            },
+            { key: noteKey(last), value: split, expectRevision: 0 },
+          ],
+          { receiptKey: key },
+        )[0];
+      };
+      const record = save();
       const read = source.state.get(key);
       if (
+        !record ||
         canonical(read) !== canonical(record) ||
         canonical(read?.value) !== expected
       )
