@@ -1,6 +1,19 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { done, loadEntry, memoryState, openHarness } from "./lib.ts";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { localCall } from "../../../src/assembly/index.ts";
+import { LocalState } from "../../../src/assembly/state.ts";
+import type { ResultEnvelope } from "../../../src/generated/types.ts";
+import { runCommand } from "../../../src/surface/command.ts";
+import { createMcpHandlers } from "../../../src/surface/mcp.ts";
+import {
+  done,
+  loadEntry,
+  memoryState,
+  openHarness,
+  type Harness,
+} from "./lib.ts";
 
 setDefaultTimeout(30_000);
 
@@ -334,3 +347,268 @@ test.each([
     }
   },
 );
+
+async function runCli(
+  h: Harness,
+  op: string,
+  input: Record<string, unknown>,
+): Promise<ResultEnvelope> {
+  const output = new PassThrough();
+  const errorOutput = new PassThrough();
+  let text = "";
+  let errorText = "";
+  output.on("data", (chunk: Buffer) => {
+    text += chunk.toString();
+  });
+  errorOutput.on("data", (chunk: Buffer) => {
+    errorText += chunk.toString();
+  });
+  const exitCode = await runCommand(
+    [...op.split("."), "--input", JSON.stringify(input)],
+    {
+      catalog: h.assembly.catalog,
+      version: "0.0.0",
+      call: localCall(h.assembly),
+      output,
+      errorOutput,
+    },
+  );
+  output.end();
+  errorOutput.end();
+  const envelope = JSON.parse(text) as ResultEnvelope;
+  expect(exitCode, text + errorText).toBe(envelope.ok ? 0 : 6);
+  return envelope;
+}
+
+async function seedOwnerTaggedFact(
+  h: Harness,
+  tags: string[],
+  text = first,
+): Promise<{ id: string; revision: number }> {
+  const state = new LocalState(join(h.deviceRoot, "records.sqlite"));
+  try {
+    const owner = (await state.open(true))!;
+    const createdAt = new Date().toISOString();
+    const record = owner.put(
+      "forge/memory",
+      "note/000000001",
+      {
+        text,
+        createdAt,
+        changedAt: createdAt,
+        textAt: createdAt,
+        scope,
+        tags,
+        links: [],
+        previous: [],
+      },
+      { kind: "human", id: "tester" },
+      { expectRevision: 0 },
+    );
+    owner.put(
+      "forge/memory",
+      "meta/note-counter",
+      { last: 1 },
+      { kind: "human", id: "tester" },
+      { expectRevision: 0 },
+    );
+    const factKey =
+      "fact/" +
+      createHash("sha256")
+        .update(JSON.stringify([scope, pair.subject, pair.predicate]))
+        .digest("hex");
+    owner.put(
+      "forge/memory",
+      factKey,
+      {
+        subject: pair.subject,
+        predicate: pair.predicate,
+        number: 1,
+        revision: record.revision,
+      },
+      { kind: "human", id: "tester" },
+      { expectRevision: 0 },
+    );
+    owner.put(
+      "forge/memory",
+      "fact-index/000000001",
+      factKey,
+      { kind: "human", id: "tester" },
+      { expectRevision: 0 },
+    );
+    return { id: "device/note-1", revision: record.revision };
+  } finally {
+    await state.close();
+  }
+}
+
+async function storedCounts(h: Harness) {
+  const state = new LocalState(join(h.deviceRoot, "records.sqlite"));
+  try {
+    const reader = (await state.open(false))!;
+    return {
+      notes: reader.list("forge/memory", "note/").length,
+      facts: reader.list("forge/memory", "fact/").length,
+    };
+  } finally {
+    await state.close();
+  }
+}
+
+function channelSender(h: Harness, route: "cli" | "mcp") {
+  const handlers =
+    route === "mcp"
+      ? createMcpHandlers(
+          h.assembly.catalog,
+          { budget: 100 },
+          localCall(h.assembly),
+        )
+      : undefined;
+  return (
+    op: string,
+    input: Record<string, unknown>,
+  ): Promise<ResultEnvelope> =>
+    route === "mcp"
+      ? handlers!.callTool(op.replace(".", "_"), input).then((result) => {
+          if (result === undefined)
+            throw new Error(`Missing MCP operation ${op}`);
+          return result;
+        })
+      : runCli(h, op, input);
+}
+
+for (const route of ["cli", "mcp"] as const) {
+  test(`${route}: keyed add refuses default owner tags without storing anything`, async () => {
+    const h = await openHarness(["memory"]);
+    try {
+      const send = channelSender(h, route);
+      for (const tag of ["preference", "decision"]) {
+        const refused = await send("memory.add", {
+          text: first,
+          level,
+          scope,
+          tags: [tag],
+          ...pair,
+        });
+        expect(refused).toMatchObject({
+          ok: false,
+          error: { code: "INPUT_INVALID" },
+        });
+        if (!refused.ok) {
+          expect(refused.error.message).toContain(tag);
+          expect(refused.error.message).toContain("subject and predicate");
+          expect(refused.error.message).toContain("tag");
+        }
+      }
+      expect(await storedCounts(h)).toEqual({ notes: 0, facts: 0 });
+    } finally {
+      await h.close();
+    }
+  });
+
+  test(`${route}: keyed add uses configured ownerTags rather than a fixed list`, async () => {
+    const h = await openHarness(["memory"], {
+      "/blocks/memory/config/approval/ownerTags": ["custom"],
+    });
+    try {
+      const send = channelSender(h, route);
+      const refused = await send("memory.add", {
+        text: first,
+        level,
+        scope,
+        tags: ["custom"],
+        ...pair,
+      });
+      expect(refused).toMatchObject({
+        ok: false,
+        error: { code: "INPUT_INVALID" },
+      });
+      if (!refused.ok) {
+        expect(refused.error.message).toContain("custom");
+        expect(refused.error.message).toContain("subject and predicate");
+      }
+      expect(await storedCounts(h)).toEqual({ notes: 0, facts: 0 });
+      const saved = done(
+        await send("memory.add", {
+          text: first,
+          level,
+          scope,
+          tags: ["preference"],
+          ...pair,
+        }),
+      ) as { id: string; status: string };
+      expect(saved.status).toBe("added");
+      const replaced = done(
+        await send("memory.add", {
+          text: second,
+          level,
+          scope,
+          tags: ["preference"],
+          ...pair,
+        }),
+      ) as { id: string; note: { replaces: string[] } };
+      expect(replaced.note.replaces).toEqual([saved.id]);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test(`${route}: old stored owner-tagged keyed note stays readable and gives actionable guidance`, async () => {
+    const h = await openHarness(["memory"], {
+      "/blocks/memory/config/approval/ownerTags": ["preference", "custom"],
+    });
+    try {
+      const send = channelSender(h, route);
+      const old = await seedOwnerTaggedFact(h, ["custom"]);
+      expect(done(await send("memory.show", { id: old.id }))).toMatchObject({
+        note: { ...pair, tags: ["custom"], text: { text: first } },
+      });
+      expect(
+        done(await send("memory.search", { query: "pipeline" })),
+      ).toMatchObject({
+        hits: [{ ...pair, id: old.id }],
+      });
+      const refused = await send("memory.add", {
+        text: second,
+        level,
+        scope,
+        ...pair,
+      });
+      expect(refused).toMatchObject({
+        ok: false,
+        error: { code: "INPUT_INVALID" },
+      });
+      if (!refused.ok) {
+        expect(refused.error.message).toContain(old.id);
+        expect(refused.error.message).toContain("custom");
+        expect(refused.error.message).toContain("expectRevision");
+        expect(refused.error.message).toContain("forget");
+        expect(refused.error.message).toContain("subject and predicate");
+      }
+      expect(await storedCounts(h)).toEqual({ notes: 1, facts: 1 });
+      const edited = done(
+        await send("memory.add", {
+          id: old.id,
+          expectRevision: old.revision,
+          text: second,
+        }),
+      ) as { status: string };
+      expect(edited.status).toBe("updated");
+      expect(
+        done(await send("memory.show", { id: old.id })),
+      ).not.toHaveProperty("note.subject");
+      const fresh = done(
+        await send("memory.add", {
+          text: "pipeline takes 10 minutes",
+          level,
+          scope,
+          ...pair,
+        }),
+      ) as { status: string; id: string };
+      expect(fresh.status).toBe("added");
+      expect(fresh.id).not.toBe(old.id);
+    } finally {
+      await h.close();
+    }
+  });
+}

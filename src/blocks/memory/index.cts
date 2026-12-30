@@ -2719,6 +2719,18 @@ module.exports = {
           "INPUT_INVALID",
           "Only a new ordinary note can have a subject and predicate.",
         );
+      const owned = [
+        ...new Set(
+          (input.tags ?? []).filter(
+            (tag) => ownerTag([tag], config) !== undefined,
+          ),
+        ),
+      ];
+      if (owned.length)
+        fail(
+          "INPUT_INVALID",
+          `Keyed facts cannot carry owner tag${owned.length === 1 ? "" : "s"} ${owned.join(", ")}; save it without subject and predicate or without the tag${owned.length === 1 ? "" : "s"}.`,
+        );
       for (const name of [subject, predicate])
         if (
           typeof name !== "string" ||
@@ -3138,6 +3150,12 @@ module.exports = {
             return { status: "exists" as const, id: previous };
           if (current.number >= number)
             fail("REVISION_CONFLICT", "The fact changed during this save.");
+          const protectedTag = ownerTag(old.tags, config);
+          if (protectedTag)
+            fail(
+              "INPUT_INVALID",
+              `Cannot replace owner-tagged note ${previous} (${protectedTag}); edit ${previous} with id and expectRevision to update it (which drops its fact key), forget it with owner approval first, or save this note without subject and predicate.`,
+            );
           readSet.push({ key: record.key, expectRevision: current.revision });
         }
       }
