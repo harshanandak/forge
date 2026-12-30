@@ -105,9 +105,10 @@ export class StateUnavailable extends ForgeFailure {
   }
 }
 
-function assertReadable(db: SqlDatabase): void {
+function assertReadable(db: SqlDatabase, strict: boolean): void {
   try {
-    assertStoreCompatible(db);
+    if (strict) assertStoreSchema(db);
+    else assertStoreCompatible(db);
   } catch (error) {
     if (error instanceof NewerStoreError) throw error;
     throw new StateUnavailable({
@@ -196,6 +197,7 @@ export class LocalState {
   #closed = false;
   #deviceRecords = false;
   #strictDeviceRead = false;
+  #requireSchema = false;
   #upgrade: UpgradeHandling | undefined;
   #initializing = false;
   readonly #authority: (() => Promise<AuthorityLock>) | undefined;
@@ -240,6 +242,14 @@ export class LocalState {
     state.#deviceRecords = true;
     state.#strictDeviceRead = strictRead;
     state.#upgrade = upgrade;
+    return state;
+  }
+  static inspectDevice(root: string, store: "records" | "trust"): LocalState {
+    const state =
+      store === "records"
+        ? LocalState.deviceRecords(root, true)
+        : LocalState.deviceTrust(root);
+    state.#requireSchema = true;
     return state;
   }
   static deviceTrust(root: string, upgrade?: UpgradeHandling): LocalState {
@@ -602,7 +612,7 @@ export class LocalState {
         ? (await pendingFamilies).localEvidenceFamilies
         : [];
       signal?.throwIfAborted();
-      if (!write) assertReadable(result.handle.value);
+      if (!write) assertReadable(result.handle.value, this.#requireSchema);
       const owner = new StateOwner(result.handle.value, clock, families);
       if (
         write &&
