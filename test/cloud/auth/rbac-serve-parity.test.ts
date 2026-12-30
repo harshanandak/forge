@@ -17,7 +17,7 @@ import {
 } from "../../../cloud/src/auth/directory.ts";
 import { createV3Host, type V3Call } from "../../../cloud/src/serve-bridge.ts";
 import {
-  pruneStreams,
+  appendStreams,
   STREAM_LIMITS,
 } from "../../../cloud/src/stream-store.ts";
 import { writableStore } from "../../../cloud/src/store.ts";
@@ -274,7 +274,6 @@ async function serveBackend(
   streams = false,
 ): Promise<
   Backend & {
-    prune(): number;
     opened(): number;
     db(name?: string): ReturnType<typeof makeDatabase>;
     checkpoint(name?: string): Promise<unknown>;
@@ -322,7 +321,6 @@ async function serveBackend(
       const handle = await projects.open(name);
       return host.checkpoint(handle.db, handle.seal);
     },
-    prune: () => pruneStreams(projectDb(), { FORGE_HOME_STREAMS: "1" }),
     send: async (path, input) => {
       const response = await fetch(`${origin}${path}`, requestInit(input));
       return {
@@ -1188,23 +1186,31 @@ test("streams bound malformed requests and pages, redact conflicts and expose la
         ])
       ).status,
     ).toBe(200);
-    expect(f.prune()).toBe(2);
+    const first = JSON.parse(
+      String(f.db().get("SELECT item FROM stream_changes WHERE txSeq=1")?.item),
+    ) as { device: string; author: string };
+    const more = Array.from({ length: 10 }, (_, i) => ({
+      ...streamItem,
+      scope: "project" as const,
+      kind: "record" as const,
+      device: first.device,
+      author: first.author,
+      key: "k" + i,
+      sequence: i + 3,
+      body: '"' + "x".repeat(30000) + '"',
+    }));
+    const moreBytes = more.reduce(
+      (sum, item) => sum + Buffer.byteLength(JSON.stringify(item)),
+      0,
+    );
+    appendStreams(f.db(), { FORGE_HOME_STREAMS: "1" }, more, {
+      ...STREAM_LIMITS,
+      changeBytes: moreBytes,
+    });
     expect(jsonOf((await read({ since })).text).value).toEqual({
       restart: true,
       tombstoneWatermarkSeq: 2,
     });
-    expect(
-      (
-        await append(
-          Array.from({ length: 10 }, (_, i) => ({
-            ...streamItem,
-            key: "k" + i,
-            sequence: i + 3,
-            body: '"' + "x".repeat(30000) + '"',
-          })),
-        )
-      ).status,
-    ).toBe(200);
     const page = jsonOf((await read({ txSeq: 12 })).text).value;
     expect(page?.more).toBe(true);
     expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(

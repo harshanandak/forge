@@ -9,6 +9,7 @@ export const BATCH_SIZE = 64;
 export const PAGE_BYTES = 256 * 1024;
 export const LIVE_KEYS = 1024;
 const DEVICE_REQUESTS = 1024;
+const RECLAIM_BATCHES = 512;
 export const STREAM_LIMITS = {
   streams: 256,
   heads: 16_384,
@@ -161,11 +162,10 @@ const count = (db: SqlDatabase, table: string) =>
 
 function append(
   db: SqlDatabase,
-  raw: StreamItem,
+  item: StreamItem,
   epoch: string,
   limits: typeof STREAM_LIMITS,
 ) {
-  const item = validate(raw);
   if (item.scope === "user") {
     const owner = db.get("SELECT owner FROM stream_home")?.owner;
     if (owner == null) db.run("UPDATE stream_home SET owner=?", [item.author]);
@@ -246,6 +246,43 @@ function append(
   return { epoch, txSeq, revision };
 }
 
+function dropBatch(db: SqlDatabase, after: number) {
+  const drop = db.all(
+    "SELECT c.txSeq, c.item FROM stream_changes c LEFT JOIN stream_heads h USING(txSeq) WHERE c.txSeq>? AND (c.deleted=1 OR (c.revision>0 AND h.txSeq IS NULL)) ORDER BY c.txSeq LIMIT ?",
+    [after, BATCH_SIZE],
+  );
+  if (!drop.length) return { count: 0, after, removed: 0 };
+  const floor = Number(drop.at(-1)!.txSeq);
+  let removed = 0;
+  for (const r of drop) removed += Buffer.byteLength(String(r.item));
+  db.run(
+    `DELETE FROM stream_changes WHERE txSeq IN (${drop.map(() => "?").join()})`,
+    drop.map((r) => Number(r.txSeq)),
+  );
+  db.run("UPDATE stream_home SET floor=max(floor,?), bytes=bytes-?", [
+    floor,
+    removed,
+  ]);
+  return { count: drop.length, after: floor, removed };
+}
+
+function reclaim(db: SqlDatabase, limit: number, needed: number) {
+  let bytes = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  let after = 0;
+  for (
+    let i = 0;
+    i < RECLAIM_BATCHES &&
+    ((i === 0 && bytes > limit / 2) || bytes + needed > limit);
+    i++
+  ) {
+    const dropped = dropBatch(db, after);
+    if (!dropped.count) break;
+    after = dropped.after;
+    bytes -= dropped.removed;
+    if (dropped.count < BATCH_SIZE) break;
+  }
+}
+
 export function appendStreams(
   db: SqlDatabase,
   env: Switch,
@@ -259,32 +296,14 @@ export function appendStreams(
   return db.transaction(() => {
     beforeWrite?.();
     initializeStreams(db);
+    const valid = items.map(validate);
+    const needed = valid.reduce(
+      (sum, item) => sum + Buffer.byteLength(JSON.stringify(item)),
+      0,
+    );
+    reclaim(db, limits.changeBytes, needed);
     const epoch = String(db.get("SELECT epoch FROM stream_home")?.epoch);
-    return items.map((item) => append(db, item, epoch, limits));
-  });
-}
-
-export function pruneStreams(db: SqlDatabase, env: Switch) {
-  enabled(env);
-  return db.transaction(() => {
-    if (!present(db)) return 0;
-    const drop = db.all(
-      "SELECT c.txSeq, c.item FROM stream_changes c LEFT JOIN stream_heads h USING(txSeq) WHERE c.deleted=1 OR (c.revision>0 AND h.txSeq IS NULL) ORDER BY c.txSeq LIMIT ?",
-      [BATCH_SIZE],
-    );
-    if (!drop.length) return 0;
-    const floor = Number(drop.at(-1)!.txSeq);
-    let removed = 0;
-    for (const r of drop) removed += Buffer.byteLength(String(r.item));
-    db.run(
-      `DELETE FROM stream_changes WHERE txSeq IN (${drop.map(() => "?").join()})`,
-      drop.map((r) => Number(r.txSeq)),
-    );
-    db.run("UPDATE stream_home SET floor=max(floor,?), bytes=bytes-?", [
-      floor,
-      removed,
-    ]);
-    return drop.length;
+    return valid.map((item) => append(db, item, epoch, limits));
   });
 }
 

@@ -7,15 +7,17 @@ import {
 } from "../../cloud/src/format-guard.ts";
 import { checkServeFormat } from "../../cloud/src/serve-bridge.ts";
 import { writableStore } from "../../cloud/src/store.ts";
+import { streamState } from "../../cloud/src/stream-backup.ts";
 import {
   appendStreams,
   BATCH_SIZE,
   BODY_BYTES,
   LIVE_KEYS,
   PAGE_BYTES,
-  pruneStreams,
   readStreams,
   RevisionConflict,
+  STREAM_LIMITS,
+  StreamLimitError,
   type StreamItem,
 } from "../../cloud/src/stream-store.ts";
 import { hasPriorV3RestoreState } from "../../cloud/src/v3-store.ts";
@@ -62,7 +64,6 @@ test("disabled writes touch nothing and reads leave the SQLite image unchanged",
   const { sql, db, read } = fixture(() => calls++);
   const before = sql.serialize();
   expect(() => appendStreams(db, {}, [record])).toThrow("disabled");
-  expect(() => pruneStreams(db, {})).toThrow("disabled");
   expect(calls).toBe(0);
   expect(read().changes).toEqual([]);
   expect(sql.serialize()).toEqual(before);
@@ -200,20 +201,25 @@ test("pruning advances the floor atomically, full pages retain logs without resu
     revision: 2,
     item: deletion,
   });
-  expect(() => pruneStreams(db, on)).toThrow("crash");
+  const stored = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  const tight = {
+    ...STREAM_LIMITS,
+    changeBytes: stored + 200,
+  };
+  const next = { ...record, sequence: 3, base: 2 };
+  expect(() => appendStreams(db, on, [next], tight)).toThrow("crash");
   expect(read().tombstoneWatermarkSeq).toBe(0);
   crash = false;
-  expect(pruneStreams(db, on)).toBe(2);
-  expect(pruneStreams(db, on)).toBe(0);
+  expect(appendStreams(db, on, [next], tight)[0]?.revision).toBe(3);
   expect(readStreams(db, first)).toEqual({
     restart: true,
     tombstoneWatermarkSeq: 4,
   });
   const start = read(undefined, 490);
   expect(start.changes.map((c) => c.txSeq)).toEqual([2]);
-  expect(read(start.next).changes.map((c) => c.txSeq)).toEqual([3]);
+  expect(read(start.next).changes.map((c) => c.txSeq)).toEqual([3, 5]);
   expect(write(deletion)).toEqual(answer);
-  expect(write({ ...record, sequence: 3, base: 2 })[0]?.revision).toBe(3);
+  expect(read().changes.at(-1)?.item).toEqual(next);
 });
 
 test("body, batch, page and live key limits fail explicitly and deletion frees capacity", () => {
@@ -267,11 +273,20 @@ test("one removal takes at most a batch and subsequent floors never retreat", ()
     })),
   );
   write({ ...deletion, sequence: BATCH_SIZE + 1 });
-  expect(pruneStreams(db, on)).toBe(BATCH_SIZE);
+  const stored = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  const aboveHalf = {
+    ...STREAM_LIMITS,
+    changeBytes: Math.floor(stored * 1.5),
+  };
+  appendStreams(db, on, [{ ...log, sequence: 1, body: '"a"' }], aboveHalf);
   expect(read().tombstoneWatermarkSeq).toBe(BATCH_SIZE);
-  expect(pruneStreams(db, on)).toBe(1);
+  const afterOne = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  appendStreams(db, on, [{ ...log, sequence: 2, body: '"b"' }], {
+    ...STREAM_LIMITS,
+    changeBytes: Math.floor(afterOne * 1.5),
+  });
   expect(read().tombstoneWatermarkSeq).toBe(BATCH_SIZE + 1);
-  expect(read().changes).toEqual([]);
+  expect(read().changes.every((c) => c.item.kind === "log")).toBe(true);
 });
 
 test("user scope allows only the first author and refuses others before reading or comparing", () => {
@@ -384,6 +399,22 @@ test("home limits refuse the whole batch while deleting an existing key works at
   ).toThrow("heads limit");
   expect(read().changes).toHaveLength(1);
 
+  const liveBytes = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  expect(() =>
+    send(
+      [
+        {
+          ...record,
+          sequence: 2,
+          base: 1,
+          body: JSON.stringify("y".repeat(64)),
+        },
+      ],
+      { ...open, changeBytes: liveBytes + 10 },
+    ),
+  ).toThrow("change byte limit");
+  expect(read().changes).toHaveLength(1);
+
   send([{ ...record, sequence: 2, base: 1, deleted: true, body: "null" }], {
     ...open,
     heads: 1,
@@ -394,22 +425,6 @@ test("home limits refuse the whole batch while deleting an existing key works at
       heads: 1,
     }),
   ).toThrow("heads limit");
-
-  const stored = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
-  expect(() =>
-    send(
-      [
-        {
-          ...record,
-          sequence: 3,
-          base: 2,
-          body: JSON.stringify("y".repeat(64)),
-        },
-      ],
-      { ...open, changeBytes: stored + 10 },
-    ),
-  ).toThrow("change byte limit");
-  expect(read().changes).toHaveLength(2);
 
   expect(() =>
     send([{ ...record, sequence: 3, base: 2, body: "true" }], {
@@ -441,14 +456,18 @@ test("pruning drops superseded record rows at or below the floor and updates sto
     body: "null",
   });
   expect(db.all("SELECT txSeq FROM stream_changes")).toHaveLength(22);
-  expect(pruneStreams(db, on)).toBe(20);
-  expect(pruneStreams(db, on)).toBe(0);
+  const stored = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  const extra = { ...log, device: "l", sequence: 2, body: '"after"' };
+  appendStreams(db, on, [extra], {
+    ...STREAM_LIMITS,
+    changeBytes: stored + 200,
+  });
   const rows = db.all("SELECT txSeq, item FROM stream_changes ORDER BY txSeq");
-  expect(rows).toHaveLength(2);
+  expect(rows).toHaveLength(3);
   expect(Number(db.get("SELECT bytes FROM stream_home")?.bytes)).toBe(
     rows.reduce((sum, r) => sum + Buffer.byteLength(String(r.item)), 0),
   );
-  expect(read().changes.map((c) => c.item)).toEqual([last, keptLog]);
+  expect(read().changes.map((c) => c.item)).toEqual([last, keptLog, extra]);
 });
 
 test("200 edits of one key without deletion prune to one row, reread matches and behind reader restarts", () => {
@@ -460,13 +479,16 @@ test("200 edits of one key without deletion prune to one row, reread matches and
     write(last);
   }
   expect(db.all("SELECT txSeq FROM stream_changes")).toHaveLength(200);
-  let total = 0;
-  for (let n = pruneStreams(db, on); n > 0; n = pruneStreams(db, on))
-    total += n;
-  expect(total).toBe(199);
-  expect(db.all("SELECT txSeq FROM stream_changes")).toHaveLength(1);
+  const prev = last;
+  last = { ...record, sequence: 201, base: 200, body: '"200"' };
+  const itemSize = Buffer.byteLength(JSON.stringify(last));
+  appendStreams(db, on, [last], {
+    ...STREAM_LIMITS,
+    changeBytes: itemSize * 2,
+  });
+  expect(db.all("SELECT txSeq FROM stream_changes")).toHaveLength(2);
   const full = read();
-  expect(full.changes.map((c) => c.item)).toEqual([last]);
+  expect(full.changes.map((c) => c.item)).toEqual([prev, last]);
   expect(full.tombstoneWatermarkSeq).toBe(199);
   expect(readStreams(db, first)).toEqual({
     restart: true,
@@ -635,23 +657,6 @@ test("byte limit permits deleting an existing live record while keeping other li
       [
         {
           ...record,
-          key: "k1",
-          sequence: 4,
-          base: 2,
-          deleted: true,
-          body: "null",
-        },
-      ],
-      full,
-    ),
-  ).toThrow("change byte limit");
-  expect(() =>
-    appendStreams(
-      db,
-      on,
-      [
-        {
-          ...record,
           key: "k2",
           sequence: 4,
           base: 1,
@@ -662,7 +667,23 @@ test("byte limit permits deleting an existing live record while keeping other li
       { ...full, requests: 3 },
     ),
   ).toThrow("requests limit");
-  expect(pruneStreams(db, on)).toBe(2);
+  expect(
+    appendStreams(
+      db,
+      on,
+      [
+        {
+          ...record,
+          key: "k1",
+          sequence: 4,
+          base: 2,
+          deleted: true,
+          body: "null",
+        },
+      ],
+      full,
+    )[0]?.revision,
+  ).toBe(3);
   expect(Number(db.get("SELECT bytes FROM stream_home")?.bytes)).toBeLessThan(
     stored,
   );
@@ -687,4 +708,259 @@ test("deleted records reject non-null bodies even at the stored byte limit", () 
         full,
       ),
     ).toThrow("Deleted stream item cannot carry a body");
+});
+
+test("repeated updates of one record reclaim superseded rows and never hit the byte limit", () => {
+  const { db, read } = fixture();
+  const itemSize = Buffer.byteLength(JSON.stringify({ ...record, body: "0" }));
+  const tight = {
+    streams: 100,
+    heads: 100,
+    changeBytes: itemSize * 4,
+    requests: 100,
+  };
+  let last: StreamItem = { ...record, body: "0" };
+  const first = appendStreams(db, on, [last], tight)[0]!;
+  for (let i = 1; i < 60; i++) {
+    last = { ...record, sequence: i + 1, base: i, body: JSON.stringify(i) };
+    appendStreams(db, on, [last], tight);
+  }
+  expect(
+    Number(db.get("SELECT bytes FROM stream_home")?.bytes),
+  ).toBeLessThanOrEqual(tight.changeBytes);
+  expect(db.all("SELECT txSeq FROM stream_changes").length).toBeLessThanOrEqual(
+    4,
+  );
+  expect(read().changes.at(-1)?.item).toEqual(last);
+  expect(readStreams(db, first)).toEqual({
+    restart: true,
+    tombstoneWatermarkSeq: Number(
+      db.get("SELECT floor FROM stream_home")?.floor,
+    ),
+  });
+  expect(appendStreams(db, on, [last], tight)[0]?.txSeq).toBe(60);
+});
+
+test("reclaim keeps logs and live records, updates export state, and leaves homes under half untouched", () => {
+  const { db, write, read } = fixture();
+  const kept = { ...log, device: "l", sequence: 1, body: '"keep"' };
+  const live = {
+    ...record,
+    key: "live",
+    device: "v",
+    sequence: 1,
+    body: '"v"',
+  };
+  write(kept, live);
+  const firstSuperseded = write({
+    ...record,
+    key: "churn",
+    sequence: 1,
+    body: '"a"',
+  })[0]!;
+  const beforeHalf = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  const spacious = {
+    streams: 100,
+    heads: 100,
+    changeBytes: beforeHalf * 4,
+    requests: 100,
+  };
+  appendStreams(
+    db,
+    on,
+    [{ ...record, key: "churn", sequence: 2, base: 1, body: '"b"' }],
+    spacious,
+  );
+  expect(read().tombstoneWatermarkSeq).toBe(0);
+  expect(db.all("SELECT txSeq FROM stream_changes")).toHaveLength(4);
+  const stateBefore = streamState(db);
+  const afterEdit = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  const tight = {
+    streams: 100,
+    heads: 100,
+    changeBytes: afterEdit + 200,
+    requests: 100,
+  };
+  const finalItem = {
+    ...record,
+    key: "churn",
+    sequence: 3,
+    base: 2,
+    body: '"c"',
+  };
+  appendStreams(db, on, [finalItem], tight);
+  expect(streamState(db)).not.toBe(stateBefore);
+  expect(read().tombstoneWatermarkSeq).toBeGreaterThanOrEqual(
+    firstSuperseded.txSeq,
+  );
+  const items = read().changes.map((c) => c.item);
+  expect(items).toContainEqual(kept);
+  expect(items).toContainEqual(live);
+  expect(items.at(-1)).toEqual(finalItem);
+  expect(
+    items.some(
+      (i) => i.kind === "record" && i.key === "churn" && i.body === '"a"',
+    ),
+  ).toBe(false);
+});
+
+test("reclaim inside an append keeps rebuilds accurate when floor holds or rises", () => {
+  const { db, write, read } = fixture();
+  const a = { ...record, key: "a", sequence: 1, body: '"a1"' };
+  const b = { ...record, key: "b", sequence: 2, body: '"b1"' };
+  const c = { ...record, key: "c", sequence: 3, body: '"c1"' };
+  const d = { ...record, key: "d", sequence: 4, body: '"d1"' };
+  const e = { ...log, device: "l", sequence: 1, body: '"log"' };
+  write(a, b, c, d, e);
+  const stored = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  const tight = {
+    streams: 100,
+    heads: 100,
+    changeBytes: stored + 200,
+    requests: 100,
+  };
+  const a2 = { ...a, sequence: 5, base: 1, body: '"a2"' };
+  appendStreams(db, on, [a2], tight);
+  const bDel = {
+    ...b,
+    sequence: 6,
+    base: 1,
+    deleted: true,
+    body: "null",
+  };
+  appendStreams(db, on, [bDel], tight);
+  const bPurge = { ...c, sequence: 7, base: 1, body: '"c2"' };
+  appendStreams(db, on, [bPurge], tight);
+  const floor1 = read().tombstoneWatermarkSeq;
+  expect(floor1).toBeGreaterThanOrEqual(6);
+  const page1 = read(undefined, 520);
+  expect(page1.next.rebuildingFrom).toBe(floor1);
+  const d2 = { ...d, sequence: 8, base: 1, body: '"d2"' };
+  appendStreams(db, on, [d2], tight);
+  expect(read().tombstoneWatermarkSeq).toBe(floor1);
+  const rebuilt = [...page1.changes];
+  let cursor = page1.next;
+  for (;;) {
+    const next = read(cursor, 520);
+    rebuilt.push(...next.changes);
+    if (!next.more) break;
+    cursor = next.next;
+  }
+  const finalByKey = new Map<string, StreamItem>();
+  for (const ch of rebuilt)
+    if (ch.item.kind === "record") finalByKey.set(ch.item.key, ch.item);
+  expect(finalByKey.get("a")?.body).toBe('"a2"');
+  expect(finalByKey.has("b")).toBe(false);
+  expect(finalByKey.get("c")?.body).toBe('"c2"');
+  expect(finalByKey.get("d")?.body).toBe('"d2"');
+  expect(rebuilt.some((ch) => ch.item.kind === "log")).toBe(true);
+  const pageMid = read(undefined, 520);
+  const dDel = { ...d, sequence: 9, base: 2, deleted: true, body: "null" };
+  appendStreams(db, on, [dDel], tight);
+  const afterDel = appendStreams(
+    db,
+    on,
+    [{ ...a, sequence: 10, base: 2, body: '"a3"' }],
+    tight,
+  );
+  expect(afterDel).toHaveLength(1);
+  expect(readStreams(db, pageMid.next)).toEqual({
+    restart: true,
+    tombstoneWatermarkSeq: read().tombstoneWatermarkSeq,
+  });
+});
+
+test("reclaim rolls back when a later check or limit fails in the same append", () => {
+  let deletes = 0;
+  const { db, write } = fixture((s) => {
+    if (s.startsWith("DELETE FROM stream_changes")) deletes++;
+  });
+  const k1 = { ...record, key: "k1", sequence: 1, body: '"v1"' };
+  const k2 = { ...record, key: "k2", sequence: 2, body: '"v2"' };
+  const k1v2 = { ...record, key: "k1", sequence: 3, base: 1, body: '"v2"' };
+  write(k1, k2, k1v2);
+  const beforeRows = db.all("SELECT txSeq FROM stream_changes ORDER BY txSeq");
+  const beforeHome = db.get("SELECT * FROM stream_home");
+  const tight = {
+    streams: 100,
+    heads: 100,
+    changeBytes: Number(beforeHome?.bytes) + 200,
+    requests: 100,
+  };
+  deletes = 0;
+  expect(() =>
+    appendStreams(
+      db,
+      on,
+      [{ ...record, key: "k2", sequence: 4, base: 0, body: '"conflict"' }],
+      tight,
+    ),
+  ).toThrow(RevisionConflict);
+  expect(deletes).toBeGreaterThan(0);
+  expect(db.all("SELECT txSeq FROM stream_changes ORDER BY txSeq")).toEqual(
+    beforeRows,
+  );
+  expect(db.get("SELECT * FROM stream_home")).toEqual(beforeHome);
+  const tooSmall = {
+    streams: 100,
+    heads: 100,
+    changeBytes: Number(beforeHome?.bytes) + 10,
+    requests: 100,
+  };
+  deletes = 0;
+  expect(() =>
+    appendStreams(
+      db,
+      on,
+      [
+        {
+          ...record,
+          key: "k2",
+          sequence: 4,
+          base: 1,
+          body: JSON.stringify("x".repeat(500)),
+        },
+      ],
+      tooSmall,
+    ),
+  ).toThrow(StreamLimitError);
+  expect(deletes).toBeGreaterThan(0);
+  expect(db.all("SELECT txSeq FROM stream_changes ORDER BY txSeq")).toEqual(
+    beforeRows,
+  );
+  expect(db.get("SELECT * FROM stream_home")).toEqual(beforeHome);
+});
+
+test("live records that fill the limit still fail with StreamLimitError", () => {
+  const { db, write } = fixture();
+  write(
+    {
+      ...record,
+      key: "k1",
+      sequence: 1,
+      body: JSON.stringify("x".repeat(256)),
+    },
+    {
+      ...record,
+      key: "k2",
+      sequence: 2,
+      body: JSON.stringify("y".repeat(256)),
+    },
+  );
+  const stored = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  const full = {
+    streams: 100,
+    heads: 100,
+    changeBytes: stored,
+    requests: 100,
+  };
+  expect(() =>
+    appendStreams(
+      db,
+      on,
+      [{ ...record, key: "k3", sequence: 3, base: 0, body: '"z"' }],
+      full,
+    ),
+  ).toThrow(StreamLimitError);
+  expect(db.all("SELECT txSeq FROM stream_changes")).toHaveLength(2);
 });
