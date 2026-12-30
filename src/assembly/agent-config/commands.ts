@@ -1230,7 +1230,9 @@ async function previewTree(
     if (result.truncated || result.stdout.includes("\uFFFD"))
       refuse(
         "LIMIT_EXCEEDED",
-        "Cannot display safely. Inspect git diff HEAD @{upstream}.",
+        from
+          ? "Cannot display safely. Inspect the settings on the sending device."
+          : "Cannot display safely. Inspect git diff HEAD @{upstream}.",
       );
     return result.stdout;
   };
@@ -1638,7 +1640,9 @@ async function pullApply(
     signal?.throwIfAborted();
     if (
       (await commitSha(tree.git)) !== before ||
-      (await commitSha(tree.git, tree.upstream.ref ?? "@{upstream}")) !== commit
+      (!tree.upstream.same &&
+        (await commitSha(tree.git, tree.upstream.ref ?? "@{upstream}")) !==
+          commit)
     )
       refuse("INPUT_CONFLICT", "Branch moved during pull. Retry.");
     if (before !== commit)
@@ -1714,7 +1718,7 @@ async function pullApply(
         error instanceof ForgeFailure ? " " + error.error.message : "";
       refuse(
         error instanceof ForgeFailure ? error.error.code : "UNAVAILABLE",
-        `Setup pull moved the folder from ${before} to ${commit}, but ${step} failed.${cause} Run forge setup pull --apply again to finish.`,
+        `Setup pull moved the folder from ${before} to ${commit}, but ${step} failed.${cause} Run forge setup pull${from ? ` --from ${from}` : ""} --apply again to finish.`,
       );
     }
   });

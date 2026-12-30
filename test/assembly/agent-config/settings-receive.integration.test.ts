@@ -407,6 +407,41 @@ test("same commit by Git and by device gives same preview; apply from device the
   }
 });
 
+for (const scenario of ["behind", "missing", "retry"]) {
+  test(`repeat device apply with Git upstream ${scenario}`, async () => {
+    const w = await makeWorld();
+    using _home = spyOn(os, "homedir").mockReturnValue(w.laptopHome);
+    const stop = await w.startServer();
+    try {
+      expect((await w.runSetup("setup.init")).ok).toBe(true);
+      const commit = w.commitDesk("Be concise.\n", "second");
+      if (scenario === "missing")
+        git(w.laptopRepo, w.gitHome, ["branch", "--unset-upstream"]);
+      const pull = () =>
+        w.runSetup("setup.pull", { from: "desk", apply: true });
+      const blocker = join(w.laptopHome, ".claude");
+      if (scenario === "retry") writeFileSync(blocker, "blocked");
+      const first = await pull();
+      if (scenario === "retry") {
+        expect(!first.ok && first.error.message).toContain(
+          "applying settings failed",
+        );
+        rmSync(blocker);
+      } else expect(first.ok).toBe(true);
+      expect(w.stateOf().head).toBe(commit);
+      expect(await pull()).toMatchObject({
+        ok: true,
+        result: { before: commit, after: commit, changed: false },
+      });
+      expect(readFileSync(join(blocker, "AGENTS.md"), "utf8")).toContain(
+        "Be concise.",
+      );
+    } finally {
+      await stop();
+      w.cleanup();
+    }
+  });
+}
 test("clear answers for unknown device, not reachable, and sharing off", async () => {
   const w = await makeWorld();
   using _home = spyOn(os, "homedir").mockReturnValue(w.laptopHome);
