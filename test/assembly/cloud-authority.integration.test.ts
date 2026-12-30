@@ -8337,3 +8337,31 @@ test("home tree enforces the runtime output byte limit across pages", () =>
       });
     },
   ));
+
+test("hosted continuation crosses the catalog and warns on a legacy cut", () =>
+  using(
+    {
+      config: WORK,
+      steps: [
+        () => answer({ ...PAGE, truncated: true, next: "1:abc" }, "issue.list"),
+        () => answer(PAGE, "issue.list"),
+        () => answer({ ...PAGE, truncated: true }, "issue.list"),
+      ],
+    },
+    async (r) => {
+      const invoke = (input: object) =>
+        r.assembly.catalog.invoke(r.request("issue.list", input));
+      expect(await invoke({ limit: 1 })).toMatchObject({
+        ok: true,
+        result: { next: "1:abc" },
+      });
+      expect(await invoke({ after: "1:abc" })).toMatchObject({
+        ok: true,
+        result: PAGE,
+      });
+      expect(r.net.calls[1]!.body).toMatchObject({ input: { after: "1:abc" } });
+      expect(await invoke({ limit: 2 })).toMatchObject({
+        warnings: [{ code: "ISSUE_LIST_CURSOR_UNAVAILABLE" }],
+      });
+    },
+  ));

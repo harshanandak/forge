@@ -27,6 +27,7 @@ type Answer = { status: number; body: unknown };
 type Token = { id: string; token: string };
 type Backend = Awaited<ReturnType<typeof open>>;
 type Listed = {
+  next?: string;
   items: { id: string; dependsOn?: string[] }[];
   truncated: boolean;
 };
@@ -647,6 +648,39 @@ test(
       ])
         expect(codeOf(await send(header))).toBe("INPUT_INVALID");
     }
+  },
+  timeout,
+);
+
+test(
+  "hosted continuation binds ordered matches across writes and allows a new limit",
+  async () => {
+    const { v2, v3 } = await both();
+    using _a = v2.f.db;
+    using _b = v3.f.db;
+    for (const b of [v2, v3])
+      for (const n of [1, 2, 3])
+        expect((await b.run(create(n, { kind: "bug" }))).status).toBe(200);
+    const list = (input: object) => same(v2, v3, read("issue.list", input));
+    const first = resultOf(await list({ kind: "bug", limit: 1 }));
+    expect(first.next).toMatch(/^1:[a-f0-9]{64}$/);
+    const after = first.next;
+    for (const input of [{ after }, { after: after + "x", kind: "bug" }])
+      expect(codeOf(await list(input))).toBe("INPUT_INVALID");
+    for (const b of [v2, v3])
+      expect((await b.run(create(4, { kind: "task" }))).status).toBe(200);
+    const last = resultOf(await list({ after, kind: "bug", limit: 2 }));
+    expect(idsOf(last)).toBe("2,3");
+    expect(last.next).toBeUndefined();
+    for (const b of [v2, v3])
+      expect((await b.run(create(5, { kind: "bug" }))).status).toBe(200);
+    expect((await list({ after, kind: "bug" })).body).toMatchObject({
+      error: {
+        code: "INPUT_INVALID",
+        message:
+          "Invalid or stale after cursor. Restart with the same filters.",
+      },
+    });
   },
   timeout,
 );
