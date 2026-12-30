@@ -258,6 +258,8 @@ commands containing both words in one command segment.
 Run `forge mesh guard set rules.json` and confirm the additions and removals
 in a local terminal. To clear extra rules, set a file containing `[]`.
 Only a person can confirm either change. Built-in restrictions always apply.
+Forge also refuses remote tool calls that access private folders such as
+`.forge`, `.ssh`, `.aws` and `.gnupg`.
 
 `forge mesh guard check --shell bash --command "npm publish" --json`
 returns `{"decision":"refused","rule":"user-1"}` in `result`. It checks

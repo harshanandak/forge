@@ -1042,6 +1042,39 @@ export async function folderPage(
 }
 
 export const openWindowsRead = (path: string): number => openSync(path, "r");
+async function* interruptible(
+  source: AsyncIterable<Uint8Array>,
+  signal: AbortSignal,
+) {
+  const iterator = source[Symbol.asyncIterator]();
+  let done = false;
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const stopped = Promise.withResolvers<never>();
+      const abort = () => stopped.reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      let step;
+      try {
+        step = await Promise.race([iterator.next(), stopped.promise]);
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
+      if (step.done) {
+        done = true;
+        return;
+      }
+      yield step.value;
+    }
+  } finally {
+    if (!done) {
+      const closing = iterator.return?.();
+      if (signal.aborted) void closing?.catch(() => {});
+      else await closing;
+    }
+  }
+}
+
 export async function writeVerified(
   target: string,
   source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
@@ -1053,15 +1086,16 @@ export async function writeVerified(
     file(path: string): void;
     holdDirectory?(path: string): () => void;
   },
+  signal?: AbortSignal,
 ): Promise<void> {
   const parent = dirname(target);
   const info = statSync(parent);
   const refused = new Error("File creation refused.");
-  if (
-    process.platform !== "win32" &&
-    (info.uid !== process.getuid?.() || info.mode & 0o022)
-  )
-    throw refused;
+  if (process.platform !== "win32") {
+    if (info.uid !== process.getuid?.()) throw refused;
+    if (info.mode & 0o022)
+      throw Object.assign(refused, { code: "writableParent" });
+  }
   const stage = join(parent, ".mesh-copy-" + randomUUID());
   const windows = process.platform === "win32";
   const temp = windows ? join(stage, "data") : stage;
@@ -1082,7 +1116,11 @@ export async function writeVerified(
     if (windows) guard!.file(temp);
     const hash = createHash("sha256");
     let total = 0;
-    for await (const chunk of source) {
+    const chunks =
+      signal && Symbol.asyncIterator in source
+        ? interruptible(source, signal)
+        : source;
+    for await (const chunk of chunks) {
       check();
       total += chunk.length;
       if (total > bytes || writeSync(fd, chunk) !== chunk.length) throw refused;
