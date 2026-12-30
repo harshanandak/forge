@@ -1,0 +1,9 @@
+{
+  "name": "@southbrick/forge-block-routing",
+  "version": "0.2.0",
+  "private": true,
+  "files": [
+    "index.cjs",
+    "*.json"
+  ]
+}

@@ -1,3 +1,4 @@
+import { writeRouter } from "./router.ts";
 // Generate src/generated/** from schemas/**: TypeScript types, the embedded schema documents and
 // one typed validator per named shape. The schemas are the one source of truth.
 // The output is gitignored and never committed: `bun run check`, `lint`, `build` and `bun test` generate it
@@ -363,6 +364,7 @@ if (import.meta.main) {
   write();
   const { writeCoreManifest } = await import("./core.ts");
   writeCoreManifest();
+  await writeRouter(repoRoot);
   // Assembly loads these docs at run time; check them here with its validator.
   const { checkBlockDocsIn } = await import("./block-docs.ts");
   checkBlockDocsIn();

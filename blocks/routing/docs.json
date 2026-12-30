@@ -1,0 +1,29 @@
+{
+  "operations": {
+    "routing.get": {
+      "title": "Choose a route",
+      "summary": "Choose a target and fallbacks from this project's trusted routing policy.",
+      "examples": [
+        {
+          "input": { "role": "build" },
+          "output": {
+            "primary": { "provider": "codex", "model": "alpha", "options": {} },
+            "fallbacks": [],
+            "quota": {
+              "size": "normal",
+              "candidates": [
+                {
+                  "provider": "codex",
+                  "model": "alpha",
+                  "state": "unknown",
+                  "action": "kept"
+                }
+              ],
+              "chosenWithoutUsage": true
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,102 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["primary", "fallbacks", "quota"],
+  "properties": {
+    "primary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "model", "options"],
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "options": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "fallbacks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["provider", "model", "options"],
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "options": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "quota": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["size", "candidates"],
+      "properties": {
+        "chosenWithoutUsage": { "type": "boolean" },
+        "snapshotAt": {
+          "type": "string"
+        },
+        "size": {
+          "enum": ["small", "normal", "hard"]
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["provider", "model", "state", "action"],
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "pool": {
+                "type": "string"
+              },
+              "state": {
+                "enum": ["exhausted", "hot", "surplus", "normal", "unknown"]
+              },
+              "paceRatio": {
+                "type": "number"
+              },
+              "usedPct": {
+                "type": "number"
+              },
+              "windowElapsedPct": {
+                "type": "number"
+              },
+              "restoreAt": {
+                "type": "string"
+              },
+              "action": {
+                "enum": ["kept", "promoted", "demoted", "excluded"]
+              }
+            }
+          }
+        },
+        "warning": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
