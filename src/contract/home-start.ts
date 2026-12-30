@@ -13,10 +13,15 @@ const digest = (v: unknown) =>
   typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
 const label = (v: unknown) =>
   typeof v === "string" &&
-  v.trim() !== "" &&
+  v.length > 0 &&
+  v.length <= 128 &&
+  v.trim() === v &&
+  !v.includes("  ") &&
   v !== "." &&
   v !== ".." &&
-  !/[/\\\p{Cc}\p{Cf}]/u.test(v);
+  !/[/\\\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Z}\u2800]/u.test(
+    v.replaceAll(" ", ""),
+  );
 function literal(ip: string) {
   try {
     if (ip.includes(":"))
@@ -83,16 +88,21 @@ export async function homeStartHash(
     (b) => b.toString(16).padStart(2, "0"),
   ).join("");
 }
-export type StartExpectation = Pick<
-  HomeStart,
-  "project" | "nonce" | "deviceKeyId" | "argsHash"
-> & { origin: string; ownerPrincipalId: string };
+export type StartExpectation = HomeStart & {
+  origin: string;
+  ownerPrincipalId: string;
+};
 export type StartGrant = StartExpectation & {
   issuedAt: number;
   expiresAt: number;
 };
 const fields = [
   "origin",
+  "kind",
+  "address",
+  "port",
+  "background",
+  "folderLabel",
   "project",
   "ownerPrincipalId",
   "nonce",
@@ -108,28 +118,32 @@ export function canonicalStartGrant(g: StartGrant): Uint8Array<ArrayBuffer> {
   ]);
 }
 export function encodeStartGrant(g: StartGrant, signature: Uint8Array): string {
-  return JSON.stringify([g, btoa(String.fromCharCode(...signature))]);
+  const keys = [...fields, "issuedAt", "expiresAt"] as const;
+  const ordered = Object.fromEntries(keys.map((k) => [k, g[k]]));
+  return JSON.stringify([
+    { ...ordered, ...g },
+    btoa(String.fromCharCode(...signature)),
+  ]);
 }
 export function decodeStartGrant(
   raw: string,
 ): { grant: StartGrant; signature: Uint8Array<ArrayBuffer> } | undefined {
   try {
     const [g, s] = JSON.parse(raw) as [StartGrant, string];
+    const { origin, ownerPrincipalId, issuedAt, expiresAt, ...action } = g;
     if (
       typeof s !== "string" ||
-      typeof g.origin !== "string" ||
-      !g.origin.startsWith("https://") ||
-      new URL(g.origin).origin !== g.origin ||
-      Object.keys(g).length !== 8 ||
-      !label(g.project) ||
-      typeof g.ownerPrincipalId !== "string" ||
-      !g.ownerPrincipalId.trim() ||
-      ![g.nonce, g.deviceKeyId, g.argsHash].every(digest) ||
-      !Number.isSafeInteger(g.issuedAt) ||
-      !Number.isSafeInteger(g.expiresAt) ||
-      g.issuedAt < 0 ||
-      g.expiresAt <= g.issuedAt ||
-      g.expiresAt - g.issuedAt > 60000
+      typeof origin !== "string" ||
+      !origin.startsWith("https://") ||
+      new URL(origin).origin !== origin ||
+      !parseHomeStart(action) ||
+      typeof ownerPrincipalId !== "string" ||
+      !ownerPrincipalId.trim() ||
+      !Number.isSafeInteger(issuedAt) ||
+      !Number.isSafeInteger(expiresAt) ||
+      issuedAt < 0 ||
+      expiresAt <= issuedAt ||
+      expiresAt - issuedAt > 60000
     )
       return;
     const signature = Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -139,6 +153,7 @@ export function decodeStartGrant(
     return undefined;
   }
 }
+const clockSkewMs = 60000;
 export async function verifyStartGrant(
   raw: string,
   key: CryptoKey,
@@ -150,8 +165,8 @@ export async function verifyStartGrant(
   const { grant: g, signature } = decoded;
   return (
     Number.isFinite(now) &&
-    now >= g.issuedAt &&
-    now < g.expiresAt &&
+    now >= g.issuedAt - clockSkewMs &&
+    now < g.expiresAt + clockSkewMs &&
     fields.every((k) => g[k] === expected[k]) &&
     crypto.subtle
       .verify("Ed25519", key, signature, canonicalStartGrant(g))

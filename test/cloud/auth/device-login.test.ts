@@ -853,7 +853,7 @@ test("approve verifies project and incarnation bindings on pending rows", async 
 }, 1_000);
 const action = {
   kind: "serve.up",
-  project: "p",
+  project: "workshop",
   address: "127.0.0.1",
   port: 8000,
   background: false,
@@ -866,7 +866,10 @@ async function home(owner = true, authenticatedAt = 1500, agent = false) {
   const f = await fixture();
   const login = createDeviceLogin({
     ...f.options,
-    homeStart: { isOwner: () => owner, grant: () => Promise.resolve("signed") },
+    homeStart: {
+      isOwner: (_, start) => owner && start.project === action.project,
+      grant: () => Promise.resolve("signed"),
+    },
   });
   const challenge = await login.start(device, action);
   f.advance(1);
@@ -910,7 +913,7 @@ test("Home requires configured grant and fresh human owner", async () => {
     expect((await f.login.approve(f.user_code, f.identity)).ok).toBe(false);
   }
 }, 5000);
-test("Home consumes once and never issues a credential", async () => {
+test("the service project determines who approves and the action project names the new Home, consumed once without a credential", async () => {
   const f = await home();
   expect((await f.login.approve(f.user_code, f.identity)).ok).toBe(true);
   const results = await Promise.all([

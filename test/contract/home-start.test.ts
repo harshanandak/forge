@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import {
+  decodeStartGrant,
   canonicalStartGrant,
   encodeStartGrant,
   verifyStartGrant,
@@ -18,6 +19,26 @@ const action = {
   argsHash: "c".repeat(64),
 } as const;
 test("only exact start fields, safe labels and concrete literal addresses", () => {
+  for (const key of ["project", "folderLabel"]) {
+    for (const value of ["a".repeat(128), "two words"])
+      expect(parseHomeStart({ ...action, [key]: value })).toBeDefined();
+    for (const value of [
+      "a".repeat(129),
+      " a",
+      "a ",
+      "a  b",
+      ...[
+        "\u2028",
+        "\u2029",
+        "\u3164",
+        "\u2800",
+        "\u00a0",
+        "\u034f",
+        "\uffa0",
+      ].map((c) => "a" + c + "b"),
+    ])
+      expect(parseHomeStart({ ...action, [key]: value })).toBeUndefined();
+  }
   expect(parseHomeStart(action)).toEqual(action);
   for (const patch of [
     { extra: false },
@@ -67,14 +88,11 @@ test("grant binds all expectations and timestamps under Ed25519 for at most sixt
       "verify",
     ]) as Promise<CryptoKeyPair>;
   const { privateKey, publicKey } = await keys();
-  const { project, nonce, deviceKeyId, argsHash } = action;
+  const { nonce, argsHash } = action;
   const expected = {
     origin: "https://home.example",
     ownerPrincipalId: "owner",
-    project,
-    nonce,
-    deviceKeyId,
-    argsHash,
+    ...action,
   };
   const g = { ...expected, issuedAt: 1000, expiresAt: 61000 };
   const sign = async (value: typeof g) =>
@@ -88,13 +106,22 @@ test("grant binds all expectations and timestamps under Ed25519 for at most sixt
   const sig = await sign(g);
   const raw = encodeStartGrant(g, sig);
   expect(await verifyStartGrant(raw, publicKey, expected, 1000)).toBe(true);
-  for (const now of [999, 61000, NaN])
+  expect(
+    decodeStartGrant(JSON.stringify([g, btoa(String.fromCharCode(...sig))])),
+  ).toBeUndefined();
+  for (const now of [-59000, 999, 61000, 120999])
+    expect(await verifyStartGrant(raw, publicKey, expected, now)).toBe(true);
+  for (const now of [-59001, 121000, NaN])
     expect(await verifyStartGrant(raw, publicKey, expected, now)).toBe(false);
   expect(
     await verifyStartGrant(raw, (await keys()).publicKey, expected, 2000),
   ).toBe(false);
   for (const patch of [
     { project: "q" },
+    { address: "127.0.0.1" },
+    { port: 8000 },
+    { background: false },
+    { folderLabel: "other" },
     { nonce: argsHash },
     { deviceKeyId: nonce },
     { argsHash: nonce },

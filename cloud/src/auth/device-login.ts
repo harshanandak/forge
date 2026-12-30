@@ -82,7 +82,7 @@ export interface DeviceLoginOptions {
   /** Shared HMAC-SHA-256 key supplied by composition; never persisted here. */
   readonly userCodeKey: Parameters<typeof crypto.subtle.sign>[1];
   readonly homeStart?: {
-    isOwner: (identity: VerifiedIdentity) => boolean;
+    isOwner: (identity: VerifiedIdentity, action: HomeStart) => boolean;
     grant: (identity: IdentityClaims, action: HomeStart) => Promise<string>;
   };
   readonly issue: (
@@ -379,7 +379,7 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
         record.purpose &&
         (!(identity.authenticatedAt > record.purpose.createdAt) ||
           identity.authenticatedAt > time ||
-          home?.isOwner(identity) !== true)
+          home?.isOwner(identity, { ...record.purpose.action }) !== true)
       )
         return refuse("access_denied");
       const claims = identityClaims(identity);
