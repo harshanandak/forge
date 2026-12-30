@@ -4,6 +4,7 @@ import {
   openDeviceRecordStore,
 } from "../adapters/store-sqlite/index.ts";
 import { secretShape } from "../blocks/agent-config/secrets.ts";
+import { ForgeFailure } from "../contract/failure.ts";
 import {
   BATCH_SIZE,
   EPOCH_CHANGED,
@@ -29,6 +30,22 @@ type Waiting = {
   item: StreamItem;
   conflict: { revision: number; body: string | null } | null;
 };
+export class OutboxRecordFailure extends ForgeFailure {
+  readonly receipts: readonly Receipt[];
+  constructor(
+    code: "OUTBOX_ACK_NOT_RECORDED" | "OUTBOX_CONFLICT_NOT_RECORDED",
+    message: string,
+    receipts: readonly Receipt[],
+    cause: unknown,
+    observed: Record<string, unknown>,
+  ) {
+    super({ code, message, retry: "reconcile_first", observed });
+    this.name = "OutboxRecordFailure";
+    this.receipts = receipts;
+    Object.defineProperty(this, "cause", { value: cause });
+  }
+}
+
 export interface StreamOutbox {
   enqueue(offline: "queue" | "refuse", edit: Edit): number;
   waiting(): Waiting[];
@@ -155,12 +172,22 @@ async function drain(db: SqlDatabase, send: Sender, device: string) {
       if (!(error instanceof RevisionConflict) || first.kind !== "record")
         throw error;
       const { revision, body } = error;
-      db.transaction(() =>
-        db.run("UPDATE pending SET winner=? WHERE seq=?", [
-          JSON.stringify({ revision, body }),
-          first.sequence,
-        ]),
-      );
+      try {
+        db.transaction(() =>
+          db.run("UPDATE pending SET winner=? WHERE seq=?", [
+            JSON.stringify({ revision, body }),
+            first.sequence,
+          ]),
+        );
+      } catch (cause) {
+        throw new OutboxRecordFailure(
+          "OUTBOX_CONFLICT_NOT_RECORDED",
+          "The home reported a conflict, but the local outbox could not record it; the edit stays queued and the next drain will check it again.",
+          [],
+          cause,
+          { sequence: first.sequence, revision },
+        );
+      }
       continue;
     }
     if (answers.length !== ids.length)
@@ -181,26 +208,43 @@ async function drain(db: SqlDatabase, send: Sender, device: string) {
         throw new Error("Unexpected home receipt");
       tx = answer.txSeq;
     }
-    db.transaction(() => {
-      if (first.kind === "record") {
-        const revision = answers[0]!.revision;
-        if (revision !== first.base + 1)
-          throw new Error("Unexpected home revision");
-        const next = db.get(
-          "SELECT item FROM pending WHERE target=(SELECT target FROM pending WHERE seq=?) AND seq>? ORDER BY seq LIMIT 1",
-          [first.sequence, first.sequence],
-        );
-        if (next) {
-          const item = decode(next);
-          db.run("UPDATE pending SET item=? WHERE seq=?", [
-            JSON.stringify({ ...item, base: revision }),
-            item.sequence,
-          ]);
+    const revision = first.kind === "record" ? answers[0]!.revision : undefined;
+    if (first.kind === "record" && revision !== first.base + 1)
+      throw new Error("Unexpected home revision");
+    try {
+      db.transaction(() => {
+        if (first.kind === "record") {
+          const next = db.get(
+            "SELECT item FROM pending WHERE target=(SELECT target FROM pending WHERE seq=?) AND seq>? ORDER BY seq LIMIT 1",
+            [first.sequence, first.sequence],
+          );
+          if (next) {
+            const item = decode(next);
+            db.run("UPDATE pending SET item=? WHERE seq=?", [
+              JSON.stringify({ ...item, base: revision }),
+              item.sequence,
+            ]);
+          }
         }
-      }
-      for (const id of ids) db.run("DELETE FROM pending WHERE seq=?", [id]);
-      db.run("UPDATE cursor SET epoch=?, tx=?", [nextEpoch, tx]);
-    });
+        for (const id of ids) db.run("DELETE FROM pending WHERE seq=?", [id]);
+        db.run("UPDATE cursor SET epoch=?, tx=?", [nextEpoch, tx]);
+      });
+    } catch (cause) {
+      const receipts = answers.map((answer) => ({
+        device: answer.device,
+        sequence: answer.sequence,
+        epoch: answer.epoch,
+        txSeq: answer.txSeq,
+        revision: answer.revision,
+      }));
+      throw new OutboxRecordFailure(
+        "OUTBOX_ACK_NOT_RECORDED",
+        "The home already saved this batch, but the local outbox could not record the confirmation; the edits stay queued and the next drain will resend them without doubling.",
+        receipts,
+        cause,
+        { receipts },
+      );
+    }
     bound = nextEpoch;
   }
 }

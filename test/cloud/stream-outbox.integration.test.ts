@@ -15,8 +15,10 @@ import {
   readStreams,
   type StreamItem,
 } from "../../cloud/src/stream-store.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   openStreamOutbox,
+  OutboxRecordFailure,
   type StreamOutbox,
 } from "../../src/assembly/stream-outbox.ts";
 
@@ -1049,4 +1051,201 @@ test("unbound queue bound to an existing epoch parks a conflict and binds on the
   await box.close();
   await expect(f.open("me", "")).rejects.toThrow("epoch");
   expect((await f.open("me", existingEpoch)).waiting()).toHaveLength(1);
+});
+
+function withOutboxDb<T>(root: string, run: (db: Database) => T): T {
+  const local = new Database(join(root, "stream-outbox.sqlite"));
+  try {
+    return run(local);
+  } finally {
+    local.close();
+  }
+}
+
+async function captureFailure(run: () => Promise<unknown>): Promise<unknown> {
+  try {
+    await run();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("Expected drain to fail");
+}
+
+test("local write failure after first confirmed batch reports OutboxRecordFailure with receipts and retries without doubling", async () => {
+  const { root, open, send, epoch, changes } = fixture();
+  const box = await open();
+  box.enqueue("queue", { ...log, body: '"one"' });
+  box.enqueue("queue", { ...log, body: '"two"' });
+  const beforeCursor = withOutboxDb(root, (local) =>
+    local.query("SELECT device, epoch, sequence, tx FROM cursor").get(),
+  );
+  let sent: readonly {
+    device: string;
+    sequence: number;
+    epoch: string;
+    txSeq: number;
+    revision: number;
+  }[] = [];
+  const failure = await captureFailure(() =>
+    box.drain({
+      ...send,
+      async appendIfEpoch(expected, items) {
+        const replies = await send.appendIfEpoch(expected, items);
+        sent = replies;
+        withOutboxDb(root, (local) =>
+          local.exec(
+            "CREATE TRIGGER fail_cursor BEFORE UPDATE ON cursor BEGIN SELECT RAISE(FAIL, 'disk full'); END",
+          ),
+        );
+        return replies;
+      },
+    }),
+  );
+  expect(failure).toBeInstanceOf(OutboxRecordFailure);
+  expect(failure).toBeInstanceOf(ForgeFailure);
+  if (failure instanceof OutboxRecordFailure) {
+    expect(failure.name).toBe("OutboxRecordFailure");
+    expect(failure.error.code).toBe("OUTBOX_ACK_NOT_RECORDED");
+    expect(failure.error.retry).toBe("reconcile_first");
+    expect(failure.error.message).toContain("saved");
+    expect(failure.error.message).toContain("queued");
+    expect(failure.error.message).toContain("without doubling");
+    expect(failure.error.message).not.toContain(root);
+    expect(failure.error.observed).toEqual({ receipts: sent });
+    expect(failure.receipts).toEqual(sent);
+    expect(String(failure.cause)).toContain("disk full");
+  }
+  expect(box.waiting().map((w) => w.item.sequence)).toEqual([1, 2]);
+  expect(
+    withOutboxDb(root, (local) =>
+      local.query("SELECT device, epoch, sequence, tx FROM cursor").get(),
+    ),
+  ).toEqual(beforeCursor);
+  withOutboxDb(root, (local) => local.exec("DROP TRIGGER fail_cursor"));
+  expect(await box.drain(send)).toBe(3);
+  expect(box.waiting()).toEqual([]);
+  expect(changes().map((c) => c.body)).toEqual(['"one"', '"two"']);
+  expect(
+    withOutboxDb(root, (local) =>
+      local.query("SELECT epoch, tx FROM cursor").get(),
+    ),
+  ).toEqual({ epoch, tx: 3 });
+});
+
+test("local write failure in second batch keeps the first batch recorded", async () => {
+  const { root, open, send, batches, changes } = fixture();
+  const box = await open();
+  for (let n = 0; n < 65; n++)
+    box.enqueue("queue", { ...log, body: String(n) });
+  let secondReceipts: readonly {
+    device: string;
+    sequence: number;
+    epoch: string;
+    txSeq: number;
+    revision: number;
+  }[] = [];
+  const failure = await captureFailure(() =>
+    box.drain({
+      ...send,
+      async appendIfEpoch(expected, items) {
+        const replies = await send.appendIfEpoch(expected, items);
+        if (batches.length === 2) {
+          secondReceipts = replies;
+          withOutboxDb(root, (local) =>
+            local.exec(
+              "CREATE TRIGGER fail_cursor BEFORE UPDATE ON cursor BEGIN SELECT RAISE(FAIL, 'database is locked'); END",
+            ),
+          );
+        }
+        return replies;
+      },
+    }),
+  );
+  expect(failure).toBeInstanceOf(OutboxRecordFailure);
+  if (failure instanceof OutboxRecordFailure) {
+    expect(failure.error.code).toBe("OUTBOX_ACK_NOT_RECORDED");
+    expect(failure.error.observed).toEqual({ receipts: secondReceipts });
+    expect(failure.receipts).toEqual(secondReceipts);
+    expect(String(failure.cause)).toContain("locked");
+  }
+  expect(box.waiting().map((w) => w.item.sequence)).toEqual([65]);
+  expect(
+    withOutboxDb(root, (local) => local.query("SELECT tx FROM cursor").get()),
+  ).toEqual({ tx: 65 });
+  withOutboxDb(root, (local) => local.exec("DROP TRIGGER fail_cursor"));
+  expect(await box.drain(send)).toBe(66);
+  expect(box.waiting()).toEqual([]);
+  expect(changes().map((c) => c.body)).toEqual(
+    Array.from({ length: 65 }, (_, n) => String(n)),
+  );
+});
+
+test("wrong receipt and wrong revision stay plain errors instead of OutboxRecordFailure", async () => {
+  const { open, send } = fixture();
+  const box = await open();
+  box.enqueue("queue", { ...record, key: "b" });
+  const badRevision = await captureFailure(() =>
+    box.drain({
+      ...send,
+      async appendIfEpoch(...args) {
+        const replies = await send.appendIfEpoch(...args);
+        return replies.map((r) => ({ ...r, revision: record.base + 2 }));
+      },
+    }),
+  );
+  expect(badRevision).not.toBeInstanceOf(ForgeFailure);
+  expect((badRevision as Error).message).toBe("Unexpected home revision");
+  const badReceipt = await captureFailure(() =>
+    box.drain({
+      ...send,
+      async appendIfEpoch(...args) {
+        const replies = await send.appendIfEpoch(...args);
+        return replies.map((r) => ({ ...r, txSeq: 0 }));
+      },
+    }),
+  );
+  expect(badReceipt).not.toBeInstanceOf(ForgeFailure);
+  expect((badReceipt as Error).message).toBe("Unexpected home receipt");
+});
+
+test("local write failure when recording a conflict reports OutboxRecordFailure and keeps the edit queued", async () => {
+  const { root, db, open, connect } = freshFixture();
+  appendStreams(db, { FORGE_HOME_STREAMS: "1" }, [
+    { ...record, device: "other", sequence: 1, body: '"winner"' },
+  ]);
+  const box = await open("me", "");
+  box.enqueue("queue", record);
+  const sender = connect("me");
+  const failure = await captureFailure(() =>
+    box.drain({
+      epoch: () => sender.epoch(),
+      async appendIfEpoch(expected, items) {
+        withOutboxDb(root, (local) =>
+          local.exec(
+            "CREATE TRIGGER fail_conflict BEFORE UPDATE OF winner ON pending BEGIN SELECT RAISE(FAIL, 'disk full'); END",
+          ),
+        );
+        return sender.appendIfEpoch(expected, items);
+      },
+    }),
+  );
+  expect(failure).toBeInstanceOf(OutboxRecordFailure);
+  if (failure instanceof OutboxRecordFailure) {
+    expect(failure.name).toBe("OutboxRecordFailure");
+    expect(failure.error.code).toBe("OUTBOX_CONFLICT_NOT_RECORDED");
+    expect(failure.error.retry).toBe("reconcile_first");
+    expect(failure.error.message).toContain("conflict");
+    expect(failure.error.message).toContain("queued");
+    expect(failure.error.message).not.toContain(root);
+    expect(failure.receipts).toEqual([]);
+    expect(String(failure.cause)).toContain("disk full");
+  }
+  expect(box.waiting().map((w) => [w.item.sequence, w.conflict])).toEqual([
+    [1, null],
+  ]);
+  withOutboxDb(root, (local) => local.exec("DROP TRIGGER fail_conflict"));
+  expect(await box.drain(sender)).toBe(0);
+  expect(box.waiting().map((w) => w.conflict)).toEqual([
+    { revision: 1, body: '"winner"' },
+  ]);
 });
