@@ -12,6 +12,7 @@ const reasons = {
   "rm-root":
     "Choose a specific project directory instead of a root or home directory.",
   "unsupported-payload": "The shell command must be a string.",
+  unreadable: "The command could not be read within the guard limits.",
 };
 
 let payload;
@@ -27,10 +28,15 @@ if (
   payload.tool_name !== "Bash"
 )
   process.exit(0);
-const rule =
-  typeof payload.tool_input?.command === "string"
-    ? commandRule(payload.tool_input.command)
-    : "unsupported-payload";
+let rule;
+try {
+  rule =
+    typeof payload.tool_input?.command === "string"
+      ? commandRule(payload.tool_input.command)
+      : "unsupported-payload";
+} catch {
+  rule = "unreadable";
+}
 if (rule) {
   process.stderr.write(`Forge guard refused (${rule}): ${reasons[rule]}\n`);
   process.exit(2);

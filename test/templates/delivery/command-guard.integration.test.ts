@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   closeSync,
+  copyFileSync,
   existsSync,
   mkdtempSync,
   openSync,
@@ -650,7 +651,7 @@ beforeAll(() => {
 });
 afterAll(() => {
   expect(checked).toBe(inputs.length);
-  expect(launches).toBe(7 + Number(process.platform === "win32"));
+  expect(launches).toBe(9 + Number(process.platform === "win32"));
   console.log(
     JSON.stringify({ file: "command-guard", cases: checked, launches }),
   );
@@ -812,3 +813,37 @@ test("the Node entry preserves exit codes and stdio for allow and refuse", () =>
     }).toEqual(corpus.get(input)!);
   }
 });
+
+test("guard exits 2 with unreadable reason for deeply nested heredocs", () => {
+  const result = run(
+    payload("claude", "true\n" + "$(cat <<E\n".repeat(6_000)),
+    node,
+  );
+  expect(result.status).toBe(2);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toMatch(
+    /^Forge guard refused \(unreadable\): [^\r\n]+\n$/,
+  );
+}, 30_000);
+
+test("guard exits 2 when commandRule throws", () => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-guard-throw-"));
+  try {
+    copyFileSync(script, join(dir, "guard.mjs"));
+    writeFileSync(
+      join(dir, "guard-rules.mjs"),
+      'export function commandRule() { throw new Error("boom"); }\n',
+    );
+    const result = run(payload("claude", "git status"), node, [
+      join(dir, "guard.mjs"),
+    ]);
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toMatch(
+      /^Forge guard refused \(unreadable\): [^\r\n]+\n$/,
+    );
+    expect(result.stderr).not.toContain("boom");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
