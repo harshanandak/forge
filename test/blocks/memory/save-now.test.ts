@@ -197,3 +197,97 @@ for (const route of ["cli", "mcp"] as const)
       await h.close();
     }
   });
+
+for (const route of ["cli", "mcp"] as const)
+  test(`${route}: a validTo-only saved edit clears an older waiting edit`, async () => {
+    using _session = attendedSession();
+    const h = await openHarness(["memory"]);
+    try {
+      const handlers =
+        route === "mcp"
+          ? createMcpHandlers(
+              h.assembly.catalog,
+              { budget: 100 },
+              localCall(h.assembly),
+            )
+          : undefined;
+      const send = (
+        op: string,
+        input: Record<string, unknown>,
+      ): Promise<ResultEnvelope> =>
+        route === "mcp"
+          ? handlers!.callTool(op.replace(".", "_"), input).then((result) => {
+              if (result === undefined)
+                throw new Error(`Missing MCP operation ${op}`);
+              return result;
+            })
+          : runCli(h, op, input);
+      const added = done(
+        await send("memory.add", {
+          level: "device",
+          text: "accepted alpha",
+          tags: ["preference"],
+          validTo: "2099-01-01T00:00:00.000Z",
+          links: ["device/note-999"],
+        }),
+      ) as { id: string; note: Note };
+      const id = added.id;
+      await seedPendingEdit(h, id, {
+        text: "waiting beta",
+        validTo: "2098-01-01T00:00:00.000Z",
+        links: ["device/note-888"],
+      });
+      const before = (done(await send("memory.show", { id })) as { note: Note })
+        .note;
+      expect(before.proposal?.text.text).toBe("waiting beta");
+      const oldItem = {
+        id,
+        revision: before.revision,
+        text: "waiting beta",
+      };
+      const updated = done(
+        await send("memory.add", {
+          id,
+          expectRevision: before.revision,
+          validTo: "2097-01-01T00:00:00.000Z",
+        }),
+      ) as { status: string; note: Note };
+      expect(updated).toMatchObject({
+        status: "updated",
+        note: {
+          text: { text: "accepted alpha" },
+          tags: ["preference"],
+          validTo: "2097-01-01T00:00:00.000Z",
+          links: ["device/note-999"],
+        },
+      });
+      expect(updated.note.proposal).toBeUndefined();
+      const shown = (done(await send("memory.show", { id })) as { note: Note })
+        .note;
+      expect(shown.createdAt).toBe(before.createdAt);
+      expect(shown.versions.length).toBe(before.versions.length);
+      expect(shown.proposal).toBeUndefined();
+      const accepted = await send("memory.accept", {
+        items: [oldItem],
+        approval: { by: "owner", quote: "Accept the old edit" },
+      });
+      expect(accepted).toMatchObject({
+        ok: false,
+        status: "FAIL",
+        error: { code: "PROPOSAL_CHANGED" },
+      });
+      const after = (done(await send("memory.show", { id })) as { note: Note })
+        .note;
+      expect(after.text.text).toBe("accepted alpha");
+      expect(after.validTo).toBe("2097-01-01T00:00:00.000Z");
+      expect(
+        (
+          done(await send("memory.search", { query: "beta" })) as {
+            hits: unknown[];
+          }
+        ).hits,
+      ).toEqual([]);
+    } finally {
+      await h.close();
+    }
+  });

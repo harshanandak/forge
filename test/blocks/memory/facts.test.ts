@@ -145,14 +145,11 @@ test("a rollback edit, removal or rule change cannot be overwritten through a st
       { ...(row.value as object), ...patch },
       { expectRevision: row.revision },
     );
-    if (patch.tags) {
-      await expect(add(second)).rejects.toThrow(/rule/);
-      continue;
-    }
     expect(JSON.stringify(await call("memory.show", { id }))).not.toContain(
       '"predicate"',
     );
     const next = await add(second);
+    expect(next.status).toBe("added");
     expect(next).not.toHaveProperty("note.replaces");
     expect(state.get(row.key)?.value).toMatchObject(patch);
   }
@@ -607,6 +604,105 @@ for (const route of ["cli", "mcp"] as const) {
       ) as { status: string; id: string };
       expect(fresh.status).toBe("added");
       expect(fresh.id).not.toBe(old.id);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test(`${route}: stale fact links to rules or owner-tagged notes create a fresh fact while fresh links stay refused`, async () => {
+    const bumpStoredNote = async (
+      h: Harness,
+      tags: string[],
+      syncPointer: boolean,
+    ) => {
+      const state = new LocalState(join(h.deviceRoot, "records.sqlite"));
+      try {
+        const owner = (await state.open(true))!;
+        const row = owner.get("forge/memory", "note/000000001")!;
+        const updated = owner.put(
+          "forge/memory",
+          row.key,
+          { ...(row.value as object), tags },
+          row.updatedBy,
+          { expectRevision: row.revision },
+        );
+        if (syncPointer) {
+          const ptr = owner.list("forge/memory", "fact/")[0]!;
+          owner.put(
+            "forge/memory",
+            ptr.key,
+            { ...(ptr.value as object), revision: updated.revision },
+            ptr.updatedBy,
+            { expectRevision: ptr.revision },
+          );
+        }
+        return updated;
+      } finally {
+        await state.close();
+      }
+    };
+
+    for (const tags of [["rule"], ["custom"]] as const) {
+      const h = await openHarness(["memory"], {
+        "/blocks/memory/config/approval/ownerTags": ["preference", "custom"],
+      });
+      try {
+        const send = channelSender(h, route);
+        const old = done(
+          await send("memory.add", {
+            text: first,
+            level,
+            scope,
+            ...pair,
+          }),
+        ) as { id: string };
+        const changed = await bumpStoredNote(h, [...tags], false);
+        const fresh = done(
+          await send("memory.add", {
+            text: second,
+            level,
+            scope,
+            ...pair,
+          }),
+        ) as { status: string; id: string; note: { replaces?: string[] } };
+        expect(fresh.status).toBe("added");
+        expect(fresh.id).not.toBe(old.id);
+        expect(fresh.note.replaces).toBeUndefined();
+        const kept = (
+          done(await send("memory.show", { id: old.id })) as {
+            note: { revision: number; tags: string[]; text: { text: string } };
+          }
+        ).note;
+        expect(kept.revision).toBe(changed.revision);
+        expect(kept.tags).toEqual([...tags]);
+        expect(kept.text.text).toBe(first);
+      } finally {
+        await h.close();
+      }
+    }
+
+    const h = await openHarness(["memory"]);
+    try {
+      const send = channelSender(h, route);
+      await send("memory.add", {
+        text: first,
+        level,
+        scope,
+        ...pair,
+      });
+      await bumpStoredNote(h, ["rule"], true);
+      const refused = await send("memory.add", {
+        text: second,
+        level,
+        scope,
+        ...pair,
+      });
+      expect(refused).toMatchObject({
+        ok: false,
+        error: { code: "INPUT_INVALID" },
+      });
+      if (!refused.ok) expect(refused.error.message).toMatch(/rule/);
+      expect(await storedCounts(h)).toEqual({ notes: 1, facts: 1 });
     } finally {
       await h.close();
     }

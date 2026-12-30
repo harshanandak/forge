@@ -2957,8 +2957,7 @@ module.exports = {
             : { similarTo: hint.similarTo }),
         };
       }
-      if (input.text !== undefined && old.proposal !== undefined)
-        checkEdit(old.proposal);
+      if (old.proposal !== undefined) checkEdit(old.proposal);
       const stamps = shown(source.state, existing, old);
       const value = fields(
         input.text === undefined
@@ -2971,9 +2970,7 @@ module.exports = {
               }))
               .slice(-MAX_VERSIONS),
         {
-          ...(removed === undefined && input.text === undefined
-            ? old
-            : withoutProposal(old)),
+          ...withoutProposal(old),
           ...dates(source.state, existing, old),
           changedAt: contentTime(source.state, existing, old),
           ...(input.text === undefined
@@ -3126,8 +3123,6 @@ module.exports = {
       if (current) {
         const record = target.state.get(noteKey(current.number));
         const old = record?.value as NoteValue | undefined;
-        if (old?.tags?.includes("rule"))
-          fail("INPUT_INVALID", "A fact cannot replace a rule.");
         if (
           record &&
           old &&
@@ -3135,6 +3130,8 @@ module.exports = {
           record.revision === current.revision &&
           old.scope === value.scope
         ) {
+          if (old.tags?.includes("rule"))
+            fail("INPUT_INVALID", "A fact cannot replace a rule.");
           previous = idIn(target, current.number);
           const currentNote = noteOf(target, record);
           if (
