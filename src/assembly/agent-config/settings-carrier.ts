@@ -19,7 +19,8 @@ const HARDENED = [
     .split(" ")
     .flatMap((v) => ["-c", v]),
 ];
-const MAX_ENTRIES = 16_384;
+const MAX_ENTRIES = 2_097_152;
+const BATCH_SIZE = 4096;
 const LIST_BYTES = 1024 * 1024;
 export const encodeSettingsRequest = (
   h?: string,
@@ -377,21 +378,25 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     const exclude = known && !ahead ? [`^${req.have!}`] : [];
     const scanRange = [head.commit, ...exclude];
     const bundleRange = [head.branch, ...exclude];
-    const list = await bytes(["rev-list", ...scanRange], LIST_BYTES);
+    const list = await bytes(["rev-list", ...scanRange], SETTINGS_BUNDLE_BYTES);
+    if (list.over) return err("too-large");
     const commits = list.body.toString().trimEnd().split("\n");
     if (
-      list.over ||
       list.exitCode !== 0 ||
       commits[0] !== head.commit ||
       commits.some((id) => !COMMIT_SHA.test(id))
     )
       return err("failed");
-    const batch = async (
+    let limited = false;
+    const limit = () => {
+      limited = true;
+      return false;
+    };
+    const readBatch = async (
       type: "commit" | "tree" | "blob",
       oids: string[],
       visit: (oid: string, body: Buffer) => boolean,
     ) => {
-      if (!oids.length) return;
       const parser = createBatchParser(oids, type, visit);
       const blobsOnly = type === "blob";
       const input = blobsOnly
@@ -401,19 +406,14 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
               oids.map((id) => command + " " + id + "\n").join(""),
             )
             .join("");
-      if (input.length > LIST_BYTES) return "failed";
       if (blobsOnly) {
         const chk = await bytes(
           ["cat-file", "--batch-check"],
           LIST_BYTES,
           input,
         );
-        if (
-          chk.over ||
-          chk.exitCode !== 0 ||
-          !parser.push(chk.body) ||
-          !parser.checked()
-        )
+        if (chk.over) return "too-large";
+        if (chk.exitCode !== 0 || !parser.push(chk.body) || !parser.checked())
           return parser.error();
       }
       const stop = new AbortController();
@@ -436,18 +436,34 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
         )
         .catch(() => undefined);
       if (!r || r.timedOut || r.exitCode !== 0 || !parser.done())
-        return parser.error();
+        return limited ? "too-large" : parser.error();
+    };
+    const batch = async (
+      type: Parameters<typeof readBatch>[0],
+      ids: string[],
+      visit: Parameters<typeof readBatch>[2],
+    ) => {
+      for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+        const error = await readBatch(
+          type,
+          ids.slice(i, i + BATCH_SIZE),
+          visit,
+        );
+        if (error) return error;
+      }
     };
     const hits = new Set<string>();
     const blobs = new Map<string, string>();
     const visited = new Set<string>();
     let pending = new Map<string, string[]>();
-    let remaining = LIST_BYTES;
+    const checked = new Map<string, boolean>();
+    let remaining = SETTINGS_BUNDLE_BYTES;
+    let retained = 32 * LIST_BYTES;
     let entries = 0;
     const enqueue = (oid: string, path: string) => {
       const key = oid + ":" + path;
       if (visited.has(key)) return true;
-      if (visited.size >= MAX_ENTRIES) return false;
+      if ((retained -= Buffer.byteLength(key) + 96) < 0) return limit();
       visited.add(key);
       const paths = pending.get(oid) ?? [];
       paths.push(path);
@@ -480,23 +496,29 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
         parseTreeNames(body, oid.length / 2, (mode, name, id) => {
           for (const folder of level.get(oid)!) {
             const path = folder + name;
-            if (
-              ++entries > MAX_ENTRIES ||
-              (remaining -=
-                Buffer.byteLength(path) + id.length + mode.length + 2) < 0
-            )
-              return false;
-            if (sec.secretShape(path) || sec.secretShape(name)) {
-              if (hits.size < 10) hits.add("[redacted]");
+            if (++entries > MAX_ENTRIES) return limit();
+            if (!checked.has(path)) {
+              if ((remaining -= Buffer.byteLength(path) + 96) < 0)
+                return limit();
+              checked.set(
+                path,
+                Boolean(sec.secretShape(path) || sec.secretShape(name)),
+              );
+            }
+            if (checked.get(path)) {
+              hits.add("[redacted]");
               continue;
             }
             if (mode === "40000") {
               if (!enqueue(id, path + "/")) return false;
             } else if (
               mode !== "160000" &&
-              (!blobs.has(id) || blobs.get(id) === pin)
-            )
+              (!blobs.has(id) || (path !== pin && blobs.get(id) === pin))
+            ) {
+              if ((retained -= Buffer.byteLength(path) + 128) < 0)
+                return limit();
               blobs.set(id, path);
+            }
           }
           return true;
         }),

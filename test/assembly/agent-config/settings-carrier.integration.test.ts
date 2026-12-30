@@ -46,7 +46,8 @@ const SETTINGS_ERRORS: Record<string, string> = {
   invalid: "Invalid settings request.",
   "not-full": "The settings folder on that device is not a full Git clone.",
   detached: "The settings folder on that device is not on a committed branch.",
-  "too-large": "The settings bundle exceeds 8 MiB.",
+  "too-large":
+    "Settings exceed the history scan limits or the 8 MiB bundle limit.",
   secret: "Secret found in the settings history to be sent.",
   changed: "The settings branch changed during the transfer.",
   failed: "Could not prepare the settings bundle on that device.",
@@ -161,6 +162,7 @@ function git(
   home: string,
   args: readonly string[],
   extraEnv?: Record<string, string>,
+  stdin?: Buffer,
 ): string {
   const env = {
     ...process.env,
@@ -174,6 +176,7 @@ function git(
   const result = Bun.spawnSync(["git", ...args], {
     cwd,
     env,
+    stdin,
     windowsHide: true,
   });
   if (result.exitCode !== 0)
@@ -1913,7 +1916,21 @@ for (const scenario of [
             ]),
           ),
         );
-        const oid = run("hash-object", "-w", "-t", "tree", tree);
+        let oid = run("hash-object", "-w", "-t", "tree", tree);
+        if (scenario === "tree limit") {
+          writeFileSync(
+            tree,
+            Buffer.concat(
+              Array.from({ length: 6 }, (_, i) =>
+                Buffer.concat([
+                  Buffer.from("40000 d" + i + "\0"),
+                  Buffer.from(oid, "hex"),
+                ]),
+              ),
+            ),
+          );
+          oid = run("hash-object", "-w", "-t", "tree", tree);
+        }
         run(
           "update-ref",
           "HEAD",
@@ -1928,7 +1945,7 @@ for (const scenario of [
       if (scenario === "subfolder pin")
         expect((await fetch()).kind).toBe("bundle");
       else if (scenario === "tree limit")
-        await expect(fetch(have)).rejects.toThrow(/Could not prepare/);
+        await expect(fetch(have)).rejects.toThrow(/history scan limits/);
       else
         await expectSettingsRefused(
           w,
@@ -1943,4 +1960,73 @@ for (const scenario of [
       w.cleanup();
     }
   });
+}
+
+for (const secretAt of [-1, 0, 2500]) {
+  test(
+    secretAt < 0
+      ? "shares full and incremental long settings histories"
+      : "refuses a secret in long settings history at commit " + (secretAt + 1),
+    async () => {
+      const w = makeWorld();
+      try {
+        w.enableSettings(w.deskRepo);
+        const run = (...args: string[]) =>
+          git(w.deskRepo, w.gitHome, args).trim();
+        const commands: string[] = [];
+        for (let i = 0; i < 5000; i++) {
+          commands.push(
+            "commit refs/heads/history",
+            "committer Seed <seed@example.test> " + (1700000000 + i) + " +0000",
+            "data 1",
+            "x",
+          );
+          if (!i)
+            for (let j = 0; j < 999; j++)
+              commands.push(
+                "M 100644 inline d" + (j % 49) + "/f" + j,
+                "data 1",
+                "x",
+              );
+          const value = i === secretAt ? FAKE_TOKEN : String(i);
+          commands.push(
+            "M 100644 inline a/b/c/file",
+            "data " + value.length,
+            value,
+            "",
+          );
+        }
+        git(
+          w.deskRepo,
+          w.gitHome,
+          ["fast-import", "--quiet"],
+          undefined,
+          Buffer.from(commands.join("\n") + "\n"),
+        );
+        run("symbolic-ref", "HEAD", "refs/heads/history");
+        const handle = answerSettingsBundle(w.deskDevice);
+        const peer = {
+          nodeId: "laptop",
+          role: "worker" as const,
+          publicKey: w.untrusted.publicKey,
+        };
+        const signal = new AbortController().signal;
+        const exchange = async (req: Uint8Array) => handle(req, peer, signal);
+        if (secretAt < 0) {
+          for (const have of [undefined, run("rev-parse", "HEAD~4999")])
+            expect(
+              (await fetchSettingsBundle(exchange, have, signal)).kind,
+            ).toBe("bundle");
+        } else
+          expect(
+            decodeSettingsReply(await exchange(encodeSettingsRequest())),
+          ).toEqual({
+            error: "secret",
+            files: ["a/b/c/file"],
+          });
+      } finally {
+        w.cleanup();
+      }
+    },
+  );
 }
