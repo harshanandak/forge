@@ -2,6 +2,11 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { gitExecutable } from "../git-executable.ts";
 import type { DependencyTree } from "./affected-dependencies.ts";
+import {
+  regressionGroups,
+  regressionCommands,
+  expandRegressions,
+} from "./affected-selection.ts";
 import { changeScopeCases } from "./change-scope-cases.ts";
 import { packedScope } from "./packed-scope.ts";
 import { subsystemScope } from "./subsystem-scope.ts";
@@ -207,7 +212,7 @@ function dependencyTree(ref: string, cwd: string): DependencyTree {
   };
 }
 
-function sourceTests(testedSha: string, cwd: string): string[] {
+function allTests(testedSha: string, cwd: string): string[] {
   const entries = gitRecords(
     git(
       [
@@ -230,7 +235,6 @@ function sourceTests(testedSha: string, cwd: string): string[] {
       (path) =>
         repoPath(path) &&
         path.endsWith(".test.ts") &&
-        !path.endsWith("packed.integration.test.ts") &&
         !path.split("/").some((part) => part.startsWith(".")),
     )
     .sort();
@@ -418,8 +422,12 @@ function prepareManifest(input: ChangeManifestInput, cwd: string) {
         reasons: [fallback],
       }
     : pathSelection(event, paths, commentGuardPaths ?? []);
-  const tests = selection.scope === "full" ? sourceTests(testedSha, cwd) : [];
+  const files = selection.scope === "full" ? allTests(testedSha, cwd) : [];
+  const tests = files.filter(
+    (path) => !path.endsWith("packed.integration.test.ts"),
+  );
   return {
+    files,
     paths,
     testedBase,
     data: { version: 1 as const, ...identity, ...selection, tests },
@@ -460,14 +468,32 @@ export function classifyChangeManifest(
   cwd: string,
 ): ChangeManifest | Promise<ChangeManifest>;
 export function classifyChangeManifest(input: SelectionInput, cwd: string) {
-  const { paths, testedBase, data } = prepareManifest(input, cwd);
+  const { files, paths, testedBase, data } = prepareManifest(input, cwd);
   if (input.selectAffected !== true) return finalizeManifest(data);
+  const groups =
+    data.scope === "full"
+      ? regressionGroups(
+          regressionCommands(
+            git(["show", data.testedSha + ":.forge/config.yaml"], cwd).toString(
+              "utf8",
+            ),
+          ),
+          files,
+        )
+      : [];
   if (
     !data.mergeBaseSha ||
     !data.reasons.includes("affected-selection-inactive")
   )
     return Promise.resolve(finalizeManifest(data));
-  return affectedManifest(data, paths, data.mergeBaseSha, testedBase, cwd);
+  return affectedManifest(
+    data,
+    paths,
+    data.mergeBaseSha,
+    testedBase,
+    cwd,
+    groups,
+  );
 }
 
 async function affectedManifest(
@@ -476,6 +502,7 @@ async function affectedManifest(
   mergeBaseSha: string,
   testedBase: string | null,
   cwd: string,
+  groups: string[][],
 ): Promise<ChangeManifest> {
   const reasons = data.reasons.filter(
     (reason) => reason !== "affected-selection-inactive",
@@ -526,6 +553,9 @@ async function affectedManifest(
       if (result.linuxPacked === "all") linuxPacked = "all";
     }
     if (!selected.size) return fallback("unexplained-consumers");
+    const regression = expandRegressions(groups, [...selected, ...paths]);
+    for (const test of regression.tests) selected.add(test);
+    if (regression.packed) linuxPacked = "all";
     return finalizeManifest({
       ...data,
       tests: [...selected].sort(),
