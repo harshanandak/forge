@@ -24,6 +24,7 @@ import {
 } from "../../adapters/store-sqlite/file-ops.ts";
 import {
   loadBinding,
+  restrictOwnedDirectory,
   statementColumnCount,
 } from "../../adapters/store-sqlite/index.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
@@ -567,53 +568,6 @@ async function secureServeUpHome(dataDir: string): Promise<void> {
 
 const SERVE_HOME_FILES = [...SERVE_HOME_DATABASES, "admin.token"] as const;
 
-export function volumeHome(
-  entries: string[],
-  info: ReturnType<typeof inspect>,
-  platform: NodeJS.Platform,
-): boolean {
-  return (
-    platform === "linux" &&
-    entries.includes("lost+found") &&
-    entries.every((name) => name === "lost+found" || name === "forge") &&
-    !!info?.isDirectory() &&
-    !info.isSymbolicLink() &&
-    info.uid === 0n &&
-    !(info.mode & 0o022n)
-  );
-}
-
-function homePath(path: string) {
-  if (process.platform !== "linux") return path;
-  const folder = inspect(path);
-  if (
-    !folder?.isDirectory() ||
-    folder.uid !== BigInt(process.geteuid!()) ||
-    folder.mode & 0o022n
-  )
-    return path;
-  const entries = directoryEntries(path);
-  if (
-    !entries.includes("lost+found") ||
-    !volumeHome(entries, inspect(join(path, "lost+found")), process.platform)
-  )
-    return path;
-  const child = join(path, "forge");
-  if (entries.includes("forge")) {
-    const info = inspect(child);
-    if (
-      !info?.isDirectory() ||
-      info.uid !== folder.uid ||
-      info.mode & 0o077n ||
-      !directoryEntries(child).some((name) =>
-        (SERVE_HOME_FILES as readonly string[]).includes(name),
-      )
-    )
-      return path;
-  }
-  return child;
-}
-
 function requireServeHomeFolder(dataDir: string): void {
   const folder = inspect(dataDir);
   if (!folder) return;
@@ -633,12 +587,19 @@ function requireServeHomeFolder(dataDir: string): void {
     })
   ) {
     if (process.platform !== "win32" && folder.mode & 0o022n)
-      refuse("UNAVAILABLE", homeFailure("shared"));
+      try {
+        restrictOwnedDirectory(dataDir, folder);
+      } catch {
+        refuse("UNAVAILABLE", homeFailure("shared"));
+      }
     return;
   }
   refuse(
     "INPUT_CONFLICT",
-    "This folder is not empty and does not contain a Forge Serve home. Use a new or empty folder for --data-dir.",
+    "This folder is not empty and does not contain a Forge Serve home. Use a new or empty folder for --data-dir." +
+      (entries.includes("lost+found")
+        ? " This looks like the top of a disk. Use a folder inside it, such as --data-dir <that folder>/forge."
+        : ""),
   );
 }
 
@@ -1114,18 +1075,12 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
   });
   try {
     if (call[0].dryRun) return await run(...call);
-    const dataDir = homePath(serveDataDir(args));
-    const key = serveHomeEntryName(dataDir);
+    const key = serveHomeEntryName(serveDataDir(args));
     if (startingHomes.has(key))
       refuse("UNAVAILABLE", "A start is already in progress for this home.");
     startingHomes.add(key);
     try {
-      return await run(
-        { ...call[0], input: { ...args, dataDir } },
-        call[1],
-        call[2],
-        call[3],
-      );
+      return await run(...call);
     } finally {
       startingHomes.delete(key);
     }

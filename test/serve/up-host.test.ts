@@ -1,6 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -173,24 +172,25 @@ test("a simultaneous start for the same home reports the pending start", async (
   }
 }, 30000);
 
-for (const kind of ["file", "shared"] as const)
-  test.skipIf(process.platform === "win32")(
+for (const kind of ["file", "lost+found"] as const)
+  test(
     "home refusal hides the path for " + kind,
     async () => {
       const root = mkdtempSync(join(tmpdir(), "home-"));
       const data = join(root, "data");
       try {
         if (kind === "file") writeFileSync(data, "");
-        else {
-          mkdirSync(data);
-          chmodSync(data, 0o777);
-        }
+        else mkdirSync(join(data, kind), { recursive: true });
         const failure = await invokeUp(data, "localhost").catch(
           (error: ForgeFailure) => error.error.message,
         );
-        expect(failure).toContain(
-          kind === "file" ? "plain folder" : "other accounts",
-        );
+        if (kind === "file") expect(failure).toContain("plain folder");
+        else {
+          expect(failure).toContain("not empty");
+          expect(failure).toContain("top of a disk");
+          expect(failure).toContain("--data-dir <that folder>/forge");
+          expect(existsSync(join(data, "forge"))).toBe(false);
+        }
         expect(failure).not.toContain(root);
         expect(existsSync(join(data, "serve.lock.sqlite"))).toBe(false);
       } finally {

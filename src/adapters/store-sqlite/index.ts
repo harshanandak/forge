@@ -262,6 +262,20 @@ function realStorePath(path: string): string {
 
 const deviceRecordOpenFailure = "Device record store could not be opened";
 
+export function restrictOwnedDirectory(
+  path: string,
+  expected: BigIntStats,
+): void {
+  const info = lstatSync(path);
+  if (
+    !info.isDirectory() ||
+    BigInt(info.dev) !== expected.dev ||
+    BigInt(info.ino) !== expected.ino
+  )
+    throw new Error(deviceRecordOpenFailure);
+  enforceDeviceMode(path, info, 0o700, false);
+}
+
 function enforceDeviceMode(
   path: string,
   info: Stats,

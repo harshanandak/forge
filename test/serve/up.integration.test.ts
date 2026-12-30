@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  statSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -354,6 +355,26 @@ test("invalid project leaves no home", async () => {
     await f.cleanup();
   }
 }, 30000);
+
+test.skipIf(process.platform === "win32")(
+  "up makes an owned writable folder private on creation and restart",
+  async () => {
+    const f = fixture();
+    try {
+      mkdirSync(f.data);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        chmodSync(f.data, 0o775);
+        const server = f.run(0);
+        await server.wait();
+        expect(statSync(f.data).mode & 0o777).toBe(0o700);
+        await server.stop();
+      }
+    } finally {
+      await f.cleanup();
+    }
+  },
+  30000,
+);
 
 test.skipIf(process.platform === "win32")(
   "a shared Unix folder never receives a token",
