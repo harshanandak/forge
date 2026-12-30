@@ -244,7 +244,7 @@ async function restored(propose = false) {
   const page = await a.exported();
   const proposal = {
     text: { kind: "untrusted", text: "meadow" },
-    tags: [],
+    tags: ["pending"],
     links: [],
     scope: "alpha",
     at: "2026-01-01T00:00:00Z",
@@ -256,6 +256,55 @@ async function restored(propose = false) {
   await b.call("memory.restore", { ...page, notes, approval });
   return b;
 }
+
+const pendingText = { text: "meadow", source: `memory:${id}:proposal` };
+
+for (const filters of [{}, { tag: "pending", trust: "unreviewed" }]) {
+  test(
+    `restored pending search names the proposal ${JSON.stringify(filters)}`,
+    { timeout },
+    async () => {
+      const b = await restored(true);
+      expect(
+        await b.call("memory.search", { query: "meadow", ...filters }),
+      ).toMatchObject({
+        hits: [{ snippet: pendingText }],
+      });
+    },
+  );
+}
+
+test("restored proposal queue names the proposal", { timeout }, async () => {
+  const b = await restored(true);
+  expect(await b.call("memory.proposals", {})).toMatchObject({
+    groups: [{ items: [{ text: pendingText }] }],
+  });
+});
+
+test(
+  "restored show separates proposal and accepted sources",
+  { timeout },
+  async () => {
+    const b = await restored(true);
+    expect(await b.show(1)).toMatchObject({
+      note: {
+        proposal: { text: pendingText },
+        text: { source: imported, text: "orchard" },
+      },
+    });
+  },
+);
+
+test(
+  "accepted search keeps the imported source while a proposal waits",
+  { timeout },
+  async () => {
+    const b = await restored(true);
+    expect(await b.call("memory.search", { query: "orchard" })).toMatchObject({
+      hits: [{ snippet: { source: imported, text: "orchard" } }],
+    });
+  },
+);
 
 for (const path of ["add", "accept"]) {
   test(

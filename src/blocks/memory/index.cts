@@ -1163,14 +1163,24 @@ function trustOf(
     : value.previous.find((entry) => entry.revision === revision)?.approval;
   return approval?.by ?? "unreviewed";
 }
+function proposalText(proposal: Proposal, id: string) {
+  return { text: proposal.text, source: `memory:${id}:proposal` };
+}
 function searchText(
-  { record, value }: { record: StateRecord; value: NoteValue },
+  { id, record, value }: Note,
   wanted: readonly string[],
-): { text: string; trust: Trust } {
+  match?: "accepted" | "pending",
+): { text: string; source: string; trust: Trust } {
   return value.proposal !== undefined &&
-    !terms(value.text).some((term) => wanted.includes(stem(term)))
-    ? { text: value.proposal.text, trust: "unreviewed" }
-    : { text: value.text, trust: trustOf(record, value) };
+    (match === "pending" ||
+      (match === undefined &&
+        !terms(value.text).some((term) => wanted.includes(stem(term)))))
+    ? { ...proposalText(value.proposal, id), trust: "unreviewed" }
+    : {
+        text: value.text,
+        source: noteSourceId(value, id),
+        trust: trustOf(record, value),
+      };
 }
 function evidence(value: NoteValue) {
   return value.status === "proposed" && !value.tags.includes("rule")
@@ -1270,8 +1280,9 @@ function row(source: Source, { id, record, value }: Note) {
   };
 }
 function shownProposal(proposal: Proposal, id: string) {
+  const { text, source } = proposalText(proposal, id);
   return {
-    text: fence(proposal.text, `memory:${id}:proposal`, proposal.at),
+    text: fence(text, source, proposal.at),
     ...(proposal.scope === undefined ? {} : { scope: proposal.scope }),
     ...(proposal.validTo === undefined ? {} : { validTo: proposal.validTo }),
     ...(proposal.kind === undefined ? {} : { kind: proposal.kind }),
@@ -3525,7 +3536,7 @@ module.exports = {
       note: Note;
       source: Source;
       order: number;
-      served?: { text: string; trust: Trust };
+      served?: ReturnType<typeof searchText>;
     }[] = [];
     for (const page of pages) {
       for (const original of page.records) {
@@ -3566,19 +3577,17 @@ module.exports = {
           (input.trust === undefined || input.trust === "unreviewed");
         if (!live && !pending) continue;
         let note = original;
-        let served: { text: string; trust: Trust } | undefined;
+        let served: ReturnType<typeof searchText> | undefined;
         if (live && proposal !== undefined) {
           if (hit && eligible(proposal))
-            served = {
-              text: accepted.text,
-              trust: trustOf(original.record, accepted),
-            };
+            served = searchText(original, wanted, "accepted");
           else if (!pending || hit) {
             note = { ...original, value: accepted };
             pendingNotices.add(note);
           }
         }
         if (!live && proposal) {
+          served = searchText(original, wanted, "pending");
           const { scope: _scope, validTo: _expiry, ...base } = accepted;
           note = {
             ...original,
@@ -3756,7 +3765,7 @@ module.exports = {
           trust: served.trust,
           snippet: fence(
             snippet(served.text, wanted),
-            noteSourceId(note.value, note.id),
+            served.source,
             note.record.updatedAt,
           ),
         };
@@ -4682,8 +4691,7 @@ module.exports = {
     const proposalOut = (proposal: Proposal, id: string) => ({
       text: {
         kind: "untrusted" as const,
-        source: `memory:${id}:proposal`,
-        text: proposal.text,
+        ...proposalText(proposal, id),
       },
       ...(proposal.scope === undefined ? {} : { scope: proposal.scope }),
       ...(proposal.validTo === undefined ? {} : { validTo: proposal.validTo }),
@@ -5352,6 +5360,7 @@ module.exports = {
       changedScope?: string | null;
       changedValidTo?: string | null;
       text: string;
+      source: string;
       proposedBy: { kind: string; id: string };
       value: NoteValue;
       proposedAt: string;
@@ -5389,7 +5398,9 @@ module.exports = {
               ? { changedScope: waiting.scope ?? null }
               : {}),
             ...(changedValidTo === undefined ? {} : { changedValidTo }),
-            text: waiting === undefined ? value.text : waiting.text,
+            ...(waiting === undefined
+              ? { text: value.text, source: noteSourceId(value, id) }
+              : proposalText(waiting, id)),
             value,
             proposedBy: {
               kind: record.updatedBy.kind,
@@ -5438,13 +5449,15 @@ module.exports = {
       returned,
       ...(skip + returned < flat.length ? { next: skip + returned } : {}),
       groups: shownGroups.map((group) => ({
-        items: group.map(({ text, value, removedOwnerTags, ...entry }) => ({
-          ...entry,
-          ...(removedOwnerTags.length === 0 ? {} : { removedOwnerTags }),
-          ...relations(replacements, { id: entry.id, value }, config),
-          tags: [...entry.tags],
-          text: fence(text, `memory:${entry.id}:proposal`, entry.proposedAt),
-        })),
+        items: group.map(
+          ({ text, source, value, removedOwnerTags, ...entry }) => ({
+            ...entry,
+            ...(removedOwnerTags.length === 0 ? {} : { removedOwnerTags }),
+            ...relations(replacements, { id: entry.id, value }, config),
+            tags: [...entry.tags],
+            text: fence(text, source, entry.proposedAt),
+          }),
+        ),
       })),
     };
   },
