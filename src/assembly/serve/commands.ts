@@ -1,3 +1,4 @@
+import { windowsDeletePending } from "../../adapters/process/windows-delete-pending.ts";
 import { cliOperation } from "../../contract/mcp.ts";
 import { cliWords } from "../../contract/naming.ts";
 import {
@@ -498,11 +499,23 @@ function transientServeEntry(file: string): boolean {
   );
 }
 
+function departedServeEntry(file: string): boolean {
+  if (!transientServeEntry(file)) return false;
+  const entry = inspect(file);
+  if (!entry) return true;
+  return (
+    process.platform === "win32" &&
+    entry.isFile() &&
+    entry.nlink === 1n &&
+    windowsDeletePending(file)
+  );
+}
+
 export function checkedEntry<T>(file: string, check: () => T): T | undefined {
   try {
     return check();
   } catch (error) {
-    if (transientServeEntry(file) && !inspect(file)) return undefined;
+    if (departedServeEntry(file)) return undefined;
     throw error;
   }
 }
@@ -601,7 +614,7 @@ async function secureServeUpHome(dataDir: string): Promise<void> {
           try {
             await hardenPrivatePaths([file], processPort, env);
           } catch (error) {
-            if (inspect(file)) throw error;
+            if (!departedServeEntry(file)) throw error;
           }
         }
       }
