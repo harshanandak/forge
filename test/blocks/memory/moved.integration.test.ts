@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { projectFolders } from "../../support/project-temp.ts";
 import { join, resolve } from "node:path";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { openLocalCli } from "../../local-cli.ts";
@@ -12,10 +12,13 @@ const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
 test("integration: built CLI loads moved project notes and resolves old ids once", async () => {
   const node = Bun.which("node");
   if (!node) throw new Error("Node is required");
-  const root = mkdtempSync(join(tmpdir(), "forge-moved-"));
+  const {
+    work: root,
+    deviceRoot: device,
+    cleanup,
+  } = projectFolders("forge-moved-");
   const project = join(root, "forge-new");
   const outside = join(root, "outside");
-  const device = join(root, "device");
   const env = {
     ...process.env,
     FORGE_DEVICE_ROOT: device,
@@ -202,7 +205,7 @@ test("integration: built CLI loads moved project notes and resolves old ids once
     try {
       await localSession?.close();
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      cleanup();
     }
   }
 }, 60_000);

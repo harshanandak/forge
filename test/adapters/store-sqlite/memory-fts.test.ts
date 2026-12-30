@@ -8,7 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { projectTemp } from "../../support/project-temp.ts";
 import { dirname, join } from "node:path";
 import { sanitizeFtsTerms } from "../../../src/adapters/store-sqlite/fts-query.ts";
 import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
@@ -51,7 +51,7 @@ afterEach(() => {
 });
 
 function makeTempDir(prefix = "forge-fts-"): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const dir = mkdtempSync(join(projectTemp(), prefix));
   temps.push(dir);
   return dir;
 }

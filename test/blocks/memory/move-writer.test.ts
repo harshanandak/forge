@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { projectTemp } from "../../support/project-temp.ts";
 import { join } from "node:path";
 import { createStateClient } from "../../../src/assembly/state-client.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
@@ -10,7 +10,7 @@ const timeout = 30_000;
 const identity = { id: "fedcba9876543210", name: "alpha" };
 
 async function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "move-writer-"));
+  const root = mkdtempSync(join(projectTemp(), "move-writer-"));
   const stores: LocalState[] = [];
   async function open(name: string) {
     const store = new LocalState(join(root, name + ".sqlite"));

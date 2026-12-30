@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { projectFolders, projectTemp } from "../../support/project-temp.ts";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { nodeFileCapture } from "../../../src/adapters/node-runtime/capture.ts";
@@ -40,9 +41,12 @@ test("integration: built CLI scope batches resume until all 100 notes move in is
   )) as { createAssembly: typeof AssemblyFactory };
   const node = Bun.which("node");
   if (!node) throw new Error("Node is required");
-  const root = mkdtempSync(join(tmpdir(), "forge-scope-move-"));
+  const {
+    work: root,
+    deviceRoot: device,
+    cleanup,
+  } = projectFolders("forge-scope-move-");
   const project = join(root, "project");
-  const device = join(root, "device");
   const env = {
     ...process.env,
     FORGE_DEVICE_ROOT: device,
@@ -260,7 +264,7 @@ test("integration: built CLI scope batches resume until all 100 notes move in is
     );
   } finally {
     await assembly?.close();
-    rmSync(root, { recursive: true, force: true });
+    cleanup();
   }
 }, 60_000);
 
@@ -352,7 +356,7 @@ for (const budget of [15_000, 30_000]) {
       }
       return putMany(...args);
     };
-    const root = mkdtempSync(join(tmpdir(), "move-deadline-"));
+    const root = mkdtempSync(join(projectTemp(), "move-deadline-"));
     try {
       const staged = stageBlock("memory", root);
       copyFileSync(
@@ -1853,7 +1857,10 @@ for (const value of [
     const h = await openHarness(["memory"]);
     try {
       console.log(`FORGE_DEVICE_ROOT=${h.deviceRoot}`);
-      expect(h.deviceRoot.startsWith(h.work)).toBe(true);
+      expect(relative(tmpdir(), h.deviceRoot)).toMatch(
+        /^forge-l8-[^/\\]+[/\\]device$/,
+      );
+      expect(relative(projectTemp(), h.work)).toMatch(/^forge-l8-[^/\\]+$/);
       done(
         await h.call("memory.add", {
           level: "device",

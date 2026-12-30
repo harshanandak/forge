@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { projectTemp } from "../../support/project-temp.ts";
 import { join } from "node:path";
 import {
   createSqliteStore,
@@ -23,7 +23,7 @@ const actor = { kind: "agent" as const, id: "restore" };
 const holder = { actor, session: { id: "restore-session" } };
 
 async function open(file = false, hooks: RestoreHooks = {}) {
-  const directory = mkdtempSync(join(tmpdir(), "forge-restore-migrate-"));
+  const directory = mkdtempSync(join(projectTemp(), "forge-restore-migrate-"));
   const result = await createSqliteStore(directory, hooks).open({
     path: file ? join(directory, "state.db") : ":memory:",
     readOnly: false,

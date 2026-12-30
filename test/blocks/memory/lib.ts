@@ -6,17 +6,10 @@ import {
   relayedMemoryInput,
 } from "../../fixtures/owner-approval.mjs";
 
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { runInNewContext } from "node:vm";
+import { projectFolders } from "../../support/project-temp.ts";
 import { join, resolve } from "node:path";
 import { LocalState } from "../../../src/assembly/state.ts";
 import {
@@ -340,9 +333,11 @@ export async function openHarness(
     readonly providers?: AssemblyOptions["providers"];
   } = {},
 ): Promise<Harness> {
-  const work = mkdtempSync(join(tmpdir(), "forge-l8-"));
+  const { work, deviceRoot, cleanup } = projectFolders(
+    "forge-l8-",
+    place.deviceRoot,
+  );
   const root = join(work, place.project ?? "project");
-  const deviceRoot = place.deviceRoot ?? join(work, "device");
   let assembly: Assembly | undefined;
   let release = () => {};
   try {
@@ -439,7 +434,7 @@ export async function openHarness(
         } finally {
           release();
         }
-        rmSync(work, { recursive: true, force: true });
+        cleanup();
       },
     };
   } catch (error) {
@@ -447,7 +442,7 @@ export async function openHarness(
       await assembly?.close();
     } finally {
       release();
-      rmSync(work, { recursive: true, force: true });
+      cleanup();
     }
     throw error;
   }

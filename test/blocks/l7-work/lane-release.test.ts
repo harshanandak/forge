@@ -1,13 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { projectFolders } from "../../support/project-temp.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAssembly } from "../../../src/assembly/index.ts";
@@ -28,8 +21,12 @@ const session = { id: "release", device: "fixture" };
 
 /** Real assembly, schemas and state authority; only clone files and external commands are fake. */
 async function fixture() {
-  const folder = mkdtempSync(join(tmpdir(), "forge-release-")),
-    root = join(folder, "project");
+  const {
+    work: folder,
+    deviceRoot,
+    cleanup,
+  } = projectFolders("forge-release-");
+  const root = join(folder, "project");
   mkdirSync(join(root, ".forge"), { recursive: true });
   writeFileSync(
     join(root, ".forge/config.yaml"),
@@ -285,7 +282,7 @@ async function fixture() {
   ];
   const assembly = await createAssembly({
     root,
-    deviceRoot: join(folder, "device"),
+    deviceRoot,
     providers: { env: {} },
   });
   let request = 0;
@@ -359,7 +356,7 @@ async function fixture() {
       await opened.handle.close();
       await assembly.close();
       for (const mock of mocks.reverse()) mock.mockRestore();
-      rmSync(folder, { recursive: true, force: true });
+      cleanup();
     },
   };
 }

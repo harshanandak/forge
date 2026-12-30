@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { projectTemp } from "../../support/project-temp.ts";
 import { join } from "node:path";
 import { nodeFileCapture } from "../../../src/adapters/node-runtime/capture.ts";
 import { nodeRunIsolation } from "../../../src/adapters/node-runtime/isolation.ts";
@@ -15,7 +15,7 @@ import { exitCode } from "../../../src/surface/result.ts";
 // disk can never be charged to it.
 
 function fixture(timeoutMs = 15000, effects: string[] = []) {
-  const root = mkdtempSync(join(tmpdir(), "deadline-"));
+  const root = mkdtempSync(join(projectTemp(), "deadline-"));
   const write = (name: string, value: unknown) =>
     writeFileSync(
       join(root, name),
