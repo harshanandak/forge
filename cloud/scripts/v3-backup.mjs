@@ -274,12 +274,17 @@ async function* responseChunks(body) {
   const reader = body.getReader();
   try {
     for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return;
-      yield value;
+      let chunk;
+      try {
+        chunk = await reader.read();
+      } catch {
+        throw badStream();
+      }
+      if (chunk.done) return;
+      yield chunk.value;
     }
   } finally {
-    await reader.cancel();
+    await reader.cancel().catch(() => {});
   }
 }
 async function exportStream(request, file) {
@@ -292,7 +297,7 @@ async function exportStream(request, file) {
         headers: { Accept: "application/x-ndjson" },
       });
       if (!response.ok || !response.body) {
-        await response.body?.cancel();
+        await response.body?.cancel().catch(() => {});
         throw new Error(REQUEST_FAILED);
       }
       const input = lines(responseChunks(response.body));
