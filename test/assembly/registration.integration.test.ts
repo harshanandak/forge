@@ -23,14 +23,16 @@ function withoutBlock(block: string, args: string[]) {
   );
 }
 
-for (const block of [
+const registeredBlocks = [
   "check",
   "policy",
   "memory",
   "project",
   "cloud",
   "report",
-]) {
+];
+
+for (const block of registeredBlocks) {
   test(`catalog commands work without ${block}`, () => {
     expect(
       JSON.parse(
@@ -39,6 +41,49 @@ for (const block of [
     ).toMatchObject({ ok: true, op: "catalog.list" });
   }, 15_000);
 }
+
+for (const args of [["--help"], ["--version"], ["catalog", "list"]]) {
+  test(`${args.join(" ")} loads no registered block`, () => {
+    const hook = `
+      import { registerHooks } from "node:module";
+      registerHooks({
+        load(url, context, next) {
+          if (${JSON.stringify(registeredBlocks)}.some(block => url.includes("/blocks/" + block + "/")) && url.endsWith(".ts")) {
+            console.error(url);
+            process.exit(1);
+          }
+          return next(url, context);
+        }
+      });
+    `;
+    execFileSync(
+      "node",
+      [
+        "--import",
+        "data:text/javascript," + encodeURIComponent(hook),
+        "bin/forge.ts",
+        ...args,
+      ],
+      { env: { ...process.env, FORGE_DAEMON: "0" } },
+    );
+  }, 15_000);
+}
+
+test("creating the package manager and reading supplied files need no project block", () => {
+  withoutBlock("project", [
+    "--input-type=module",
+    "-e",
+    `
+    import assert from "node:assert/strict";
+    import { createPackageManagerPort } from "./src/assembly/index.ts";
+    createPackageManagerPort({});
+    const manager = createPackageManagerPort({
+      files: () => ({ read: () => JSON.stringify({ scripts: { start: "node ." } }) }),
+    });
+    assert.deepEqual({ ...await manager.scripts(".") }, { start: "node ." });
+    `,
+  ]);
+}, 15_000);
 
 test("missing check refuses even a passing gate or merged result", () => {
   withoutBlock("check", [
