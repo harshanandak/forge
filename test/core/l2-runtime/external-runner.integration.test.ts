@@ -4,7 +4,15 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createExternalProgramHost } from "../../../src/adapters/fs/external-program.ts";
-import { createProcessPort } from "../../../src/adapters/process/index.ts";
+import {
+  createProcessPort,
+  processIsGone,
+  processStartTime,
+} from "../../../src/adapters/process/index.ts";
+import {
+  waitForExit,
+  windowsProcessStartTime,
+} from "../../../src/adapters/process/windows-job.ts";
 import { Catalog } from "../../../src/core/catalog/index.ts";
 import { Runtime } from "../../../src/core/runtime/index.ts";
 import {
@@ -31,9 +39,11 @@ const node = spawnSync("node", ["-p", "process.execPath"], {
 
 let root: string;
 let pids: string;
+let startedTimes: Map<number, string>;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "forge-external-"));
   pids = join(root, "pids");
+  startedTimes = new Map();
 });
 afterEach(() => removeQuietly(root));
 
@@ -76,16 +86,54 @@ async function run(mode: string, setup: Setup = {}) {
   const approval = {} as OwnerApproval;
   trust.admit(approval, block.digest);
   if (granted) trust.grant(approval, block.digest, [...effects]);
+  const baseProcess = createProcessPort({
+    supervision: {
+      cleanupTimeoutMs: 5000,
+      pollIntervalMs: 25,
+      drainTimeoutMs: 2000,
+      maxConcurrent: 1,
+    },
+  });
   const host = createExternalProgramHost({
     node,
-    process: createProcessPort({
-      supervision: {
-        cleanupTimeoutMs: 5000,
-        pollIntervalMs: 25,
-        drainTimeoutMs: 2000,
-        maxConcurrent: 1,
+    process: {
+      ...baseProcess,
+      async run(executable, args, options) {
+        const { converse, observer } = options;
+        let running = true;
+        const capture = (): void => {
+          if (running) recordStarted();
+        };
+        const timer = setTimeout(capture, Math.min(200, options.timeoutMs / 2));
+        try {
+          return await baseProcess.run(executable, args, {
+            ...options,
+            ...(converse
+              ? {
+                  converse(opened) {
+                    capture();
+                    return converse(opened);
+                  },
+                }
+              : {}),
+            ...(observer
+              ? {
+                  observer: {
+                    ...observer,
+                    push(stream, chunk) {
+                      capture();
+                      return observer.push(stream, chunk);
+                    },
+                  },
+                }
+              : {}),
+          });
+        } finally {
+          running = false;
+          clearTimeout(timer);
+        }
       },
-    }),
+    },
     env: {
       SystemRoot: process.env["SystemRoot"] ?? "",
       FORGE_SESSION: "forge-only",
@@ -115,7 +163,21 @@ async function run(mode: string, setup: Setup = {}) {
   });
 }
 
+function recordStarted(): void {
+  for (const pid of started()) {
+    if (!Number.isSafeInteger(pid) || pid <= 0 || startedTimes.has(pid))
+      continue;
+    const time =
+      process.platform === "win32"
+        ? windowsProcessStartTime(pid)
+        : processStartTime(pid);
+    if (time !== undefined) startedTimes.set(pid, time);
+  }
+}
+
 function alive(pid: number): boolean {
+  const time = startedTimes.get(pid);
+  if (time !== undefined) return !processIsGone(pid, time);
   try {
     process.kill(pid, 0);
     return true;
@@ -129,8 +191,14 @@ const started = (): number[] =>
     ? readFileSync(pids, "utf8").trim().split("\n").map(Number)
     : [];
 
-function expectNothingLeft(): void {
-  expect(started().filter(alive)).toEqual([]);
+async function expectNothingLeft(): Promise<void> {
+  const list = started();
+  if (process.platform === "win32")
+    await waitForExit(
+      list.map((pid) => ({ pid, started: startedTimes.get(pid) })),
+      { deadlineMs: 0 },
+    );
+  else expect(list.filter(alive)).toEqual([]);
   const programs = join(root, "programs");
   expect(existsSync(programs) ? readdirSync(programs) : []).toEqual([]);
 }
@@ -143,7 +211,7 @@ test.each(["ok", "paged"])(
       result: { message: "Hello, Ada" },
     });
     expect(started()).toHaveLength(1);
-    expectNothingLeft();
+    await expectNothingLeft();
   },
   30_000,
 );
@@ -179,7 +247,7 @@ test.each([
     expect(reply).toMatchObject({ ok: false, error: { code } });
     expect(reply.ok ? "" : reply.error.message).toContain(message);
     expect(started().length).toBeGreaterThan(0);
-    expectNothingLeft();
+    await expectNothingLeft();
   },
   30_000,
 );
@@ -203,7 +271,7 @@ test("a program that exits in time is not blamed for slow cleanup", async () => 
     }),
   });
   expect(reply).toMatchObject({ ok: true, result: { message: "Hello, Ada" } });
-  expectNothingLeft();
+  await expectNothingLeft();
 }, 30_000);
 
 test.each([true, false])(
@@ -239,7 +307,7 @@ test.each([true, false])(
     );
     expect(modes).toEqual(available ? ["strict"] : []);
     expect(started()).toHaveLength(available ? 1 : 0);
-    expectNothingLeft();
+    await expectNothingLeft();
   },
   30_000,
 );
@@ -354,7 +422,7 @@ test.each([
     expect(reply.ok ? "" : reply.error.message).toContain(message);
     expect(JSON.stringify(reply)).not.toContain("ghp_");
     expect(started()).toEqual([]);
-    expectNothingLeft();
+    await expectNothingLeft();
   },
   30_000,
 );

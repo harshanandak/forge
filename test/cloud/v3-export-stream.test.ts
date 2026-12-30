@@ -47,7 +47,14 @@ import type { SqlDatabase } from "../../src/ports/store.ts";
 import { ProjectStore } from "../../src/serve/project-store.ts";
 import { Registry } from "../../src/serve/registry.ts";
 import { EventEmitter } from "node:events";
-import { createServeServer, sendStream } from "../../src/serve/server.ts";
+import {
+  createServeServer,
+  sendStream,
+  STREAM_DRAIN_TIMEOUT_MS,
+  type ServeTimerHandle,
+  type ServeTimers,
+} from "../../src/serve/server.ts";
+import { request as migrateRequest } from "../../src/assembly/remote-migrate-protocol.ts";
 import { makeDatabase, type TestDatabase } from "../serve/support.ts";
 
 const MiB = 1024 * 1024;
@@ -640,6 +647,67 @@ test("serve refuses callers denied by POST /export on streaming POST /export", a
   }
 }, 60_000);
 
+function fakeTimers() {
+  const pending: {
+    id: number;
+    delayMs: number;
+    callback: () => void;
+    cancelled: boolean;
+  }[] = [];
+  let nextId = 1;
+  const timers: ServeTimers = {
+    setInterval: () => ({ cancel() {} }),
+    clearInterval() {},
+    setTimeout(callback, delayMs): ServeTimerHandle {
+      const entry = { id: nextId++, delayMs, callback, cancelled: false };
+      pending.push(entry);
+      return {
+        cancel() {
+          entry.cancelled = true;
+        },
+      };
+    },
+    clearTimeout(handle) {
+      handle.cancel();
+    },
+  };
+  return {
+    timers,
+    active: () => pending.filter((entry) => !entry.cancelled),
+    all: () => pending,
+    fireNext() {
+      const entry = pending.find((item) => !item.cancelled);
+      if (entry === undefined) throw new Error("no pending timer");
+      entry.cancelled = true;
+      entry.callback();
+    },
+  };
+}
+
+function mockResponse(onWrite: () => boolean) {
+  let destroyCount = 0;
+  let endCount = 0;
+  const response = Object.assign(new EventEmitter(), {
+    destroyed: false,
+    writableEnded: false,
+    destroyCount: () => destroyCount,
+    endCount: () => endCount,
+    writeHead() {},
+    write() {
+      return onWrite();
+    },
+    end() {
+      endCount += 1;
+      this.writableEnded = true;
+    },
+    destroy() {
+      destroyCount += 1;
+      this.destroyed = true;
+    },
+  });
+  return response;
+}
+
 test("a blocked HTTP client holds only one page until drain or disconnect", async () => {
   let pulls = 0;
   const stream = new ReadableStream<Uint8Array>(
@@ -651,16 +719,13 @@ test("a blocked HTTP client holds only one page until drain or disconnect", asyn
     { highWaterMark: 0 },
   );
   const request = new EventEmitter();
-  const response = Object.assign(new EventEmitter(), {
-    writeHead() {},
-    write() {
-      return false;
-    },
-  });
+  const response = mockResponse(() => false);
+  const clock = fakeTimers();
   const sent = sendStream(
     request as Parameters<typeof sendStream>[0],
     response as unknown as Parameters<typeof sendStream>[1],
     { status: 200, body: undefined, stream },
+    { timers: clock.timers },
   );
   await new Promise((resolve) => setImmediate(resolve));
   expect(pulls).toBe(1);
@@ -670,15 +735,149 @@ test("a blocked HTTP client holds only one page until drain or disconnect", asyn
   response.emit("close");
   await sent;
   expect(pulls).toBe(2);
+  expect(clock.active()).toHaveLength(0);
   expect(stream.locked).toBe(false);
 }, 30000);
 
-test("a queued write interrupts export without done and shutdown waits for the active reader", async () => {
+test("a stalled HTTP client times out without draining and releases the stream and socket", async () => {
+  let cancelled = 0;
+  let returned = 0;
+  const pages = {
+    *[Symbol.iterator]() {
+      try {
+        yield 1;
+        yield 2;
+      } finally {
+        returned += 1;
+      }
+    },
+  };
+  const iterator = pages[Symbol.iterator]();
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        const next = iterator.next();
+        if (next.done) return controller.close();
+        controller.enqueue(new Uint8Array([next.value]));
+      },
+      cancel() {
+        cancelled += 1;
+        iterator.return?.();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const request = new EventEmitter();
+  const response = mockResponse(() => false);
+  const clock = fakeTimers();
+  const active = new Set<() => void>();
+  const sent = sendStream(
+    request as Parameters<typeof sendStream>[0],
+    response as unknown as Parameters<typeof sendStream>[1],
+    { status: 200, body: undefined, stream },
+    { timers: clock.timers, active },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(clock.active()).toHaveLength(1);
+  expect(clock.active()[0]!.delayMs).toBe(STREAM_DRAIN_TIMEOUT_MS);
+  expect(active.size).toBe(1);
+  clock.fireNext();
+  await sent;
+  expect(cancelled).toBe(1);
+  expect(returned).toBe(1);
+  expect(response.destroyCount()).toBe(1);
+  expect(response.endCount()).toBe(0);
+  expect(clock.active()).toHaveLength(0);
+  expect(active.size).toBe(0);
+  expect(stream.locked).toBe(false);
+}, 30_000);
+
+test("a slow HTTP client that keeps draining completes an export past the idle limit", async () => {
+  let pulls = 0;
+  let cancelled = 0;
+  const totalChunks = 5;
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        if (pulls >= totalChunks) return controller.close();
+        controller.enqueue(new Uint8Array([++pulls]));
+      },
+      cancel() {
+        cancelled += 1;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const request = new EventEmitter();
+  const response = mockResponse(() => false);
+  const clock = fakeTimers();
+  const active = new Set<() => void>();
+  const sent = sendStream(
+    request as Parameters<typeof sendStream>[0],
+    response as unknown as Parameters<typeof sendStream>[1],
+    { status: 200, body: undefined, stream },
+    { timers: clock.timers, active },
+  );
+  for (let i = 1; i <= totalChunks; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(pulls).toBe(i);
+    expect(clock.active()).toHaveLength(1);
+    expect(clock.active()[0]!.delayMs).toBe(STREAM_DRAIN_TIMEOUT_MS);
+    response.emit("drain");
+  }
+  await sent;
+  expect(clock.all()).toHaveLength(totalChunks);
+  expect(clock.active()).toHaveLength(0);
+  expect(cancelled).toBe(0);
+  expect(response.destroyCount()).toBe(0);
+  expect(response.endCount()).toBe(1);
+  expect(active.size).toBe(0);
+  expect(stream.locked).toBe(false);
+}, 30_000);
+
+test("shutdown cuts an active drain wait and releases the stream, timer and socket", async () => {
+  let cancelled = 0;
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        controller.enqueue(new Uint8Array([1]));
+      },
+      cancel() {
+        cancelled += 1;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const request = new EventEmitter();
+  const response = mockResponse(() => false);
+  const clock = fakeTimers();
+  const active = new Set<() => void>();
+  const sent = sendStream(
+    request as Parameters<typeof sendStream>[0],
+    response as unknown as Parameters<typeof sendStream>[1],
+    { status: 200, body: undefined, stream },
+    { timers: clock.timers, active },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(active.size).toBe(1);
+  expect(clock.active()).toHaveLength(1);
+  for (const abort of [...active]) abort();
+  await sent;
+  expect(cancelled).toBe(1);
+  expect(response.destroyCount()).toBe(1);
+  expect(response.endCount()).toBe(0);
+  expect(clock.active()).toHaveLength(0);
+  expect(active.size).toBe(0);
+  expect(stream.locked).toBe(false);
+}, 30_000);
+
+test("a queued write interrupts export without done and shutdown cuts the running export immediately", async () => {
   const db = makeDatabase();
   const serve = await startServeFixture(db);
   const gate = Promise.withResolvers<void>();
   const paused = Promise.withResolvers<void>();
   const lines: string[] = [];
+  let cancelled = 0;
   try {
     const { seal } = await seed(serve.host, db, serve.projectSeal);
     serve.intercept(async (call) => {
@@ -700,6 +899,10 @@ test("a queued write interrupts export without done and shutdown waits for the a
             lines.push(new TextDecoder().decode(chunk.value));
             controller.enqueue(chunk.value);
           },
+          cancel() {
+            cancelled += 1;
+            return reader.cancel();
+          },
         },
         { highWaterMark: 0 },
       );
@@ -708,15 +911,18 @@ test("a queued write interrupts export without done and shutdown waits for the a
     const result = serve
       .post(EXPORT_STREAM_CONTENT_TYPE)
       .then((r) => r.text())
-      .catch(() => undefined);
+      .then(
+        (text) => ({ ok: true as const, text }),
+        () => ({ ok: false as const }),
+      );
     await paused.promise;
     expect((await serve.post()).status).toBe(200);
-    const closing = serve.server.close();
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(serve.closed()).toBe(false);
-    gate.resolve();
-    await Promise.all([closing, result]);
+    await serve.server.close();
     expect(serve.closed()).toBe(true);
+    expect(cancelled).toBe(1);
+    const client = await result;
+    expect(client.ok && client.text.includes('"type":"done"')).toBe(false);
+    gate.resolve();
     expect(lines.map((line) => (JSON.parse(line) as ExportFrame).type)).toEqual(
       ["manifest", "page"],
     );
@@ -725,4 +931,65 @@ test("a queued write interrupts export without done and shutdown waits for the a
     await serve.close();
     db.close();
   }
-}, 60000);
+}, 60_000);
+
+test("remote migrate refuses an export cut by server shutdown", async () => {
+  const db = makeDatabase();
+  const serve = await startServeFixture(db);
+  const gate = Promise.withResolvers<void>();
+  const paused = Promise.withResolvers<void>();
+  let chunks = 0;
+  try {
+    await seed(serve.host, db, serve.projectSeal);
+    serve.intercept(async (call) => {
+      const reply = await serve.host.handler(call);
+      const reader = reply.stream!.getReader();
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          async pull(controller) {
+            if (chunks === 1) {
+              paused.resolve();
+              await gate.promise;
+            }
+            const chunk = await reader.read();
+            if (chunk.done) return controller.close();
+            chunks += 1;
+            controller.enqueue(chunk.value);
+          },
+          cancel() {
+            return reader.cancel();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return { ...reply, stream };
+    });
+    const origin = new URL(serve.baseUrl).origin;
+    const transfer = migrateRequest(
+      { origin, project: PROJECT, adminToken: serve.adminToken },
+      fetch,
+      undefined,
+      "export",
+      "POST",
+      "",
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await paused.promise;
+    await serve.server.close();
+    expect(serve.closed()).toBe(true);
+    const failure = await transfer;
+    expect(failure).toMatchObject({
+      error: {
+        code: "UNAVAILABLE",
+        message: "The migration host returned no JSON response",
+      },
+    });
+    gate.resolve();
+  } finally {
+    gate.resolve();
+    await serve.close();
+    db.close();
+  }
+}, 60_000);

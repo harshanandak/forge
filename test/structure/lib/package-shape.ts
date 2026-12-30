@@ -1,4 +1,6 @@
-import type { Violation } from "./repo.ts";
+import * as ts from "typescript/unstable/ast";
+import { parseFiles } from "./syntax.ts";
+import type { SourceFile, Violation } from "./repo.ts";
 
 export const INSTALL_SCRIPTS: readonly string[] = [
   "preinstall",
@@ -168,16 +170,41 @@ export function findPackageShapeViolations(
 }
 
 /** Syntax Node cannot strip: enums, namespaces, parameter properties, decorators. */
-export function findNonErasableSyntax(path: string, text: string): Violation[] {
+export async function findNonErasableSyntax(
+  files: readonly SourceFile[],
+): Promise<Violation[]> {
+  const violations = files.flatMap(({ path, text }) => checkSyntax(path, text));
+  await parseFiles(
+    files.filter((f) => f.text.includes("constructor")),
+    (file, source) => {
+      function visit(node: ts.Node): void {
+        if (
+          ts.isConstructorDeclaration(node) &&
+          node.parameters.some(
+            (p) => p.modifierFlags & ts.ModifierFlags.ParameterPropertyModifier,
+          )
+        ) {
+          violations.push({
+            rule: "package-shape",
+            file: file.path,
+            message:
+              "uses parameter property; only syntax Node can strip is allowed",
+          });
+        }
+        node.forEachChild(visit);
+      }
+      visit(source);
+    },
+  );
+  return violations;
+}
+
+function checkSyntax(path: string, text: string): Violation[] {
   const checks: ReadonlyArray<readonly [string, RegExp]> = [
     ["enum", /^\s*(?:export\s+)?(?:declare\s+)?(?:const\s+)?enum\s+\w/m],
     [
       "namespace",
       /^\s*(?:export\s+)?(?:declare\s+)?(?:namespace|module)\s+[\w.]+\s*\{/m,
-    ],
-    [
-      "parameter property",
-      /constructor\s*\([^)]*\b(?:public|private|protected|readonly)\s+\w/,
     ],
     ["decorator", /^\s*@\w+(?:\.\w+)*(?:\([^)]*\))?\s*$/m],
   ];

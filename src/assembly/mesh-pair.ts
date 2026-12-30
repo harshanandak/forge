@@ -232,7 +232,10 @@ export async function pair(
         keys.read()?.publicKeyPem() !== own.publicKeyPem
       )
         refuse("INPUT_CONFLICT", "Check your device identity before pairing.");
-      const sharing = cfg.files || mesh.readMeshTools(root, true)?.enabled;
+      const sharing =
+        cfg.files ||
+        cfg.settings !== undefined ||
+        mesh.readMeshTools(root, true)?.enabled;
       const known = trustedPeer(own, cfg.peers, peer, sharing);
       if (shown !== undefined && !!known !== shown)
         refuse("INPUT_CONFLICT", "Trust changed during pairing.");

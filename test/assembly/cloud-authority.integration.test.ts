@@ -4549,6 +4549,21 @@ test("with no live lease in the cloud show the runtime's own CONTEXT_MISSING sta
   }));
 
 const RECEIPT = { id: "forge-1", receipt: "proof-1" };
+test("cloud directs GitHub check IDs to PR verification before lease lookup", () =>
+  using({}, async (r) => {
+    const result = await closes(r, holding(r), {
+      id: "forge-1",
+      receipt: "github-actions:check-run:18",
+    });
+    expect(failed(result, "INPUT_INVALID")).toBe(6);
+    expect(result).toMatchObject({
+      error: {
+        message:
+          "Use forge issue close <id> --pr <n> with the cloud GitHub verifier or --without-receipt <reason> for an explicit exemption.",
+      },
+    });
+    expect(r.net.calls).toHaveLength(0);
+  }));
 for (const [name, own] of [
   ["no generation", {}],
   ["an explicit generation", { leaseGeneration: 3 }],

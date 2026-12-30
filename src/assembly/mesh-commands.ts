@@ -4,8 +4,9 @@ import { lookup } from "node:dns/promises";
 import { listenAddresses } from "./mesh-listen-addresses.ts";
 import { tailSelf } from "./mesh-tailscale.ts";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { resolve, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { gitRunner } from "./agent-config/git-sync.ts";
 import { createProcessPort } from "../adapters/process/index.ts";
 import { bindContext } from "../contract/context.ts";
 import { quoteDisplayText } from "../contract/display-text.ts";
@@ -29,6 +30,11 @@ import { FORMAT, MESSAGE_BYTES, PIECE_MS } from "./artifact-transfer/format.ts";
 import { answerList, gatherList, listPrefix } from "./mesh-list.ts";
 import { answerTools } from "./mesh-tools.ts";
 import { checkCall } from "./tool-guard.ts";
+import {
+  answerSettingsBundle,
+  settingsLocation,
+  settingsPrefix,
+} from "./agent-config/settings-carrier.ts";
 import { answerByStart } from "./mesh-answer.ts";
 import {
   backupGuard,
@@ -294,6 +300,7 @@ const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
     files: config.files === true,
     publicKey,
     mintCommand: `forge serve device mint --data-dir /srv/forge-serve --project my-project --device ${config.nodeId} --session main --ttl-ms 604800000 --public-key ${publicKey}`,
+    settings: config.settings !== undefined,
     tools: keyTools(deviceRoot),
     trustCommand: `forge mesh trust ${config.nodeId} --role ${config.role} --key ${text}`,
   };
@@ -442,6 +449,36 @@ const files: Run = async ({ mode }, { paths, request }) => {
   });
   return { mode };
 };
+const settings: Run = async ({ mode, path }, { paths, request, signal }) => {
+  const dir =
+    mode === "on" ? resolve(typeof path === "string" ? path : paths.root) : "";
+  if (dir) {
+    const location = await settingsLocation(
+      gitRunner(dir, 30_000, signal, true),
+    );
+    if (location === "nested")
+      refuse(
+        "INPUT_INVALID",
+        "The settings folder is part of a larger Git repository. Sharing would send the entire repository and its history. Make the settings folder its own Git repository.",
+      );
+    if (location !== "root")
+      refuse(
+        "INPUT_INVALID",
+        "Choose the root of a Git working tree as the settings folder.",
+      );
+  }
+  const ask = dir
+    ? `Share committed settings from ${quoteDisplayText(dir)} with trusted devices.`
+    : "Stop trusted devices fetching settings from this device.";
+  const ok = await paths.attendedApproval?.(ask, ask);
+  if (!ok || !consumeOwnerApproval(ok, request.op, request.input))
+    refuse("APPROVAL_REQUIRED", "Run forge mesh settings in a terminal.");
+  await withMeshLock(paths.deviceRoot, () => {
+    const { settings: _s, ...c } = readMeshNodeConfig(paths.deviceRoot);
+    writeMeshNodeConfig(paths.deviceRoot, dir ? { ...c, settings: dir } : c);
+  });
+  return { mode };
+};
 
 const stopSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 async function untilStopped<T>(
@@ -549,6 +586,7 @@ export async function answerDevices(
     [FORMAT]: artifacts.handle,
     [toolsPrefix.trimEnd()]: tools.handle,
     [listPrefix.trimEnd()]: answerList(deviceRoot),
+    [settingsPrefix.trimEnd()]: answerSettingsBundle(deviceRoot),
   });
   try {
     const listener = await listenMesh(
@@ -674,6 +712,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["mesh.untrust", handler(untrust)],
   ["mesh.listen", handler(listen)],
   ["mesh.files", handler(files)],
+  ["mesh.settings", handler(settings)],
   [
     "mesh.list",
     handler(async ({ name, path = "" }, { paths, signal, warnings }) =>

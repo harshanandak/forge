@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import {
   mkdtempSync,
   readFileSync,
@@ -172,9 +173,14 @@ import fs from "node:fs";
 import {syncBuiltinESMExports} from "node:module";
 const {next,pin,failure,legacy} = JSON.parse(fs.readFileSync("settings","utf8"));
 const read = fs.readFileSync;
+const write = fs.writeFileSync;
 fs.readFileSync = (path,...args)=>{
   if (!legacy && path==="backup") throw new Error("whole backup read");
   return read(path,...args);
+};
+fs.writeFileSync = (path,...args)=>{
+  if (failure==="write" && typeof path==="number") throw new Error("disk full");
+  return write(path,...args);
 };
 syncBuiltinESMExports();
 let staged = next;
@@ -184,16 +190,27 @@ globalThis.fetch = async (url,init)=>{
   if(auth!=="Bearer "+read("token","utf8")) throw new Error("authorization");
   if(failure==="transport") throw new Error(auth);
   if(failure==="echo") return Response.json({ok:false,error:{message:auth}});
+  if(failure==="refuse") return Response.json({ok:false,error:{message:"checkpoint required"}},{status:409});
   if(route==="export" && init.method==="POST" && init.headers.get("accept")==="application/x-ndjson"){
     const bytes = read("wire");
     let offset = 0;
     return new Response(new ReadableStream({pull(controller){
+      if(failure==="reset" && offset>0) return controller.error(new TypeError("terminated "+auth+" "+url.origin));
+      if(failure==="reset-first") return controller.error(new TypeError("terminated "+auth+" "+url.origin));
       if(offset>=bytes.length) return controller.close();
       controller.enqueue(bytes.subarray(offset,offset+4093));
       offset+=4093;
     }}));
   }
+  if(route==="export" && init.method==="POST" && failure==="reset"){
+    return new Response(new ReadableStream({pull(controller){
+      return controller.error(new TypeError("terminated "+auth+" "+url.origin));
+    }}));
+  }
   if(route==="status" && init.method==="GET"){
+    if(failure==="reset") return new Response(new ReadableStream({pull(controller){
+      return controller.error(new TypeError("terminated "+auth+" "+url.origin));
+    }}));
     const initialized = staged===3;
     return Response.json({ok:true,value:{initialized,stopped:true,v3:{activated:initialized},restore:{pin,next:staged}}});
   }
@@ -216,6 +233,7 @@ function withFixture(
       next?: number,
       failure?: string,
       legacy?: boolean,
+      streaming?: boolean,
     ) => ReturnType<typeof cli>,
     dir: string,
   ) => void,
@@ -224,30 +242,43 @@ function withFixture(
   try {
     writeFileSync(join(dir, "token"), secret);
     writeFileSync(join(dir, "fixture.mjs"), fixture);
-    work((command, wire, next = 0, failure = "", legacy = false) => {
-      writeFileSync(
-        join(dir, "settings"),
-        JSON.stringify({ pin, next, failure, legacy }),
-      );
-      writeFileSync(join(dir, command === "export" ? "wire" : "backup"), wire);
-      return spawnSync(
-        "node",
-        [
-          "--import",
-          "./fixture.mjs",
-          fileURLToPath(new URL(toolPath, import.meta.url)),
-          command,
-          "project",
-          "backup",
-          ...(command === "export" ? ["--stream"] : []),
-          "--url",
-          "http://127.0.0.1:1",
-          "--token-file",
-          "token",
-        ],
-        { cwd: dir, encoding: "utf8", timeout: 20_000, windowsHide: true },
-      );
-    }, dir);
+    work(
+      (
+        command,
+        wire,
+        next = 0,
+        failure = "",
+        legacy = false,
+        streaming = true,
+      ) => {
+        writeFileSync(
+          join(dir, "settings"),
+          JSON.stringify({ pin, next, failure, legacy }),
+        );
+        writeFileSync(
+          join(dir, command === "export" ? "wire" : "backup"),
+          wire,
+        );
+        return spawnSync(
+          "node",
+          [
+            "--import",
+            "./fixture.mjs",
+            fileURLToPath(new URL(toolPath, import.meta.url)),
+            command,
+            "project",
+            "backup",
+            ...(command === "export" && streaming ? ["--stream"] : []),
+            "--url",
+            "http://127.0.0.1:1",
+            "--token-file",
+            "token",
+          ],
+          { cwd: dir, encoding: "utf8", timeout: 20_000, windowsHide: true },
+        );
+      },
+      dir,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -357,6 +388,154 @@ test(
           .status,
       ).toBe(0);
       expect(sent(dir)).toEqual(requests);
+    });
+  },
+  timeout,
+);
+
+test(
+  "streaming export refuses a socket cut mid-transfer and leaves no file behind",
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "v3-stream-cut-"));
+    const tokenFile = join(dir, "token");
+    writeFileSync(tokenFile, `${secret}\n`);
+    const server = createServer((_request, response) => {
+      response.writeHead(200, {
+        "content-type": "application/x-ndjson",
+        connection: "close",
+      });
+      response.write(
+        `${JSON.stringify(header)}\n${JSON.stringify(frames[0])}\n`,
+        () => {
+          response.destroy();
+        },
+      );
+    });
+    try {
+      await new Promise<void>((resolve) =>
+        server.listen(0, "127.0.0.1", resolve),
+      );
+      const address = server.address();
+      if (address === null || typeof address === "string")
+        throw new Error("missing server port");
+      const result = await new Promise<{
+        status: number | null;
+        stdout: string;
+        stderr: string;
+      }>((resolve, reject) => {
+        const child = spawn(
+          "node",
+          [
+            fileURLToPath(new URL(toolPath, import.meta.url)),
+            "export",
+            "project",
+            join(dir, "backup"),
+            "--stream",
+            "--url",
+            `http://127.0.0.1:${address.port}`,
+            "--token-file",
+            tokenFile,
+          ],
+          { windowsHide: true },
+        );
+        let stdout = "";
+        let stderr = "";
+        child.stdout.setEncoding("utf8");
+        child.stderr.setEncoding("utf8");
+        child.stdout.on("data", (chunk: string) => {
+          stdout += chunk;
+        });
+        child.stderr.on("data", (chunk: string) => {
+          stderr += chunk;
+        });
+        child.once("error", reject);
+        child.once("close", (status) => {
+          resolve({ status, stdout, stderr });
+        });
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("invalid backup stream");
+      expect(result.stdout + result.stderr).not.toContain(secret);
+      expect(readdirSync(dir).sort()).toEqual(["token"]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  timeout,
+);
+
+test(
+  "streaming export gives invalid backup stream for both a clean short body and a forced reset without leaking secrets or addresses",
+  () => {
+    withFixture((run, dir) => {
+      const wire = stream();
+      const short = wire.slice(0, wire.lastIndexOf('{"type":"done"'));
+      for (const [body, failure] of [
+        [short, ""],
+        [wire, "reset"],
+        [wire, "reset-first"],
+      ] as const) {
+        const result = run("export", body, 0, failure);
+        expect(result.status).toBe(1);
+        expect(result.stderr.trim()).toBe("invalid backup stream");
+        expect(result.stdout + result.stderr).not.toContain(secret);
+        expect(result.stdout + result.stderr).not.toContain("127.0.0.1");
+        expect(result.stdout + result.stderr).not.toContain("terminated");
+        expect(readdirSync(dir).sort()).toEqual([
+          "fixture.mjs",
+          "settings",
+          "token",
+          "wire",
+        ]);
+      }
+    });
+  },
+  timeout,
+);
+
+test(
+  "streaming export keeps write and server refusal messages, and non-streaming export and upload catch body resets",
+  () => {
+    withFixture((run, dir) => {
+      const wire = stream();
+      const writeFail = run("export", wire, 0, "write");
+      expect(writeFail.status).toBe(1);
+      expect(writeFail.stderr.trim()).toBe("disk full");
+      expect(readdirSync(dir).sort()).toEqual([
+        "fixture.mjs",
+        "settings",
+        "token",
+        "wire",
+      ]);
+
+      const streamRefuse = run("export", wire, 0, "refuse");
+      expect(streamRefuse.status).toBe(1);
+      expect(streamRefuse.stderr.trim()).toBe("request failed");
+
+      const jsonRefuse = run("export", wire, 0, "refuse", false, false);
+      expect(jsonRefuse.status).toBe(1);
+      expect(jsonRefuse.stderr.trim()).toBe("checkpoint required");
+
+      const jsonReset = run("export", wire, 0, "reset", false, false);
+      expect(jsonReset.status).toBe(1);
+      expect(jsonReset.stderr.trim()).toBe("request failed");
+      expect(jsonReset.stdout + jsonReset.stderr).not.toContain("terminated");
+      expect(jsonReset.stdout + jsonReset.stderr).not.toContain(secret);
+      expect(jsonReset.stdout + jsonReset.stderr).not.toContain("127.0.0.1");
+    });
+
+    withFixture((run) => {
+      const uploadReset = run("upload", stream(), 0, "reset");
+      expect(uploadReset.status).toBe(1);
+      expect(uploadReset.stderr.trim()).toBe("request failed");
+      expect(uploadReset.stdout + uploadReset.stderr).not.toContain(
+        "terminated",
+      );
+      expect(uploadReset.stdout + uploadReset.stderr).not.toContain(secret);
+      expect(uploadReset.stdout + uploadReset.stderr).not.toContain(
+        "127.0.0.1",
+      );
     });
   },
   timeout,
