@@ -101,6 +101,7 @@ function profile(dir: string, name: string, blocks: string[]) {
 
 for (const scenario of [
   "offline",
+  "reconnect",
   "temporary",
   "saved-output",
   "saved-send",
@@ -165,7 +166,7 @@ for (const scenario of [
             JSON.stringify({ offlineEdits: "on" }),
           );
         if (scenario === "offline") enable(a.deviceRoot);
-        for (const c of [a]) {
+        async function connect(c: typeof a) {
           const minted = await admin(
             "device",
             "mint",
@@ -192,6 +193,7 @@ for (const scenario of [
             minted["token"],
           );
         }
+        await connect(a);
         const create = async (c: typeof a, title: string) =>
           String((await c.issue("create", { title, kind: "task" }))["id"]);
         const id = scenario === "create" ? "" : await create(a, "seed");
@@ -268,6 +270,7 @@ for (const scenario of [
             "offline",
             "lost-answer",
             "legacy",
+            "reconnect",
             "temporary",
             "saved-output",
             "saved-send",
@@ -281,6 +284,23 @@ for (const scenario of [
           enable(a.deviceRoot);
           const edits = (send = false) =>
             a.call(["remote", "edits", ...(send ? ["--send"] : []), "--json"]);
+          if (scenario === "reconnect") {
+            await fault(argv, "drop");
+            const saved = (await edits()).entries;
+            expect(saved).toMatchObject([{ ref: "Q1", state: "attempting" }]);
+            await connect(a);
+            const retry = await a.run(argv);
+            expect(retry.ok ? "" : retry.error.message).toContain("Q1");
+            expect(retry).toMatchObject({
+              ok: false,
+              error: {
+                retry: "reconcile_first",
+              },
+            });
+            expect((await edits()).entries).toEqual(saved);
+            expect(await comments()).toHaveLength(1);
+            return;
+          }
           if (scenario === "temporary") {
             await fault(argv, "temporary");
             expect((await edits()).entries).toMatchObject([

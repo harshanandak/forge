@@ -25,7 +25,7 @@ export function enabled(files: DeviceFiles, warnings?: Warning[]): boolean {
         ? error.error.message
         : "The cloud/settings.json file is invalid.";
     warnings?.push({
-      code: "OFFLINE_EDITS_OFF",
+      code: "UNAVAILABLE",
       message: "Offline saving is off. " + reason,
     });
     return false;
@@ -76,6 +76,8 @@ export async function destination(
   }
 }
 
+class ChangedSignIn extends ForgeFailure {}
+
 export class SavedComment extends ForgeFailure {}
 
 export async function admitComment(
@@ -124,9 +126,14 @@ export async function admitComment(
         (e) =>
           e.op === "issue.comment" &&
           e.state !== "sent" &&
-          e.tokenId === credential.id &&
           digestValue([e.input, e.actor, e.session]) === key,
       );
+    if (old && old.tokenId !== credential.id)
+      throw new ChangedSignIn({
+        code: "UNAVAILABLE",
+        retry: "reconcile_first",
+        message: `Your sign-in changed. Check Home for ${old.ref}, then send or discard it with \`forge remote edits\`.`,
+      });
     if (old && (old.epoch !== epoch || old.state === "blocked"))
       throw unavailable;
     const requestId = old?.requestId ?? request.requestId;
@@ -197,7 +204,8 @@ export async function admitComment(
   } catch (error) {
     lock?.release();
     await box.close();
-    if (error instanceof SavedComment) throw error;
+    if (error instanceof SavedComment || error instanceof ChangedSignIn)
+      throw error;
     throw unavailable;
   }
 }

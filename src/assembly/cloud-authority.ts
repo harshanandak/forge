@@ -1079,7 +1079,7 @@ export async function selectCloud(
     if (
       error instanceof ForgeFailure &&
       !(error instanceof CloudCommandFailure) &&
-      cacheWarnings.some((w) => w.code === "OFFLINE_EDITS_OFF")
+      cacheWarnings.some((w) => w.code === "UNAVAILABLE")
     )
       return { ...failureEnvelope(request, error), warnings: cacheWarnings };
     if (!(error instanceof CloudCommandFailure))
