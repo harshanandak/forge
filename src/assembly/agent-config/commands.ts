@@ -9,6 +9,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join, posix } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
 import {
+  inspect,
   createPrivateRunDirectory,
   removePrivateTreeNow,
   attempt,
@@ -1250,6 +1251,11 @@ async function previewTree(root: string, device: string, signal?: AbortSignal) {
       }),
     );
   };
+  if (inspect(join(await location("--absolute-git-dir"), "MERGE_HEAD")))
+    conflict("Finish or abort the unfinished merge before preview.");
+  const flags = await read("ls-files", "-v", "-z");
+  if (flags.split("\0").some((row) => /^[a-zS] /.test(row)))
+    conflict("Clear assume-unchanged and skip-worktree flags before preview.");
   const local = await tree(before);
   await assertNoConfigFilters(git, ["."], "pulling");
   const clean = async (...args: string[]) => {
@@ -1467,6 +1473,16 @@ async function previewPull(
   );
   const existing = new Map<string, Uint8Array | "unreadable">();
   const projected = new Map<string, Uint8Array | undefined>();
+  const recoveryPaths = new Map<string, string>();
+  for (const { path } of pending?.entries ?? []) {
+    const key = path.toLowerCase();
+    if (recoveryPaths.has(key) && recoveryPaths.get(key) !== path)
+      refuse(
+        "INPUT_CONFLICT",
+        "Pending recovery targets differ only by case. Resolve the interrupted apply before pulling.",
+      );
+    recoveryPaths.set(key, path);
+  }
   if (
     pending &&
     restoreApplyJournal({
@@ -1489,6 +1505,12 @@ async function previewPull(
     previous,
     linkedClaudeSkills,
   )) {
+    const recovery = recoveryPaths.get(path.toLowerCase());
+    if (recovery && recovery !== path)
+      refuse(
+        "INPUT_CONFLICT",
+        "Pending recovery and setup targets differ only by case. Run forge setup rollback before pulling.",
+      );
     try {
       const bytes = projected.has(path)
         ? projected.get(path)

@@ -38,6 +38,7 @@ export function prepareWindowsDevicePath(
   security: PrivateFileGuard | undefined,
   readOnly: boolean,
   fs: typeof deviceDirectoryFs = deviceDirectoryFs,
+  deviceJunction?: string,
 ): { root: string; missing?: string; close(): void } {
   const held = new Map<string, DeviceDirectory>();
   const close = () => {
@@ -73,7 +74,11 @@ export function prepareWindowsDevicePath(
     if (parts.some((part) => part !== "..")) return refuse();
     throw new UnsafeDeviceAncestor(parts.length, reason);
   };
-  const scan = (path: string, deviceRoot = root): Chain => {
+  const scan = (
+    path: string,
+    deviceRoot = root,
+    allowJunction = false,
+  ): Chain => {
     const chain = [path];
     while (dirname(chain[0]!) !== chain[0]) chain.unshift(dirname(chain[0]!));
     let closest: string | undefined;
@@ -83,6 +88,37 @@ export function prepareWindowsDevicePath(
         return closest === undefined
           ? { kind: "refused" }
           : { kind: "missing", closest, missing: chain.slice(index) };
+      if (
+        allowJunction &&
+        entry.isSymbolicLink() &&
+        directory === deviceJunction &&
+        directory === dirname(root)
+      ) {
+        const link = security?.inspectDeviceDirectory?.(directory, true);
+        if (!link) return { kind: "refused" };
+        held.set(directory, link);
+        if (
+          !link.owned ||
+          link.dev !== entry.dev ||
+          link.ino !== entry.ino ||
+          !link.safe(false, true)
+        )
+          return { kind: "refused" };
+        checkParent(chain[index - 1]!, deviceRoot, index === 1, true);
+        const target = fs.readlink?.(directory);
+        if (!target) return { kind: "refused" };
+        if (!/^[A-Za-z]:[\\/]/.test(target) || /[ .](?:[\\/]|$)/.test(target))
+          return { kind: "refused" };
+        const checked = scan(target, target);
+        if (
+          checked.kind !== "existing" ||
+          !held.get(target)?.owned ||
+          !held.get(target)?.safe(false, false)
+        )
+          return { kind: "refused" };
+        const folder = join(target, basename(root));
+        return scan(folder, folder);
+      }
       if (!entry.isDirectory() || entry.isSymbolicLink())
         return { kind: "refused" };
       if (!held.has(directory)) {
@@ -104,7 +140,7 @@ export function prepareWindowsDevicePath(
   };
   try {
     if (/[ .](?:[\\/]|$)/.test(root)) return refuse();
-    const requested = scan(root);
+    const requested = scan(root, root, true);
     if (requested.kind === "refused") return refuse();
     const location = held.get(requested.closest)!.realPath;
     if (!location) return refuse();

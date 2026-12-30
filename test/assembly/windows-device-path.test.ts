@@ -6,6 +6,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  symlinkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -449,3 +450,37 @@ for (const [rights, reason] of [
       }
     }),
   );
+
+for (const fault of ["junction owner", "target owner", "target permissions"]) {
+  test.skipIf(process.platform !== "win32")(
+    "answer junction refuses " + fault,
+    withDirectory((work) => {
+      const target = join(work, "target"),
+        link = join(work, "link");
+      mkdirSync(target);
+      symlinkSync(target, link, "junction");
+      const guard = directoryGuard((path) => {
+        const entry = lstatSync(path, { bigint: true });
+        return {
+          dev: entry.dev,
+          ino: entry.ino,
+          owned: !(
+            (path === link && fault === "junction owner") ||
+            (path === target && fault === "target owner")
+          ),
+          safe: () => path !== target || fault !== "target permissions",
+        };
+      });
+      expect(() =>
+        prepareWindowsDevicePath(
+          join(link, "tool-answers"),
+          guard,
+          false,
+          undefined,
+          link,
+        ),
+      ).toThrow();
+      expect(existsSync(join(target, "tool-answers"))).toBe(false);
+    }),
+  );
+}
