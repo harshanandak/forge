@@ -1,5 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   chmodSync,
   mkdirSync,
@@ -9,6 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -40,12 +42,12 @@ const upTarget: McpCandidate = {
   inputSchema: upInput,
 };
 
-function invokeUp(dataDir: string, project = "proj") {
+function invokeUp(dataDir: string, project = "proj", port = 0) {
   const request: InvocationRequest = {
     schemaVersion: "forge.invocation/1",
     requestId: "test-serve-up",
     op: "serve.up",
-    input: { dataDir, project, port: 0 },
+    input: { dataDir, project, port },
     caller: "human",
     context: {},
   };
@@ -132,21 +134,33 @@ test.skipIf(process.platform !== "win32")(
   "serve up protects database files created in a pre-existing wide folder",
   withWideRoot(async (_root, data, native) => {
     mkdirSync(data);
-    const failure = await invokeUp(data).then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    expect(failure).toBeInstanceOf(ForgeFailure);
-    const message = (failure as ForgeFailure).error.message;
-    expect(message).toContain("Failed at start.");
-    const guard = privateFileGuard(native, {
-      requireOwner: true,
-      verifyOnly: true,
-    });
-    guard.directory(data);
-    guard.file(join(data, "admin.token"));
-    guard.file(join(data, "serve-meta.sqlite"));
-    guard.file(join(data, "serve.lock.sqlite"));
+    const blocker = createServer();
+    blocker.listen({ host: "127.0.0.1", port: 0, exclusive: true });
+    await once(blocker, "listening");
+    try {
+      const address = blocker.address();
+      if (address === null || typeof address === "string")
+        throw new Error("Expected TCP address");
+      const failure = await invokeUp(data, "proj", address.port).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      const message = (failure as ForgeFailure).error.message;
+      expect(message).toContain("Failed at start.");
+      const guard = privateFileGuard(native, {
+        requireOwner: true,
+        verifyOnly: true,
+      });
+      guard.directory(data);
+      guard.file(join(data, "admin.token"));
+      guard.file(join(data, "serve-meta.sqlite"));
+      guard.file(join(data, "serve.lock.sqlite"));
+    } finally {
+      await new Promise<void>((resolveClose, rejectClose) =>
+        blocker.close((error) => (error ? rejectClose(error) : resolveClose())),
+      );
+    }
   }),
 );
 
