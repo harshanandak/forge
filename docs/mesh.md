@@ -32,9 +32,11 @@ forge mesh tools list desk --json
 forge mesh tools call desk list_sessions --arguments '{}' --json
 ```
 
-Run `key`, `tools add`, `tools on` and `listen` on `desk`, and the second
-`trust`, `list` and `call` on `laptop`. Replace `127.0.0.1` with the LAN or
-Tailscale address when pairing separate machines. `trust`, `tools add`,
+On `desk`, run `key --name desk`, `trust laptop`, `tools add`, `tools on` and
+`listen`. On `laptop`, run `key --name laptop`, `trust desk`, `list` and `call`.
+For separate machines, replace `127.0.0.1` with the LAN or Tailscale address of
+`desk` and add `--on lan` or `--on tailscale` to `listen`. Without it `desk`
+answers only on 127.0.0.1. `trust`, `tools add`,
 `tools on` and `listen` require personal confirmation in a terminal outside an
 agent session; `list` and `call` work for agents. Each device saves one
 server. Repeat `--arg` in order (`--arg=--json` for flags), keep secrets out of
