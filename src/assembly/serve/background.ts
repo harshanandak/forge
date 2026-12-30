@@ -183,7 +183,7 @@ export async function background(
             warnings.push({
               code: "UNAVAILABLE",
               message:
-                "This Home stops when this session ends. Start it from a local Windows terminal to keep it running after SSH logout.",
+                "This Home may stop when this session ends. Start it from a local Windows terminal to keep it running after SSH logout.",
             });
           pid = value;
         },

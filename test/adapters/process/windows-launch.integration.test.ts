@@ -1,7 +1,7 @@
 // [integration] The Windows launcher starts a command inside its job and builds what Node's spawn builds.
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -97,18 +97,52 @@ function expectRefused(report: ReturnType<typeof relativeScenario>): void {
   expect(report.refused.every((entry) => entry.started === 0)).toBe(true);
 }
 
+function inAnyJob(pid: number): boolean {
+  const { kernel32, closeHandle } = windowsNativeFoundation();
+  const open = asNativeFunction<[number, number, number], bigint>(
+    kernel32.func("__stdcall", "OpenProcess", "void *", [
+      "uint32_t",
+      "int",
+      "uint32_t",
+    ]),
+  );
+  const query = asNativeFunction<[bigint, null, Buffer], number>(
+    kernel32.func("__stdcall", "IsProcessInJob", "int", [
+      "void *",
+      "void *",
+      "void *",
+    ]),
+  );
+  const handle = open(0x1000, 0, pid);
+  const result = Buffer.alloc(4);
+  try {
+    expect(query(handle, null, result)).toBe(1);
+    return result.readInt32LE() !== 0;
+  } finally {
+    closeHandle(handle);
+  }
+}
+
 describe.skipIf(!windows)("windows launcher", () => {
-  for (const breakaway of [true, false]) {
+  for (const scenario of ["breakaway", "contained", "nested"]) {
+    const breakaway = scenario !== "contained";
+    const nested = scenario === "nested";
     test(
-      breakaway
-        ? "a detached handoff survives a breakaway job closing"
-        : "a detached handoff reports containment and dies with the Forge job",
+      nested
+        ? "a detached handoff warns and dies with the outer job after leaving the inner job"
+        : breakaway
+          ? "a detached handoff survives a breakaway job closing"
+          : "a detached handoff reports containment and dies with the Forge job",
       async () => {
         const job = openWindowsJob({
           cleanupTimeoutMs: 5000,
           pollIntervalMs: 25,
         });
-        const file = join(dir, String(breakaway) + ".json");
+        const outer = nested
+          ? openWindowsJob({ cleanupTimeoutMs: 5000, pollIntervalMs: 25 })
+          : undefined;
+        const file = join(dir, scenario + ".json");
+        const ready = file + ".ready";
         let pid: number | undefined;
         try {
           if (breakaway) {
@@ -135,13 +169,20 @@ describe.skipIf(!windows)("windows launcher", () => {
           const parent = launchInJob(
             {
               file: nodePath,
-              args: [fixturePath, "handoff", file],
+              args: [fixturePath, "handoff", file, ...(nested ? [ready] : [])],
               windowsVerbatimArguments: false,
             },
-            job,
+            outer ?? job,
             { cwd: tmpdir(), env: {} },
           );
-          closeLaunchedProcess(parent);
+          try {
+            if (outer) {
+              job.attach(parent.pid);
+              writeFileSync(ready, "true");
+            }
+          } finally {
+            closeLaunchedProcess(parent);
+          }
           const report = await waitForJson<{
             pid: number;
             warnings: { code: string; message: string }[];
@@ -150,16 +191,23 @@ describe.skipIf(!windows)("windows launcher", () => {
           expect(isRunning(pid)).toBe(true);
           job.close();
           expect(await waitUntilGone([pid])).toBe(!breakaway);
-          if (breakaway) expect(report.warnings).toEqual([]);
+          if (outer) {
+            expect(outer.members()).toContain(pid);
+            outer.close();
+            expect(await waitUntilGone([pid])).toBe(true);
+          }
+          if (breakaway && !nested && !inAnyJob(pid))
+            expect(report.warnings).toEqual([]);
           else {
             expect(report.warnings).toHaveLength(1);
             expect(report.warnings[0]?.code).toBe("UNAVAILABLE");
             expect(report.warnings[0]?.message).toContain(
-              "This Home stops when this session ends.",
+              "This Home may stop when this session ends.",
             );
           }
         } finally {
           job.close();
+          outer?.close();
           if (pid !== undefined && isRunning(pid)) {
             process.kill(pid);
             expect(await waitUntilGone([pid])).toBe(true);

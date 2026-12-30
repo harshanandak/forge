@@ -155,6 +155,11 @@ interface LaunchApi {
     mask: number,
     flags: number,
   ) => number;
+  readonly isProcessInJob: (
+    process: bigint,
+    job: null,
+    result: Buffer,
+  ) => number;
   readonly closeHandle: (handle: bigint) => number;
   readonly lastError: () => number;
 }
@@ -288,6 +293,13 @@ function loadLaunchApi(): LaunchApi {
         "void *",
         "uint32_t",
         "uint32_t",
+      ]),
+    ),
+    isProcessInJob: asNativeFunction(
+      kernel32.func("__stdcall", "IsProcessInJob", "int", [
+        "void *",
+        "void *",
+        "void *",
       ]),
     ),
     closeHandle,
@@ -736,10 +748,15 @@ function launch(
     const { hProcess, hThread, dwProcessId } = information;
     if (isHandle(hThread, size)) api.closeHandle(hThread);
     if (isHandle(hProcess, size) && typeof dwProcessId === "number") {
+      const membership = breakaway ? Buffer.alloc(4) : undefined;
       launched = {
         pid: dwProcessId,
         processHandle: hProcess,
-        sessionBound: limits?.killOnClose === true && !breakaway,
+        sessionBound:
+          membership === undefined
+            ? limits?.killOnClose === true
+            : api.isProcessInJob(hProcess, null, membership) === 0 ||
+              membership.readInt32LE() !== 0,
       };
     } else {
       if (isHandle(hProcess, size)) api.closeHandle(hProcess);

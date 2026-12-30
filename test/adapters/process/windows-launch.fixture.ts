@@ -325,6 +325,7 @@ if (isEntry) {
     );
     renameSync(`${first}.tmp`, first);
   } else if (mode === "handoff" && first !== undefined) {
+    if (second !== undefined) await waitForJson(second);
     const { background } =
       await import("../../../src/assembly/serve/background.ts");
     const warnings: Warning[] = [];
