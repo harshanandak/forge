@@ -9,13 +9,27 @@ const all = { ...windows, comment_guard: true };
 
 test.each([
   ["src/index.ts", none],
+  ["cloud/src/web/home-view.ts", none],
+  ["src/assembly/home-issues.ts", none],
+  ["cloud/src/issue-commands.ts", none],
+  ["src/blocks/work/README.md", none],
+  ["tools/release/launcher.ts", windows],
+  ["tools/import-v3.ts", windows],
+  ["src/adapters/vcs-git/index.ts", windows],
+  ["src/core/state/migrations.ts", windows],
+  ["cloud/src/state-commit.ts", windows],
+  ["src/blocks/memory/index.cts", windows],
+  ["src/assembly/remote-migrate.ts", windows],
+  ["src/core/trust/index.ts", windows],
+  ["cloud/src/adapters/workers-oauth/index.ts", windows],
+  ["test/adapters/package-manager/package-manager.test.ts", windows],
   ["docs/src/adapters/process/help.md", none],
-  ["new-platform/windows-spawn.ts", windows],
-  ["new-root-input.txt", windows],
-  ["src/adapters/processors/index.ts", windows],
-  ["tools/ci-archive/check.ts", windows],
-  ["tools/checks-extra/no-comments.ts", windows],
-  ["tools/git-executable.ts.old", windows],
+  ["new-platform/windows-spawn.ts", none],
+  ["new-root-input.txt", none],
+  ["src/adapters/processors/index.ts", none],
+  ["tools/ci-archive/check.ts", none],
+  ["tools/checks-extra/no-comments.ts", none],
+  ["tools/git-executable.ts.old", none],
   ["src/adapters/process/executable.ts", windows],
   ["src/adapters/fs/private.ts", windows],
   ["src/adapters/store-sqlite/private-files.ts", windows],
@@ -30,7 +44,7 @@ test.each([
   ["test/child-step.ts", windows],
   ["test/structure/lib/powershell.ts", windows],
   ["test/surface/help-examples.integration.test.ts", windows],
-  ["packages/cloud/package.json.bak", windows],
+  ["packages/cloud/package.json.bak", none],
   ["tools/checks/no-comments.ts", comment],
   ["tools/git-executable.ts", comment],
   [".github/workflows/ci.yml", all],
@@ -58,8 +72,11 @@ test("Windows proof flags accumulate across paths in either order", () => {
   expect(windowsRisk([], guards)).toEqual(none);
 }, 1_000);
 
-test("docs changes do not hide a new top-level input", () => {
+test("docs changes do not hide a Windows process change", () => {
   expect(
-    windowsRisk(["docs/ci.md", "new-platform/windows-spawn.ts"], guards),
+    windowsRisk(
+      ["docs/ci.md", "src/adapters/process/windows-spawn.ts"],
+      guards,
+    ),
   ).toEqual(windows);
 }, 1_000);

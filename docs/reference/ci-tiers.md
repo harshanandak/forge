@@ -8,9 +8,9 @@ and failed or cancelled required jobs fail the gate.
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | Draft pull request               | Quick runs structure, lint, formatting and typecheck. CI Gate asks the author to mark the PR ready.                                  |
 | Ready documentation pull request | Changes, PR title, Structure guards, lint, formatting and typecheck.                                                                 |
-| Ready code pull request          | The documentation checks plus both Linux Node 24 shards and Linux Speed. No macOS job. Packed tests only as described below.         |
+| Ready code pull request          | The documentation checks plus both Linux Node 24 shards and Linux Speed. Windows and packed tests depend on paths. No macOS.         |
 | Merge group                      | The ready code checks except PR title. Changes reads the merge group's base and head.                                                |
-| Push to main                     | All usual main checks, with conditional Windows comment admission.                                                                   |
+| Push to main                     | All four Windows source shards and other main checks. Windows comment admission remains conditional.                                 |
 | Nightly Mac run (20:30 UTC)      | The three macOS Node 24 source shards and the macOS native client. No package build.                                                 |
 | Package run (01:00, 13:00 UTC)   | Pack artifact, Serve conformance, six packed test jobs and five native packages. It builds nothing if a run passed on main's commit. |
 | Full run, started by hand        | Every job in `tools/ci/full-tier.ts`: the push checks, the macOS jobs and the packages. A release accepts only this run.             |
@@ -29,12 +29,16 @@ differs between that commit and the new tip, including changes carried through
 failed or cancelled pushes. Missing history, no match or an unavailable API
 keeps admission enabled. Manual full runs always include it.
 
-Changes selects four Windows Node 24 source shards for ready code pull requests
-and merge groups unless every changed path is on the Linux-only allowlist and
-no Windows risk rule matches. The allowlist covers documentation, schemas, the
-memory and store block directories, the contract directory, the core catalog,
-config and trust directories, `src/index.ts`, `src/version.ts`, `test/contract`
-and `test/version`. Unknown or new paths outside the allowlist select Windows.
+Routine pull requests merge without Windows. Ready code pull requests and
+merge groups run all four Windows Node 24 source shards when a changed path
+matches a rule in `tools/ci/windows-risk.ts`. These rules cover shared CI,
+package and release inputs, native and process code, storage and migrations,
+security and device trust, and related tests. Unrecognized paths alone do
+not select Windows. An unavailable or ambiguous diff still selects full checks.
+
+Every push to main runs Windows. Fix a red Windows run on main right away
+while unrelated pull requests continue to merge. Nothing is released or
+installed as a canary build until the full run is green on that commit.
 
 The Comment guard has its own flag and runs for its own inputs.
 Workflow and action files, CI tools, package manifests and lockfiles,

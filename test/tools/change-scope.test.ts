@@ -451,6 +451,9 @@ test("non-Markdown documentation selects subsystems without changing the legacy 
 
 test("main compares the entire push only after successful predecessor CI", () => {
   const push = { ...diff, EVENT: "push", VERIFIED_BEFORE: diff.BASE_SHA };
+  expect(
+    classifyChange(push, () => ["cloud/src/issue-commands.ts"]).windows,
+  ).toBe(true);
   const select = (paths: string[] | null) =>
     classifyChange(push, (before, head) => {
       expect([before, head]).toEqual([diff.BASE_SHA, diff.HEAD_SHA]);

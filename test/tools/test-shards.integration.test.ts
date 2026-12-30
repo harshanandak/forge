@@ -617,7 +617,7 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       );
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(
-        `scope=full\nwindows=true\ncomment_guard=${selected}\ncloud=true\nteam=true\nnative=false\nnative_packages=false\npacked=false`,
+        `scope=full\nwindows=${selected}\ncomment_guard=${selected}\ncloud=true\nteam=true\nnative=false\nnative_packages=false\npacked=false`,
       );
     }
     expect(changedPaths(base, head, work).sort()).toEqual([

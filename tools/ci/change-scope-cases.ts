@@ -22,7 +22,7 @@ export const changeScopeCases: readonly {
     name: "unknown path mixed with docs",
     paths: ["docs/reference/ci-tiers.md", "new-domain/README.md"],
     scope: "full",
-    requiredRisks: ["windows"],
+    requiredRisks: [],
   },
   {
     name: "shared CI config",
