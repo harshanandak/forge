@@ -1359,11 +1359,11 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
       return stateFor(db).presence.sweep(now);
     },
     rotateEpoch(db) {
-      if (!hasV3Root(db)) {
-        rotateStreamEpoch(db);
+      const target = stateFor(db).db;
+      if (!hasV3Root(target)) {
+        rotateStreamEpoch(target);
         return;
       }
-      const target = stateFor(db).db;
       target.transaction(() => {
         rotateStreamEpoch(target);
         target.run(

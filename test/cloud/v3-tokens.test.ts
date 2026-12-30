@@ -1,3 +1,4 @@
+import { appendStreams } from "../../cloud/src/stream-store.ts";
 import {
   createHash,
   createHmac,
@@ -24,6 +25,7 @@ import { readV3Root } from "../../cloud/src/v3-store.ts";
 import {
   authorizeV3Token,
   issueV3Token,
+  purgeExpiredTokens,
   revokeV3Token,
   revokeV3TokensByApprover,
   TOKEN_READ,
@@ -4766,3 +4768,35 @@ test("v3 approve refuses deviceHash swap onto victim pending row and attacker po
   expect(polled.body).toEqual({ ok: false, error: "authorization_pending" });
   expect(tokenInventory(store(f), f.seal())).toHaveLength(before);
 }, 30_000);
+
+v3test(
+  "token purge releases retired devices in batches and keeps sibling receipts",
+  async (f) => {
+    const now = Date.now();
+    await issued(f, { device: "gone", ttlMs: HOUR });
+    await issued(f, { device: "kept", ttlMs: HOUR });
+    await issued(f, { device: "kept", session: "other", ttlMs: 2 * HOUR });
+    const db = store(f);
+    const item = {
+      scope: "project",
+      kind: "log",
+      device: "kept",
+      author: "owner",
+      block: "io.example/test",
+      name: "events",
+      sequence: 1,
+      body: "null",
+    } as const;
+    const write = (device: string, sequence: number) =>
+      appendStreams(db, { FORGE_HOME_STREAMS: "1" }, [
+        { ...item, device, sequence },
+      ]);
+    const receipt = write("kept", 1);
+    for (let i = 1; i <= 65; i++) write("gone", i);
+    purgeExpiredTokens(db, f.seal(), now + 7 * DAY + HOUR + 1000);
+    expect(db.all("SELECT device FROM stream_requests")).toEqual([
+      { device: "kept" },
+    ]);
+    expect(write("kept", 1)).toEqual(receipt);
+  },
+);

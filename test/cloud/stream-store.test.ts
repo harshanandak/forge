@@ -1,3 +1,5 @@
+import { streamChangeBudget } from "../../cloud/src/stream-store.ts";
+import { EXPORT_BYTES } from "../../cloud/src/v3-export.ts";
 import { Database } from "bun:sqlite";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { storageOf } from "../../cloud/conformance/storage.ts";
@@ -5,7 +7,10 @@ import {
   checkStoredFormat,
   stampFormat,
 } from "../../cloud/src/format-guard.ts";
-import { checkServeFormat } from "../../cloud/src/serve-bridge.ts";
+import {
+  createV3Host,
+  checkServeFormat,
+} from "../../cloud/src/serve-bridge.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { streamState } from "../../cloud/src/stream-backup.ts";
 import {
@@ -18,6 +23,7 @@ import {
   RevisionConflict,
   STREAM_LIMITS,
   StreamLimitError,
+  StreamInputError,
   type StreamItem,
 } from "../../cloud/src/stream-store.ts";
 import { hasPriorV3RestoreState } from "../../cloud/src/v3-store.ts";
@@ -323,6 +329,7 @@ test("user scope allows only the first author and refuses others before reading 
       write(probe);
       throw new Error("accepted");
     } catch (error) {
+      expect(error).toBeInstanceOf(StreamInputError);
       expect(String(error)).toContain("owner");
       expect(String(error)).not.toContain("private-owner-text");
     }
@@ -1023,4 +1030,19 @@ test("reclaim drops to at most three quarters of the limit and the next append d
   searches = 0;
   appendStreams(db, on, [{ ...base, sequence: 67, base: 66 }], limits);
   expect(searches).toBe(0);
+});
+
+test("rotation checks the format of a stream-only home", () => {
+  const { db, write } = fixture();
+  write(record);
+  const before = streamState(db);
+  stampFormat(db, 99);
+  expect(() => createV3Host().sync.rotateEpoch(db)).toThrow("older");
+  expect(streamState(db)).toBe(before);
+});
+test("stream admission scales with the portable export budget", () => {
+  expect(streamChangeBudget(EXPORT_BYTES)).toBe(STREAM_LIMITS.changeBytes);
+  expect(streamChangeBudget(EXPORT_BYTES / 2)).toBe(
+    STREAM_LIMITS.changeBytes / 2,
+  );
 });
