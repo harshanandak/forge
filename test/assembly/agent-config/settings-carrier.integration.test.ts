@@ -2113,3 +2113,30 @@ test("settings offer survives a temporarily unavailable folder", async () => {
     w.cleanup();
   }
 }, 30_000);
+
+test("overlapping settings offers share one preparation", async () => {
+  const { w, ask } = settingsOffer();
+  const create = processes.createProcessPort;
+  let probes = 0;
+  const spy = spyOn(processes, "createProcessPort").mockImplementation(
+    (options) => {
+      const port = create(options);
+      return {
+        ...port,
+        run(command, args, settings) {
+          if (args.includes("--show-prefix")) probes++;
+          return port.run(command, args, settings);
+        },
+      };
+    },
+  );
+  try {
+    const [first, second] = await Promise.all([ask(), ask()]);
+    expect(probes).toBe(1);
+    expect(first).toHaveProperty("piece");
+    expect(second).toEqual(first);
+  } finally {
+    spy.mockRestore();
+    w.cleanup();
+  }
+}, 30_000);

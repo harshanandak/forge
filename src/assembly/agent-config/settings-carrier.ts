@@ -282,13 +282,45 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
       if (v.dir !== dir || (Date.now() - v.at > 60_000 && !v.readers))
         cached.delete(k);
   };
+  const live = () => readLiveMeshNodeConfig(deviceRoot).settings;
+  const pending = new Map<string, Promise<Buffer>>();
   return async (request, _peer, signal) => {
-    const live = () => readLiveMeshNodeConfig(deviceRoot).settings;
     const dir = live();
-    if (!dir) return (cached.clear(), err("off"));
+    if (!dir) return (pending.clear(), cached.clear(), err("off"));
+    for (const key of pending.keys())
+      if (!key.startsWith(dir + "\0")) pending.delete(key);
     sweep(dir);
     const req = decodeRequest(request);
     if (!req) return err("invalid");
+    const key = keyOf(dir, req.have, req.commit, req.sum) + ":" + req.off;
+    const active = pending.get(key);
+    if (active) {
+      const stop = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+      if (stop.aborted) return err("failed");
+      const aborted = Promise.withResolvers<Buffer>();
+      const cancel = () => aborted.resolve(err("failed"));
+      stop.addEventListener("abort", cancel, { once: true });
+      try {
+        const reply = await Promise.race([active, aborted.promise]);
+        return live() === dir ? Buffer.from(reply) : err("off");
+      } finally {
+        stop.removeEventListener("abort", cancel);
+      }
+    }
+    const result = prepare(dir, req, signal);
+    if (pending.size >= 4) return result;
+    pending.set(key, result);
+    try {
+      return await result;
+    } finally {
+      if (pending.get(key) === result) pending.delete(key);
+    }
+  };
+  async function prepare(
+    dir: string,
+    req: NonNullable<ReturnType<typeof decodeRequest>>,
+    signal: AbortSignal,
+  ) {
     const base = gitRunner(dir, 30_000, signal, true);
     const location = await settingsLocation(base);
     if (location === "unavailable") return err("not-full");
@@ -591,5 +623,5 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     }
     cached.set(k, entry);
     return piece(entry, 0);
-  };
+  }
 }
