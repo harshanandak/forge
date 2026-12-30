@@ -10,6 +10,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
+import { SchemaRegistry } from "../../../src/contract/schema.ts";
+import work from "../../../src/blocks/work/forge.block.json" with { type: "json" };
 import { parse } from "yaml";
 import {
   type Assembly,
@@ -507,6 +509,10 @@ test("the delivery template renders all seven skills: linted, at most 4 KB, valu
       join(root, ".agents/skills/forge-build/pull-request.md"),
       "utf8",
     );
+    text["forge-land"] += readFileSync(
+      join(root, ".agents/skills/forge-land/close.md"),
+      "utf8",
+    );
     const start = text["forge-agent-config-start"]!;
     const ownerStart = start.indexOf("OWNER-COMMANDS-BEGIN");
     const ownerEnd = start.indexOf("OWNER-COMMANDS-END");
@@ -618,6 +624,43 @@ test("the delivery template renders all seven skills: linted, at most 4 KB, valu
     expect(text["forge-land"]).toContain(
       `1. \`${recoveryRead}\` must show \`MERGED\`, \`headRefOid\` equal to \`<head>\` and a valid \`mergeCommit.oid\`; otherwise the merge is not verified: stop. Keep its merge commit SHA`,
     );
+    for (const [op, flags, input] of [
+      [
+        "lane.close",
+        "--pr <n> --hosted-evidence",
+        { pr: 1, hostedEvidence: true },
+      ],
+      ["lane.close", "--pr <n> --receipt <id>", { pr: 1, receipt: "proof" }],
+      ["issue.close", "--pr <n>", { pr: 1 }],
+      [
+        "issue.close",
+        '--without-receipt "<reason>"',
+        { withoutReceipt: "superseded" },
+      ],
+      [
+        "issue.close",
+        '--reason "merged in <sha>" --receipt <id>',
+        { reason: "merged", receipt: "proof" },
+      ],
+    ] as const) {
+      expect(text["forge-land"]).toContain(
+        `forge ${op.replace(".", " ")} <slice> ${flags}`,
+      );
+      const schema = JSON.parse(
+        readFileSync(
+          join(repo, "src/blocks/work", work.operations[op].input),
+          "utf8",
+        ),
+      ) as Record<string, unknown>;
+      const $id = `https://test.invalid/${op}`;
+      expect(
+        new SchemaRegistry([{ ...schema, $id }]).validate(
+          $id,
+          { id: "forge-1", ...input },
+          true,
+        ),
+      ).toEqual([]);
+    }
     expect(text["forge-land"]).toContain("head moved means run the gate again");
     for (const rule of [
       "forge issue claim <slice>",
