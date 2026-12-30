@@ -73,6 +73,7 @@ export function warnFormer(
 
 export interface InvokeOptions {
   readonly cacheReplies?: boolean;
+  readonly boundLaneRead?: boolean;
 }
 
 export const emptyCatalog: SurfaceCatalog = {

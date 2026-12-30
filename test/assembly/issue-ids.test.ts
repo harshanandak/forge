@@ -1,8 +1,22 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { spellingsOf } from "../../src/assembly/issue-ids.ts";
+import {
+  checkConnectedIssueId,
+  spellingsOf,
+} from "../../src/assembly/issue-ids.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 
 setDefaultTimeout(5_000);
+
+test("connected issue reads explain malformed and foreign ids using only a known project prefix", () => {
+  expect(() => checkConnectedIssueId("alpha-1", "beta")).toThrow(
+    "Unknown id prefix alpha in alpha-1; this project's ids carry beta",
+  );
+  expect(() => checkConnectedIssueId("nonsense", "beta")).toThrow(
+    'Invalid issue id "nonsense"; expected <prefix>-<n> (for example beta-1)',
+  );
+  checkConnectedIssueId("BETA-1", "beta");
+  checkConnectedIssueId("alpha-1", undefined);
+});
 
 const refusal = (code: "INPUT_INVALID" | "NOT_FOUND" | "INVOCATION_TIMEOUT") =>
   new ForgeFailure({ code, message: code, retry: "never" });

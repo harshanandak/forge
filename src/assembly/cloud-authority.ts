@@ -90,6 +90,7 @@ const INVALIDATING_WRITES: ReadonlySet<string> = new Set([
 ]);
 
 export interface CloudAuthorityDeps {
+  readonly issuePrefix?: unknown;
   readonly commandsFor?: (op: string) => readonly string[];
   readonly localFallback?: boolean;
   readonly coordinate?: (
@@ -416,6 +417,13 @@ export async function selectCloud(
   if (request.dryRun === true && declared !== "lane.stop") refuseDryRun();
   const refusal = unserved(declared, request.input);
   if (refusal) throw refusal;
+  if (declared === "issue.show") {
+    const { checkConnectedIssueId } = await import("./issue-ids.ts");
+    checkConnectedIssueId(
+      (request.input as { id: string }).id,
+      deps.issuePrefix,
+    );
+  }
   const checkpoint = declared === "issue.checkpoint";
   const resume = declared === "issue.resume";
   if ((checkpoint || resume) && !block.shipped) throw notServed(declared);

@@ -1051,6 +1051,31 @@ for (const op of ["lane.show", "lane.status"])
       },
     ));
 
+test("a connected project rejects invalid issue ids before sending a request", () =>
+  using({ config: yaml({ config: { idPrefix: "beta" } }) }, async (r) => {
+    for (const [id, message] of [
+      [
+        "alpha-1",
+        "Unknown id prefix alpha in alpha-1; this project's ids carry beta",
+      ],
+      [
+        "nonsense",
+        'Invalid issue id "nonsense"; expected <prefix>-<n> (for example beta-1)',
+      ],
+    ] as const) {
+      expect(
+        await r.assembly.catalog.invoke(r.request("issue.show", { id })),
+      ).toMatchObject({
+        ok: false,
+        error: {
+          code: "INPUT_INVALID",
+          message,
+        },
+      });
+    }
+    expect(r.net.calls).toHaveLength(0);
+  }));
+
 test("a bound project's issue show is answered by the cloud with the stored token, and no local state opens", () =>
   using({}, async (r) => {
     expect(await show(r)).toMatchObject({ ok: true, result: ISSUE });
