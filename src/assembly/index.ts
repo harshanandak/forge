@@ -2764,8 +2764,7 @@ async function assemble(
     const file = join(root, ".forge", "config.yaml");
     const first = pathRecord(file);
     return () => {
-      if (first !== "refused" && isDeepStrictEqual(first, pathRecord(file)))
-        return true;
+      if (isDeepStrictEqual(first, pathRecord(file))) return true;
       beforeExecution = undefined;
       clearSetupCache();
       const warm = warmSetup.getStore();
