@@ -2197,10 +2197,96 @@ test("a moved login recovers the waiting renewal at the credential write boundar
   }
 }, 10000);
 
+async function connectCheckout(
+  f: Awaited<ReturnType<typeof fixture>>,
+  identity: string,
+) {
+  const root = join(dirname(f.root), "checkout-b");
+  mkdirSync(join(root, ".forge"), { recursive: true });
+  writeFileSync(
+    join(root, ".forge", "project.json"),
+    JSON.stringify({ schema: 1, id: identity }),
+  );
+  await createRemote({
+    root,
+    home: f.home,
+    deviceRoot: f.deviceRoot,
+    env: { FORGE_DEVICE_ID: f.initial.device },
+    signal: new AbortController().signal,
+    now: () => f.state.time,
+    healthCheck: () => Promise.resolve(true),
+    readStdin: () => Promise.resolve(f.initial.token),
+    handles: { kind: "unavailable", reason: "none", remedy: "none" },
+    fetch: f.fetch,
+  }).connect({
+    url: f.initial.origin,
+    project: f.initial.project,
+    tokenStdin: true,
+  });
+}
+
+test("two repositories connected to the same home share one renewal", async () => {
+  const f = await fixture({ origin: "http://127.0.0.1:4201" });
+  try {
+    await connectCheckout(f, OTHER_PROJECT_ID);
+    f.state.requests.length = 0;
+    await f.resolve();
+    for (const identity of [PROJECT_ID, OTHER_PROJECT_ID]) {
+      const current = await resolveCredential(
+        f.store(),
+        { ...f.initial, identity },
+        half,
+      );
+      expect(hash(current.token) === f.state.live).toBe(true);
+    }
+    expect(f.state.requests).toEqual(["renew"]);
+  } finally {
+    f.close();
+  }
+});
+
+for (const [kind, text] of Object.entries({
+  truncated: "{",
+  empty: "",
+  schema: '{"schema":2,"entries":{}}',
+}))
+  test(
+    "connect without expiry accepts " + kind + " renewal state",
+    async () => {
+      const f = await fixture({ origin: "http://127.0.0.1:4201" });
+      try {
+        f.files.write("renewals.json", text);
+        await connectCheckout(f, PROJECT_ID);
+        expect(Boolean(f.store().lookup(f.initial, half))).toBe(true);
+      } finally {
+        f.close();
+      }
+    },
+  );
+
+test("a transition larger than the renewal file limit still allows sign-in", async () => {
+  const f = await fixture({ origin: "http://127.0.0.1:4201" });
+  try {
+    const raw = f.files.read("renewals.json")!;
+    const padded = raw.replace(
+      '"since":',
+      '"padding":"' + "x".repeat(65510 - Buffer.byteLength(raw)) + '","since":',
+    );
+    f.files.write("renewals.json", padded);
+    await connectCheckout(f, PROJECT_ID);
+    expect(Boolean(f.store().lookup(f.initial, half))).toBe(true);
+  } finally {
+    f.close();
+  }
+});
 test("renewal isolates homes with identical project and device token ids", async () => {
   const f = await fixture();
   try {
-    const other = { ...f.initial, identity: OTHER_PROJECT_ID };
+    const other = {
+      ...f.initial,
+      identity: OTHER_PROJECT_ID,
+      origin: "https://other.example.test",
+    };
     await f.store().save(other);
     f.state.fault = "lost";
     await f.resolve();

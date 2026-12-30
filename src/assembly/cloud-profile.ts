@@ -816,7 +816,12 @@ export function credentialStore(
     if (!warned) warn(message);
     warned = true;
   }
-  function renewals(all: Entries, strict = false, heal = false): States {
+  function renewals(
+    all: Entries,
+    strict = false,
+    heal = false,
+    warnOnRepair = false,
+  ): States {
     const valid: States = {};
     let read = false;
     try {
@@ -863,7 +868,11 @@ export function credentialStore(
       }
       return valid;
     } catch {
-      if (heal && read) return valid;
+      if (heal && read) {
+        if (warnOnRepair)
+          reportInvalid("Discarded damaged device renewal state.");
+        return valid;
+      }
       if (strict) throw integrity();
       reportInvalid(
         "Device renewal state unavailable. Reconnect with a keyed mint.",
@@ -882,12 +891,21 @@ export function credentialStore(
         other.device === target.device &&
         other.id === target.id,
     );
+  const renewalPartners = (all: Entries, target: CredentialEntry) =>
+    Object.entries(all).filter(
+      ([, other]) =>
+        (other.identity === target.identity ||
+          other.origin === target.origin) &&
+        other.project === target.project &&
+        other.device === target.device &&
+        other.id === target.id,
+    );
   const renewalOf = (all: Entries, name: string) => {
     const e = all[name];
     if (!e) return;
     const states = renewals(all),
       r = states[name],
-      peer = matching(all, e)
+      peer = renewalPartners(all, e)
         .map(([k]) => states[k])
         .find((s) => s?.pending);
     return r?.pending ? r : peer ? (r ? { ...peer, since: r.since } : peer) : r;
@@ -914,7 +932,13 @@ export function credentialStore(
   }
   function writeStates(entries: States, transition?: Transition) {
     const text = JSON.stringify({ schema: 1, entries, transition });
-    if (Buffer.byteLength(text) > 65536) throw integrity();
+    if (Buffer.byteLength(text) > 65536) {
+      if (transition) {
+        warn("Could not save device renewal state.");
+        return;
+      }
+      throw integrity();
+    }
     files.write(side, text);
     if (files.read(side) !== text) throw integrity();
   }
@@ -1148,7 +1172,7 @@ export function credentialStore(
         const { resolveStoredCredential } =
           await import("./cloud-credential.ts");
         const handles = options.handles;
-        const peers = matching(all, entry).map(([k]) => k);
+        const peers = renewalPartners(all, entry).map(([k]) => k);
         const save = (state: Renewal, pending?: Record<string, string>) =>
           writeRenewal(all, name, state, peers, pending);
         const refsOf = (pick: (k: string) => string) =>
@@ -1713,7 +1737,12 @@ export function credentialStore(
         let states: States | undefined;
         let abandoned: string[] = [];
         try {
-          states = renewals(saved, true, renewal !== undefined);
+          states = renewals(
+            saved,
+            true,
+            renewal !== undefined || expected !== undefined,
+            renewal === undefined,
+          );
         } catch {
           if (expected !== undefined) throw integrity();
           warn("Could not save device renewal state.");
@@ -1806,7 +1835,7 @@ export function credentialStore(
               savedRenewal,
               undefined,
               undefined,
-              renewal !== undefined,
+              renewal !== undefined || expected !== undefined,
             );
         } catch {
           warn("Could not save device renewal state.");
