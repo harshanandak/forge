@@ -7001,7 +7001,6 @@ const cleanup = {
         try {
           const write = async () =>
             (await git(["write-tree"], temp.path)).trim();
-
           await git(["update-index", "-z", "--index-info"], temp.path, entries);
           const staged = await write();
           await git(["add", "-A", "--", "."], temp.path);
