@@ -76,7 +76,7 @@ export interface ConfigEnvironment extends StoreDeps, BlockLookup {
   readonly codec: ConfigCodecPort;
   readonly clock: ClockPort;
   /** Observations from the installed detector operations, read afresh on every call. */
-  readonly detect: () => readonly unknown[];
+  readonly detect: (instances?: readonly Instance[]) => readonly unknown[];
   readonly limits?: ParseLimits;
 }
 
@@ -578,7 +578,6 @@ export function createConfig(env: ConfigEnvironment): ConfigApi {
   return {
     show(input = {}) {
       const current = readProject(env);
-      const derived = derive();
       const invocation: InvocationValue[] = (input.invocation ?? [])
         .filter((step) => step.op === "set")
         .map((step) => {
@@ -605,7 +604,6 @@ export function createConfig(env: ConfigEnvironment): ConfigApi {
           segments,
           value,
         }));
-      const layers = resolve(env, document, implied, derived, kept);
       const blocks = isObject(document?.blocks) ? document.blocks : {};
       const instances: Instance[] = [];
       for (const [name, instance] of Object.entries(blocks)) {
@@ -616,6 +614,8 @@ export function createConfig(env: ConfigEnvironment): ConfigApi {
           enabled: instance.enabled !== false,
         });
       }
+      const derived = deriveLayer(env.detect(instances));
+      const layers = resolve(env, document, implied, derived, kept);
       return {
         valid: current.unreadable === undefined && excluded.length === 0,
         file: CONFIG_FILE,

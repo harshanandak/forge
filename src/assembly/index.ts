@@ -1292,7 +1292,6 @@ async function assemble(
     captured(source: BlockSource): CapturedBlock;
     shipped: ReturnType<typeof shippedTemplates>;
     config: ReturnType<typeof createConfig>;
-    readonly showForListing: () => ShowResult;
     configOperations: ReturnType<typeof createConfigOperations>;
   };
   const checkedDocs = new WeakMap<CapturedBlock, DocsRecords>();
@@ -1711,19 +1710,16 @@ async function assemble(
       captured,
       shipped,
       config: rememberingShow(
-        createConfig(environment),
+        createConfig({
+          ...environment,
+          detect: (instances) =>
+            instances?.length === 0 ? derived : environment.detect(),
+        }),
         derived,
         inProject,
         setupGeneration,
       ),
       configOperations: createConfigOperations(environment),
-      showForListing() {
-        const listed = createConfig({
-          ...environment,
-          detect: () => [],
-        }).show();
-        return listed.instances.length ? scope.config.show() : listed;
-      },
     };
     return scope;
   }
@@ -2266,7 +2262,7 @@ async function assemble(
     call: CallScope,
     deviceMemory = false,
     invalidMemoryConfig = false,
-    configuredShow?: ShowResult | (() => ShowResult),
+    configuredShow?: ShowResult,
     reportMode: "default" | "configured" = "default",
   ): {
     show: ShowResult;
@@ -2284,10 +2280,7 @@ async function assemble(
     let fallback = false;
     try {
       if (invalidMemoryConfig) refuse("INPUT_INVALID", "Invalid memory config");
-      configured =
-        typeof configuredShow === "function"
-          ? configuredShow()
-          : (configuredShow ?? call.config.show());
+      configured = configuredShow ?? call.config.show();
       if (deviceMemory && !configured.valid)
         refuse("INPUT_INVALID", "Invalid project config");
     } catch (error) {
@@ -3078,7 +3071,7 @@ async function assemble(
         const current = mcpSnapshot(call);
         return mcpListedCandidates(current);
       }
-      const current = buildSnapshot(call, true, false, call.showForListing);
+      const current = snapshot(call, true);
       const candidates = [...current.candidates];
       if (!current.fallback) {
         const missing = [...deviceRemote].filter(
