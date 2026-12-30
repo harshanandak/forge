@@ -272,6 +272,7 @@ function readSource(
       warning: SnapshotParse["warning"];
     }) {
   requireAgentConfig();
+  requireRouting();
   requireBundle();
   try {
     return trustedSource(root, deviceRoot, project, env) ?? "untrusted";

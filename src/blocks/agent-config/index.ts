@@ -1,7 +1,5 @@
-import {
-  deniedPlacements,
-  type RoutingScope,
-} from "../routing/routing-scope.ts";
+import type { RoutingScope, RoutingPolicy } from "../../contract/routing.ts";
+import { requireRouting } from "../../registration.ts";
 import type { JsonSchema } from "../../contract/schema.ts";
 import { digestBytes, digestValue } from "../../core/config/pointer.ts";
 import type { ConfigCodecPort } from "../../ports/config-codec.ts";
@@ -14,10 +12,6 @@ import {
   skillSchema,
 } from "./schemas.ts";
 import { FORGE_MANDATE } from "./mandate.ts";
-import {
-  validateRoutingPolicy,
-  type RoutingPolicy,
-} from "../routing/routing-policy.ts";
 import {
   checkReferences,
   scanText,
@@ -155,7 +149,7 @@ export function compileBundle(
   const { profile } = manifest;
   if (profile.routingScope && profile.deniedProviders)
     problems.push(
-      ...deniedPlacements(
+      ...requireRouting().deniedPlacements(
         profile.routingScope,
         profile.deniedProviders,
         MANIFEST_PATH,
@@ -257,7 +251,10 @@ export function compileBundle(
   if (problems.length > 0) return { ok: false, problems };
 
   const routingPolicy = profile.routing
-    ? validateRoutingPolicy(values.get(profile.routing), profile.routing)
+    ? requireRouting().validateRoutingPolicy(
+        values.get(profile.routing),
+        profile.routing,
+      )
     : ({ available: false } as const);
   if ("code" in routingPolicy) return { ok: false, problems: [routingPolicy] };
   const { mcpServers = {} } = (values.get(profile.mcp ?? "") ?? {}) as {

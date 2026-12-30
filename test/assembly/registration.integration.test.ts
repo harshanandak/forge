@@ -317,3 +317,31 @@ test("missing agent config refuses routing and preserves secret detection", () =
     `,
   ]);
 }, 15_000);
+
+test("setup can load its bundle compiler without routing", () => {
+  withoutBlock("routing", [
+    "--input-type=module",
+    "-e",
+    `
+    import assert from "node:assert/strict";
+    import { requireBundle } from "./src/registration.ts";
+    const { compileBundle } = requireBundle();
+    import { yamlConfigCodec } from "./src/adapters/config-yaml/index.ts";
+    const manifest = {schemaVersion:"forge.agent-config/1", profile:{name:"test", dataRule:"discount", harnesses:["codex"]}};
+    const files = new Map([["agent-config.yaml", new TextEncoder().encode(JSON.stringify(manifest))]]);
+    assert.equal(compileBundle(files, yamlConfigCodec).ok, true);
+    `,
+  ]);
+}, 15_000);
+
+test("a dispatch requiring routing cannot obtain a restricted policy without routing", () => {
+  withoutBlock("routing", [
+    "--input-type=module",
+    "-e",
+    `
+    import assert from "node:assert/strict";
+    import { restrictRouting } from "./src/assembly/agent-config/commands.ts";
+    assert.throws(() => restrictRouting({}, {}, new Set()), error => error.error.code === "UNAVAILABLE" && error.error.message.includes("forge/routing"));
+    `,
+  ]);
+}, 15_000);
