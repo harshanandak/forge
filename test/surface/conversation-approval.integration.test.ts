@@ -103,15 +103,10 @@ async function fixture(
     { budget: 100 },
     options,
   );
-  const once = async (
+  const runCli = async (
     op: string,
     input: Record<string, unknown>,
   ): Promise<ResultEnvelope> => {
-    if (route === "mcp") {
-      const result = await handlers.callTool(op.replace(".", "_"), input);
-      if (!result) throw new Error(`MCP did not expose ${op}`);
-      return result;
-    }
     const args =
       input.undo === true
         ? [
@@ -143,6 +138,17 @@ async function fixture(
     expect(exitCode, text + errorText).toBe(envelope.ok ? 0 : 1);
     return envelope;
   };
+  const once = async (
+    op: string,
+    input: Record<string, unknown>,
+  ): Promise<ResultEnvelope> => {
+    if (route === "mcp") {
+      const result = await handlers.callTool(op.replace(".", "_"), input);
+      if (!result) throw new Error(`MCP did not expose ${op}`);
+      return result;
+    }
+    return runCli(op, input);
+  };
   // An owner claim is relayed: Forge asks, then the retry carries its request, quote and source.
   const call = async (
     op: string,
@@ -164,6 +170,7 @@ async function fixture(
   return {
     root,
     call,
+    human: runCli,
     handlers,
     async close() {
       await assembly.close();
@@ -185,40 +192,13 @@ for (const route of ["cli", "mcp"] as const) {
           links: ["device/note-2"],
         }),
       ) as { id: string; note: { revision: number } };
-      // An owner-tagged note and its edit each wait for the owner's relayed accept to be served.
-      const accept = async () => {
-        const shown = done(await h.call("memory.show", { id: first.id })) as {
-          note: {
-            revision: number;
-            text: { text: string };
-            proposal?: { text: { text: string } };
-          };
-        };
-        return done(
-          await h.call("memory.accept", {
-            items: [
-              {
-                id: first.id,
-                revision: shown.note.revision,
-                text: (shown.note.proposal ?? shown.note).text.text,
-              },
-            ],
-            approval: owner,
-          }),
-        );
-      };
-      await accept();
-      const accepted = done(await h.call("memory.show", { id: first.id })) as {
-        note: { revision: number };
-      };
       done(
         await h.call("memory.add", {
           id: first.id,
           text: "secret beta",
-          expectRevision: accepted.note.revision,
+          expectRevision: first.note.revision,
         }),
       );
-      await accept();
       const before = done(await h.call("memory.show", { id: first.id })) as {
         note: Record<string, unknown>;
       };
@@ -291,7 +271,7 @@ for (const route of ["cli", "mcp"] as const) {
     const h = await fixture(route);
     try {
       done(
-        await h.call("memory.add", {
+        await h.human("memory.add", {
           level: "device",
           text: "kept",
           tags: ["rule"],
@@ -341,7 +321,7 @@ for (const route of ["cli", "mcp"] as const) {
     try {
       for (const tag of ["rule", "fact"])
         done(
-          await h.call("memory.add", {
+          await h.human("memory.add", {
             level: "device",
             text: tag,
             tags: [tag],

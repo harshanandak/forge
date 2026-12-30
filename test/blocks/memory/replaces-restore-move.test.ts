@@ -18,10 +18,11 @@ const sourcePrefix = `project/${sourceId}`;
 const targetPrefix = `project/${targetId}`;
 const moveOutput = blockSchema("memory", "move.output.json");
 
-function fixture(projectId = targetId) {
+function fixture(projectId = targetId, caller: "human" | "agent" = "human") {
   const project = memoryState();
   const identity = { id: projectId, name: "alpha" };
   const state = memoryState(undefined, {
+    caller,
     inProject: true,
     defaultScope: "alpha",
     project: () => Promise.resolve({ identity, projectId, state: project }),
@@ -876,6 +877,36 @@ test(
       transfer: toMove.id,
     });
     expect(moveOutput(JSON.parse(JSON.stringify(movedBack)))).toEqual([]);
+  },
+  timeout,
+);
+
+test(
+  "moving agent evidence and restoring a rule never activate either on startup",
+  async () => {
+    const { call, add, project, state } = fixture(targetId, "agent");
+    await add("agent suggested policy", { tags: ["rule"] });
+    expect(
+      await call("memory.move", {
+        id: oldId,
+        to: "project",
+        expectRevision: 1,
+      }),
+    ).toMatchObject({ status: "moved" });
+    expect(project.get("note/000000001")?.value).toMatchObject({ tags: [] });
+    const rule = { ...item(currentId), tags: ["rule"], scope: "general" };
+    expect(
+      await call("memory.restore", {
+        ...bundle([rule]),
+        approval: ownerApproval,
+      }),
+    ).toMatchObject({ added: 1 });
+    expect(state.get("note/000000002")?.value).toMatchObject({
+      status: "proposed",
+    });
+    expect(await call("memory.rules", { notes: true })).toMatchObject({
+      receipt: { selected: [] },
+    });
   },
   timeout,
 );

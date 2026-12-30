@@ -64,7 +64,15 @@ test("all memory operations are accounted for when adding a new writer", () => {
 }, 5000);
 
 test("checks note fields, encoded values, split tokens and the classifier limit", () => {
-  for (const field of ["text", "scope", "tags", "links", "rawTrail"]) {
+  for (const field of [
+    "text",
+    "scope",
+    "subject",
+    "predicate",
+    "tags",
+    "links",
+    "rawTrail",
+  ]) {
     const problem = memoryProblem({ [field]: [token] });
     expect(problem).toContain(field);
     expect(problem).not.toContain(token);
@@ -355,9 +363,14 @@ test("owner edits can replace legacy secrets without echoing them", async () => 
     const result = await edit("Use GITHUB_TOKEN");
     expect(result).toMatchObject({ status: "updated" });
     expect(JSON.stringify(result)).not.toContain(token);
-    expect(f.read(1)?.value).toMatchObject({
-      proposal: { text: "Use GITHUB_TOKEN" },
-    });
+    if (tag === "rule")
+      expect(f.read(1)?.value).toMatchObject({
+        proposal: { text: "Use GITHUB_TOKEN" },
+      });
+    else {
+      expect(f.read(1)?.value).toMatchObject({ text: "Use GITHUB_TOKEN" });
+      expect(f.read(1)?.value).not.toHaveProperty("proposal");
+    }
   }
 }, 5000);
 

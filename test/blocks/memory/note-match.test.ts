@@ -12,10 +12,8 @@ type Seed = string | ({ text: string } & Record<string, unknown>);
 
 const ids = (numbers: readonly number[]) =>
   numbers.map((number) => `device/note-${number}`).join(", ");
-const duplicate = (number: number) =>
-  `INPUT_INVALID: Note device/note-${number} says the same thing; revise it with id and expectRevision instead.`;
-const conflict = (...numbers: number[]) =>
-  `INPUT_INVALID: Notes ${ids(numbers)} cover the same topic. Pass replaces to retire them or coexistsWith to keep both. Either option needs a nonblank single-line reason.`;
+const duplicate = (number: number) => `exists device/note-${number}`;
+const conflict = (...numbers: number[]) => `added ${ids(numbers)}`;
 
 async function adding(
   text: string,
@@ -42,8 +40,11 @@ async function adding(
       input: { text, level: "device", scope: "general" },
       config,
       services: { state, levels: state },
-    })) as { status: string };
-    return added.status;
+    })) as { status: string; id: string; similar?: { id: string }[] };
+    if (added.status === "exists") return `exists ${added.id}`;
+    return added.similar
+      ? `${added.status} ${added.similar.map((item) => item.id).join(", ")}`
+      : added.status;
   } catch (cause) {
     const { error } = cause as { error: { code: string; message: string } };
     return `${error.code}: ${error.message}`;
@@ -160,9 +161,7 @@ test("overlapping notes follow the best three in note order, each named once", a
     "falcon sky;",
     "falcon sky:",
   ];
-  expect(await adding("falcon sky", notes, ANY_SCORE)).toBe(
-    conflict(5, 4, 3, 1, 2),
-  );
+  expect(await adding("falcon sky", notes, ANY_SCORE)).toBe(conflict(5, 4, 3));
 });
 
 test("scoring drops contraction endings, stopwords and a plural s", async () => {

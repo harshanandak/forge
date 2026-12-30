@@ -4,7 +4,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
-import { approvalReply } from "../../fixtures/owner-approval.mjs";
 import { openLocalCli } from "../../local-cli.ts";
 import { accepted, blockSchema, loadEntry, memoryState } from "./lib.ts";
 
@@ -117,18 +116,15 @@ test("integration: built CLI loads moved project notes and resolves old ids once
     const asked = JSON.parse(
       (await localRaw("accept", { items, approval: claim })).stdout,
     ) as ResultEnvelope;
-    await local("accept", {
-      items,
-      approval: approvalReply(
-        asked,
-        { harness: "fixture", thread: "fixture" },
-        claim.quote,
-      ),
+    expect(items.map(({ revision }) => revision)).toEqual([1, 1]);
+    expect(asked).toMatchObject({
+      ok: false,
+      error: { code: "PROPOSAL_CHANGED" },
     });
     const moved = (await local("move", {
       id: old.id,
       to: "project",
-      expectRevision: 2,
+      expectRevision: 1,
     })) as { to: string };
     expect(cli("scope", {})).toEqual({ scope: "forge-new" });
     const rules = cli("rules", {}) as { text: { text: string } };
