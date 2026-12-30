@@ -2,7 +2,6 @@ export {
   validateDeclaredWorkRecord,
   workFamilyDeclarations,
 } from "./state-families.ts";
-export { default as workConfig } from "./schemas/config.json" with { type: "json" };
 export { default as listItemsInput } from "./schemas/ListItemsInput.json" with { type: "json" };
 export { default as laneControlOutput } from "./schemas/lane-control.output.json" with { type: "json" };
 export type { LaneControlGlobal } from "./lane-control.ts";

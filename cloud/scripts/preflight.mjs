@@ -110,7 +110,7 @@ try {
     ...mergePolicy,
     ...formatGuard,
     ...githubCredential,
-    idPrefix: registration.requireWorkState().workConfig.properties.idPrefix,
+    idPrefix: registration.requireWorkConfig().workConfig.properties.idPrefix,
   };
 } catch {
   bad("the Worker's config rules could not be loaded");

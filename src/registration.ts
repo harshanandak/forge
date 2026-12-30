@@ -150,6 +150,12 @@ export const requireWorkState: () => typeof WorkState = registration(
 
 export type LaneControlGlobal = WorkState.LaneControlGlobal;
 
+import type * as WorkConfig from "./blocks/work/config-host.ts";
+export const requireWorkConfig: () => typeof WorkConfig = registration(
+  "forge/work",
+  new URL("./blocks/work/config-host.ts", import.meta.url),
+);
+
 import type * as Routing from "./blocks/routing/host.ts";
 export const requireRouting: () => typeof Routing = registration(
   "forge/routing",
