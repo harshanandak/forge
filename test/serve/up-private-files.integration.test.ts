@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
+import { sddlTrustees } from "../../src/adapters/store-sqlite/private-acl.ts";
 import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import { reservePrivateFile } from "../../src/adapters/store-sqlite/file-ops.ts";
 import {
@@ -646,7 +647,9 @@ test.skipIf(process.platform !== "win32")(
     const beforeSub = native.read(sub);
     privateFileGuard(native, { requireOwner: true }).directory(data);
     expect(native.read(data)).not.toBe(beforeData);
-    expect(native.read(data)).toBe(`D:P(A;OICI;FA;;;${native.sid})`);
+    expect(
+      sddlTrustees(native.sid).map((trustee) => `D:P(A;OICI;FA;;;${trustee})`),
+    ).toContain(native.read(data));
     expect(native.read(file)).not.toBe(beforeFile);
     expect(native.read(sub)).not.toBe(beforeSub);
   }),
