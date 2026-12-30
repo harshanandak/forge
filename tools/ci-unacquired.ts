@@ -180,13 +180,7 @@ export function neededJobNames(
 // A matrix name is a template; match on the text before its first expression.
 const tierPattern =
   /^\$\{\{ needs\.changes\.outputs\.tier == 'quick' && '([^']+)' \|\| '([^']+)' \}\}$/;
-const editedTitleTemplate =
-  "${{ github.event.action == 'edited' && github.event.changes.base.ref.from == '' && 'Edited PR title' || 'CI Gate' }}";
-const tierNames = (template: string) =>
-  tierPattern.exec(template)?.slice(1) ??
-  (template === editedTitleTemplate
-    ? ["Edited PR title", "CI Gate"]
-    : undefined);
+const tierNames = (template: string) => tierPattern.exec(template)?.slice(1);
 const prefixes = (template: string) =>
   tierNames(template) ?? [template.split("${{", 1)[0] ?? ""];
 const matchesName = (template: string, name: string) => {
