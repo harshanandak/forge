@@ -644,8 +644,7 @@ test("sender refuses invalid request, detached HEAD, partial clone, and mid-tran
         ex(encodeSettingsRequest(w.seedSha, 0), sig),
       ),
     );
-    expect(first && "piece" in first).toBe(true);
-    if (!first || !("piece" in first)) return;
+    if (!first || !("piece" in first)) throw new Error(JSON.stringify(first));
     await expect(
       w.askInProcess(
         {
@@ -2137,6 +2136,37 @@ test("overlapping settings offers share one preparation", async () => {
     expect(second).toEqual(first);
   } finally {
     spy.mockRestore();
+    w.cleanup();
+  }
+}, 30_000);
+
+test("settings preparation gives each Git command its own deadline", async () => {
+  const { w, ask } = settingsOffer();
+  const elapsed = new AbortController();
+  const timer = spyOn(AbortSignal, "timeout").mockReturnValue(elapsed.signal);
+  const create = processes.createProcessPort;
+  const limits: number[] = [];
+  const spy = spyOn(processes, "createProcessPort").mockImplementation(
+    (options) => {
+      const port = create(options);
+      return {
+        ...port,
+        async run(command, args, settings) {
+          const result = await port.run(command, args, settings);
+          limits.push(settings.timeoutMs);
+          if (limits.length === 2) elapsed.abort();
+          return result;
+        },
+      };
+    },
+  );
+  try {
+    expect(await ask()).toHaveProperty("piece");
+    expect(limits.length).toBeGreaterThan(2);
+    expect(new Set(limits)).toEqual(new Set([30_000]));
+  } finally {
+    spy.mockRestore();
+    timer.mockRestore();
     w.cleanup();
   }
 }, 30_000);

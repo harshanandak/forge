@@ -296,13 +296,11 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     const req = decodeRequest(request);
     if (!req) return err("invalid");
     const key = keyOf(dir, req.have, req.commit, req.sum) + ":" + req.off;
-    const stop = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
-    if (stop.aborted) return err("failed");
+    if (signal.aborted) return err("failed");
     let active = pending.get(key);
     if (!active) {
       const work = new AbortController();
-      const limit = AbortSignal.any([work.signal, AbortSignal.timeout(30_000)]);
-      active = { work, result: prepare(dir, req, limit), readers: 0 };
+      active = { work, result: prepare(dir, req, work.signal), readers: 0 };
       if (pending.size < 4) pending.set(key, active);
     }
     const job = active;
@@ -315,13 +313,13 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
       }
       aborted.resolve(err("failed"));
     };
-    stop.addEventListener("abort", leave, { once: true });
+    signal.addEventListener("abort", leave, { once: true });
     try {
       const reply = await Promise.race([job.result, aborted.promise]);
       return live() === dir ? Buffer.from(reply) : err("off");
     } finally {
-      stop.removeEventListener("abort", leave);
-      if (!stop.aborted) leave();
+      signal.removeEventListener("abort", leave);
+      if (!signal.aborted) leave();
     }
   };
   async function prepare(
