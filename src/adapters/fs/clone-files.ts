@@ -291,8 +291,12 @@ export function checkUnpublishedLockOwner(
   names: readonly string[],
   relativePath: string,
 ): void {
+  if (names.length === 0)
+    failure(
+      "INPUT_CONFLICT",
+      `The lock owner may still be starting. Retry first. If this persists, stop Forge processes on every host sharing this Git directory, then remove the lock directory ${relativePath} only if it is still empty.`,
+    );
   if (
-    !names.length ||
     !names.every(
       (name) =>
         /^\.forge-owner-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/.test(
