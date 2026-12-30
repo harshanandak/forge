@@ -24,11 +24,16 @@ data directory. Enable the builtin `forge/serve` block, then:
 
 ## Request access from a new device
 
-Start with `--device-requests <project>` to accept requests for one registered
+Run `forge serve up` or `forge serve start` with `--device-requests <project>` for one registered
 project. Omit the flag to disable both endpoints. Existing tokens and local
 minting keep working. Use a trusted private network or a loopback tunnel.
 Direct HTTP requires private or loopback peers and a private Host. Browser
 requests with an Origin header are refused.
+
+On the other device, run `forge mesh key --name tablet` once, then
+`forge remote connect http://192.168.1.10:8787 --project my-project --request`
+with your Home address and project. Compare fingerprints before approving on Home.
+Denial looks like a pending request until the ten-minute window ends.
 
 Send JSON by POST with Content-Type `application/json` and at most 8192 bytes.
 
@@ -43,6 +48,9 @@ Send JSON by POST with Content-Type `application/json` and at most 8192 bytes.
    bytes of `JSON.stringify(["forge/serve/device-login/v1", project, id, publicKey])`
    with the matching private key. Encode the signature as unpadded base64url.
    Save the returned `token` securely. It is issued only once.
+   For renewable access include `renewable: true` and sign with the domain
+   `forge/serve/device-login-renewable/v1` instead. The reply also includes
+   `expiresAt` in ISO format.
 
 Refusals give the same response as an unknown route.
 

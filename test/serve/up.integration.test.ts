@@ -77,6 +77,7 @@ function fixture(nested = false, folder = "data") {
     interrupt = "",
     agent = false,
     host?: string,
+    requests = false,
   ) => {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -103,13 +104,14 @@ function fixture(nested = false, folder = "data") {
         project,
         "--port",
         String(port),
+        ...(requests ? ["--device-requests", project] : []),
         ...(host === undefined ? [] : ["--host", host]),
       ],
       {
         cwd: root,
         env,
         stdio: ["pipe", "pipe", "pipe"],
-        timeout: 15000,
+        timeout: requests ? 60000 : 15000,
       },
     );
     children.add(child);
@@ -139,6 +141,7 @@ function fixture(nested = false, folder = "data") {
           }),
         ]);
         expect(output).toContain("admin.token");
+        expect(output.includes("forge remote connect")).toBe(requests);
       },
       async stop() {
         if (process.platform === "win32") child.stdin.end("stop");
@@ -589,3 +592,120 @@ for (const [mode, foreign, reason] of [
     },
     30000,
   );
+
+test("serve up accepts a second device, shares an issue and keeps denial opaque", async () => {
+  const f = fixture();
+  const { sandbox } = await import("../assembly/cloud-fixture.ts");
+  const { meshIdentity } = await import("../../src/assembly/mesh-identity.ts");
+  const { readMeshNodeConfig, writeMeshNodeConfig } =
+    await import("../../src/assembly/mesh-config.ts");
+  const { createRemote } = await import("../../src/assembly/remote-connect.ts");
+  const { execFileSync } = await import("node:child_process");
+  const devices = [sandbox(), sandbox(), sandbox()];
+  try {
+    const port = await freePort();
+    const home = f.run(port, "proj", "", false, undefined, true);
+    await home.wait();
+    const url = "http://127.0.0.1:" + port;
+    const output: string[] = [];
+    const env = {
+      ...process.env,
+      HOME: join(f.root, "home"),
+      USERPROFILE: join(f.root, "home"),
+      FORGE_DEVICE_ROOT: join(f.root, "device"),
+      FORGE_HOME: join(f.root, "home"),
+      FORGE_DAEMON: "0",
+    } as NodeJS.ProcessEnv;
+    for (const marker of [...AGENT_MARKERS, "FORGE_HARNESS"])
+      delete env[marker];
+    const decide = (...args: string[]) =>
+      output.push(
+        execFileSync(
+          "node",
+          [
+            cli,
+            "serve",
+            "device",
+            ...args,
+            "--data-dir",
+            f.data,
+            "--project",
+            "proj",
+            "--json",
+          ],
+          { cwd: f.root, env, encoding: "utf8", timeout: 10000 },
+        ),
+      );
+    for (const [i, sb] of devices.entries()) {
+      const name = "tablet" + i;
+      await meshIdentity(sb.deviceRoot).acquire();
+      writeMeshNodeConfig(sb.deviceRoot, {
+        ...readMeshNodeConfig(sb.deviceRoot),
+        nodeId: name,
+      });
+      let token = "";
+      const started = Date.now();
+      let time = started;
+      const remote = createRemote({
+        ...sb,
+        env: { FORGE_DEVICE_ID: name, FORGE_DEVICE_ROOT: sb.deviceRoot },
+        signal: new AbortController().signal,
+        handles: { kind: "unavailable", reason: "test", remedy: "test" },
+        now: () => time,
+        progress: (line) => output.push(line),
+        wait: () => {
+          time += i === 2 && time > started ? 601000 : 2000;
+          return Promise.resolve();
+        },
+        fetch: async (path, init) => {
+          const res = await fetch(path, init);
+          if (path.endsWith("/request")) {
+            const { id, fingerprint } = (await res.clone().json()) as {
+              id: string;
+              fingerprint: string;
+            };
+            decide(
+              ...(i === 2
+                ? ["deny"]
+                : ["approve", "--fingerprint", fingerprint]),
+              "--id",
+              id,
+            );
+          }
+          if (path.endsWith("/redeem") && res.ok)
+            token = ((await res.clone().json()) as { token: string }).token;
+          return res;
+        },
+      });
+      const connect = remote.connect({ url, project: "proj", request: true });
+      if (i === 2) {
+        await expect(connect).rejects.toThrow("denied");
+        expect(existsSync(sb.localBinding)).toBe(false);
+        continue;
+      }
+      output.push(JSON.stringify(await connect));
+      expect((await remote.status({})).expiresAt).toBeDefined();
+      expect(token.length).toBeGreaterThan(40);
+      expect(output.join("")).not.toContain(token);
+      const response = await fetch(url + "/p/proj/command", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer " + token,
+        },
+        body: JSON.stringify({
+          requestId: "device-" + i,
+          op: i ? "issue.list" : "issue.create",
+          input: i ? {} : { title: "Two tablets" },
+          context: { actor: { kind: "human", id: name } },
+        }),
+      });
+      expect(response.status).toBe(200);
+      if (i) expect(await response.text()).toContain("Two tablets");
+    }
+    await home.stop();
+  } finally {
+    for (const sb of devices) sb.close();
+    await f.cleanup();
+  }
+}, 90000);

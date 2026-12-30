@@ -24,7 +24,7 @@
     },
     "cloud.remote-connect": {
       "title": "Connect to a remote forge serve",
-      "summary": "Connect this checkout to forge serve with a token from forge serve device mint. Connect first reads the project once with the token and saves nothing if the server refuses it. The token is kept in the private credential file, read only from stdin or a file and never printed.",
+      "summary": "Use --request with a private Home address and --project to ask for access. Compare the fingerprint on both devices before approving. Or supply a minted token from stdin or a file. Forge verifies access before saving the token privately and never prints it.",
       "description": "Transports: a direct http(s) URL (plain HTTP only to loopback, private, local or ts.net hosts unless --insecure), ssh://user@host for a managed SSH tunnel with health checks and reconnect, cloudflared://<serve-port> for a Cloudflare quick tunnel, or tailscale://<machine> resolved through the tailscale CLI. The token is never accepted on the command line.",
       "examples": [
         {

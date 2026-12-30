@@ -2564,3 +2564,75 @@ for (const mode of ["file", "handles"] as const)
       r.sb.close();
     }
   }, 10_000);
+for (const outcome of [
+  "expired",
+  "lost",
+  "disabled",
+  "missing",
+  "public",
+  "cancelled",
+]) {
+  test("device request " + outcome, async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const { rig: r, service } = rig({
+      signal: controller.signal,
+      fetch: async (url, init) => {
+        calls++;
+        if (outcome === "disabled") return new Response(null, { status: 404 });
+        if (url.endsWith("/request")) {
+          const { publicKey } = JSON.parse(init.body!) as { publicKey: string };
+          const { createHash } = await import("node:crypto");
+          return Response.json({
+            id: "a".repeat(43),
+            fingerprint: createHash("sha256")
+              .update(Buffer.from(publicKey, "base64url"))
+              .digest("hex"),
+            expiresAt: r.clk.now() + 3500,
+          });
+        }
+        if (outcome === "lost") throw new Error(TOKEN);
+        if (outcome === "cancelled") controller.abort();
+        return new Response(null, { status: 404 });
+      },
+    });
+    try {
+      if (outcome !== "missing") {
+        const { meshIdentity } =
+          await import("../../src/assembly/mesh-identity.ts");
+        const { writeMeshNodeConfig, readMeshNodeConfig } =
+          await import("../../src/assembly/mesh-config.ts");
+        await meshIdentity(r.sb.deviceRoot).acquire();
+        writeMeshNodeConfig(r.sb.deviceRoot, {
+          ...readMeshNodeConfig(r.sb.deviceRoot),
+          nodeId: "tablet",
+        });
+      }
+      const refusal = await failure(() =>
+        service.remoteConnect({
+          url: outcome === "public" ? "https://example.com" : LAN_ORIGIN,
+          project: PROJECT,
+          request: true,
+        }),
+      );
+      expect(refusal.error.message).toContain(
+        (
+          {
+            expired: "expired",
+            lost: "ask again",
+            disabled: "--device-requests",
+            missing: "mesh key",
+            public: "private",
+            cancelled: "cancelled",
+          } as Record<string, string>
+        )[outcome]!,
+      );
+      expect(JSON.stringify([refusal.error, r.lines])).not.toContain(TOKEN);
+      expect(existsSync(r.sb.localBinding)).toBe(false);
+      if (["public", "missing"].includes(outcome)) expect(calls).toBe(0);
+      if (outcome === "expired") expect(calls).toBe(2);
+    } finally {
+      r.sb.close();
+    }
+  });
+}

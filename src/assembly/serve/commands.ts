@@ -1003,6 +1003,11 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
   if (typeof args.host === "string" && !exactAddress(args.host))
     refuse("INPUT_INVALID", addressHelp);
   const project = requireProjectName(stringArg(args, "project"));
+  if (args.deviceRequests !== undefined && args.deviceRequests !== project)
+    refuse(
+      "INPUT_INVALID",
+      "Use the same project for --device-requests and --project.",
+    );
   let step = "open home";
   let resumeProject: string | undefined;
   let done = "nothing";
@@ -1088,6 +1093,7 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
           typeof input.host === "string" && !isIP(input.host)
             ? new URL("http://" + input.host).hostname
             : input.host,
+        deviceRequests: input.deviceRequests,
         port: input.port ?? 8787,
       },
       signal,
@@ -1123,7 +1129,12 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
         if (!Array.isArray(result?.members)) throw new Error();
         step = "stop";
         reason = "Could not close the server cleanly.";
-        return `Forge ready at ${origin} for ${project}. Admin token in admin.token under --data-dir.\n`;
+        return (
+          `Forge ready at ${origin} for ${project}. Admin token in admin.token under --data-dir.\n` +
+          (input.deviceRequests
+            ? `On the other device run forge remote connect ${origin} --project ${project} --request\n`
+            : "")
+        );
       },
     );
   });
@@ -1153,7 +1164,7 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
         );
         return (
           "--" +
-          key +
+          (key === "deviceRequests" ? "device-requests" : key) +
           " " +
           (/[\\/]/.test(arg) ? "<same value>" : quoteArgument(arg))
         );

@@ -4,7 +4,7 @@ import {
   privateLocation,
   privateRoot,
 } from "../adapters/fs/private-location.ts";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, createPublicKey, sign } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { createServer, isIP } from "node:net";
 import { isAbsolute, join, resolve as resolvePath } from "node:path";
@@ -117,6 +117,7 @@ const CONNECT_SCHEMA = {
     url: { type: "string", minLength: 1, maxLength: 500 },
     project: { type: "string", minLength: 1, maxLength: 64 },
     expiresAt: { type: "string" },
+    request: { type: "boolean" },
     tokenStdin: { type: "boolean" },
     tokenFile: { type: "string", minLength: 1, maxLength: 500 },
     insecure: { type: "boolean" },
@@ -1457,6 +1458,143 @@ export async function proveToken(
   }
 }
 
+async function requestAccess(
+  deps: RemoteDeps,
+  origin: string,
+  project: string,
+  device: string,
+) {
+  const { meshIdentity } = await import("./mesh-identity.ts");
+  const { readMeshNodeConfig } = await import("./mesh-config.ts");
+  const key = meshIdentity(deps.deviceRoot).read();
+  const name = readMeshNodeConfig(deps.deviceRoot).nodeId;
+  if (!key || !name)
+    throw invalidInput(
+      "Run forge mesh key --name <device> before requesting access.",
+    );
+  const publicKey = createPublicKey(key.privateKey).export({
+    format: "jwk",
+  }).x!;
+  const fingerprint = createHash("sha256")
+    .update(Buffer.from(publicKey, "base64url"))
+    .digest("hex");
+  const now = deps.now ?? Date.now;
+  let deadline = now() + 600000;
+  const post = async (action: string, body: object) => {
+    const signal = AbortSignal.any([
+      deps.signal,
+      AbortSignal.timeout(Math.min(10000, Math.max(1, deadline - now()))),
+    ]);
+    const response = await (deps.fetch ?? fetch)(origin + "/device/" + action, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      redirect: "manual",
+      signal,
+    });
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return undefined;
+    }
+    if (!response.ok || !response.body) {
+      await response.body?.cancel();
+      throw new Error();
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of response.body as AsyncIterable<Uint8Array>) {
+      if ((size += chunk.length) > 4096) throw new Error();
+      chunks.push(Buffer.from(chunk));
+    }
+    return JSON.parse(Buffer.concat(chunks).toString()) as Record<
+      string,
+      unknown
+    >;
+  };
+  let message =
+    "Home did not answer the request, so check the address and port and try again.";
+  try {
+    const pending = await post("request", {
+      publicKey,
+      device,
+      name,
+      requester: name,
+      session: "local-cli",
+      ttlMs: 604800000,
+    });
+    if (!pending)
+      throw invalidInput(
+        "Check the Home address and enable --device-requests " +
+          project +
+          " on Home before trying again.",
+      );
+    const { id, expiresAt } = pending;
+    if (
+      typeof id !== "string" ||
+      !/^[\w-]{43}$/.test(id) ||
+      pending.fingerprint !== fingerprint ||
+      typeof expiresAt !== "number" ||
+      !Number.isSafeInteger(expiresAt)
+    )
+      throw new Error();
+    deadline = Math.min(deadline, expiresAt);
+    const signature = sign(
+      null,
+      Buffer.from(
+        JSON.stringify([
+          "forge/serve/device-login-renewable/v1",
+          project,
+          id,
+          publicKey,
+        ]),
+      ),
+      key.privateKey,
+    ).toString("base64url");
+    reportProgress(
+      deps,
+      `Device ${name}, fingerprint ${fingerprint}. On Home run forge serve device requests --data-dir <dir> --project ${project} and compare the fingerprint before running forge serve device approve --data-dir <dir> --project ${project} --id ${id} --fingerprint ${fingerprint}.`,
+    );
+    message =
+      "The redemption reply was lost or invalid, so ask again with --request.";
+    while (now() < deadline) {
+      await (deps.wait ?? abortableSleep)(
+        Math.min(2000, deadline - now()),
+        deps.signal,
+      );
+      deps.signal.throwIfAborted();
+      if (now() >= deadline) break;
+      const reply = await post("redeem", {
+        id,
+        publicKey,
+        signature,
+        renewable: true,
+      });
+      if (!reply) continue;
+      const { token, expiresAt } = reply;
+      if (
+        typeof token !== "string" ||
+        !TOKEN.test(token) ||
+        typeof expiresAt !== "string" ||
+        !(Date.parse(expiresAt) > now())
+      )
+        throw new Error();
+      return { token, expiresAt };
+    }
+    throw failed(
+      "UNAVAILABLE",
+      "The request expired or was denied, so check the project on Home and ask again with --request.",
+    );
+  } catch (error) {
+    if (deps.signal.aborted)
+      throw failed(
+        "INVOCATION_CANCELLED",
+        "Device request cancelled, run forge remote connect with --request to ask again.",
+      );
+    if (error instanceof ForgeFailure) throw error;
+    throw failed("UNAVAILABLE", message);
+  }
+}
+
 export function createRemote(deps: RemoteDeps): RemoteService {
   const now = deps.now ?? Date.now;
   const healthCheck = deps.healthCheck ?? defaultRemoteHealthCheck;
@@ -1467,13 +1605,14 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       throw new ForgeFailure({
         code: "INPUT_INVALID",
         message:
-          "Invalid input for remote.connect: expected a url plus --token-stdin or --token-file, and optional --project, --insecure, --serve-port and --local-port",
+          "Invalid input for remote.connect: expected a url plus --request, --token-stdin or --token-file, and optional --project, --insecure, --serve-port and --local-port",
         retry: "never",
       });
     const given = normalized as {
       url: string;
       project?: string;
       expiresAt?: string;
+      request?: boolean;
       tokenStdin?: boolean;
       tokenFile?: string;
       insecure?: boolean;
@@ -1491,6 +1630,27 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         retry: "never",
         repair: "Run forge project init, commit the file, then connect.",
       });
+    if (given.request) {
+      if (
+        given.tokenStdin ||
+        given.tokenFile !== undefined ||
+        given.expiresAt !== undefined ||
+        given.insecure ||
+        given.servePort ||
+        given.localPort
+      )
+        throw invalidInput(
+          "Use --request with only the Home address and --project.",
+        );
+      if (
+        !URL.canParse(given.url) ||
+        !/^https?:\/\//i.test(given.url) ||
+        !isPrivateOriginHost(new URL(given.url).hostname)
+      )
+        throw invalidInput(
+          "Use a private or loopback HTTP(S) Home address for --request.",
+        );
+    }
     if (given.expiresAt !== undefined) {
       const { meshIdentity } = await import("./mesh-identity.ts");
       if (!meshIdentity(deps.deviceRoot).read())
@@ -1498,8 +1658,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       if (!(Date.parse(given.expiresAt) > now()))
         throw invalidInput("Provide the future expiry from the keyed mint.");
     }
-    const token = await readToken(given, deps);
-    const tokenId = TOKEN.exec(token)?.[1] ?? "";
+    const supplied = given.request ? undefined : await readToken(given, deps);
     const resolved = await resolveRemote(
       given.url,
       {
@@ -1608,8 +1767,16 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       }
       if (origin === undefined)
         throw failed("UNAVAILABLE", "The remote target gave no origin");
-      const healthy = await healthCheck(origin, deps.signal).catch(() => false);
-      if (!healthy)
+      const requested = given.request
+        ? await requestAccess(deps, origin, project, wireDeviceId(local))
+        : undefined;
+      const token = supplied ?? requested!.token;
+      const tokenId = TOKEN.exec(token)?.[1] ?? "";
+      const expiresAt = requested?.expiresAt ?? given.expiresAt;
+      if (
+        !requested &&
+        !(await healthCheck(origin, deps.signal).catch(() => false))
+      )
         throw failed(
           "UNAVAILABLE",
           "The remote server did not answer its health check",
@@ -1630,9 +1797,9 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       );
       const key = { ...target, identity: manifest.id };
       const credential = { id: tokenId, token, device: wireDeviceId(local) };
-      if (given.expiresAt)
+      if (expiresAt)
         Object.assign(credential, {
-          expiresAt: new Date(given.expiresAt).toISOString(),
+          expiresAt: new Date(expiresAt).toISOString(),
           renewal: { since: now() },
         });
       const before = await store.snapshot?.(key, credential.device, tokenId);

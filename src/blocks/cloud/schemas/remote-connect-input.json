@@ -9,9 +9,13 @@
     "expiresAt": {
       "description": "ISO expiry from a mint bound to this device's mesh key. Enables renewal."
     },
+    "request": {
+      "x-cli-switch": true,
+      "description": "Ask a private Home for access using the key from forge mesh key and wait for local approval."
+    },
     "tokenStdin": {
       "x-cli-switch": true,
-      "description": "Read the device token from stdin. Exactly one of --token-stdin or --token-file is required; a token is never accepted on the command line."
+      "description": "Read the device token from stdin. Choose one of --request, --token-stdin or --token-file; a token is never accepted on the command line."
     },
     "tokenFile": {
       "description": "Read the device token from this file instead of stdin."

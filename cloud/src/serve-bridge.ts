@@ -731,16 +731,30 @@ export async function handleDeviceRequest(
   input: unknown,
   now: number,
 ): Promise<
-  { id: string; expiresAt: number; fingerprint: string } | { token: string }
+  | { id: string; expiresAt: number; fingerprint: string }
+  | { token: string; expiresAt?: string | undefined }
 > {
   if (action === "request") return requestDevice(db, seal, project, input, now);
-  const { token } = await redeemDevice(db, seal, project, input, now, () =>
-    prepareServeToken(db, seal),
+  let keyed = false;
+  const { token, expiresAt } = await redeemDevice(
+    db,
+    seal,
+    project,
+    input,
+    now,
+    (publicKey) => {
+      keyed = publicKey !== undefined;
+      return prepareServeToken(db, seal, publicKey);
+    },
   );
-  return { token };
+  return keyed ? { token, expiresAt } : { token };
 }
 
-export async function prepareServeToken(db: SqlDatabase, sealText: string) {
+export async function prepareServeToken(
+  db: SqlDatabase,
+  sealText: string,
+  publicKey?: string,
+) {
   const seal = sealFor(sealText);
   const prepared = await prepareV3Token();
   return (input: CloudDeviceInput, now: number) => {
@@ -749,7 +763,23 @@ export async function prepareServeToken(db: SqlDatabase, sealText: string) {
       const state = stateFor(db);
       ensureRoot(state.db, seal, state);
       const retire = retireFor(state.db, seal);
-      return insertV3Token(state.db, seal, prepared, input, now, null, retire);
+      return insertV3Token(
+        state.db,
+        seal,
+        prepared,
+        input,
+        now,
+        null,
+        retire,
+        publicKey === undefined
+          ? undefined
+          : () =>
+              JSON.stringify({
+                publicKey,
+                created: now,
+                epoch: epochFor(state, imageFor(state.db, seal, state)),
+              }),
+      );
     } finally {
       if (!cached) states.delete(db);
     }
