@@ -171,7 +171,7 @@ The laptop's own settings stay unchanged.
 While `forge mesh listen` runs, a trusted device can copy a file that a block
 on this device offered to it by name. Nothing else can be copied. Copying needs
 the same block and the same Forge project on both devices, and a file of at
-most 16 MiB. Only the owner can read copied files. It ends when you withdraw the offer, run `forge mesh untrust`,
+most 16 MiB. It ends when you withdraw the offer, run `forge mesh untrust`,
 take back the block's permission to share, or stop listening. Copies the other
 device already made stay there. The question `forge mesh trust` asks says this
 too, because trusting a device allows both status and files.
@@ -218,7 +218,7 @@ expand it on the desk. Absolute paths use the desk's path conventions.
 Confirm `forge mesh files off` on the desk to stop listing and file access immediately.
 
 On Linux and Windows, `forge mesh listen --copy` asks separately for permission to read
-and create files. Approval lasts only until that listener stops. The file
+and create files. Approval lasts only until that listener stops. Created files are readable only by you. The file
 transfer command is not available yet.
 
 ### Extra command rules
