@@ -3,6 +3,7 @@ import { join } from "node:path";
 import * as io from "../../adapters/fs/durable-io.ts";
 import { nodeConfigFiles } from "../../adapters/fs/index.ts";
 import * as sec from "../../blocks/agent-config/secrets.ts";
+import { scanFileBytes } from "../../blocks/agent-config/source.ts";
 import { digest } from "../../core/trust/index.ts";
 import { MESSAGE_BYTES } from "../artifact-transfer/format.ts";
 import { readLiveMeshNodeConfig } from "../mesh-config.ts";
@@ -243,6 +244,14 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
       (await run(["config", "--name-only", "--get-regexp", pRe])).exitCode ===
         1;
     if (!full) return err("not-full");
+    const prefixResult = await run(["rev-parse", "--show-prefix"]);
+    if (
+      prefixResult.timedOut ||
+      prefixResult.truncated ||
+      prefixResult.exitCode !== 0
+    )
+      return err("failed");
+    const prefix = prefixResult.stdout.replace(/\r?\n$/, "");
     const head = await headOf();
     if (!head) return err("detached");
     if (sec.secretShape(head.branch))
@@ -290,24 +299,36 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
             ? "too-large"
             : await bytes(
                 tree
-                  ? ["ls-tree", "-z", "--name-only", oid]
+                  ? ["ls-tree", "--full-tree", "-z", "--name-only", oid]
                   : ["cat-file", type, oid],
                 SETTINGS_BUNDLE_BYTES,
               );
         if (b === "too-large" || (b && b.over)) return err("too-large");
         if (b && b.exitCode !== 0) return err("failed");
-        const rand =
-          tree || (b && !p.endsWith("bundle.pin.json") && !b.body.includes(0));
-        const parts = b
-          ? b.body.toString("latin1").split(tree ? "\0" : "\n")
-          : [];
-        const skipRandom =
-          type === "commit" && rand ? signedCommitBodyLines(parts) : undefined;
-        const bad =
-          !b ||
-          parts.some((t, i) =>
-            sec.secretShape(t, !!rand && !skipRandom?.has(i)),
+        let bad: boolean;
+        if (!b) bad = true;
+        else if (type === "blob") {
+          const scanPath =
+            prefix === ""
+              ? p
+              : p.startsWith(prefix)
+                ? p.slice(prefix.length)
+                : `/${p}`;
+          bad = scanFileBytes(scanPath, b.body).length > 0;
+        } else {
+          const rand = tree || !b.body.includes(0);
+          const rawText = b.body.toString("utf8");
+          const parts = (tree ? rawText : rawText.replaceAll("\0", "")).split(
+            tree ? "\0" : "\n",
           );
+          const skipRandom =
+            type === "commit" && rand
+              ? signedCommitBodyLines(parts)
+              : undefined;
+          bad = parts.some((t, i) =>
+            sec.secretShape(t, rand && !skipRandom?.has(i)),
+          );
+        }
         const id = oid.slice(0, 7);
         const name = sec.secretShape(p)
           ? "[redacted]"

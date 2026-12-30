@@ -1,9 +1,4 @@
-import {
-  createHash,
-  generateKeyPairSync,
-  randomBytes,
-  type KeyObject,
-} from "node:crypto";
+import { createHash, generateKeyPairSync, type KeyObject } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -39,6 +34,7 @@ import {
 import { parseJsonWithUniqueNames } from "../../../src/contract/json-unique-names.ts";
 import { MESSAGE_BYTES } from "../../../src/assembly/artifact-transfer/format.ts";
 import { digest, refuse } from "../../../src/core/trust/index.ts";
+import { readSources } from "../../../src/blocks/agent-config/source.ts";
 import { secretShape } from "../../../src/blocks/agent-config/secrets.ts";
 
 const SETTINGS_ERRORS: Record<string, string> = {
@@ -143,6 +139,18 @@ profile:
 `;
 
 const FAKE_TOKEN = ["ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz012345"].join("");
+
+function makeLargeBlob(size = 1_500_000): Buffer {
+  const blob = Buffer.alloc(size);
+  let x = 0x12345678;
+  for (let i = 0; i < size; i++) {
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    blob[i] = (x & 0x7f) | 0x80;
+  }
+  return blob;
+}
 
 function git(
   cwd: string,
@@ -259,6 +267,7 @@ function makeWorld() {
       [settingsPrefix.trimEnd()]: answerSettingsBundle(deskDevice),
     });
     let count = 0;
+    const pending: Promise<Uint8Array>[] = [];
     const served = acceptMeshExchange(
       far,
       {
@@ -270,7 +279,9 @@ function makeWorld() {
             : undefined,
         async handle(req, peer, over) {
           opts.onHandle?.(++count, () => far.destroy());
-          return handler(req, peer, over);
+          const work = Promise.resolve(handler(req, peer, over));
+          pending.push(work);
+          return work;
         },
       },
       signal,
@@ -301,6 +312,7 @@ function makeWorld() {
     } finally {
       near.destroy();
       await served;
+      await Promise.allSettled(pending);
     }
   };
 
@@ -518,8 +530,7 @@ test("receiver refuses a changed byte, wrong size, and a cut connection", async 
       ),
     ).rejects.toThrow(/8 MiB/i);
 
-    const blob = randomBytes(1_500_000);
-    for (let i = 0; i < blob.length; i += 16) blob[i] = 0;
+    const blob = makeLargeBlob();
     writeFileSync(join(w.deskRepo, "data.bin"), blob);
     git(w.deskRepo, w.gitHome, ["add", "data.bin"]);
     git(w.deskRepo, w.gitHome, ["commit", "-m", "multi-part"]);
@@ -550,8 +561,7 @@ test("sender refuses invalid request, detached HEAD, partial clone, and mid-tran
     );
     expect(decodeSettingsReply(bad)).toEqual({ error: "invalid" });
 
-    const blob = randomBytes(1_500_000);
-    for (let i = 0; i < blob.length; i += 16) blob[i] = 0;
+    const blob = makeLargeBlob();
     writeFileSync(join(w.deskRepo, "data.bin"), blob);
     git(w.deskRepo, w.gitHome, ["add", "data.bin"]);
     git(w.deskRepo, w.gitHome, ["commit", "-m", "multi"]);
@@ -707,8 +717,7 @@ test("sender keeps concurrent transfers apart, drops oldest on fifth, and clears
       git(w.deskRepo, w.gitHome, ["commit", "-m", `step-${i}`]);
       bases.push(git(w.deskRepo, w.gitHome, ["rev-parse", "HEAD"]).trim());
     }
-    const blob = randomBytes(1_500_000);
-    for (let i = 0; i < blob.length; i += 16) blob[i] = 0;
+    const blob = makeLargeBlob();
     writeFileSync(join(w.deskRepo, "data.bin"), blob);
     git(w.deskRepo, w.gitHome, ["add", "data.bin"]);
     git(w.deskRepo, w.gitHome, ["commit", "-m", "multi-part"]);
@@ -767,8 +776,7 @@ test("sender clears all prepared bundles when sharing turns off or expires", asy
     git(w.deskRepo, w.gitHome, ["add", "."]);
     git(w.deskRepo, w.gitHome, ["commit", "-m", "step-1"]);
     const base1 = git(w.deskRepo, w.gitHome, ["rev-parse", "HEAD"]).trim();
-    const blob = randomBytes(1_500_000);
-    for (let i = 0; i < blob.length; i += 16) blob[i] = 0;
+    const blob = makeLargeBlob();
     writeFileSync(join(w.deskRepo, "data.bin"), blob);
     git(w.deskRepo, w.gitHome, ["add", "data.bin"]);
     git(w.deskRepo, w.gitHome, ["commit", "-m", "multi-part"]);
@@ -1161,6 +1169,161 @@ test("sender scans the fixed commit even if the branch moves during preparation"
     expect(message).toMatch(/Secret found/i);
     expect(message).toContain("instructions/shared/moved.md");
     expect(message).not.toContain(FAKE_TOKEN);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("sender refuses renamed secret filenames inside a subfolder settings repository", async () => {
+  const w = makeWorld();
+  try {
+    const repo = join(w.work, "mono");
+    const settingsDir = join(repo, "settings");
+    mkdirSync(join(settingsDir, "notes"), { recursive: true });
+    writeText(join(settingsDir, "notes", "plain.md"), "unchanged note\n");
+    git(repo, w.gitHome, ["init", "-b", "main"]);
+    git(repo, w.gitHome, ["config", "user.name", "mono"]);
+    git(repo, w.gitHome, ["config", "user.email", "mono@example.test"]);
+    git(repo, w.gitHome, ["config", "commit.gpgsign", "false"]);
+    git(repo, w.gitHome, ["add", "-A"]);
+    git(repo, w.gitHome, ["commit", "-m", "commit 1"]);
+    const firstSha = git(repo, w.gitHome, ["rev-parse", "HEAD"]).trim();
+
+    git(repo, w.gitHome, [
+      "mv",
+      "settings/notes/plain.md",
+      `settings/notes/${FAKE_TOKEN}.md`,
+    ]);
+    git(repo, w.gitHome, ["commit", "-m", "commit 2"]);
+
+    w.enableSettings(settingsDir);
+    let incMessage = "";
+    try {
+      await w.askInProcess({}, (ex, sig) =>
+        fetchSettingsBundle(ex, firstSha, sig),
+      );
+    } catch (error) {
+      incMessage = String(error);
+    }
+    expect(incMessage).toMatch(/Secret found/i);
+    expect(incMessage).not.toContain(FAKE_TOKEN);
+
+    git(repo, w.gitHome, [
+      "mv",
+      `settings/notes/${FAKE_TOKEN}.md`,
+      "settings/notes/plain.md",
+    ]);
+    git(repo, w.gitHome, ["commit", "-m", "commit 3"]);
+
+    let fullMessage = "";
+    try {
+      await w.askInProcess({}, (ex, sig) =>
+        fetchSettingsBundle(ex, undefined, sig),
+      );
+    } catch (error) {
+      fullMessage = String(error);
+    }
+    expect(fullMessage).toMatch(/Secret found/i);
+    expect(fullMessage).not.toContain(FAKE_TOKEN);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("sender matches the existing file scan across encodings and pin paths", async () => {
+  const cases: readonly (readonly [string, Buffer, boolean])[] = [
+    [
+      "utf8-url.md",
+      Buffer.from("url: https://user:p\u00e0ssw0rd@example.test/x\n", "utf8"),
+      true,
+    ],
+    ["utf16le.bin", Buffer.from(`${FAKE_TOKEN}\n`, "utf16le"), true],
+    ["nul-split.bin", Buffer.from(`ghp_\0${FAKE_TOKEN.slice(4)}\n`), true],
+    [
+      "invalid-utf8-token.bin",
+      Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(FAKE_TOKEN)]),
+      true,
+    ],
+    [
+      "invalid-utf8-clean.bin",
+      Buffer.from([0xff, 0xfe, 0x68, 0x65, 0x6c, 0x6c, 0x6f, 0x0a]),
+      false,
+    ],
+    [
+      "foo-bundle.pin.json",
+      Buffer.from(`{"pin":"${FAKE_RANDOM_SECRET}"}\n`, "utf8"),
+      true,
+    ],
+    [
+      "sub/bundle.pin.json",
+      Buffer.from(`{"pin":"${FAKE_RANDOM_SECRET}"}\n`, "utf8"),
+      true,
+    ],
+    [
+      "bundle.pin.json",
+      Buffer.from(`{"pin":"${FAKE_RANDOM_SECRET}"}\n`, "utf8"),
+      false,
+    ],
+  ];
+
+  const w = makeWorld();
+  try {
+    const repo = join(w.work, "subrepo");
+    const settingsDir = join(repo, "settings");
+    mkdirSync(settingsDir, { recursive: true });
+    writeText(join(settingsDir, "keep.md"), "ok\n");
+    git(repo, w.gitHome, ["init", "-b", "main"]);
+    git(repo, w.gitHome, ["config", "user.name", "sub"]);
+    git(repo, w.gitHome, ["config", "user.email", "sub@example.test"]);
+    git(repo, w.gitHome, ["config", "commit.gpgsign", "false"]);
+    git(repo, w.gitHome, ["add", "-A"]);
+    git(repo, w.gitHome, ["commit", "-m", "base"]);
+    const baseSha = git(repo, w.gitHome, ["rev-parse", "HEAD"]).trim();
+    w.enableSettings(settingsDir);
+
+    for (const [path, bytes, expected] of cases) {
+      const found = readSources(new Map([[path, bytes]])).problems.length > 0;
+      expect({ path, found }).toEqual({ path, found: expected });
+
+      git(repo, w.gitHome, ["reset", "--hard", baseSha]);
+      git(repo, w.gitHome, ["clean", "-fd"]);
+      const target = join(settingsDir, path);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, bytes);
+      git(repo, w.gitHome, ["add", "-A"]);
+      git(repo, w.gitHome, ["commit", "-m", "case"]);
+
+      let refused = false;
+      let message = "";
+      try {
+        await w.askInProcess({}, (ex, sig) =>
+          fetchSettingsBundle(ex, baseSha, sig),
+        );
+      } catch (error) {
+        refused = true;
+        message = String(error);
+      }
+      expect({ path, refused }).toEqual({ path, refused: found });
+      if (refused) expect(message).toMatch(/Secret found/i);
+    }
+
+    git(repo, w.gitHome, ["reset", "--hard", baseSha]);
+    git(repo, w.gitHome, ["clean", "-fd"]);
+    writeText(
+      join(repo, "bundle.pin.json"),
+      `{"pin":"${FAKE_RANDOM_SECRET}"}\n`,
+    );
+    git(repo, w.gitHome, ["add", "-A"]);
+    git(repo, w.gitHome, ["commit", "-m", "outside pin"]);
+    let outsideMessage = "";
+    try {
+      await w.askInProcess({}, (ex, sig) =>
+        fetchSettingsBundle(ex, baseSha, sig),
+      );
+    } catch (error) {
+      outsideMessage = String(error);
+    }
+    expect(outsideMessage).toMatch(/Secret found/i);
   } finally {
     w.cleanup();
   }
