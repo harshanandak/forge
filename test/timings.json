@@ -317,7 +317,7 @@
     "test/blocks/l7-work/lane-acceptance.integration.test.ts": 18965,
     "test/blocks/l7-work/lane-attempt-close.integration.test.ts": 116889,
     "test/blocks/l7-work/lane-attempt.integration.test.ts": 54477,
-    "test/blocks/l7-work/lane-close-authority.test.ts": 1548,
+    "test/blocks/l7-work/lane-close-authority.integration.test.ts": 1548,
     "test/blocks/l7-work/lane-close-verified-cleanup.integration.test.ts": 133160,
     "test/blocks/l7-work/lane-close.integration.test.ts": 139455,
     "test/blocks/l7-work/lane-control.test.ts": 47,
