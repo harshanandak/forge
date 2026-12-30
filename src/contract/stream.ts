@@ -1,7 +1,16 @@
 import { validateBlockId } from "../generated/validators.ts";
 export const BODY_BYTES: number = 32 * 1024;
+export const EPOCH_CHANGED = "Home epoch changed; reconcile before sending";
 export const BATCH_SIZE = 64;
 const segment = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+
+export type StreamReceipt = {
+  device: string;
+  sequence: number;
+  epoch: string;
+  txSeq: number;
+  revision: number;
+};
 
 export type StreamItem = {
   scope: "project" | "user";

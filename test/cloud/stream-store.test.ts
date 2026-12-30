@@ -12,11 +12,13 @@ import {
   appendStreams,
   BATCH_SIZE,
   BODY_BYTES,
+  EPOCH_CHANGED,
   LIVE_KEYS,
   PAGE_BYTES,
   readStreams,
   RevisionConflict,
   STREAM_LIMITS,
+  StreamInputError,
   StreamLimitError,
   type StreamItem,
 } from "../../cloud/src/stream-store.ts";
@@ -1023,4 +1025,66 @@ test("reclaim drops to at most three quarters of the limit and the next append d
   searches = 0;
   appendStreams(db, on, [{ ...base, sequence: 67, base: 66 }], limits);
   expect(searches).toBe(0);
+});
+
+test("beforeWrite runs before epoch check and epoch mismatch writes or reclaims nothing", () => {
+  let deletes = 0;
+  const { db, write } = fixture((s) => {
+    if (s.startsWith("DELETE FROM stream_changes")) deletes++;
+  });
+  const k1 = { ...record, key: "k1", sequence: 1, body: '"v1"' };
+  const k1v2 = { ...record, key: "k1", sequence: 2, base: 1, body: '"v2"' };
+  write(k1, k1v2);
+  const beforeRows = db.all("SELECT txSeq FROM stream_changes ORDER BY txSeq");
+  const beforeHome = db.get("SELECT * FROM stream_home");
+  const tight = {
+    streams: 100,
+    heads: 100,
+    changeBytes: Number(beforeHome?.bytes) + 10,
+    requests: 100,
+  };
+  let checked = 0;
+  expect(() =>
+    appendStreams(
+      db,
+      on,
+      [{ ...record, key: "k1", sequence: 3, base: 2, body: '"v3"' }],
+      tight,
+      () => {
+        checked++;
+        throw new Error("held");
+      },
+      "wrong-epoch",
+    ),
+  ).toThrow("held");
+  expect(checked).toBe(1);
+  expect(deletes).toBe(0);
+  expect(() =>
+    appendStreams(
+      db,
+      on,
+      [{ ...record, key: "k1", sequence: 3, base: 2, body: '"v3"' }],
+      tight,
+      () => {
+        checked++;
+      },
+      "wrong-epoch",
+    ),
+  ).toThrow(StreamInputError);
+  expect(() =>
+    appendStreams(
+      db,
+      on,
+      [{ ...record, key: "k1", sequence: 3, base: 2, body: '"v3"' }],
+      tight,
+      undefined,
+      "wrong-epoch",
+    ),
+  ).toThrow(EPOCH_CHANGED);
+  expect(checked).toBe(2);
+  expect(deletes).toBe(0);
+  expect(db.all("SELECT txSeq FROM stream_changes ORDER BY txSeq")).toEqual(
+    beforeRows,
+  );
+  expect(db.get("SELECT * FROM stream_home")).toEqual(beforeHome);
 });

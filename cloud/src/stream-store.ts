@@ -1,5 +1,6 @@
 import {
   BATCH_SIZE,
+  EPOCH_CHANGED,
   RevisionConflict,
   StreamBehind,
   StreamInputError,
@@ -217,6 +218,7 @@ export function appendStreams(
   items: readonly StreamItem[],
   limits = STREAM_LIMITS,
   beforeWrite?: () => void,
+  expectedEpoch?: string,
 ) {
   enabled(env);
   if (!items.length || items.length > BATCH_SIZE)
@@ -224,13 +226,15 @@ export function appendStreams(
   return db.transaction(() => {
     beforeWrite?.();
     initializeStreams(db);
+    const epoch = String(db.get("SELECT epoch FROM stream_home")?.epoch);
+    if (expectedEpoch !== undefined && expectedEpoch !== epoch)
+      throw new StreamInputError(EPOCH_CHANGED);
     const valid = items.map(validateStreamItem);
     const needed = valid.reduce(
       (sum, item) => sum + Buffer.byteLength(JSON.stringify(item)),
       0,
     );
     reclaim(db, limits.changeBytes, needed);
-    const epoch = String(db.get("SELECT epoch FROM stream_home")?.epoch);
     return valid.map((item) => append(db, item, epoch, limits));
   });
 }
