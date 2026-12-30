@@ -7,6 +7,8 @@ import {
   INTERNAL_UNAVAILABLE,
 } from "../adapters/http/index.ts";
 import type {
+  HomeCapabilities,
+  EditGuard,
   CommandPolicy,
   CloudHttp,
   LeaseRoute,
@@ -22,6 +24,7 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { storageRefusal } from "../adapters/http/storage-refusal.ts";
 import {
   type CommandRefusalCode,
+  type guardConflict,
   type CommandWire,
   checkedCloudRefusalReason,
   safeCloudCommands,
@@ -525,5 +528,113 @@ export function cloudCommandPolicy(op: string): CommandPolicy {
     retry: safeCloudCommands.includes(op) ? "safe" : "reconcile_first",
     reason: (id, code, intent) =>
       checkedCloudRefusalReason(id, code, op, intent),
+  };
+}
+
+type ProbeResult =
+  | { kind: "supported"; value: HomeCapabilities }
+  | { kind: "unsupported" | "sign_in_ended" | "unavailable" };
+type EditResult =
+  | { kind: "accepted"; result: Record<string, unknown> }
+  | { kind: "refused" | "sign_in_ended" | "not_reached" | "unknown" }
+  | NonNullable<ReturnType<typeof guardConflict>>;
+type StoredCommand = Pick<CommandWire, "requestId" | "input" | "context"> & {
+  op: "issue.create" | "issue.comment" | "memory.add";
+};
+function ended(error: unknown) {
+  return error instanceof ForgeFailure && error.error.code.startsWith("AUTH_");
+}
+export interface StoredEditClient {
+  probe(): Promise<ProbeResult>;
+  send(
+    call: StoredCommand,
+    guard: EditGuard,
+    validate: (result: unknown) => boolean,
+  ): Promise<EditResult>;
+}
+export function createStoredEditClient(
+  options: CloudLeaseOptions & { http: Pick<CloudHttp, "capabilities"> },
+): StoredEditClient {
+  const { stored, retryRead, contextFor } = cloudExchange(options);
+  const { http, signal } = options;
+  return {
+    async probe(): Promise<ProbeResult> {
+      try {
+        const timeout = AbortSignal.timeout(3000);
+        const limit = signal ? AbortSignal.any([signal, timeout]) : timeout;
+        const credential = { ...(await stored(true)) };
+        const answer = await retryRead(credential, (t) =>
+          http.capabilities(t, limit),
+        );
+        if (answer.kind === "refused")
+          return {
+            kind: answer.code.startsWith("AUTH_")
+              ? "sign_in_ended"
+              : "unavailable",
+          };
+        if (
+          answer.kind === "supported" &&
+          carriesToken(answer.value, credential.token)
+        )
+          return { kind: "unsupported" };
+        return answer;
+      } catch (error) {
+        return { kind: ended(error) ? "sign_in_ended" : "unavailable" };
+      }
+    },
+    async send(
+      call: StoredCommand,
+      guard: EditGuard,
+      validate: (result: unknown) => boolean,
+    ): Promise<EditResult> {
+      let sent = false;
+      try {
+        const { token, device } = await stored();
+        const { requestId, op, input } = call;
+        if (
+          !["issue.create", "issue.comment", "memory.add"].includes(op) ||
+          typeof guard?.epoch !== "string" ||
+          !/^sha256:[a-f0-9]{64}$/.test(guard.epoch) ||
+          !Number.isSafeInteger(guard.deadline) ||
+          guard.deadline < 0
+        )
+          return { kind: "refused" };
+        const context = contextFor(call.context, device);
+        if (signal?.aborted) return { kind: "not_reached" };
+        sent = true;
+        const answer = await http.command(
+          token,
+          {
+            requestId,
+            op,
+            input,
+            context,
+            guard: { epoch: guard.epoch, deadline: guard.deadline },
+          },
+          signal,
+        );
+        if (answer.kind === "refused") {
+          if (answer.code === "AUTH_FORBIDDEN") return { kind: "refused" };
+          if (answer.code.startsWith("AUTH_")) return { kind: "sign_in_ended" };
+          return {
+            kind: ["INTERNAL", "UNAVAILABLE", "RATE_LIMITED"].includes(
+              answer.code,
+            )
+              ? "unknown"
+              : "refused",
+          };
+        }
+        if (
+          answer.kind !== "ok" ||
+          carriesToken(answer.result, token) ||
+          !validate(answer.result)
+        )
+          return { kind: "unknown" };
+        return { kind: "accepted", result: answer.result };
+      } catch (error) {
+        if (sent) return { kind: "unknown" };
+        return { kind: ended(error) ? "sign_in_ended" : "not_reached" };
+      }
+    },
   };
 }

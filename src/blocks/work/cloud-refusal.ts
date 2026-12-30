@@ -1,3 +1,4 @@
+import type { HomeCapabilities, EditGuard } from "../../ports/cloud-http.ts";
 import type { AmbientContext } from "../../generated/types.ts";
 
 export interface CommandWire {
@@ -133,3 +134,11 @@ export const safeCloudCommands: readonly string[] = Object.freeze([
   "cloud.block-show",
   "cloud.head-show",
 ]);
+export function guardConflict(
+  guard: EditGuard,
+  home: HomeCapabilities,
+): { kind: "epoch_changed" | "deadline_passed" } | undefined {
+  if (guard.epoch !== home.epoch) return { kind: "epoch_changed" } as const;
+  if (home.now >= guard.deadline) return { kind: "deadline_passed" } as const;
+  return undefined;
+}
