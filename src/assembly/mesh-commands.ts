@@ -367,8 +367,9 @@ const trust: Run = async (args, { request, paths }) => {
       "INPUT_CONFLICT",
       `${before.nodeId} is already trusted with other details. Nothing was changed. Add --replace to replace them.`,
     );
+  const toolsEnabled = readMeshTools(deviceRoot)?.enabled === true;
   const ask = (format: (text: string) => string) =>
-    `${before ? "Replace the trusted device" : "Trust the device"} ${format(String(name))} with role ${String(role)} and key ${key}. ${route.words ? `This device reaches it by ${route.kind}: ${format(route.words)}. ` : ""}It can ask this device for its status and copy the files you offer it while this device listens. When file listing is on it can also list any folder you can access.`;
+    `${before ? "Replace the trusted device" : "Trust the device"} ${format(String(name))} with role ${String(role)} and key ${key}. ${route.words ? `This device reaches it by ${route.kind}: ${format(route.words)}. ` : ""}It can ask this device for its status and copy the files you offer it while this device listens. When file listing is on it can also list any folder you can access.${config.settings ? " It can fetch committed settings and their history." : ""}${toolsEnabled ? " It can use shared tools." : ""}`;
   const approval = await paths.attendedApproval?.(
     ask(String),
     ask(quoteDisplayText),
@@ -380,7 +381,10 @@ const trust: Run = async (args, { request, paths }) => {
       { repair: "Run forge mesh trust yourself in a terminal and confirm it." },
     );
   await withMeshLock(deviceRoot, () => {
-    if (!isDeepStrictEqual(readMeshNodeConfig(deviceRoot), config))
+    if (
+      !isDeepStrictEqual(readMeshNodeConfig(deviceRoot), config) ||
+      (readMeshTools(deviceRoot)?.enabled === true) !== toolsEnabled
+    )
       refuse(
         "INPUT_CONFLICT",
         "The mesh settings changed while you were confirming. Run it again.",

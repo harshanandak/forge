@@ -1,4 +1,10 @@
-import { enableTools, listenLimits } from "../../src/assembly/mesh-commands.ts";
+import { meshIdentity } from "../../src/assembly/mesh-identity.ts";
+import trustSchema from "../../src/blocks/mesh/schemas/trust-input.json" with { type: "json" };
+import {
+  enableTools,
+  foreground,
+  listenLimits,
+} from "../../src/assembly/mesh-commands.ts";
 import { askTools, toolsPrefix } from "../../src/assembly/mesh-tool-request.ts";
 import type { DeviceConnection } from "../../src/assembly/artifact-transfer/connect.ts";
 import { checkCall, validateRules } from "../../src/assembly/tool-guard.ts";
@@ -192,6 +198,62 @@ test.if(process.platform === "linux")(
 );
 
 const server = { name: "desk", program: process.execPath, args: [] };
+test("mesh trust names only enabled settings and tool access", async () => {
+  const fleet = devices();
+  try {
+    const { root } = fleet.device("desk");
+    await meshIdentity(root).acquire();
+    const key = generateKeyPairSync("ed25519")
+      .publicKey.export({ type: "spki", format: "der" })
+      .toString("base64");
+    const op = "mesh.trust";
+    for (const settings of [false, true]) {
+      writeMeshNodeConfig(root, {
+        v: 1,
+        nodeId: "desk",
+        role: "hub",
+        peers: [],
+        ...(settings && { settings: root }),
+      });
+      for (const tools of [false, true]) {
+        writeMeshTools(root, server, tools);
+        let question = "";
+        await expect(
+          foreground.get(op)!(
+            {
+              schemaVersion: "forge.invocation/1",
+              requestId: "trust",
+              op,
+              input: { name: "laptop", role: "worker", key },
+              caller: "human",
+              context: {
+                actor: { kind: "human", id: "owner" },
+                device: { id: root },
+              },
+            },
+            { ...candidate(op), inputSchema: trustSchema },
+            {
+              root,
+              stateRoot: root,
+              manifestRoot: root,
+              deviceRoot: root,
+              attendedApproval: (ask, display) => {
+                question = display ?? ask;
+                return Promise.resolve(undefined);
+              },
+            },
+          ),
+        ).rejects.toThrow(/Only a person/);
+        expect(
+          question.includes("fetch committed settings and their history"),
+        ).toBe(settings);
+        expect(question.includes("use shared tools")).toBe(tools);
+      }
+    }
+  } finally {
+    fleet.remove();
+  }
+}, 10000);
 test("sensitive flag values are refused without disclosure", () => {
   for (const name of [
     "password",
