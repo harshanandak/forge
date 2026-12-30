@@ -226,6 +226,7 @@ function writeOccurrence(
   input: ReportInput,
   services: ReportServices,
   write: (prepared: PreparedCapture) => void,
+  retry = true,
 ): { fingerprint: string; count: number; promotion: "unpromoted" } {
   let prefetched:
     { readonly record: ReturnType<ReportServices["state"]["get"]> } | undefined;
@@ -236,7 +237,8 @@ function writeOccurrence(
       write(prepared);
       return { fingerprint: key, count: value.count, promotion: "unpromoted" };
     } catch (error) {
-      if (attempt > 0 || capped || !isRevisionConflict(error)) throw error;
+      if (attempt > 0 || capped || !retry || !isRevisionConflict(error))
+        throw error;
       const latest = services.state.get(key);
       if ((latest?.revision ?? 0) === expectRevision) throw error;
       prefetched = { record: latest };
@@ -248,13 +250,18 @@ export function recordOccurrence(
   input: ReportInput,
   services: ReportServices,
 ): { fingerprint: string; count: number; promotion: "unpromoted" } {
-  return writeOccurrence(input, services, ({ capped, ...occurrence }) => {
-    if (capped) return;
-    if (!services.state.host.saveDebug?.(occurrence))
-      services.state.put(occurrence.key, occurrence.value, {
-        expectRevision: occurrence.expectRevision,
-      });
-  });
+  return writeOccurrence(
+    input,
+    services,
+    ({ capped, ...occurrence }) => {
+      if (capped) return;
+      if (!services.state.host.saveDebug?.(occurrence))
+        services.state.put(occurrence.key, occurrence.value, {
+          expectRevision: occurrence.expectRevision,
+        });
+    },
+    services.state.host.saveDebug === undefined,
+  );
 }
 
 export function recordOccurrenceWith(

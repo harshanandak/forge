@@ -730,6 +730,69 @@ test("forge-1964 recordOccurrence does not retry non-conflict errors", () => {
   expect(put).toHaveBeenCalledTimes(1);
 });
 
+test("forge-1964 recordOccurrence does not retry after saveDebug when the write may have landed", () => {
+  const fingerprint = expectedFingerprint("Debug conflict row");
+  for (const scenario of ["lost-ack", "competing-rollback"] as const) {
+    let row = {
+      value: { fingerprint, count: 1, firstSeen: at, lastSeen: at },
+      revision: 1,
+    };
+    const saveDebug = mock<
+      NonNullable<ReportServices["state"]["host"]["saveDebug"]>
+    >((occurrence) => {
+      if (scenario === "lost-ack") {
+        row = {
+          value: occurrence.value,
+          revision: row.revision + 1,
+        };
+      } else {
+        row = {
+          value: { fingerprint, count: 2, firstSeen: at, lastSeen: at },
+          revision: 2,
+        };
+      }
+      return false;
+    });
+    const put = mock<ReportServices["state"]["put"]>((_key, value, options) => {
+      if (options.expectRevision !== row.revision) throw revisionConflict();
+      row = {
+        value: value as typeof row.value,
+        revision: row.revision + 1,
+      };
+      return { key: fingerprint, ...row, updatedAt: at } as never;
+    });
+    let gets = 0;
+    expect(() =>
+      recordOccurrence(
+        { message: "Debug conflict row" },
+        {
+          crypto: {
+            sha256: (text) => createHash("sha256").update(text).digest("hex"),
+          },
+          state: {
+            host: {
+              labels: [],
+              context: {},
+              now: () => Date.parse(at),
+              saveDebug,
+            },
+            get: () => {
+              gets += 1;
+              return row as never;
+            },
+            put,
+          },
+        },
+      ),
+    ).toThrow("REVISION_CONFLICT");
+    expect(gets).toBe(1);
+    expect(saveDebug).toHaveBeenCalledTimes(1);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(row.revision).toBe(2);
+    expect(row.value.count).toBe(2);
+  }
+});
+
 test("forge-1963 keeps Support UTF-8 and Support UTF-16 as separate report rows", () => {
   const rows = new Map<string, { value: unknown; revision: number }>();
   const services: ReportServices = {
