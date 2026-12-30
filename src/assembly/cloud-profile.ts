@@ -821,6 +821,7 @@ export function credentialStore(
     strict = false,
     heal = false,
     warnOnRepair = false,
+    applied?: (name: string) => void,
   ): States {
     const valid: States = {};
     let read = false;
@@ -842,6 +843,7 @@ export function credentialStore(
         Object.hasOwn(all, change.name) &&
         fingerprint(all[change.name]!) === change.fingerprint
       ) {
+        applied?.(change.name);
         if (change.state === null) delete file.entries[change.name];
         else file.entries[change.name] = change.state;
       }
@@ -961,7 +963,7 @@ export function credentialStore(
       const secret = enrollment?.privateKey
         ? JSON.stringify([entry.token, enrollment.privateKey])
         : entry.token;
-      if (enrollment) staged?.push(name);
+      staged?.push(name);
       const put = await handleStore.set(name, secret);
       if (unavailableOf(put)) return undefined;
       const back = await handleStore.get(name);
@@ -1005,8 +1007,26 @@ export function credentialStore(
   > {
     const nextCredentials = await referenced(credentials, staged);
     if (nextCredentials === undefined) return undefined;
-    const nextProjects = await referenced(projects);
+    const nextProjects = await referenced(projects, staged);
     if (nextProjects === undefined) return undefined;
+    if (
+      Object.entries(previousCredentials).some(
+        ([name, entry]) =>
+          nextCredentials[name] &&
+          entry.token !== nextCredentials[name].token &&
+          inlineCloudToken(entry.token, entry.id),
+      )
+    ) {
+      let applied: string | undefined;
+      const states = renewals(loadAll(), true, true, false, (name) => {
+        applied = name;
+      });
+      if (
+        applied &&
+        previousCredentials[applied]?.token !== nextCredentials[applied]?.token
+      )
+        writeStates(states);
+    }
     const keep = new Set([
       ...refHandles(nextCredentials),
       ...refHandles(nextProjects),
@@ -1065,7 +1085,10 @@ export function credentialStore(
     await dropStaged(names);
   }
 
-  async function dropStaged(names: readonly string[]): Promise<void> {
+  async function dropStaged(
+    names: readonly string[],
+    fresh = false,
+  ): Promise<void> {
     if (handleStore === undefined || !names.length) return;
     let used: Set<string>;
     try {
@@ -1073,8 +1096,18 @@ export function credentialStore(
       const projectsText = files.read(PROJECT_CREDENTIAL_FILE);
       const projects =
         projectsText === undefined ? {} : parseProjectFile(projectsText);
-      const states = renewals(all, true);
       used = new Set([...refHandles(all), ...refHandles(projects)]);
+      let states: States;
+      try {
+        states = renewals(all, true);
+      } catch {
+        const owners = new Set(Object.values(all).map((entry) => entry.id));
+        for (const name of names) {
+          const id = TOKEN_REFERENCE.exec(HANDLE_HEAD + name)?.[1];
+          if (!fresh && (!id || owners.has(id))) used.add(name);
+        }
+        states = {};
+      }
       for (const [name, state] of Object.entries(states)) {
         const handle =
           state.pending === undefined
@@ -1437,7 +1470,7 @@ export function credentialStore(
           committed = true;
           await bestEffortCleanup(prepared.superseded);
         } finally {
-          if (!committed) await dropStaged(staged);
+          if (!committed) await dropStaged(staged, true);
         }
       });
     },
@@ -1840,7 +1873,7 @@ export function credentialStore(
           await bestEffortCleanup(prepared.superseded);
         return bound;
       } finally {
-        if (!committed) await dropStaged(staged);
+        if (!committed) await dropStaged(staged, true);
       }
     });
   }
