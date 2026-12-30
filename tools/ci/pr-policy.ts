@@ -14,7 +14,7 @@ const security = config.values.lanes.tiers.security.map(
 const privileged =
   /(?:^|[/. _-])(?:release|publish|signing|sign|sign-in|signin|login|logout|oauth|credentials?|cloud-profile|cloud-refresher|device-renewal|rights?|auth|authentication|authorization|access|permissions?|acl|grants?|oidc|identity-mint|guards?)(?:[/. _-]|$)/i;
 const sensitive =
-  /(?:^|[/. _-])(?:secrets?|trust|sqlite|state|storage|migrations?)(?:[/. _-]|$)/i;
+  /(?:^|[/. _-])(?:secrets?|trust|sqlite|state|storage|migrations?|migrate|tokens?|stores?|outbox|durable|private|kms|seal|reseal|backup|restore|export|import|journals?|keys?|lease|authority|audit|redact|vault|envelope|snapshot|deks?|buckets?)(?:[/. _-]|$)/i;
 const lock =
   /(?:\.lockb?|(?:package-lock|npm-shrinkwrap)\.json|pnpm-lock\.yaml)$/;
 const platform =
@@ -59,6 +59,7 @@ const areas = new Set([
   "templates",
   "tools",
 ]);
+const hiddenRoots = new Set([".forge", ".github"]);
 
 function decreases(before: unknown, after: unknown): boolean {
   if (typeof before === "number")
@@ -109,7 +110,18 @@ export function prPolicy(base: string, head: string, cwd = process.cwd()) {
     });
   const start = git("merge-base", base, head).trim();
   const records = git(
+    "-c",
+    "core.quotePath=false",
+    "-c",
+    "diff.noprefix=false",
+    "-c",
+    "diff.relative=false",
+    "-c",
+    "diff.renames=false",
+    "-c",
+    "diff.mnemonicPrefix=false",
     "diff",
+    "--no-relative",
     "--no-ext-diff",
     "--no-renames",
     "--raw",
@@ -169,12 +181,18 @@ export function prPolicy(base: string, head: string, cwd = process.cwd()) {
       path.startsWith("docs/");
     const test = /(^|\/)(tests?|__tests__)\/|\.(test|spec)\./.test(path);
     if (
-      /^(?:\.github|\.forge|tools\/checks)\//.test(path) ||
+      /^(?:\.github|\.forge|tools\/(?:checks|lint|gen))\//.test(path) ||
       (/^tools\/ci\//.test(path) &&
         !/^tools\/ci\/(?:node-sensitive\.ts|timings\.json)$/.test(path))
     )
       owner("protected", path);
     if (/^tools\/(ci-|workflows\/(?:pr-preflight|ci-))/.test(path))
+      owner("protected", path);
+    if (
+      /^(?:bunfig\.toml|tools\/(?:bun-builtin\.ts|bun-lint-version\.json|check-admit\.ts|git-executable\.ts)|test\/(?:structure\/(?:fixtures\/no-comments-break\.patch|no-comments\.integration\.test\.ts)|support\/project-temp\.ts))$/.test(
+        path,
+      )
+    )
       owner("protected", path);
     if (
       path.startsWith("test/structure/") &&
@@ -219,7 +237,7 @@ export function prPolicy(base: string, head: string, cwd = process.cwd()) {
     } else if (root === "src" && layer) {
       if (!srcFiles.has(layer)) flag("unknown", path);
     } else if (root && areas.has(root)) systems.add(root);
-    else if (root && !/^\..+$/.test(root)) flag("unknown", path);
+    else if (!hiddenRoots.has(root ?? "")) flag("unknown", path);
   }
   if (blobs.size || records.at(-1) !== "") throw new Error("Incomplete diff");
   if (nonTestLines > 300) flags.add("lines");

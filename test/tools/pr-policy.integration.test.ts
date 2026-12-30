@@ -308,3 +308,232 @@ test("PR policy flags unknown root and src files and counts every area", () => {
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+test("PR policy flags token, store and migration paths", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "pr-policy-storage-"));
+  const git = (...args: string[]) =>
+    execFileSync(gitExecutable(), args, { cwd, encoding: "utf8" }).trim();
+  const write = (path: string, data: string) => {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), data);
+  };
+  const commit = () => {
+    git("add", "-A");
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-qm",
+      "fixture",
+    );
+    return git("rev-parse", "HEAD");
+  };
+  try {
+    git("init", "-q");
+    write("docs/keep.md", "keep");
+    const base = commit();
+    let previous = base;
+    const next = () => {
+      const head = commit();
+      const result = prPolicy(previous, head, cwd);
+      previous = head;
+      return result;
+    };
+    for (const path of [
+      "src/assembly/private-token.ts",
+      "cloud/src/token-session.ts",
+      "cloud/src/store.ts",
+      "src/assembly/remote-migrate.ts",
+      "cloud/src/v3-store.ts",
+      "src/assembly/command-outbox.ts",
+      "src/assembly/stream-outbox.ts",
+      "src/adapters/fs/durable-io.ts",
+      "src/ports/private-files.ts",
+      "cloud/src/tokens.ts",
+      "cloud/src/v3-tokens.ts",
+      "cloud/src/adapters/aws-kms/index.ts",
+      "cloud/src/customer-key-wrap.ts",
+      "cloud/src/v3-seal.ts",
+      "cloud/src/v3-reseal.ts",
+      "cloud/src/stream-backup.ts",
+      "src/assembly/serve/backup.ts",
+      "cloud/src/v3-restore.ts",
+      "cloud/src/v3-export.ts",
+      "cloud/src/v3-import.ts",
+    ]) {
+      write(path, "export const value = 1;\n");
+      const result = next();
+      expect(result.class).not.toBe("clean");
+      expect(result.reasons).toContain("security");
+      expect(result.files?.security).toContain(path);
+    }
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("PR policy ignores git path and rename settings from a subfolder", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "pr-policy-git-config-"));
+  const git = (...args: string[]) =>
+    execFileSync(gitExecutable(), args, { cwd, encoding: "utf8" }).trim();
+  const write = (path: string, data: string) => {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), data);
+  };
+  const commit = () => {
+    git("add", "-A");
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-qm",
+      "fixture",
+    );
+    return git("rev-parse", "HEAD");
+  };
+  try {
+    git("init", "-q");
+    write("sub/keep.txt", "keep");
+    write("src/core/keep.ts", "export const value = 1;\n");
+    write("src/core/old.ts", "export const old = 1;\n");
+    const base = commit();
+    write("src/core/keep.ts", "export const value = 2;\n");
+    write("src/core/\u00e9.ts", "export const value = 3;\n");
+    git("mv", "src/core/old.ts", "src/core/new.ts");
+    const head = commit();
+    git("config", "diff.relative", "true");
+    git("config", "diff.noprefix", "true");
+    git("config", "core.quotePath", "true");
+    git("config", "diff.renames", "true");
+    expect(prPolicy(base, head, join(cwd, "sub"))).toMatchObject({
+      class: "clean",
+      reasons: [],
+      nonTestLines: 5,
+      subsystems: ["src/core"],
+    });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("PR policy treats guard inputs as owner", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "pr-policy-guards-"));
+  const git = (...args: string[]) =>
+    execFileSync(gitExecutable(), args, { cwd, encoding: "utf8" }).trim();
+  const write = (path: string, data: string) => {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), data);
+  };
+  const commit = () => {
+    git("add", "-A");
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-qm",
+      "fixture",
+    );
+    return git("rev-parse", "HEAD");
+  };
+  try {
+    git("init", "-q");
+    write("docs/keep.md", "keep");
+    const base = commit();
+    let previous = base;
+    const next = () => {
+      const head = commit();
+      const result = prPolicy(previous, head, cwd);
+      previous = head;
+      return result;
+    };
+    for (const path of [
+      ".github/workflows/ci.yml",
+      ".forge/config.yaml",
+      "bunfig.toml",
+      "tools/bun-builtin.ts",
+      "tools/bun-lint-version.json",
+      "tools/check-admit.ts",
+      "tools/checks/no-comments.ts",
+      "tools/git-executable.ts",
+      "tools/lint/no-comments.ts",
+      "tools/gen/types.ts",
+      "test/structure/no-comments.integration.test.ts",
+      "test/structure/fixtures/no-comments-break.patch",
+      "test/support/project-temp.ts",
+    ]) {
+      write(path, "guard\n");
+      const result = next();
+      expect(result.class).toBe("owner");
+      expect(result.reasons).toContain("protected");
+      expect(result.files?.protected).toContain(path);
+    }
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("PR policy flags unknown hidden root folders and unrecognised paths", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "pr-policy-hidden-"));
+  const git = (...args: string[]) =>
+    execFileSync(gitExecutable(), args, { cwd, encoding: "utf8" }).trim();
+  const write = (path: string, data: string) => {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), data);
+  };
+  const commit = () => {
+    git("add", "-A");
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-qm",
+      "fixture",
+    );
+    return git("rev-parse", "HEAD");
+  };
+  try {
+    git("init", "-q");
+    write("docs/keep.md", "keep");
+    const base = commit();
+    let previous = base;
+    const next = () => {
+      const head = commit();
+      const result = prPolicy(previous, head, cwd);
+      previous = head;
+      return result;
+    };
+    for (const path of [
+      ".custom/runtime.ts",
+      ".custom-root",
+      "unknown/runtime.ts",
+      "src/unknown.ts",
+      "src/components/runtime.ts",
+    ]) {
+      write(path, "a");
+      expect(next()).toMatchObject({
+        class: "flagged",
+        reasons: ["unknown"],
+        files: { unknown: [path] },
+      });
+    }
+    write(".forge/a", "a");
+    write(".github/workflows/ci.yml", "a");
+    expect(next()).toMatchObject({
+      class: "owner",
+      reasons: ["protected"],
+      files: {
+        protected: [".forge/a", ".github/workflows/ci.yml"],
+      },
+    });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 30_000);
