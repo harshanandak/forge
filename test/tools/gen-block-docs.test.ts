@@ -1,5 +1,12 @@
+import { writeRouter } from "../../tools/gen/router.ts";
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  existsSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkBlockDocsIn } from "../../tools/gen/block-docs.ts";
@@ -62,3 +69,13 @@ test("gen refuses a block whose docs omit a declared operation", () => {
 test("every real block's docs pass the same check", () => {
   expect(() => checkBlockDocsIn()).not.toThrow();
 }, 30_000);
+
+test("generation omits the router when its source block is absent", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-no-router-"));
+  try {
+    await writeRouter(root);
+    expect(existsSync(join(root, "blocks/routing/index.cjs"))).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 5000);

@@ -10,51 +10,28 @@ export const QUOTA_HOT_WINDOW_ELAPSED_PCT: number = 70;
 export const QUOTA_HOT_PACE_RATIO: number = 1.15;
 export const QUOTA_SURPLUS_PACE_RATIO: number = 0.8;
 
-export type QuotaPool = {
-  readonly usedPct?: number;
-  readonly windowElapsedPct?: number;
-  readonly resetsAt?: string;
-  readonly cooldownUntil?: string;
-  readonly observedAt?: string;
-};
-
-export type QuotaSnapshot = {
-  readonly schemaVersion: typeof QUOTA_SNAPSHOT_SCHEMA_VERSION;
-  readonly observedAt: string;
-  readonly pools: Readonly<Record<string, QuotaPool>>;
-};
-
-export type PoolTarget = {
-  readonly provider: string;
-  readonly model: string;
-  readonly pool?: string;
-};
-
-export type PoolState = "exhausted" | "hot" | "surplus" | "normal" | "unknown";
-
-export type PoolClassification = {
-  readonly state: PoolState;
-  readonly paceRatio?: number;
-  readonly restoreAt?: string;
-};
-
-export type SnapshotParse = {
-  readonly snapshot?: QuotaSnapshot;
-  readonly warning?: string;
-};
-
-export type PaceSize = "small" | "normal" | "hard";
-export type PaceAction = "kept" | "promoted" | "demoted" | "excluded";
-
-export type PaceCandidate = PoolTarget & {
-  readonly state: PoolState;
-  readonly paceRatio?: number;
-  readonly usedPct?: number;
-  readonly windowElapsedPct?: number;
-  readonly restoreAt?: string;
-  readonly action: PaceAction;
-};
-
+import type {
+  QuotaPool,
+  QuotaSnapshot,
+  PoolTarget,
+  PoolClassification,
+  SnapshotParse,
+  PaceSize,
+  PaceCandidate,
+  PoolState,
+  PaceAction,
+} from "../../contract/routing.ts";
+export type {
+  QuotaPool,
+  QuotaSnapshot,
+  PoolTarget,
+  PoolState,
+  PoolClassification,
+  SnapshotParse,
+  PaceSize,
+  PaceAction,
+  PaceCandidate,
+} from "../../contract/routing.ts";
 export type PacedChain<T extends PoolTarget> = {
   readonly chain: T[];
   readonly candidates: PaceCandidate[];

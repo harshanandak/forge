@@ -1,6 +1,8 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { writeGenerated } from "./write.ts";
 export async function writeRouter(root: string): Promise<void> {
+  if (!existsSync(join(root, "src/blocks/routing"))) return;
   const result = await Bun.build({
     entrypoints: [join(import.meta.dirname, "router-entry.ts")],
     target: "node",
