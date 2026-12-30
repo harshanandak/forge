@@ -170,6 +170,7 @@ export async function verifyStartGrant(
   expected: StartExpectation,
   now: number,
   onClockDifference?: (seconds: number) => void,
+  onExpired?: () => void,
 ): Promise<boolean> {
   const decoded = decodeStartGrant(raw);
   if (!decoded) return false;
@@ -182,7 +183,11 @@ export async function verifyStartGrant(
       .catch(() => false))
   ))
     return false;
-  if (now < g.issuedAt - clockSkewMs || now >= g.expiresAt + clockSkewMs) {
+  if (now >= g.expiresAt + clockSkewMs) {
+    onExpired?.();
+    return false;
+  }
+  if (now < g.issuedAt - clockSkewMs) {
     onClockDifference?.(Math.round(Math.abs(now - g.issuedAt) / 1000));
     return false;
   }
