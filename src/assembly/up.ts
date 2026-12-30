@@ -73,11 +73,16 @@ const addUnique = (out: string[], items: readonly string[]) => {
   for (const x of items) if (!out.includes(x)) out.push(x);
 };
 
-function templateNextStep(template: string): string {
+function templateNextStep(reference: string): string {
+  const template = reference.startsWith("-") ? `./${reference}` : reference;
   if (/^[\w.][\w./@+-]*$/u.test(template))
     return `forge up --template ${template}`;
-  if (/^[\w.@][\w./@+ \\-]*$/u.test(template) && !template.endsWith("\\"))
-    return `forge up --template '${template}'`;
+  if (
+    /^[\w.@][\w./@+ \\-]*$/u.test(template) &&
+    !template.endsWith("\\") &&
+    !template.includes("\\\\")
+  )
+    return `forge up --template "${template}"`;
   return "Run forge up with the same template";
 }
 

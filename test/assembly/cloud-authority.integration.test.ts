@@ -1063,7 +1063,7 @@ test("connected issue show resolves a prefix used before the project was renamed
     expect(r.net.calls[0]?.body).toMatchObject({ input: { id: "alpha-1" } });
   }));
 
-test("connected issue show explains an unknown prefix after cloud refusal", () =>
+test("connected issue show does not assume why the cloud refused an earlier prefix", () =>
   using(
     { config: renamedProject, steps: [() => refusing("INPUT_INVALID")] },
     async (r) => {
@@ -1075,8 +1075,7 @@ test("connected issue show explains an unknown prefix after cloud refusal", () =
         ok: false,
         error: {
           code: "INPUT_INVALID",
-          message:
-            "Unknown id prefix alpha in alpha-1; this project's ids carry beta",
+          message: "If alpha was never a prefix of this project, try beta-1",
         },
       });
       expect(r.net.calls).toHaveLength(1);

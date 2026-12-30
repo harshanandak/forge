@@ -14,7 +14,7 @@ export function checkConnectedIssueId(
     });
   const given = match[1]!.toLowerCase();
   return known && given !== prefix
-    ? `Unknown id prefix ${given} in ${id}; this project's ids carry ${prefix}`
+    ? `If ${given} was never a prefix of this project, try ${prefix}-${match[2]}`
     : undefined;
 }
 

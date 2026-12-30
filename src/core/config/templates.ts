@@ -346,7 +346,9 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
           ? '\nOther source forms: {"path": "<dir>"} or {"package": "<name>"}.'
           : "";
         const retry = /^[a-z0-9_./@+-]+$/iu.test(reference)
-          ? reference
+          ? reference.startsWith("-")
+            ? `./${reference}`
+            : reference
           : "<template>";
         return `Example (replace the value with your project's setting):\n    ${example}\nThen retry template import with the new revision returned by config apply:\n    forge template import ${retry} --expect-revision <revision>${sourceForms}`;
       };

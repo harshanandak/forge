@@ -654,10 +654,19 @@ test("forge up --check keeps the selected template in the next step", async () =
       "forge up --template templates/custom.yaml",
     );
     expect(await next("@publisher/custom")).toBe(
-      "forge up --template '@publisher/custom'",
+      'forge up --template "@publisher/custom"',
     );
     expect(await next("templates/my custom.yaml")).toBe(
-      "forge up --template 'templates/my custom.yaml'",
+      'forge up --template "templates/my custom.yaml"',
+    );
+    expect(await next("templates\\custom.yaml")).toBe(
+      'forge up --template "templates\\custom.yaml"',
+    );
+    expect(await next("templates\\\\custom.yaml")).toBe(
+      "Run forge up with the same template",
+    );
+    expect(await next("--starter.yaml")).toBe(
+      "forge up --template ./--starter.yaml",
     );
     expect(await next("unsafe\nname")).toBe(
       "Run forge up with the same template",
