@@ -49,6 +49,7 @@ export function registerHosted(enabled: {
       : undefined,
     submission: feedback,
     structuredError: (op: string) => op === feedback?.tool.op,
+    reserved: [FEEDBACK_TOOL].flatMap((tool) => [tool.name, tool.op]),
     tools: feedback ? [feedback.tool] : [],
   };
 }

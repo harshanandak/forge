@@ -8,17 +8,11 @@ import {
 import { hosted } from "./hosted-registration.ts";
 import {
   LIST_PROJECTS_TOOL,
-  MCP_TOOLS,
   mcpCommandBody,
-  PROJECT_PREFLIGHT_TOOL,
   withProjectParameter,
   type McpTool,
 } from "./mcp-read.ts";
-import {
-  BLOCK_TOOLS,
-  customBlockTools,
-  type CustomBlockTarget,
-} from "./mcp-blocks.ts";
+import { customBlockTools, type CustomBlockTarget } from "./mcp-blocks.ts";
 import {
   CATALOG_TOOL_NAMES,
   compactProfileTools,
@@ -36,7 +30,6 @@ import {
   notModifiedResponse,
   weakEtag,
 } from "./mcp-etag.ts";
-import { MEMORY_TOOLS } from "./mcp-memory.ts";
 import { compareVersions, type BlockValue } from "./v3-block.ts";
 import {
   PROMPT_METHODS,
@@ -168,15 +161,15 @@ const PINNED_WRITE_NAMES: ReadonlySet<string> = new Set(
     (tool) => tool.name,
   ),
 );
-const STATIC_TOOL_NAMES: ReadonlySet<string> = new Set(
-  [
-    ...MCP_TOOLS,
-    ...MEMORY_TOOLS,
-    ...BLOCK_TOOLS,
-    PROJECT_PREFLIGHT_TOOL,
-    ...hosted.tools,
-  ].map((tool) => tool.name),
-);
+export function reservedToolNames(
+  registration: typeof hosted,
+): ReadonlySet<string> {
+  return new Set([
+    ...PINNED_TOOLS.flatMap((tool) => [tool.name, tool.op]),
+    ...registration.reserved,
+  ]);
+}
+const STATIC_TOOL_NAMES = reservedToolNames(hosted);
 
 const UNIFIED_TOOLS: readonly McpTool[] = [
   LIST_PROJECTS_TOOL,
@@ -656,9 +649,7 @@ export async function clerkMcpRoute(
           ? peeked.method === "tools/call" &&
             peeked.name !== undefined &&
             CATALOG_TOOL_NAMES.has(peeked.name) &&
-            !PINNED_ALL_TOOLS.some(
-              (tool) => tool.name === peeked.op || tool.op === peeked.op,
-            )
+            (typeof peeked.op !== "string" || !staticNames.has(peeked.op))
           : peeked.method === "tools/list" ||
             (peeked.method !== undefined &&
               (SKILL_RESOURCE_METHODS.has(peeked.method) ||

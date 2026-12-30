@@ -1,8 +1,16 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { hostedMcpTools } from "../../cloud/src/clerk-mcp.ts";
+import {
+  hostedMcpTools,
+  reservedToolNames,
+} from "../../cloud/src/clerk-mcp.ts";
 import { registerHosted } from "../../cloud/src/hosted-registration.ts";
 import { PINNED_MCP_TOOLS } from "../../cloud/src/mcp-pinned-tools.ts";
+import { customBlockTools } from "../../cloud/src/mcp-blocks.ts";
+import {
+  LIST_PROJECTS_TOOL,
+  withProjectParameter,
+} from "../../cloud/src/mcp-read.ts";
 import { mcpRpc } from "../../cloud/src/mcp-rpc.ts";
 
 test("shipped pinned and unified descriptors match the pre-registration bytes", () => {
@@ -17,6 +25,65 @@ test("shipped pinned and unified descriptors match the pre-registration bytes", 
     "90bc771e4ef383eade6015be9e94d444ab15de46cfbdecfa585bc0097065eb1a",
   );
 }, 5000);
+
+for (const surface of ["pinned", "unified"] as const) {
+  test(
+    surface + " keeps omitted feedback unavailable to custom blocks",
+    async () => {
+      const registration = registerHosted({ routing: true, feedback: false });
+      const builtins = [...PINNED_MCP_TOOLS, ...registration.tools];
+      const reserved = reservedToolNames(registration);
+      expect(reserved.has("feedback.submit")).toBe(true);
+      const custom = customBlockTools(
+        [
+          {
+            id: "submit",
+            version: "1.0.0",
+            digest: "test",
+            registeredAt: "",
+            updatedAt: "",
+            operations: ["feedback", "other"].map((name) => ({
+              name,
+              description: name,
+              inputSchema: { type: "object" },
+              readOnly: true,
+            })),
+          },
+        ],
+        reserved,
+      );
+      const tools =
+        surface === "pinned"
+          ? [...builtins, ...custom.tools]
+          : [LIST_PROJECTS_TOOL, ...builtins.map(withProjectParameter)];
+      const rpc = async (method: string, name?: string) =>
+        (
+          await mcpRpc(
+            new Request("https://forge.test/mcp", {
+              method: "POST",
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method,
+                params: { name, arguments: {} },
+              }),
+            }),
+            () => {
+              throw new Error("unexpected dispatch");
+            },
+            undefined,
+            { tools },
+          )
+        ).text();
+      expect([...custom.targets.keys()]).toEqual(["submit_other"]);
+      expect(await rpc("tools/list")).not.toContain("submit_feedback");
+      const unknown = await rpc("tools/call", "unknown");
+      expect(unknown).toContain("Unknown tool");
+      expect(await rpc("tools/call", "submit_feedback")).toBe(unknown);
+    },
+    5000,
+  );
+}
 
 for (const omitted of ["routing", "feedback"] as const) {
   test(
