@@ -1,3 +1,13 @@
+import {
+  storedControl,
+  activationStop,
+  replayResume,
+} from "./v3-control-record.ts";
+import type {
+  LaneControlGlobal,
+  LaneControlIssue,
+} from "../../src/hosted/families.ts";
+import { hosted } from "./hosted-registration.ts";
 import { HOSTED_ROUTING_TABLE } from "./hosted-routing-schema.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { dropV3ReadCaches } from "./v3-read-cache.ts";
@@ -5,12 +15,6 @@ import {
   isPublisherGrant,
   type TrustedPublisherGrant,
 } from "./v3-publisher.ts";
-import {
-  type LaneControlGlobal,
-  type LaneControlIssue,
-  readLaneControl,
-  transitionLaneControl,
-} from "../../src/blocks/work/lane-control.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { decideLease } from "../../src/contract/lease.ts";
 import {
@@ -1024,20 +1028,15 @@ function activationBytes(
   time: number,
 ) {
   const now = new Date(time).toJSON();
-  const stop = transitionLaneControl(
-    { version: 1, incarnation, epoch: 0, resumeAllEpoch: 0, stopAll: null },
-    undefined,
-    { action: "stop", scope: { all: true } },
-    { project: incarnation, policyIdentity: "restore.activate", now },
-  );
-  if (!stop.ok) throw unavailable();
+  const control = activationStop(incarnation, now);
+  if (!control) throw unavailable();
   return canonicalJson({
     format: COMMIT_FORMAT,
     operation: "restore.activate",
     restoreEpoch,
     sequence: coveredHead + 1,
     time,
-    control: stop.result.candidate.global,
+    control,
     events: [{ type: "lane.stop", actor: "restore", scope: "all", at: now }],
   });
 }
@@ -1195,7 +1194,7 @@ function foldActivation(db: SqlDatabase, image: V3Image, body: string) {
     sequence !== image.head + 1 ||
     typeof incarnation !== "string" ||
     typeof restoreEpoch !== "string" ||
-    !readLaneControl({ ...control, incarnation: restoreEpoch }, undefined).ok ||
+    !storedControl({ ...control, incarnation: restoreEpoch }) ||
     !Array.isArray(events) ||
     activationBytes(incarnation, restoreEpoch, sequence - 1, time) !== body ||
     !sealedAuthorityValid("control", "global", control) ||
@@ -1315,7 +1314,7 @@ function foldResume(
     throw unavailable();
   const raw = image.load("control", "global");
   const stopped =
-    raw === undefined || !readLaneControl(raw, undefined).ok
+    raw === undefined || !storedControl(raw)
       ? undefined
       : (raw as LaneControlGlobal);
   if (
@@ -1351,23 +1350,31 @@ function foldResume(
     storedCanonical(frame.events) !== canonicalJson(events)
   )
     throw unavailable();
-  const transition = transitionLaneControl(
-    stopped,
-    undefined,
-    { action: "resume", scope: { all: true } },
-    { project: stopped.incarnation, policyIdentity: approver, now: at },
-    {
-      status: "verified",
-      project: stopped.incarnation,
-      policyIdentity: approver,
-      scope: { all: true },
-      incarnation: stopped.incarnation,
-      epoch: stopped.epoch,
-      expiresAt: new Date(expiresAt).toISOString(),
-    },
-  );
-  if (!transition.ok) throw unavailable();
-  const resumed = transition.result.candidate.global;
+  const transition =
+    mode !== "live" && !hosted.workRecords
+      ? undefined
+      : hosted.records("work").lanes.transition(
+          stopped,
+          undefined,
+          { action: "resume", scope: { all: true } },
+          { project: stopped.incarnation, policyIdentity: approver, now: at },
+          {
+            status: "verified",
+            project: stopped.incarnation,
+            policyIdentity: approver,
+            scope: { all: true },
+            incarnation: stopped.incarnation,
+            epoch: stopped.epoch,
+            expiresAt: new Date(expiresAt).toISOString(),
+          },
+        );
+  const resumed =
+    transition === undefined
+      ? replayResume(stopped, at, new Date(expiresAt).toISOString())
+      : transition.ok
+        ? transition.result.candidate.global
+        : undefined;
+  if (!resumed) throw unavailable();
   if (!sealedAuthorityValid("control", "global", resumed)) throw unavailable();
   const writes: SlotWrite[] = [
     ["control", "global", { value: resumed }],
