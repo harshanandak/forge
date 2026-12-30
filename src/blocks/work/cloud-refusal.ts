@@ -62,6 +62,8 @@ export const REOPEN_DISABLED =
   "Reopening issues is switched off on this home (FORGE_HOME_REOPEN).";
 
 const reasonOperations = {
+  "guard.epoch_changed": [],
+  "guard.deadline_passed": [],
   "claim.reopen_disabled": ["issue.claim"],
   "intent.conflict": intentOperations as readonly string[],
   "intent.expired": intentOperations as readonly string[],
@@ -101,8 +103,11 @@ export function checkedCloudRefusalReason(
   code: string,
   op: string,
   intent = false,
+  guarded = false,
 ): CloudRefusalReasonId | undefined {
   if (!isCloudRefusalReasonId(id)) return undefined;
+  if (id === "guard.epoch_changed" || id === "guard.deadline_passed")
+    return guarded && code === "INPUT_CONFLICT" ? id : undefined;
   const keyed = id === "intent.conflict" || id === "intent.expired";
   if (keyed && !intent) return undefined;
   const expected =

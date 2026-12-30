@@ -105,6 +105,7 @@ export interface CommandPolicy {
     id: unknown,
     code: string,
     intent: boolean,
+    guarded: boolean,
   ) => string | undefined;
 }
 export type CommandResult =
@@ -120,6 +121,14 @@ export type CommandResult =
       readonly retryAfter?: number;
     } & RefusalDetails);
 export interface CloudHttp {
+  capabilities(
+    token: string,
+    signal?: AbortSignal,
+  ): Promise<
+    | { kind: "supported"; value: HomeCapabilities }
+    | { kind: "unsupported" }
+    | { kind: "refused"; code: string }
+  >;
   stream(
     token: string,
     route: "read" | "append",
@@ -151,6 +160,7 @@ export interface CloudHttp {
     token: string,
     body: {
       readonly requestId: string;
+      readonly guard?: EditGuard;
       readonly op: string;
       readonly input: unknown;
       readonly labelOrder?: readonly string[];
@@ -168,4 +178,13 @@ export interface CloudHttp {
     body: State.StateCommitRequest,
     signal?: AbortSignal,
   ): Promise<StateAnswer<State.StateCommitResult>>;
+}
+export interface HomeCapabilities {
+  readonly epoch: string;
+  readonly now: number;
+  readonly expiresAt: number;
+}
+export interface EditGuard {
+  readonly epoch: string;
+  readonly deadline: number;
 }

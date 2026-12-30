@@ -1,3 +1,10 @@
+import { createCloudHttp } from "../../src/adapters/http/index.ts";
+import {
+  createStoredEditClient,
+  cloudCommandPolicy,
+} from "../../src/assembly/cloud-state-client.ts";
+import { fromFailure } from "../../src/serve/errors.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import { expect, setSystemTime, test } from "bun:test";
 import { createV3Host } from "../../cloud/src/serve-bridge.ts";
 import { makeDatabase } from "./support.ts";
@@ -107,6 +114,60 @@ test("Home capabilities and guarded commands bind delivery to the authenticated 
       db.get = get;
     }
     expect(host.sync.info(db, seal)?.head).toBe(before.head);
+
+    const key = {
+      origin: "https://home.example",
+      project: call.project,
+      identity: "local",
+    };
+    const http = createCloudHttp({
+      ...key,
+      commandPolicy: cloudCommandPolicy,
+      fetch: async (_, init) => {
+        try {
+          const reply = await host.handler({
+            ...authenticated,
+            route: "command",
+            method: "POST",
+            body: init.body!,
+          });
+          return Response.json(reply.body, { status: reply.status });
+        } catch (error) {
+          if (!(error instanceof ForgeFailure)) throw error;
+          const reply = fromFailure(error);
+          return Response.json(reply.body, { status: reply.status });
+        }
+      },
+    });
+    const client = createStoredEditClient({
+      key,
+      http,
+      now: () => now,
+      credentials: {
+        lookup: () => ({
+          id: token.tokenId,
+          token: token.token,
+          device: token.device,
+        }),
+      },
+    });
+    const command = {
+      op: "issue.create",
+      input: { title: "Offline" },
+      context: { actor: { kind: "agent", id: "agent-1" } },
+    } as const;
+    for (const [kind, failedGuard] of [
+      ["epoch_changed", guard],
+      ["deadline_passed", { ...valid, deadline: now }],
+    ] as const) {
+      expect(
+        await client.send(
+          { ...command, requestId: kind },
+          failedGuard,
+          () => true,
+        ),
+      ).toEqual({ kind });
+    }
     const first = await create("once", valid);
     expect(first.status).toBe(200);
     expect(await create("once", valid, guard.deadline)).toEqual(first);
