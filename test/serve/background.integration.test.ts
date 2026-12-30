@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -14,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
 
-test("a detached home survives its launcher, refuses reused ids and restarts after stop or crash", async () => {
+function fixture() {
   const root = mkdtempSync(join(tmpdir(), "forge-background-"));
   const data = join(root, "data");
   const log = join(data, "serve.log");
@@ -35,7 +36,7 @@ test("a detached home survives its launcher, refuses reused ids and restarts aft
       blocks: { serve: { source: { builtin: "forge/serve" } } },
     }),
   );
-  const run = (verb: string, success = true, port = 0) => {
+  const run = (verb: string, success = true, port = 0, stdin = false) => {
     const child = spawnSync(
       "node",
       [
@@ -43,17 +44,77 @@ test("a detached home survives its launcher, refuses reused ids and restarts aft
         "serve",
         verb,
         "--json",
-        "--data-dir",
-        data,
-        ...(verb === "up"
-          ? ["--project", "demo", "--background", "--port", String(port)]
-          : []),
+        ...(stdin
+          ? ["--input", "-"]
+          : [
+              "--data-dir",
+              data,
+              ...(verb === "up"
+                ? ["--project", "demo", "--background", "--port", String(port)]
+                : []),
+            ]),
       ],
-      { cwd: root, env, encoding: "utf8", timeout: 30000 },
+      {
+        cwd: root,
+        env,
+        input: stdin
+          ? JSON.stringify({
+              dataDir: data,
+              project: "demo",
+              port,
+              background: true,
+            })
+          : "",
+        encoding: "utf8",
+        timeout: 30000,
+      },
     );
     expect(child.status, child.stdout + child.stderr).toBe(success ? 0 : 1);
     return child.stdout + child.stderr;
   };
+  return { root, data, log, run };
+}
+
+test("background launch passes validated stdin input to the child", () => {
+  const { root, log, run } = fixture();
+  try {
+    expect(run("up", true, 0, true)).toContain("serve.log");
+    expect(run("status")).toContain("demo");
+  } finally {
+    try {
+      if (existsSync(log)) run("stop");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+}, 60000);
+
+for (const mode of [0o2700, 0o1700]) {
+  test.skipIf(process.platform === "win32")(
+    "background control supports Home mode " + mode.toString(8),
+    () => {
+      const { root, data, run } = fixture();
+      try {
+        mkdirSync(data);
+        chmodSync(data, mode);
+        expect(run("up")).toContain("serve.log");
+        expect(run("status")).toContain("demo");
+        expect(run("stop")).toContain("stopped");
+      } finally {
+        chmodSync(data, 0o700);
+        try {
+          run("stop");
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      }
+    },
+    90000,
+  );
+}
+
+test("a detached home survives its launcher, refuses reused ids and restarts after stop or crash", async () => {
+  const { root, data, log, run } = fixture();
   try {
     expect(run("status")).toMatch(/"running":\s*false/);
     expect(existsSync(data)).toBe(false);

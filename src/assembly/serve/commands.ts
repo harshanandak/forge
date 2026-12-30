@@ -1038,7 +1038,7 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
       ok: true as const,
       op: call[0].op,
       status: "OK" as const,
-      result: await background(serveDataDir(args)),
+      result: await background(serveDataDir(args), args),
       warnings: [],
     };
   }

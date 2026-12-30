@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   attempt,
   createPrivateRunDirectory,
+  errorCode,
   readPrivateText,
   removePrivateTreeNow,
   writePrivateTextAtomic,
@@ -21,6 +22,17 @@ const log = "serve.log";
 const launch = process.env.FORGE_SERVE_LAUNCH;
 export const child: boolean = !!launch && /^run-[a-zA-Z0-9]{6}$/.test(launch);
 const channel = () => join(tmpdir(), launch!, "reply");
+const readHome = (dir: string, name: string) =>
+  readPrivateText(
+    dir,
+    join(dir, name),
+    65536,
+    undefined,
+    undefined,
+    false,
+    false,
+    "allow-setgid-sticky",
+  );
 const read = (dir: string, name: string) =>
   attempt(() => readPrivateText(dir, join(dir, name), 65536));
 const retry = "Run forge serve status and retry.";
@@ -61,7 +73,7 @@ export async function serveUntilStopped(
   writePrivateTextAtomic(join(dir, log), record);
   const controller = new AbortController();
   const timer = setInterval(() => {
-    if (read(dir, "serve.stop") === id) controller.abort();
+    if (attempt(() => readHome(dir, "serve.stop")) === id) controller.abort();
   }, 250);
   try {
     if (child) {
@@ -85,7 +97,17 @@ export async function serveUntilStopped(
 }
 
 function current(dir: string, stop = false) {
-  const info = attempt((): unknown => JSON.parse(read(dir, log) ?? "")) as
+  let raw: string;
+  try {
+    raw = readHome(dir, log);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return;
+    refuse(
+      "UNAVAILABLE",
+      "Cannot read serve.log. Check Home and file permissions.",
+    );
+  }
+  const info = attempt((): unknown => JSON.parse(raw)) as
     | {
         pid: number;
         started: string;
@@ -103,7 +125,7 @@ function current(dir: string, stop = false) {
     typeof info.started !== "string" ||
     typeof info.id !== "string"
   )
-    return;
+    refuse("UNAVAILABLE", "Invalid serve.log. Check the Home record.");
   const actual = processStartTime(info.pid);
   if (actual === info.started) return info;
   if (stop && (actual || !processIsGone(info.pid, info.started)))
@@ -127,7 +149,10 @@ export async function control(dir: string, stop: boolean): Promise<object> {
   refuse("UNAVAILABLE", "Still waiting for shutdown. " + retry);
 }
 
-export async function background(dir: string): Promise<object> {
+export async function background(
+  dir: string,
+  input: Record<string, unknown>,
+): Promise<object> {
   if (current(dir))
     refuse(
       "UNAVAILABLE",
@@ -138,7 +163,7 @@ export async function background(dir: string): Promise<object> {
     let pid = 0;
     await createProcessHandoff().start(
       { kind: "resolved", path: process.execPath },
-      process.argv.slice(1),
+      [process.argv[1]!, "serve", "up", "--input", JSON.stringify(input)],
       {
         cwd: process.cwd(),
         env: {
