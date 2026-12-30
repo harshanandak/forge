@@ -71,7 +71,12 @@ const BROWSER: ReadonlySet<string> = new Set([
 
 export function bodyLimitFor(route: string, state: boolean): number {
   if (route === "restore") return MAX_RESTORE_BODY;
-  if (isStreamRoute(route) || route === "command" || route === "mcp" || state)
+  if (
+    route === "streams/append" ||
+    route === "command" ||
+    route === "mcp" ||
+    state
+  )
     return MAX_COMMAND_BODY;
   return MAX_LEASE_BODY;
 }

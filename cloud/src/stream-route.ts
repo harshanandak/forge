@@ -4,7 +4,7 @@ import {
 } from "../../src/contract/untrusted.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { fail, refusal, type ServeReply } from "../../src/serve/errors.ts";
-import { MAX_COMMAND_BODY } from "../../src/serve/router.ts";
+import { MAX_COMMAND_BODY, MAX_LEASE_BODY } from "../../src/serve/router.ts";
 import {
   appendStreams,
   readStreams,
@@ -13,6 +13,7 @@ import {
   RevisionConflict,
   StreamBehind,
   StreamInputError,
+  StreamLimitError,
   type StreamItem,
 } from "./stream-store.ts";
 
@@ -67,8 +68,12 @@ export function streamReply(
   body: string,
   token: { device: string; approver: string | null },
   owner: boolean,
+  beforeWrite?: () => void,
 ): ServeReply {
-  const input = parse(body, MAX_COMMAND_BODY);
+  const input = parse(
+    body,
+    route === "streams/read" ? MAX_LEASE_BODY : MAX_COMMAND_BODY,
+  );
   const author = token.approver ?? token.device;
   try {
     if (route === "streams/read") {
@@ -116,7 +121,13 @@ export function streamReply(
       parse(item.body, BODY_BYTES);
       return { ...item, device: token.device, author } as StreamItem;
     });
-    const value = appendStreams(db, { FORGE_HOME_STREAMS: "1" }, batch);
+    const value = appendStreams(
+      db,
+      { FORGE_HOME_STREAMS: "1" },
+      batch,
+      undefined,
+      beforeWrite,
+    );
     return { status: 200, body: { ok: true, value } };
   } catch (error) {
     if (error instanceof RevisionConflict)
@@ -135,6 +146,8 @@ export function streamReply(
       };
     if (error instanceof StreamBehind)
       return refusal("INPUT_CONFLICT", "Home is behind the required txSeq");
+    if (error instanceof StreamLimitError)
+      return refusal("STORAGE_LIMIT_EXCEEDED", error.message);
     if (error instanceof StreamInputError)
       return refusal("INPUT_INVALID", error.message);
     throw error;

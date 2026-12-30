@@ -238,7 +238,14 @@ test("body, batch, page and live key limits fail explicitly and deletion frees c
     "live key",
   );
   write(
-    { ...record, key: "0", deleted: true, base: 1, sequence: LIVE_KEYS + 1 },
+    {
+      ...record,
+      key: "0",
+      deleted: true,
+      base: 1,
+      sequence: LIVE_KEYS + 1,
+      body: "null",
+    },
     { ...record, sequence: LIVE_KEYS + 2 },
   );
 });
@@ -659,4 +666,25 @@ test("byte limit permits deleting an existing live record while keeping other li
   expect(Number(db.get("SELECT bytes FROM stream_home")?.bytes)).toBeLessThan(
     stored,
   );
+});
+
+test("deleted records reject non-null bodies even at the stored byte limit", () => {
+  const { db, write } = fixture();
+  write(record);
+  const stored = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  const full = {
+    streams: 100,
+    heads: 100,
+    changeBytes: stored,
+    requests: 100,
+  };
+  for (const body of ['"payload"', " null ", "{}"])
+    expect(() =>
+      appendStreams(
+        db,
+        on,
+        [{ ...record, sequence: 2, base: 1, deleted: true, body }],
+        full,
+      ),
+    ).toThrow("Deleted stream item cannot carry a body");
 });

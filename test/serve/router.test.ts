@@ -39,6 +39,14 @@ test("command, lease, restore and state routes carry their body bounds", () => {
   expect(state.state).toBeTrue();
   expect(state.maxBody).toBe(MAX_COMMAND_BODY);
   expect(state.route).toBe("state/commit");
+  const streamAppend = parseRoute("POST", "/p/proj/streams/append", true);
+  if (streamAppend.kind !== "project")
+    throw new Error("stream append route is missing");
+  expect(streamAppend.maxBody).toBe(MAX_COMMAND_BODY);
+  const streamRead = parseRoute("POST", "/p/proj/streams/read", true);
+  if (streamRead.kind !== "project")
+    throw new Error("stream read route is missing");
+  expect(streamRead.maxBody).toBe(MAX_LEASE_BODY);
 }, 30_000);
 
 test("admin routes and nested admin subroutes are admin-only shapes", () => {

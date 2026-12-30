@@ -120,6 +120,7 @@ import {
   V3_TOKENS,
   COMMITS,
   ROOT,
+  assertV3WriteOpen,
   hasV3Root,
   leaseV3,
   provisionV3,
@@ -1495,7 +1496,14 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
         throw fail("AUTH_FORBIDDEN", "Viewer role is read-only");
       const owner =
         token.approver !== null && (await configuredOwner(token.approver));
-      return streamReply(db, route, body, token, owner);
+      const beforeWrite =
+        route === "streams/append"
+          ? () => {
+              if (hasV3Root(db))
+                assertV3WriteOpen(db, seal, imageFor(db, seal, state));
+            }
+          : undefined;
+      return streamReply(db, route, body, token, owner, beforeWrite);
     }
     if (route === "sync")
       throw fail("INPUT_INVALID", "Sync requires a WebSocket upgrade");

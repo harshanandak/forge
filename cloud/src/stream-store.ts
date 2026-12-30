@@ -67,6 +67,7 @@ const label = (s: string) =>
 
 export class StreamInputError extends Error {}
 export class StreamBehind extends Error {}
+export class StreamLimitError extends Error {}
 
 const logKeys = new Set(
   "scope block name device sequence author body kind".split(" "),
@@ -101,6 +102,8 @@ function validate(item: StreamItem): StreamItem {
     Buffer.byteLength(item.body) > BODY_BYTES
   )
     throw new StreamInputError("Stream body byte limit");
+  if (item.kind === "record" && item.deleted && item.body !== "null")
+    throw new StreamInputError("Deleted stream item cannot carry a body");
   try {
     JSON.parse(item.body);
   } catch {
@@ -201,15 +204,15 @@ function append(
     !(item.kind === "record" && item.deleted && live) &&
     bytes + size > limits.changeBytes
   )
-    throw new Error("Home stream change byte limit");
+    throw new StreamLimitError("Home stream change byte limit");
   if (!kind && count(db, "stream_kinds") >= limits.streams)
-    throw new Error("Home streams limit");
+    throw new StreamLimitError("Home streams limit");
   if (
     item.kind === "record" &&
     revision === 1 &&
     count(db, "stream_heads") >= limits.heads
   )
-    throw new Error("Home stream heads limit");
+    throw new StreamLimitError("Home stream heads limit");
   if (!kind)
     db.run("INSERT INTO stream_kinds VALUES (?,?)", [stream, item.kind]);
   db.run("UPDATE stream_home SET txSeq=txSeq+1, bytes=bytes+?", [size]);
@@ -239,7 +242,7 @@ function append(
     [item.device, item.device, DEVICE_REQUESTS - 1],
   );
   if (count(db, "stream_requests") > limits.requests)
-    throw new Error("Home stream requests limit");
+    throw new StreamLimitError("Home stream requests limit");
   return { epoch, txSeq, revision };
 }
 
@@ -248,11 +251,13 @@ export function appendStreams(
   env: Switch,
   items: readonly StreamItem[],
   limits = STREAM_LIMITS,
+  beforeWrite?: () => void,
 ) {
   enabled(env);
   if (!items.length || items.length > BATCH_SIZE)
     throw new StreamInputError("Stream batch size limit");
   return db.transaction(() => {
+    beforeWrite?.();
     initializeStreams(db);
     const epoch = String(db.get("SELECT epoch FROM stream_home")?.epoch);
     return items.map((item) => append(db, item, epoch, limits));

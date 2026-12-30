@@ -16,7 +16,10 @@ import {
   type MemberRole,
 } from "../../../cloud/src/auth/directory.ts";
 import { createV3Host, type V3Call } from "../../../cloud/src/serve-bridge.ts";
-import { pruneStreams } from "../../../cloud/src/stream-store.ts";
+import {
+  pruneStreams,
+  STREAM_LIMITS,
+} from "../../../cloud/src/stream-store.ts";
 import { writableStore } from "../../../cloud/src/store.ts";
 import { approverOf } from "../../../cloud/src/tokens.ts";
 import {
@@ -48,7 +51,12 @@ const day = 86_400_000;
 type Reply = { status: number; text: string; headers: Headers };
 type Send = (
   path: string,
-  init?: { method?: string; token?: string; json?: unknown },
+  init?: {
+    method?: string;
+    token?: string;
+    json?: unknown;
+    headers?: Record<string, string>;
+  },
 ) => Promise<Reply>;
 
 type Backend = {
@@ -79,11 +87,13 @@ const requestInit = (input?: {
   method?: string;
   token?: string;
   json?: unknown;
+  headers?: Record<string, string>;
 }) => {
   const method = input?.method ?? (input?.json === undefined ? "GET" : "POST");
   const headers: Record<string, string> = {
     "CF-Connecting-IP": "203.0.113.10",
     Origin: ORIGIN,
+    ...(input?.headers ?? {}),
   };
   if (input?.token !== undefined)
     headers.authorization = `Bearer ${input.token}`;
@@ -262,7 +272,14 @@ const upgradeReply = (origin: string, token: string): Promise<Reply> =>
 async function serveBackend(
   now = Date.now,
   streams = false,
-): Promise<Backend & { prune(): number; opened(): number }> {
+): Promise<
+  Backend & {
+    prune(): number;
+    opened(): number;
+    db(name?: string): ReturnType<typeof makeDatabase>;
+    checkpoint(name?: string): Promise<unknown>;
+  }
+> {
   const registryDb = makeDatabase();
   const registry = new Registry(registryDb);
   registry.init(ADMIN_TOKEN);
@@ -292,14 +309,19 @@ async function serveBackend(
   });
   const { port } = await server.listen(0);
   const origin = `http://127.0.0.1:${port}`;
-  const projectDb = () => {
-    const db = opener.byPath.get("/data/p.sqlite");
+  const projectDb = (name = "p") => {
+    const db = opener.byPath.get(`/data/${name}.sqlite`);
     if (db === undefined) throw new Error("project database is not open");
     return db;
   };
   return {
     serve: true,
     opened: () => opener.byPath.size,
+    db: projectDb,
+    checkpoint: async (name = "p") => {
+      const handle = await projects.open(name);
+      return host.checkpoint(handle.db, handle.seal);
+    },
     prune: () => pruneStreams(projectDb(), { FORGE_HOME_STREAMS: "1" }),
     send: async (path, input) => {
       const response = await fetch(`${origin}${path}`, requestInit(input));
@@ -1160,8 +1182,11 @@ test("streams bound malformed requests and pages, redact conflicts and expose la
       },
     });
     expect(
-      (await append([{ ...streamItem, sequence: 2, base: 1, deleted: true }]))
-        .status,
+      (
+        await append([
+          { ...streamItem, sequence: 2, base: 1, deleted: true, body: "null" },
+        ])
+      ).status,
     ).toBe(200);
     expect(f.prune()).toBe(2);
     expect(jsonOf((await read({ since })).text).value).toEqual({
@@ -1188,6 +1213,253 @@ test("streams bound malformed requests and pages, redact conflicts and expose la
     expect(jsonOf((await read({ since: page?.next })).text).value?.more).toBe(
       false,
     );
+  } finally {
+    await f.close();
+  }
+}, 10000);
+
+test("streams refuse appends while held, restored, or stopped and survive migration between two homes", async () => {
+  const f = await serveBackend(Date.now, true);
+  try {
+    await provision(f.send);
+    const token = await issue(f, "owner", "p", false);
+    const append = (items: unknown[], project = "p", bearer = token) =>
+      f.send(`/p/${project}/streams/append`, {
+        token: bearer,
+        json: { items },
+      });
+    const read = (json: unknown, project = "p", bearer = token) =>
+      f.send(`/p/${project}/streams/read`, { token: bearer, json });
+    const hold = (action: "hold" | "release") =>
+      f.send("/p/p/hold", { token: ADMIN_TOKEN, json: { action } });
+
+    expect((await hold("hold")).status).toBe(200);
+    const heldEmpty = await append([streamItem]);
+    expect(heldEmpty.status).toBe(409);
+    expect(JSON.parse(heldEmpty.text)).toEqual({
+      ok: false,
+      error: {
+        code: "INPUT_CONFLICT",
+        message: "The project is held for migration",
+        retry: "never",
+      },
+    });
+    expect(
+      f.db("p").get("SELECT 1 FROM sqlite_schema WHERE name='stream_home'"),
+    ).toBeUndefined();
+    expect((await read({})).status).toBe(200);
+
+    expect((await hold("release")).status).toBe(200);
+    expect((await append([streamItem])).status).toBe(200);
+    await f.checkpoint("p");
+    expect((await hold("hold")).status).toBe(200);
+
+    const exported = await f.send("/p/p/export", {
+      token: ADMIN_TOKEN,
+      json: { projectIdentity: "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d" },
+    });
+    expect(exported.status).toBe(200);
+    const archive = jsonOf(exported.text).value as {
+      manifest: unknown;
+      pin: string;
+      pages: Record<string, unknown>[];
+    };
+
+    const afterExport = await append([
+      { ...streamItem, sequence: 2, base: 1, body: '"lost"' },
+    ]);
+    expect(afterExport.status).toBe(409);
+    expect(jsonOf(afterExport.text).error?.message).toBe(
+      "The project is held for migration",
+    );
+    expect(jsonOf((await read({})).text).value?.changes).toHaveLength(1);
+
+    for (const [page, member] of archive.pages.entries()) {
+      const restored = await f.send("/p/q/restore", {
+        token: ADMIN_TOKEN,
+        ...(page === 0
+          ? { headers: { "x-forge-manifest-digest": archive.pin } }
+          : {}),
+        json: {
+          page,
+          ...member,
+          ...(page === 0 ? { manifest: archive.manifest } : {}),
+        },
+      });
+      expect(restored.status).toBe(200);
+    }
+
+    const targetToken = await issue(f, "owner", "q", false);
+    const inactive = await append(
+      [{ ...streamItem, sequence: 2, base: 1, body: '"inactive"' }],
+      "q",
+      targetToken,
+    );
+    expect(inactive.status).toBe(409);
+    expect(JSON.parse(inactive.text)).toEqual({
+      ok: false,
+      error: {
+        code: "INPUT_CONFLICT",
+        message: "The restored project is stopped",
+        retry: "never",
+      },
+    });
+    const targetRead = await read({}, "q", targetToken);
+    expect(targetRead.status).toBe(200);
+    expect(jsonOf(targetRead.text).value?.changes).toMatchObject([
+      { item: { body: streamItem.body } },
+    ]);
+
+    const verified = await f.send("/p/q/restore/verify", {
+      token: ADMIN_TOKEN,
+    });
+    expect(verified.status).toBe(200);
+    const activationDigest = String(
+      jsonOf(verified.text).value?.activationDigest,
+    );
+    const promoted = await f.send("/p/q/restore/promote", {
+      token: ADMIN_TOKEN,
+      json: { activationDigest },
+    });
+    expect(promoted.status).toBe(200);
+
+    const stoppedReply = await append(
+      [{ ...streamItem, sequence: 2, base: 1, body: '"stopped"' }],
+      "q",
+      targetToken,
+    );
+    expect(stoppedReply.status).toBe(409);
+    expect(JSON.parse(stoppedReply.text)).toEqual({
+      ok: false,
+      error: {
+        code: "INPUT_CONFLICT",
+        message: "The project is stopped",
+        retry: "never",
+      },
+    });
+    expect((await read({}, "q", targetToken)).status).toBe(200);
+    expect(
+      jsonOf((await read({}, "q", targetToken)).text).value?.changes,
+    ).toHaveLength(1);
+
+    await f.checkpoint("q");
+    expect(
+      (
+        await f.send("/p/q/restore/resume", {
+          token: ADMIN_TOKEN,
+          json: { activationDigest },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await append(
+          [{ ...streamItem, sequence: 2, base: 1, body: '"after-resume"' }],
+          "q",
+          targetToken,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      jsonOf((await read({}, "q", targetToken)).text).value?.changes,
+    ).toHaveLength(2);
+
+    expect((await hold("release")).status).toBe(200);
+    expect(
+      (await append([{ ...streamItem, sequence: 2, base: 1, body: '"again"' }]))
+        .status,
+    ).toBe(200);
+  } finally {
+    await f.close();
+  }
+}, 30000);
+
+test("streams keep rootless homes open, cap read bodies, map size limits and reject delete bodies", async () => {
+  const f = await serveBackend(Date.now, true);
+  try {
+    await provision(f.send);
+    const token = await issue(f, "owner", "p", false);
+    const append = (items: unknown[]) =>
+      f.send(appendPath, { token, json: { items } });
+    const read = (json: unknown) => f.send(readPath, { token, json });
+
+    const fullSince = {
+      since: {
+        epoch: "00000000-0000-4000-8000-000000000000",
+        txSeq: Number.MAX_SAFE_INTEGER,
+        rebuildingFrom: Number.MAX_SAFE_INTEGER,
+      },
+      txSeq: 0,
+    };
+    expect((await read(fullSince)).status).toBe(200);
+    expect((await read({ txSeq: 0, pad: "x".repeat(8192) })).status).toBe(400);
+
+    expect((await append([streamItem])).status).toBe(200);
+    const paddedDelete = await append([
+      { ...streamItem, sequence: 2, base: 1, deleted: true, body: '"big"' },
+    ]);
+    expect(paddedDelete.status).toBe(400);
+    const spaceDelete = await append([
+      { ...streamItem, sequence: 2, base: 1, deleted: true, body: " null " },
+    ]);
+    expect(spaceDelete.status).toBe(400);
+
+    f.db("p").run("UPDATE stream_home SET bytes=?", [
+      STREAM_LIMITS.changeBytes,
+    ]);
+    const overLimit = await append([
+      { ...streamItem, sequence: 2, key: "b", base: 0 },
+    ]);
+    expect(overLimit.status).toBe(503);
+    expect(jsonOf(overLimit.text).error?.code).toBe("STORAGE_LIMIT_EXCEEDED");
+
+    const rootlessDb = makeDatabase();
+    const rootlessHost = createV3Host({
+      env: {
+        CLERK_ISSUER: ISSUER,
+        FORGE_OWNER_SUBJECT: "user_BootstrapOwner",
+        FORGE_HOME_STREAMS: "1",
+      },
+    });
+    try {
+      const seal = "A".repeat(43);
+      const now = Date.now();
+      const issued = await rootlessHost.tokens.issue(
+        rootlessDb,
+        seal,
+        { device: "rootless-dev", session: "s1", ttlMs: day },
+        now,
+      );
+      rootlessDb.exec("DROP TABLE cloud_v3_root");
+      expect(
+        rootlessDb.get(
+          "SELECT 1 FROM sqlite_schema WHERE name='cloud_v3_root'",
+        ),
+      ).toBeUndefined();
+      const reply = await rootlessHost.handler({
+        project: "r",
+        route: "streams/append",
+        state: false,
+        body: JSON.stringify({ items: [streamItem] }),
+        db: rootlessDb,
+        seal,
+        auth: {
+          kind: "device",
+          tokenId: issued.tokenId,
+          device: issued.device,
+          session: issued.session,
+          expiresAt: issued.expiresAt,
+        },
+        now,
+        method: "POST",
+        search: "",
+        presented: issued.token,
+      });
+      expect(reply.status).toBe(200);
+    } finally {
+      await rootlessHost.close();
+      rootlessDb.close();
+    }
   } finally {
     await f.close();
   }
