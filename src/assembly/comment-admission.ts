@@ -88,7 +88,7 @@ class Reconcile extends ForgeFailure {
       code: "UNAVAILABLE",
       retry: "reconcile_first",
       message: ref
-        ? `Check Home for ${ref}, then send or discard it with \`forge remote edits\`.`
+        ? `${ref} is still saved. Check Home for ${ref}, then send or discard it with \`forge remote edits\`.`
         : "Nothing was saved or sent. Cannot read the saved edits. Check Home and review `forge remote edits` before trying again.",
     });
   }
@@ -98,7 +98,7 @@ export async function unresolved(
   root: string,
   http: Pick<CloudHttp, "origin" | "project">,
   request: InvocationRequest,
-  reuse?: { tokenId: string; epoch: string; device: string },
+  reuse?: { tokenId: string; epoch: string; device: string } | null,
   locked?: Awaited<ReturnType<typeof openCommandOutbox>>,
 ): Promise<Awaited<ReturnType<typeof inspectCommands>>[number] | undefined> {
   if (isIntentRequest(request.requestId)) return;
@@ -120,6 +120,7 @@ export async function unresolved(
       digestValue([e.input, e.actor]) === key,
   );
   if (
+    reuse !== null &&
     old &&
     (!reuse ||
       old.tokenId !== reuse.tokenId ||
@@ -134,27 +135,41 @@ export async function unresolved(
 
 export class SavedComment extends ForgeFailure {}
 
+type Entry = Awaited<ReturnType<typeof inspectCommands>>[number];
+
+type Edit = {
+  context: InvocationRequest["context"];
+  guard: { epoch: string; deadline: number };
+  requestId: string;
+  recovered: boolean;
+  clear(): Promise<void>;
+  finish(unknown: boolean, error?: unknown): void;
+  close(): Promise<void>;
+};
+
 export async function admitComment(
+  ...args: Parameters<typeof reserveComment>
+): Promise<Edit> {
+  const edit = await reserveComment(...args);
+  if (!edit) throw new Reconcile();
+  return edit;
+}
+
+export async function reserveComment(
   root: string,
-  target: { epoch: string; home?: HomeCapabilities },
+  target: { epoch: string; home?: HomeCapabilities } | undefined,
   http: Pick<CloudHttp, "origin" | "project">,
   credential: Pick<DeviceCredential, "id" | "device">,
   request: InvocationRequest,
   now: number,
   signal: AbortSignal,
   validate: (input: unknown) => boolean,
-): Promise<{
-  context: InvocationRequest["context"];
-  guard: { epoch: string; deadline: number };
-  requestId: string;
-  recovered: boolean;
-  clear(): Promise<void>;
-  finish(unknown: boolean): void;
-  close(): Promise<void>;
-}> {
+  seen?: Entry,
+  reserve?: () => Promise<boolean>,
+): Promise<Edit | undefined> {
   const { actor, session } = request.context;
   const { origin, project } = http;
-  const { epoch, home } = target;
+
   const unavailable = new ForgeFailure({
     code: "UNAVAILABLE",
     retry: "never",
@@ -166,8 +181,22 @@ export async function admitComment(
   });
   let lock;
   try {
-    lock = await box.lock();
-    signal.throwIfAborted();
+    lock = await box.lock().catch((error: unknown) => {
+      if (error instanceof Error && /locked|busy/i.test(error.message))
+        throw new ForgeFailure({
+          code: "UNAVAILABLE",
+          retry: "never",
+          message:
+            "Another command is running. Nothing was saved or sent. Repeat this command when it finishes.",
+        });
+      throw error;
+    });
+    if (seen && digestValue(box.get(seen.ref) ?? null) !== digestValue(seen))
+      throw new ForgeFailure({
+        code: "UNAVAILABLE",
+        retry: "reconcile_first",
+        message: `${seen.ref} was probably delivered. Check \`forge issue comments --id <id>\` and \`forge remote edits\` before repeating.`,
+      });
     if (!actor || !session) throw unavailable;
     const context = {
       actor,
@@ -177,9 +206,24 @@ export async function admitComment(
       root,
       http,
       request,
-      { tokenId: credential.id, epoch, device: credential.device },
+      target
+        ? {
+            tokenId: credential.id,
+            epoch: target.epoch,
+            device: credential.device,
+          }
+        : undefined,
       box,
     );
+    if (signal.aborted && old) throw new Reconcile(old.ref);
+    signal.throwIfAborted();
+    if (!old && reserve && (await reserve())) {
+      lock.release();
+      await box.close();
+      return;
+    }
+    if (!target) throw unavailable;
+    const { epoch, home } = target;
     const requestId = old?.requestId ?? request.requestId;
     let queued = old?.ref;
     queued ??= box.enqueue(
@@ -236,9 +280,27 @@ export async function admitComment(
           await current.close();
         }
       },
-      finish(unknown: boolean) {
-        if (unknown || attempting) throw saved("attempting");
-        box.discard(ref);
+      finish(unknown: boolean, error?: unknown) {
+        if (unknown) throw saved("attempting");
+        let status = "is still saved";
+        try {
+          if (!old) return box.discard(ref);
+          box.block(ref, "Home refused the command", attempting);
+        } catch {
+          status = "could not be updated and may still be saved";
+        }
+        const failure =
+          error instanceof ForgeFailure
+            ? error.error
+            : {
+                code: "UNAVAILABLE" as const,
+                message: "The command failed.",
+              };
+        throw new ForgeFailure({
+          ...failure,
+          retry: "reconcile_first",
+          message: `${failure.message} ${ref} ${status}. Check Home and run \`forge remote edits\` before repeating.`,
+        });
       },
       async close() {
         held.release();
@@ -248,8 +310,7 @@ export async function admitComment(
   } catch (error) {
     lock?.release();
     await box.close();
-    if (error instanceof SavedComment || error instanceof Reconcile)
-      throw error;
+    if (error instanceof ForgeFailure) throw error;
     throw unavailable;
   }
 }

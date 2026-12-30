@@ -1,3 +1,4 @@
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import { admitComment } from "../../src/assembly/comment-admission.ts";
 import { Database } from "bun:sqlite";
 import {
@@ -279,3 +280,81 @@ test("a newer schema is refused byte for byte", async () => {
   await expect(openCommandOutbox(root)).rejects.toThrow();
   expect(readFileSync(path)).toEqual(before);
 });
+
+function repeatComment(seen?: ReturnType<CommandOutbox["get"]>) {
+  return admitComment(
+    root,
+    {
+      epoch: command.epoch,
+      home: { epoch: command.epoch, now: 1, expiresAt: 100 },
+    },
+    dest,
+    { id: command.tokenId, device: command.session.device },
+    {
+      schemaVersion: "forge.invocation/1",
+      requestId: "repeat",
+      op: command.op,
+      caller: "human",
+      context: { actor: command.actor, session: command.session },
+      input: command.input,
+    },
+    1,
+    new AbortController().signal,
+    valid,
+    seen,
+  );
+}
+
+for (const cleared of [true, false]) {
+  test(
+    "repeat remembers a delivered comment, cleared " + cleared,
+    async () => {
+      const ref = box.enqueue(command, valid);
+      const seen = box.get(ref);
+      box.attempt(ref, 1, 100);
+      if (cleared) box.discard(ref);
+      else box.sent(ref, "delivered");
+      await expect(repeatComment(seen)).rejects.toThrow(
+        /Q1.*probably delivered.*forge issue comments/,
+      );
+      expect(box.count(dest)).toBe(cleared ? 0 : 1);
+    },
+    10000,
+  );
+}
+
+test("cancel before sending keeps a saved comment", async () => {
+  const ref = box.enqueue(command, valid);
+  const edit = await repeatComment(box.get(ref));
+  try {
+    expect(() => edit.finish(false, new Error("cancelled"))).toThrow(
+      /Q1.*still saved/,
+    );
+    expect(box.get(ref)?.state).toBe("blocked");
+  } finally {
+    await edit.close();
+  }
+}, 10000);
+
+test("discard failure preserves the Home refusal", async () => {
+  const edit = await repeatComment();
+  const sql = new Database(path);
+  try {
+    sql.exec(
+      "CREATE TRIGGER fail BEFORE DELETE ON commands BEGIN SELECT RAISE(ABORT,'failed'); END",
+    );
+    expect(() =>
+      edit.finish(
+        false,
+        new ForgeFailure({
+          code: "INPUT_CONFLICT",
+          retry: "never",
+          message: "Home refused",
+        }),
+      ),
+    ).toThrow(/Home refused.*Q1/);
+  } finally {
+    sql.close();
+    await edit.close();
+  }
+}, 10000);

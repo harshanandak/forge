@@ -242,6 +242,7 @@ const HTTP: Record<string, number> = {
   LEASE_STALE: 409,
   LEASE_EXPIRED: 409,
   AUTH_DEVICE_MISMATCH: 403,
+  AUTH_FORBIDDEN: 403,
 };
 const CLOUD_HOLDER = {
   actor: { kind: "agent", id: "a2" },
@@ -8889,6 +8890,137 @@ for (const failure of [
             });
         },
       ),
+    10000,
+  );
+}
+
+for (const code of ["INPUT_CONFLICT", "AUTH_FORBIDDEN", "NOT_FOUND"]) {
+  test(
+    "saved comment survives Home refusal " + code,
+    () =>
+      using(
+        {
+          steps: [
+            commentCapabilities,
+            () => refusing("NOT_FOUND"),
+            () => new Response("x", { status: 502 }),
+            commentCapabilities,
+            () => refusing(code),
+          ],
+        },
+        async (r) => {
+          enableComments(r);
+          await guardedComment(r);
+          expect(await guardedComment(r)).toMatchObject({
+            error: { observed: { state: "waiting" } },
+          });
+          const result = await guardedComment(r);
+          const { inspectCommands } =
+            await import("../../src/assembly/command-outbox.ts");
+          expect(await inspectCommands(r.s.deviceRoot)).toMatchObject([
+            { ref: "Q2", state: "blocked", reason: "Home refused the command" },
+          ]);
+          expect(result.ok ? "" : result.error.message).toMatch(
+            /Q2.*still saved.*forge remote edits/,
+          );
+        },
+      ),
+    10000,
+  );
+}
+
+for (const supported of [true, false]) {
+  test(
+    "comment reservation checks the same held lock with support " + supported,
+    () =>
+      using(
+        {
+          steps: [
+            supported
+              ? commentCapabilities
+              : () =>
+                  Response.json(
+                    { ok: false, error: { code: "UNAVAILABLE" } },
+                    { status: 503 },
+                  ),
+            () => answer(COMMENTED, "issue.comment"),
+          ],
+        },
+        async (r) => {
+          enableComments(r);
+          const { openCommandOutbox } =
+            await import("../../src/assembly/command-outbox.ts");
+          const box = await openCommandOutbox(r.s.deviceRoot);
+          const lock = await box.lock();
+          try {
+            const result = await guardedComment(r);
+            expect(result.ok ? "" : result.error.message).toMatch(
+              /another command.*Nothing was saved or sent.*repeat/i,
+            );
+            expect(
+              openCloudFiles(r.s.home).read("pending-writes.json"),
+            ).toBeUndefined();
+          } finally {
+            lock.release();
+            await box.close();
+          }
+        },
+      ),
+    10000,
+  );
+}
+
+for (const onlineFirst of [true, false]) {
+  test(
+    "opposite capability answers share one comment id, online first " +
+      onlineFirst,
+    async () => {
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const temporary = () =>
+        Response.json(
+          { ok: false, error: { code: "UNAVAILABLE" } },
+          { status: 503 },
+        );
+      await using(
+        {
+          steps: [
+            onlineFirst ? temporary : commentCapabilities,
+            async () => {
+              entered.resolve();
+              await release.promise;
+              return answer(COMMENTED, "issue.comment");
+            },
+            onlineFirst ? commentCapabilities : temporary,
+            () => answer(COMMENTED, "issue.comment"),
+          ],
+        },
+        async (r) => {
+          enableComments(r);
+          const first = guardedComment(r);
+          try {
+            await entered.promise;
+            const request = r.request("issue.comment", COMMENT, {
+              requestId: "r-2",
+            });
+            const second = await r.assembly.catalog.invoke({
+              ...request,
+              context: { ...request.context, session: LEASE.holder.session },
+            });
+            const sends = r.net.calls.filter((c) => c.url.endsWith("/command"));
+            expect(sends.map((c) => c.body)).toMatchObject(
+              onlineFirst
+                ? [{ requestId: "r-1" }, { requestId: "r-1", replayOnly: true }]
+                : [{ requestId: "r-1" }],
+            );
+            expect(second.ok).toBe(onlineFirst);
+          } finally {
+            release.resolve();
+            expect((await first).ok).toBeTrue();
+          }
+        },
+      );
+    },
     10000,
   );
 }

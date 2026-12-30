@@ -720,46 +720,39 @@ export async function selectCloud(
           ? saving
           : undefined;
       const files = credential ? openCloudFiles(location, security) : undefined;
-      const target =
-        admission && admission.enabled(files!, cacheWarnings)
-          ? await admission.destination(files!, http, credential!, signal)
-          : undefined;
       const command = { ...request, op: declared };
-      const unresolved = await saving?.unresolved(
+      const enabled = admission?.enabled(files!, cacheWarnings);
+      const seen = await saving?.unresolved(
         deps.deviceRoot,
         http,
         command,
-        target && credential
-          ? {
-              tokenId: credential.id,
-              epoch: target.epoch,
-              device: credential.device,
-            }
-          : undefined,
+        enabled ? null : undefined,
       );
-      pending = unresolved
-        ? null
-        : credential
-          ? await Promise.race([
-              pendingWrite(
-                files!,
-                issueWrite
-                  ? [key, declared, request.input, request.context.session?.id]
-                  : [key, declared, request.input],
-                request.context,
-                credential,
-                request.requestId,
-                clockNow(),
-                cacheWarnings,
-                signal,
-                issueWrite,
-                !!target,
-              ),
-              expired,
-            ])
+      const target = enabled
+        ? await admission!.destination(files!, http, credential!, signal)
+        : undefined;
+      const reserve = async () => {
+        pending = credential
+          ? await pendingWrite(
+              files!,
+              issueWrite
+                ? [key, declared, request.input, request.context.session?.id]
+                : [key, declared, request.input],
+              request.context,
+              credential,
+              request.requestId,
+              clockNow(),
+              cacheWarnings,
+              signal,
+              issueWrite,
+              !!target,
+              !!enabled,
+            )
           : undefined;
-      if (pending === null && target && admission && credential) {
-        edit = await admission.admitComment(
+        return pending !== null;
+      };
+      if (enabled && admission && credential) {
+        edit = await admission.reserveComment(
           deps.deviceRoot,
           target,
           http,
@@ -768,8 +761,11 @@ export async function selectCloud(
           clockNow(),
           signal,
           (input) => block.validate(operation.declaration.input, input),
+          seen,
+          reserve,
         );
-      } else if (issueWrite && credential && !pending) {
+      } else await Promise.race([reserve(), expired]);
+      if (issueWrite && credential && !pending && !edit) {
         signal.throwIfAborted();
         budget.remaining();
         throw new ForgeFailure({
@@ -909,7 +905,8 @@ export async function selectCloud(
         ]);
       budget.remaining();
     } catch (error) {
-      if (!result) edit?.finish((sent || connection === "refused") && !refused);
+      if (!result)
+        edit?.finish((sent || connection === "refused") && !refused, error);
       if (
         prefixHint &&
         error instanceof ForgeFailure &&
