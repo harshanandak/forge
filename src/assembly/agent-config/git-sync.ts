@@ -4,7 +4,7 @@ import { upstreamRecord } from "./trust-store.ts";
 import { entryKind, realpath } from "../../adapters/fs/index.ts";
 import { createProcessPort } from "../../adapters/process/index.ts";
 import { GIT_LOCATION_VARIABLES } from "../../adapters/vcs-git/index.ts";
-import { secretShape } from "../../blocks/agent-config/secrets.ts";
+import { secretShape } from "../../contract/secrets.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type {

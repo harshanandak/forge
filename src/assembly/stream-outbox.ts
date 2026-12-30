@@ -1,5 +1,5 @@
 import { checkCapacity, openOutbox } from "./outbox-store.ts";
-import { secretShape } from "../blocks/agent-config/secrets.ts";
+import { secretShape } from "../contract/secrets.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import {
   BATCH_SIZE,

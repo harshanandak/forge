@@ -1,8 +1,5 @@
 import { requireReport } from "../registration.ts";
-import {
-  isCredentialName,
-  secretShape,
-} from "../blocks/agent-config/secrets.ts";
+import { isCredentialName, secretShape } from "../contract/secrets.ts";
 
 interface LocalFacts {
   readonly hosts: readonly string[];

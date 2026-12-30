@@ -8,7 +8,7 @@ import {
   mirrorDelta,
   type MirrorRecord,
 } from "../../src/assembly/mirror-source.ts";
-import { secretShapePolicy } from "../../src/blocks/agent-config/secrets.ts";
+import { secretShapePolicy } from "../../src/contract/secrets.ts";
 import { MAX_CLASSIFY_INPUT_LENGTH } from "../../src/core/classify/classify.ts";
 import { DETECTOR_RULES } from "../../src/core/classify/rules.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";

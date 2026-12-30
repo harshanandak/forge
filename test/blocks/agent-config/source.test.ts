@@ -1,6 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { yamlConfigCodec } from "../../../src/adapters/config-yaml/index.ts";
-import { checkReferences } from "../../../src/blocks/agent-config/secrets.ts";
+import { checkReferences } from "../../../src/contract/secrets.ts";
 import {
   deniedProviderUses,
   parseSource,

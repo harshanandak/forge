@@ -43,7 +43,7 @@ import {
   PIN_PATH,
   readSources,
 } from "../../../src/blocks/agent-config/source.ts";
-import { secretShape } from "../../../src/blocks/agent-config/secrets.ts";
+import { secretShape } from "../../../src/contract/secrets.ts";
 import { signBundlePin } from "../../../src/blocks/agent-config/trust.ts";
 
 const SETTINGS_ERRORS: Record<string, string> = {

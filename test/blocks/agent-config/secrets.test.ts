@@ -1,6 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { redactPathSecrets } from "../../../src/blocks/agent-config/secrets.ts";
+import { redactPathSecrets } from "../../../src/contract/secrets.ts";
 import { readSources } from "../../../src/blocks/agent-config/source.ts";
 
 setDefaultTimeout(30_000);

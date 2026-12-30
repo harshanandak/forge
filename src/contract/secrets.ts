@@ -1,4 +1,4 @@
-import type { ConfigProblem } from "../../contract/config-schema.ts";
+import type { ConfigProblem } from "./config-schema.ts";
 
 export type { ConfigProblem };
 

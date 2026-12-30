@@ -6,10 +6,7 @@ import {
   resolveIn,
 } from "../../adapters/fs/index.ts";
 import { entryIdentity } from "../../adapters/fs/durable-io.ts";
-import {
-  redactPathSecrets,
-  scanText,
-} from "../../blocks/agent-config/secrets.ts";
+import { redactPathSecrets, scanText } from "../../contract/secrets.ts";
 
 const MAX_SCAN_DEPTH = 5;
 const MAX_PROJECTS = 128;
