@@ -75,8 +75,9 @@ cannot replay a restore that activated more than 16 live claims.
 
 ## Backup and restore
 
-The backup omits `admin.token`. After a restore, put your copy in the new
-folder with the same private permissions, then run `forge serve up`.
+The backup omits `admin.token`. After a restore, run `forge serve up` once
+to secure the folder, put your copy there as `admin.token` with the same
+private permissions, then run `forge serve up` again.
 
 On v3, the first successful `issue.dep` edit or a restore containing one permanently
 raises the project's minimum reader version to 3. Older Forge servers can no longer

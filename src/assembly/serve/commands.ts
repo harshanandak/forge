@@ -3,15 +3,23 @@ import {
   readPrivateText,
   writePrivateTextAtomic,
 } from "../../adapters/fs/durable-io.ts";
+import { createProcessPort } from "../../adapters/process/index.ts";
 import { windowsPrivateFiles } from "../../adapters/process/windows-acl.ts";
-import { privateFileGuard } from "../../adapters/store-sqlite/private-files.ts";
+import { hardenPrivatePaths } from "../../adapters/store-sqlite/private-acl.ts";
+import {
+  privateFileGuard,
+  requirePrivateEntry,
+} from "../../adapters/store-sqlite/private-files.ts";
 import { quoteArgument } from "../../adapters/node-runtime/catalog.ts";
-import { dirname, join, resolve } from "node:path";
+import { isIP } from "node:net";
+import { basename, dirname, join, resolve } from "node:path";
 import { defaultCloudFetch } from "../../adapters/http/index.ts";
 import { isPrivateOriginHost } from "../../adapters/http/origin.ts";
 import {
+  directoryEntries,
   ensurePrivateDirectory,
   pathExists,
+  pathIsDirectory,
   reservePrivateFile,
 } from "../../adapters/store-sqlite/file-ops.ts";
 import {
@@ -399,6 +407,171 @@ export async function waitForServeStop(
   }
 }
 
+const ACL_SUPERVISION = {
+  cleanupTimeoutMs: 5000,
+  pollIntervalMs: 25,
+  drainTimeoutMs: 250,
+  maxConcurrent: 1,
+};
+
+const SERVE_HOME_ACL_FAILURE =
+  "The Serve home folder could not be made private. Make sure the owner is the current account and that you can change permissions on the folder and its database files, then retry.";
+
+const SERVE_HOME_DATABASES = [
+  "serve-meta.sqlite",
+  "serve.lock.sqlite",
+] as const;
+
+const SQLITE_SIDE_SUFFIXES = ["-wal", "-shm", "-journal"] as const;
+
+const ADMIN_TOKEN_TEMP_FILE =
+  /^admin\.token\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
+
+const ACL_TARGET_LIMIT = 128;
+
+function serveHomeEntryName(name: string): string {
+  return process.platform === "win32" ? name.toLowerCase() : name;
+}
+
+function isServeHomeDatabaseFile(name: string): boolean {
+  const key = serveHomeEntryName(name);
+  const suffix = SQLITE_SIDE_SUFFIXES.find((value) => key.endsWith(value));
+  const base = suffix ? key.slice(0, -suffix.length) : key;
+  if (!base.endsWith(".sqlite")) return false;
+  if ((SERVE_HOME_DATABASES as readonly string[]).includes(base)) return true;
+  return isServeProjectName(base.slice(0, -".sqlite".length));
+}
+
+function serveHomeFiles(dataDir: string): string[] {
+  return directoryEntries(dataDir)
+    .filter((name) => {
+      const key = serveHomeEntryName(name);
+      return (
+        isServeHomeDatabaseFile(name) ||
+        key === "admin.token" ||
+        ADMIN_TOKEN_TEMP_FILE.test(key)
+      );
+    })
+    .map((name) => join(dataDir, name));
+}
+
+function isMissingEntry(error: unknown): boolean {
+  const entry = error as { code?: unknown; cause?: unknown } | null;
+  return (
+    entry?.code === "ENOENT" ||
+    (entry?.cause !== undefined && isMissingEntry(entry.cause))
+  );
+}
+
+function checkServeHomeFiles(
+  dataDir: string,
+  native: ReturnType<typeof windowsPrivateFiles>,
+  verify: ReturnType<typeof privateFileGuard>,
+  fileEntries?: Map<string, ReturnType<typeof requirePrivateEntry>>,
+): { hasToken: boolean; toHarden: string[] } {
+  let hasToken = false;
+  const toHarden: string[] = [];
+  for (const file of serveHomeFiles(dataDir)) {
+    const token = serveHomeEntryName(basename(file)) === "admin.token";
+    let entry: ReturnType<typeof requirePrivateEntry>;
+    try {
+      entry = requirePrivateEntry(native, file, false, true);
+    } catch (error) {
+      if (isMissingEntry(error)) continue;
+      throw error;
+    }
+    if (token) hasToken = true;
+    fileEntries?.set(file, entry);
+    try {
+      verify.file(file);
+    } catch (error) {
+      if (isMissingEntry(error)) continue;
+      if (!fileEntries || token) throw error;
+      toHarden.push(file);
+    }
+  }
+  return { hasToken, toHarden };
+}
+
+async function secureServeUpHome(dataDir: string): Promise<void> {
+  try {
+    const native = windowsPrivateFiles();
+    const created = !pathExists(dataDir);
+    if (created) ensurePrivateDirectory(dataDir);
+    requirePrivateEntry(native, dataDir, true, true);
+    const verify = privateFileGuard(native, {
+      requireOwner: true,
+      verifyOnly: true,
+    });
+    const fileEntries = new Map<
+      string,
+      ReturnType<typeof requirePrivateEntry>
+    >();
+    const { hasToken, toHarden } = checkServeHomeFiles(
+      dataDir,
+      native,
+      verify,
+      fileEntries,
+    );
+    if (!created && hasToken) verify.directory(dataDir);
+    else privateFileGuard(native, { requireOwner: true }).directory(dataDir);
+    if (toHarden.length > 0) {
+      const remaining: string[] = [];
+      for (const file of toHarden) {
+        const before = fileEntries.get(file)!;
+        let after: ReturnType<typeof requirePrivateEntry>;
+        try {
+          after = requirePrivateEntry(native, file, false, true);
+        } catch (error) {
+          if (isMissingEntry(error)) continue;
+          throw error;
+        }
+        if (after.dev !== before.dev || after.ino !== before.ino)
+          throw new Error();
+        remaining.push(file);
+      }
+      if (remaining.length > 0) {
+        const processPort = createProcessPort({ supervision: ACL_SUPERVISION });
+        const env = process.env as Readonly<Record<string, string>>;
+        for (let i = 0; i < remaining.length; i += ACL_TARGET_LIMIT)
+          await hardenPrivatePaths(
+            remaining.slice(i, i + ACL_TARGET_LIMIT),
+            processPort,
+            env,
+          );
+      }
+    }
+    verify.directory(dataDir);
+    checkServeHomeFiles(dataDir, native, verify);
+  } catch {
+    refuse("UNAVAILABLE", SERVE_HOME_ACL_FAILURE);
+  }
+}
+
+const SERVE_HOME_FILES = [...SERVE_HOME_DATABASES, "admin.token"] as const;
+
+function requireServeHomeFolder(dataDir: string): void {
+  if (inspect(dataDir)?.isSymbolicLink())
+    refuse("UNAVAILABLE", SERVE_HOME_ACL_FAILURE);
+  if (!pathIsDirectory(dataDir)) return;
+  const entries = directoryEntries(dataDir);
+  if (entries.length === 0) return;
+  if (
+    entries.some((name) => {
+      const key = serveHomeEntryName(name);
+      return (
+        (SERVE_HOME_FILES as readonly string[]).includes(key) ||
+        key.startsWith(".serve-restore-")
+      );
+    })
+  )
+    return;
+  refuse(
+    "INPUT_CONFLICT",
+    "This folder is not empty and does not contain a Forge Serve home. Use a new or empty folder for --data-dir.",
+  );
+}
+
 const handler =
   (execute: Execute, existingOnly = false): ForegroundHandler =>
   async ({ op, input, context, dryRun }, target, _paths, signal) => {
@@ -420,15 +593,9 @@ const handler =
       !pathExists(join(dataDir, "serve.lock.sqlite"))
     )
       refuseUninitialized();
-    if (
-      op === "serve.up" &&
-      process.platform === "win32" &&
-      !pathExists(dataDir)
-    ) {
-      ensurePrivateDirectory(dataDir);
-      privateFileGuard(windowsPrivateFiles(), { requireOwner: true }).directory(
-        dataDir,
-      );
+    if (op === "serve.up") {
+      requireServeHomeFolder(dataDir);
+      if (process.platform === "win32") await secureServeUpHome(dataDir);
     }
     const lock = await acquireServeSharedLock(dataDir);
     let meta: OpenMeta;
@@ -729,16 +896,20 @@ function serverOperations({
   ];
 }
 
+const PLAIN_HOSTNAME =
+  /^(?=.{1,253}\.?$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$/;
+
 const addressHelp =
-  "Give one address of this device, such as 127.0.0.1 or its private network address. forge serve start still accepts all addresses.";
+  "--host must be one address or plain host name of this device, such as 127.0.0.1 or its private network address. forge serve start still accepts all addresses.";
 
 function exactAddress(host: string) {
   const url = host.includes(":") ? `http://[${host}]` : `http://${host}`;
-  return (
-    !/[@/?#\\\s]/.test(host) &&
-    URL.canParse(url) &&
-    !["0.0.0.0", "[::]", "[::ffff:0:0]"].includes(new URL(url).hostname)
-  );
+  if (!URL.canParse(url)) return false;
+  const hostname = new URL(url).hostname;
+  if (["0.0.0.0", "[::]", "[::ffff:0:0]"].includes(hostname)) return false;
+  if (isIP(host) !== 0) return true;
+  if (host.endsWith(".") && isIP(host.slice(0, -1)) !== 0) return false;
+  return PLAIN_HOSTNAME.test(host) && hostname === host.toLowerCase();
 }
 
 async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
