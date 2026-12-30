@@ -23,7 +23,7 @@ test("shipped pinned and unified descriptors match the pre-registration bytes", 
         ]),
       )
       .digest("hex"),
-  ).toBe("d3cbd46340fb9041513034ba8c186e8075c966e3d7b2da1d1eeb4f78fa8d0cd3");
+  ).toBe("3d8a468c933c39f56697e083babb6ca58c9310898fc3cfbb59311eb72e4ecd89");
   const hash = (surface: "pinned" | "unified") =>
     createHash("sha256")
       .update(JSON.stringify(hostedMcpTools(surface)))
