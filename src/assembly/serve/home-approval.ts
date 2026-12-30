@@ -6,6 +6,7 @@ import {
   validateProject,
 } from "../../adapters/http/index.ts";
 import {
+  absoluteHomeFolder,
   decodeStartGrant,
   homeStartHash,
   parseHomeStart,
@@ -28,7 +29,6 @@ interface Approval extends Pick<CloudLoginDeps, "now" | "wait"> {
   monotonic?: () => number;
   origin: string;
   project: string;
-  ownerPrincipalId?: string | undefined;
   signingPublicKey?: string | undefined;
   deviceKeyId: string;
   folder: string;
@@ -45,7 +45,18 @@ function refuse(reason: string): never {
     code: "HOME_START_REFUSED",
     message: reason + ". The Home was not started.",
     retry: "never",
+    repair:
+      "Check the service and request a new approval with serve up --approve.",
   });
+}
+function serviceRefusal(code: string) {
+  if (code === "rate_limited")
+    refuse("The sign-in service received too many requests. Try again later");
+  if (code === "capacity_exceeded")
+    refuse("The sign-in service is full. Try again later");
+  if (code === "AUTH_CONFIG_UNAVAILABLE" || code === "issuance_failed")
+    refuse("Sign-in is not set up at the service");
+  if (code === "unavailable") refuse("The sign-in service is unreachable");
 }
 export async function approveHomeStart(input: Approval): Promise<{
   origin: string;
@@ -65,13 +76,21 @@ export async function approveHomeStart(input: Approval): Promise<{
     port,
     background,
     deviceKeyId,
-    ownerPrincipalId: pinnedOwner,
     signingPublicKey: pinnedKey,
   } = input;
   try {
     signal.throwIfAborted();
-    const origin = validateOrigin(input.origin),
-      project = validateProject(input.project);
+    const { origin, project } = input;
+    try {
+      validateOrigin(origin);
+    } catch {
+      return refuse("The sign-in service address is invalid");
+    }
+    try {
+      validateProject(project);
+    } catch {
+      return refuse("The sign-in project name is invalid");
+    }
     const target = { origin, project };
     const fields = {
       kind: "serve.up" as const,
@@ -87,6 +106,10 @@ export async function approveHomeStart(input: Approval): Promise<{
           .split(/[/\\]/)
           .at(-1) ?? "",
     };
+    if (!absoluteHomeFolder(folder)) {
+      const name = fields.folderLabel.replace(/[\p{Cc}\p{Cf}]/gu, "");
+      return refuse("The Home folder " + name + " must be an absolute path");
+    }
     const action = parseHomeStart({
       ...fields,
       argsHash: await homeStartHash(fields, folder),
@@ -111,11 +134,8 @@ export async function approveHomeStart(input: Approval): Promise<{
         )
       )
         return refuse("The sign-in service does not support starting a Home");
-      return refuse(
-        started.error === "unavailable"
-          ? "The sign-in service is unreachable"
-          : invalid,
-      );
+      serviceRefusal(started.error);
+      return refuse(invalid);
     }
     const { challenge } = started;
     const deadline = monotonic() + challenge.expiresIn * 1000;
@@ -126,7 +146,9 @@ export async function approveHomeStart(input: Approval): Promise<{
         : undefined;
     if (!isCanonicalSigningKey(signingPublicKey)) return refuse(invalid);
     if (pinnedKey !== undefined && pinnedKey !== signingPublicKey)
-      return refuse("The signing key changed");
+      return refuse(
+        "The signing key changed. Only a person at a normal terminal can change it. See docs/serve.md",
+      );
     const key = await crypto.subtle.importKey(
       "raw",
       Buffer.from(signingPublicKey, "base64url"),
@@ -145,6 +167,10 @@ export async function approveHomeStart(input: Approval): Promise<{
       progress(
         `Signing key SHA-256 fingerprint: ${signingKeyFingerprint(signingPublicKey)}`,
       );
+    if (pinnedKey === undefined)
+      progress(
+        `First approval: this machine will belong to the Forge account that approves at ${origin}.`,
+      );
     progress(approvalLink(target, challenge));
     progress(
       `Code: ${challenge.userCode} (wait up to ${challenge.expiresIn} seconds)`,
@@ -156,10 +182,11 @@ export async function approveHomeStart(input: Approval): Promise<{
       signal,
       deadline,
       true,
+      serviceRefusal,
     );
     const decoded = decodeStartGrant(raw);
     if (!decoded) return refuse(invalid);
-    const ownerPrincipalId = pinnedOwner ?? decoded.grant.ownerPrincipalId;
+    const ownerPrincipalId = decoded.grant.ownerPrincipalId;
     if (
       /[\p{Cc}\p{Cf}]/u.test(ownerPrincipalId) ||
       !(await verifyStartGrant(
@@ -187,10 +214,6 @@ export async function approveHomeStart(input: Approval): Promise<{
       return refuse(invalid);
     signal.throwIfAborted();
     if (monotonic() >= deadline) return refuse("The approval expired");
-    if (pinnedOwner === undefined)
-      progress(
-        `first approval: this machine now belongs to this owner: ${ownerPrincipalId}`,
-      );
     return {
       ...target,
       ownerPrincipalId,
