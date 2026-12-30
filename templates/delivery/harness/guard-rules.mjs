@@ -321,7 +321,7 @@ function readerFiles(cmd, args, inputs) {
 
 const windowsShell = /^(cmd|pwsh|powershell)$/;
 function windowsRule(text, device, depth, budget, cmd) {
-  if (!spend(budget, 4 * (text.length + 1))) return "unreadable";
+  if (!spend(budget, 2 * (text.length + 1))) return "unreadable";
   if (!cmd) return scanWindows(text, device, depth, budget);
   const args = text.trim();
   const prefix =

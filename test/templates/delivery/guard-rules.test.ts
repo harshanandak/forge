@@ -261,7 +261,7 @@ for (const [prefix, body, depth] of [
 ] as const) {
   test(`bounds Windows tokenization for ${depth} levels of ${prefix} with ${body.length} characters`, () => {
     const command = prefix.repeat(depth) + body + ")".repeat(depth);
-    const limit = command.length * 4 + 2500;
+    const limit = command.length * 8 + 5000;
     const original = Reflect.get(String.prototype, "matchAll");
     let work = 0;
     try {
@@ -283,4 +283,46 @@ for (const [prefix, body, depth] of [
     expect(work).toBeGreaterThan(0);
     expect(work).toBeLessThanOrEqual(limit);
   }, 30000);
+}
+
+function copyScript(size: number) {
+  let script = "";
+  for (let index = 0; script.length < size; index++)
+    script += String.raw`Copy-Item .\src\f${index}.txt .\out; `;
+  return script;
+}
+
+for (const location of [
+  { platform: "win32", homeDir: "D:/owner" },
+  { platform: "linux", homeDir: "/home/owner" },
+  undefined,
+] as const) {
+  for (const [shell, sizes] of [
+    [
+      "cmd /c powershell -NoProfile -Command",
+      [2600, 4000, 8000, 32000, 250000],
+    ],
+    [
+      "cmd /c cmd /c powershell -NoProfile -Command",
+      [2600, 4000, 8000, 32000, 250000],
+    ],
+    ["cmd /c pwsh -c powershell -Command", [4000]],
+    ["cmd /c pwsh -c", [3000, 8000, 32000]],
+  ] as const) {
+    for (const size of sizes) {
+      test(`${location?.platform ?? "default"} checks the end of ${size} bytes through ${shell}`, () => {
+        const lines = shell === "cmd /c pwsh -c";
+        const script = copyScript(lines ? 1 : size);
+        const line = `${shell} "${script}"\n`;
+        const prefix = lines ? line.repeat(Math.floor(size / line.length)) : "";
+        expect(commandRule(prefix + line, location)).toBeUndefined();
+        expect(
+          commandRule(
+            `${prefix}${shell} "${script}Get-Content .env"`,
+            location,
+          ),
+        ).toBe("secret-file");
+      }, 5000);
+    }
+  }
 }
