@@ -472,3 +472,28 @@ test("only the owner can read the token and wider access prevents restart", asyn
     await f.cleanup();
   }
 }, 30000);
+
+for (const mode of [0o2700, 0o1700, 0o4700])
+  test.skipIf(process.platform !== "linux")(
+    `up checks private home mode ${mode.toString(8)}`,
+    async () => {
+      const f = fixture();
+      try {
+        if (mode === 0o2700) chmodSync(f.root, mode);
+        else {
+          mkdirSync(f.data);
+          chmodSync(f.data, mode);
+        }
+        const server = f.run(0);
+        if (mode === 0o4700) expect((await server.closed).code).toBe(1);
+        else {
+          await server.wait();
+          await server.stop();
+        }
+        expect(statSync(f.data).mode & 0o7777).toBe(mode);
+      } finally {
+        await f.cleanup();
+      }
+    },
+    30000,
+  );

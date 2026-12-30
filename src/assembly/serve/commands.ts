@@ -989,7 +989,7 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
       if (
         !folder?.isDirectory() ||
         folder.uid !== BigInt(process.geteuid!()) ||
-        (folder.mode & 0o7777n) !== 0o700n
+        (folder.mode & 0o4777n) !== 0o700n
       ) {
         reason = homeFailure(
           !folder?.isDirectory()
@@ -1016,7 +1016,16 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
       throw new Error();
     }
     security?.file(file);
-    const token = readPrivateText(dataDir, file, 128, identity).trim();
+    const token = readPrivateText(
+      dataDir,
+      file,
+      128,
+      identity,
+      undefined,
+      false,
+      false,
+      "allow-setgid-sticky",
+    ).trim();
     if (!/^forge_admin_[A-Za-z0-9_-]{43}$/.test(token)) throw new Error();
     if (!registry.initialized) initialize(meta, token);
     if (!registry.isAdmin(token)) throw new Error();
