@@ -1,8 +1,6 @@
-import Input from "../../src/blocks/work/schemas/lane-dispatch.input.json" with { type: "json" };
-import Output from "../../src/blocks/work/schemas/lane-dispatch.output.json" with { type: "json" };
+import { hosted } from "./hosted-registration.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { decideLease } from "../../src/contract/lease.ts";
-import { validateWithSchema } from "../../src/contract/schema.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import { commandWrite, prepareReceipt } from "./command-write.ts";
 import type { CommandRun, PreparedCommand } from "./issue-commands.ts";
@@ -33,7 +31,7 @@ const changed = () =>
   fail("INPUT_CONFLICT", "Dispatch ID belongs to another intent");
 
 function checkedIntent(value: unknown): Intent {
-  if (validateWithSchema(Output, value).length > 0)
+  if (!hosted.records("work").lanes.resultValid("dispatch", value))
     throw fail("UNAVAILABLE", "Recorded dispatch is invalid or missing");
   return value as Intent;
 }
@@ -125,7 +123,7 @@ export function dispatchLane(call: PreparedCommand, host: CommandRun): Intent {
     { identity, recheck: host.recheck, expiresAt: host.expiresAt },
     () => {
       if (
-        validateWithSchema(Input, input).length > 0 ||
+        !hosted.records("work").lanes.inputValid("lane.dispatch", input) ||
         carriesToken((input as Fields).dispatchId)
       )
         throw fail(

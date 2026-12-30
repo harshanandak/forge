@@ -1,17 +1,6 @@
-import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
-import ControlInput from "../../src/blocks/work/schemas/lane-control.input.json" with { type: "json" };
-import ControlOutput from "../../src/blocks/work/schemas/lane-control.output.json" with { type: "json" };
-import StopInput from "../../src/blocks/work/schemas/lane-stop.input.json" with { type: "json" };
-import ResumeInput from "../../src/blocks/work/schemas/lane-resume.input.json" with { type: "json" };
-import ResumeOutput from "../../src/blocks/work/schemas/lane-resume.output.json" with { type: "json" };
-import {
-  readLaneControl,
-  transitionLaneControl,
-  type LaneControl,
-  type LaneScope,
-} from "../../src/blocks/work/lane-control.ts";
+import type { LaneControl, LaneScope } from "../../src/hosted/families.ts";
+import { hosted } from "./hosted-registration.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
-import { validateWithSchema } from "../../src/contract/schema.ts";
 import { StateOwner } from "../../src/core/state/index.ts";
 import { commandWrite, prepareReceipt } from "./command-write.ts";
 import type { CommandRun, PreparedCommand } from "./issue-commands.ts";
@@ -38,22 +27,12 @@ import { carriesToken } from "./tokens.ts";
 const NS = "forge/work";
 const GLOBAL = "lane-control:global";
 const GET = "SELECT body FROM state_records WHERE namespace=? AND key=?";
-const control = manifest.operations["lane.control"];
-const stop = manifest.operations["lane.stop"];
-if (
-  control.input !== "schemas/lane-control.input.json" ||
-  control.output !== "schemas/lane-control.output.json" ||
-  stop.input !== "schemas/lane-stop.input.json" ||
-  stop.output !== "schemas/lane-stop.output.json"
-)
-  throw new Error("Lane control schemas changed");
-
 function result(reply: ReturnType<LaneControlStore["read"]>): LaneControl {
   if (!reply.ok) throw new ForgeFailure(reply.error);
   return checked(reply.result);
 }
 function checked(value: unknown): LaneControl {
-  if (validateWithSchema(ControlOutput, value).length > 0)
+  if (!hosted.records("work").lanes.resultValid("control", value))
     throw fail("INTERNAL", "Lane control result is not valid");
   return value as LaneControl;
 }
@@ -93,12 +72,7 @@ export function laneCommand(
   }
   const read = op === "lane.control";
   const resume = op === "lane.resume";
-  if (
-    validateWithSchema(
-      read ? ControlInput : resume ? ResumeInput : StopInput,
-      input,
-    ).length > 0
-  )
+  if (!hosted.records("work").lanes.inputValid(op, input))
     throw fail("INPUT_INVALID", "Expected a canonical issue id or all lanes");
   const fields = input as {
     id?: string;
@@ -126,7 +100,7 @@ export function laneCommand(
     const global = owner?.get(NS, GLOBAL);
     if (global === undefined && "id" in target)
       throw fail("UNAVAILABLE", "Lane control is unavailable");
-    const transition = transitionLaneControl(
+    const transition = hosted.records("work").lanes.transition(
       global === undefined
         ? {
             version: 1,
@@ -148,7 +122,11 @@ export function laneCommand(
     );
     if (!transition.ok) throw new ForgeFailure(transition.error);
     const { candidate } = transition.result;
-    return result(readLaneControl(candidate.global, candidate.issue, target));
+    return result(
+      hosted
+        .records("work")
+        .lanes.read(candidate.global, candidate.issue, target),
+    );
   }
   if (carriesToken(requestId))
     throw fail("INPUT_INVALID", "requestId must not carry a credential");
@@ -175,7 +153,7 @@ export function laneCommand(
         const key =
           "id" in canonical ? `lane-control:${canonical.id}` : undefined;
         const issue = key === undefined ? undefined : owner.get(NS, key);
-        const transition = transitionLaneControl(
+        const transition = hosted.records("work").lanes.transition(
           global?.value,
           issue?.value,
           { action: "resume", scope: canonical },
@@ -219,7 +197,7 @@ export function laneCommand(
         return { resumed: "id" in canonical ? canonical.id : "all" };
       },
       (prior) => {
-        if (validateWithSchema(ResumeOutput, prior).length > 0)
+        if (!hosted.records("work").lanes.resultValid("resume", prior))
           throw fail("INTERNAL", "Lane resume result is not valid");
       },
     );

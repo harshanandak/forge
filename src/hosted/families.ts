@@ -148,7 +148,58 @@ import type {
   UpdateItemInput,
 } from "../../src/generated/types.ts";
 type LeaseInput = (input: unknown) => { id: string; ttlMs: number } | undefined;
+import type {
+  FailureEnvelope,
+  SuccessEnvelope,
+} from "../../src/generated/types.ts";
+export type LaneScope = Readonly<{ id: string } | { all: true }>;
+export interface LaneControlGlobal {
+  readonly version: 1;
+  readonly incarnation: string;
+  readonly epoch: number;
+  readonly resumeAllEpoch: number;
+  readonly stopAll: string | null;
+}
+export interface LaneControlIssue {
+  readonly version: 1;
+  readonly incarnation: string;
+  readonly id: string;
+  readonly epoch: number;
+  readonly stoppedAt: string | null;
+}
+export interface LaneControl {
+  readonly incarnation: string;
+  readonly epoch: number;
+  readonly stopped: boolean;
+  readonly scope?: "all" | "issue";
+  readonly since?: string;
+}
+export interface LaneControlCandidate {
+  readonly global: LaneControlGlobal;
+  readonly issue?: LaneControlIssue;
+}
+type LaneResult<T> =
+  FailureEnvelope | (SuccessEnvelope & { readonly result: T });
 export interface WorkFamily extends HostedRecordFamily {
+  lanes: {
+    read(
+      global: unknown,
+      issue: unknown,
+      scope?: unknown,
+    ): LaneResult<LaneControl>;
+    transition(
+      global: unknown,
+      issue: unknown,
+      command: unknown,
+      context: unknown,
+      authorization?: unknown,
+    ): LaneResult<{ candidate: LaneControlCandidate }>;
+    inputValid(op: string, value: unknown): boolean;
+    resultValid(
+      kind: "control" | "resume" | "approval" | "dispatch",
+      value: unknown,
+    ): boolean;
+  };
   preflight: McpTool;
   slotValid(
     key: string,

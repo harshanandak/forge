@@ -67,6 +67,7 @@ export function registerHosted(enabled: {
   );
   const cloudTools = families.block?.tools ?? [];
   return {
+    workRecords: families.work,
     workTools: work?.tools.map(requiringLeaseGeneration) ?? [],
     preflightTools: work ? [work.preflight] : [],
     workCommands: work?.commands ?? [],

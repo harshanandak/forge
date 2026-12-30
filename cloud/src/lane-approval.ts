@@ -1,10 +1,5 @@
+import type { LaneControl, LaneScope } from "../../src/hosted/families.ts";
 import { hosted } from "./hosted-registration.ts";
-import Output from "../../src/blocks/work/schemas/lane-resume.output.json" with { type: "json" };
-import type {
-  LaneControl,
-  LaneScope,
-} from "../../src/blocks/work/lane-control.ts";
-import { validateWithSchema } from "../../src/contract/schema.ts";
 import { digestValue } from "../../src/core/config/pointer.ts";
 import type { StateOwner } from "../../src/core/state/index.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
@@ -158,7 +153,7 @@ export function checkApprovalReplay(
   scope: LaneScope,
   host: CommandRun,
 ): void {
-  if (validateWithSchema(Output.$defs.ApprovalRequired, prior).length > 0)
+  if (!hosted.records("work").lanes.resultValid("approval", prior))
     throw freshRequest();
   const { row } = matchingApproval(db, owner, prior.request, scope, host, true);
   if (

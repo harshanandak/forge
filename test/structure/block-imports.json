@@ -9,18 +9,6 @@
   "cloud/src/issue-commands.ts": {
     "work": 2
   },
-  "cloud/src/lane-approval.ts": {
-    "work": 2
-  },
-  "cloud/src/lane-commands.ts": {
-    "work": 7
-  },
-  "cloud/src/lane-control-store.ts": {
-    "work": 1
-  },
-  "cloud/src/lane-dispatch.ts": {
-    "work": 2
-  },
   "cloud/src/v3-apply.ts": {
     "work": 1
   },
@@ -28,7 +16,7 @@
     "work": 1
   },
   "cloud/src/v3-commands.ts": {
-    "work": 6
+    "work": 4
   },
   "cloud/src/v3-evidence.ts": {
     "work": 1
