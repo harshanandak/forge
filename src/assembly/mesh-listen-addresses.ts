@@ -4,47 +4,53 @@ import { quoteDisplayText } from "../contract/display-text.ts";
 import { refuse } from "../core/trust/index.ts";
 import { tailAddress } from "./mesh-tailscale.ts";
 
+import { privateLanIPv4 } from "./mesh-lan.ts";
+type Interfaces = Record<
+  string,
+  { address: string; internal: boolean }[] | undefined
+>;
+function lanCandidates(current: Interfaces) {
+  return Object.entries(current).flatMap(([name, entries]) =>
+    (entries ?? [])
+      .filter((e) => !e.internal && privateLanIPv4(e.address))
+      .map((e) => ({ name, ip: e.address })),
+  );
+}
+export function selectLanAddress(
+  address: string | undefined,
+  current: Interfaces = networkInterfaces(),
+): string {
+  const candidates = lanCandidates(current);
+  if (!address && candidates.length > 1)
+    refuse(
+      "INPUT_INVALID",
+      `Choose --address <ip>: ${candidates.map((c) => quoteDisplayText(c.name) + " " + c.ip).join(", ")}`,
+    );
+  const selected = candidates.find(
+    (c) => address === undefined || address === c.ip,
+  )?.ip;
+  if (!selected)
+    refuse(
+      "INPUT_INVALID",
+      "Choose a private IPv4 address on this device with --address.",
+    );
+
+  return selected;
+}
 export function listenAddresses(
   on: string[],
   address: string | undefined,
   tail: () => Promise<string | undefined>,
-  interfaces: () => Record<
-    string,
-    { address: string; internal: boolean }[] | undefined
-  > = networkInterfaces,
+  interfaces: () => Interfaces = networkInterfaces,
 ): () => Promise<string[]> {
   let selected: string | undefined;
   let first = true;
   return async () => {
     const result: string[] = [];
     if (on.includes("lan")) {
-      const candidates = Object.entries(interfaces()).flatMap(
-        ([name, entries]) =>
-          (entries ?? [])
-            .filter(
-              (e) =>
-                !e.internal &&
-                isIPv4(e.address) &&
-                /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(e.address),
-            )
-            .map((e) => ({ name, ip: e.address })),
-      );
-      if (first) {
-        if (!address && candidates.length > 1)
-          refuse(
-            "INPUT_INVALID",
-            `Choose --address <ip>: ${candidates.map((c) => quoteDisplayText(c.name) + " " + c.ip).join(", ")}`,
-          );
-        selected = candidates.find(
-          (c) => address === undefined || address === c.ip,
-        )?.ip;
-        if (!selected)
-          refuse(
-            "INPUT_INVALID",
-            "Choose a private IPv4 address on this device with --address.",
-          );
-      }
-      if (selected && candidates.some((c) => c.ip === selected))
+      const current = interfaces();
+      if (first) selected = selectLanAddress(address, current);
+      if (selected && lanCandidates(current).some((c) => c.ip === selected))
         result.push(selected);
     }
     if (on.includes("tailscale")) {
