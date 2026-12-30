@@ -3,9 +3,11 @@ import { digestBytes } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { createExportPageReader } from "./v3-export.ts";
 import { hasRetainedV3Restore, hasV3Restore } from "./v3-restore.ts";
+import { openBody, PLAINTEXT_BODY_BYTES } from "./v3-rows.ts";
 import type { Seal } from "./v3-seal.ts";
 import {
   hasV3Root,
+  PAGE_BYTES,
   readPortableBacking,
   readSealedRoot,
   ROSTER_PAGES,
@@ -41,6 +43,35 @@ function admittedPin(db: SqlDatabase): string {
   return pin;
 }
 
+function readStreamPages(db: SqlDatabase) {
+  if (!hasV3Restore(db)) return [];
+  const rows = db.all(
+    `SELECT id, CASE WHEN ${PLAINTEXT_BODY_BYTES}<=${PAGE_BYTES} THEN body END AS body FROM ${STAGE} WHERE id LIKE 'stream:%' LIMIT ${ROSTER_PAGES + 1}`,
+  );
+  if (rows.length > ROSTER_PAGES) throw unavailable();
+  const entries = rows.map((row) => {
+    if (
+      typeof row.id !== "string" ||
+      !/^stream:(0|[1-9][0-9]*)$/.test(row.id) ||
+      !(typeof row.body === "string" || row.body instanceof Uint8Array)
+    )
+      throw unavailable();
+    const body = openBody(db, "page", row.id, row.body);
+    return {
+      ordinal: Number(row.id.slice("stream:".length)),
+      page: {
+        id: row.id,
+        bytes: Buffer.byteLength(body),
+        hash: digestBytes(body),
+      },
+    };
+  });
+  entries.sort((a, b) => a.ordinal - b.ordinal);
+  if (entries.some((entry, index) => entry.ordinal !== index))
+    throw unavailable();
+  return entries.map((entry) => entry.page);
+}
+
 export function verifyRestoreV3(
   db: SqlDatabase,
   seal: Seal,
@@ -56,6 +87,7 @@ export function verifyRestoreV3(
       retry: "reconcile_first",
     });
   if (typeof root.publicDigest !== "string") throw unavailable();
+  const envelopeDigest = admittedPin(db);
   const reader = createExportPageReader(db, root, backing);
   if (reader.count() !== root.pages.length) throw unavailable();
   const pages = root.pages.map(({ id }) => {
@@ -63,13 +95,15 @@ export function verifyRestoreV3(
     if (body === undefined) throw unavailable();
     return { id, bytes: Buffer.byteLength(body), hash: digestBytes(body) };
   });
+  const streams = readStreamPages(db);
+  if (pages.length + streams.length > ROSTER_PAGES) throw unavailable();
   return {
-    envelopeDigest: admittedPin(db),
+    envelopeDigest,
     activationDigest: root.activationDigest,
     coveredHead: root.coveredHead,
     eventWatermark: root.eventWatermark,
     publicDigest: root.publicDigest,
     counts: root.counts,
-    pages,
+    pages: [...pages, ...streams],
   };
 }

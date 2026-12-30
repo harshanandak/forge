@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { Project } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
+import { appendStreams } from "../../cloud/src/stream-store.ts";
 import { exportV3 } from "./v3-export-helper.ts";
 import type { Portable6 } from "../../cloud/src/v3-portable.ts";
 import { isAdminRoute, routeOf } from "../../cloud/src/worker.ts";
@@ -165,6 +166,99 @@ test(
     expect(routeOf("/p/a/restore/verify")).toBe("restore/verify");
     expect(isAdminRoute("restore/verify")).toBe(true);
     expect(ADMIN_ROUTES.has("restore/verify")).toBe(true);
+  },
+  timeout,
+);
+
+async function restoredWithStreams() {
+  const source = await populated();
+  const db = writableStore(source.storage);
+  appendStreams(db, { FORGE_HOME_STREAMS: "1" }, [
+    {
+      scope: "project",
+      block: "io.example/test",
+      name: "keys",
+      device: "dev-1",
+      sequence: 1,
+      author: "owner",
+      body: JSON.stringify({ v: 1 }),
+      kind: "record",
+      key: "k1",
+      base: 0,
+    },
+    {
+      scope: "user",
+      block: "io.example/test",
+      name: "events",
+      device: "dev-2",
+      sequence: 1,
+      author: "owner",
+      body: JSON.stringify({ ok: true }),
+      kind: "log",
+    },
+  ]);
+  const { manifest, pin, pages } = exportV3(
+    db,
+    source.seal(),
+    String(source.context.id),
+    Project.admitLeaseRequest,
+    undefined,
+    undefined,
+    undefined,
+    identity,
+  );
+  source.db.close();
+  const target = guardFixture(env);
+  for (const [page, member] of pages.entries()) {
+    const reply = await target.send(
+      "restore",
+      { page, ...member, ...(page === 0 ? { manifest } : {}) },
+      page === 0 ? { "X-Forge-Manifest-Digest": pin } : {},
+    );
+    expect(reply.status).toBe(200);
+  }
+  return { target, manifest: manifest as Portable6, pin };
+}
+
+test(
+  "restore verify includes hashed stream pages from staged restore without writes",
+  async () => {
+    const { target, manifest, pin } = await restoredWithStreams();
+    using _target = target.db;
+    expect(manifest.pages.some(({ id }) => id.startsWith("stream:"))).toBe(
+      true,
+    );
+    const effects = target.observeEffects();
+    const reply = await readback(target);
+    expect(effects()).toEqual(noWrites);
+    expect(reply.status).toBe(200);
+    const value = (reply.body as { value: Json }).value;
+    expect(value.envelopeDigest).toBe(pin);
+    expect(value.pages).toEqual(manifest.pages);
+
+    const streamMember = manifest.pages.find(({ id }) => id === "stream:0")!;
+    target.db.run("UPDATE cloud_v3_restore SET body=body||' ' WHERE id=?", [
+      streamMember.id,
+    ]);
+    const tampered = await readback(target);
+    expect(tampered.status).toBe(200);
+    const pages = (tampered.body as { value: { pages: typeof manifest.pages } })
+      .value.pages;
+    const read = pages.find(({ id }) => id === streamMember.id)!;
+    expect(read.bytes).toBe(streamMember.bytes + 1);
+    expect(read.hash).not.toBe(streamMember.hash);
+  },
+  timeout,
+);
+
+test(
+  "restore verify refuses a missing stream page in staged restore",
+  async () => {
+    const { target } = await restoredWithStreams();
+    using _target = target.db;
+    target.db.run("DELETE FROM cloud_v3_restore WHERE id='stream:0'");
+    const reply = await readback(target);
+    expect(reply.status).toBe(503);
   },
   timeout,
 );
