@@ -16,6 +16,7 @@ import {
   processStartTime,
 } from "../../adapters/process/index.ts";
 import { refuse } from "../../core/trust/index.ts";
+import type { Warning } from "../../generated/types.ts";
 import { buildIdentity } from "../../version.ts";
 
 const log = "serve.log";
@@ -157,6 +158,7 @@ export async function background(
   dir: string,
   input: Record<string, unknown>,
   words: readonly [string, ...string[]],
+  warnings: Warning[],
 ): Promise<object> {
   const [noun] = words;
   if (current(dir))
@@ -176,7 +178,13 @@ export async function background(
           ...process.env,
           FORGE_SERVE_LAUNCH: folder.slice(-10),
         },
-        onStarted: (value) => {
+        onStarted: (value, sessionBound) => {
+          if (sessionBound)
+            warnings.push({
+              code: "UNAVAILABLE",
+              message:
+                "This Home stops when this session ends. Start it from a local Windows terminal to keep it running after SSH logout.",
+            });
           pid = value;
         },
       },

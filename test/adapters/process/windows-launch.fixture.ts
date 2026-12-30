@@ -16,6 +16,7 @@ import {
   planSpawn,
   type SpawnPlan,
 } from "../../../src/adapters/process/plan.ts";
+import type { Warning } from "../../../src/generated/types.ts";
 import { openWindowsJob } from "../../../src/adapters/process/windows-job.ts";
 import {
   closeLaunchedProcess,
@@ -190,7 +191,7 @@ export function referenceCase(
   return JSON.parse(readFileSync(out, "utf8")) as Echo;
 }
 
-async function waitForJson<T>(file: string): Promise<T> {
+export async function waitForJson<T>(file: string): Promise<T> {
   for (let attempt = 0; attempt < 1000; attempt += 1) {
     if (existsSync(file)) return JSON.parse(readFileSync(file, "utf8")) as T;
     await new Promise((resolveWait) => setTimeout(resolveWait, 20));
@@ -323,6 +324,28 @@ if (isEntry) {
       }),
     );
     renameSync(`${first}.tmp`, first);
+  } else if (mode === "handoff" && first !== undefined) {
+    const { background } =
+      await import("../../../src/assembly/serve/background.ts");
+    const warnings: Warning[] = [];
+    const dir = first + ".data";
+    mkdirSync(dir);
+    await background(dir, {}, ["serve", dir], warnings);
+    const { pid } = JSON.parse(
+      readFileSync(join(dir, "serve.log"), "utf8"),
+    ) as { pid: number };
+    writeFileSync(first + ".tmp", JSON.stringify({ pid, warnings }));
+    renameSync(first + ".tmp", first);
+  } else if (mode === "serve" && first !== undefined) {
+    const { serveUntilStopped } =
+      await import("../../../src/assembly/serve/background.ts");
+    await serveUntilStopped(
+      first,
+      "localhost",
+      [],
+      undefined,
+      () => new Promise<void>((done) => setTimeout(done, 60000)),
+    );
   } else if (mode === "sleep") {
     setTimeout(() => undefined, 60_000);
   } else if (mode === "parent" && first !== undefined && second !== undefined) {

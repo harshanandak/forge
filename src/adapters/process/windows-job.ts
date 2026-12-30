@@ -313,6 +313,32 @@ function nativeError(
   );
 }
 
+const JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x0800;
+const JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK = 0x1000;
+const LIMIT_FLAGS_OFFSET = 16;
+
+export function currentJobLimits(): {
+  breakaway: boolean;
+  killOnClose: boolean;
+} {
+  const api = loadNativeApi();
+  const limits = Buffer.alloc(api.extendedLimitSize);
+  const queried = api.queryInformationJobObject(
+    0n,
+    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+    limits,
+    limits.length,
+    null,
+  );
+  const flags = queried ? limits.readUInt32LE(LIMIT_FLAGS_OFFSET) : 0;
+  const inherited = (flags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK) === 0;
+  return {
+    breakaway: inherited && (flags & JOB_OBJECT_LIMIT_BREAKAWAY_OK) !== 0,
+    killOnClose:
+      inherited && (flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) !== 0,
+  };
+}
+
 function emptyExtendedLimits(): Readonly<Record<string, unknown>> {
   return {
     BasicLimitInformation: {
