@@ -9,6 +9,7 @@ import { createCloudHttp } from "../../src/adapters/http/index.ts";
 import { cloudCommandPolicy } from "../../src/assembly/cloud-state-client.ts";
 import { openCommandOutbox } from "../../src/assembly/command-outbox.ts";
 import { remoteEdits } from "../../src/assembly/remote-edits.ts";
+import * as capture from "../../src/assembly/capture.ts";
 import * as drain from "../../src/assembly/command-drain.ts";
 import { drainCommands } from "../../src/assembly/command-drain.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -453,19 +454,23 @@ test("send shows Home receipts when local recording fails", async () => {
     JSON.stringify({ offlineEdits: "on" }),
     { mode: 0o600 },
   );
+  const shipped = spyOn(capture, "captureShippedBlock").mockReturnValue({
+    shipped: true,
+  } as ReturnType<typeof capture.captureShippedBlock>);
   const spy = spyOn(drain, "drainCommands").mockResolvedValue(report);
   try {
     const result = await edits(root, { send: true });
     expect(result.delivery).toBe("storage_error");
     expect(result.entries.map((e) => [e.ref, e.permanentId])).toEqual([
-      [first, "work-1"],
-      [second, "work-2"],
+      [first, "proj-1"],
+      [second, "proj-2"],
     ]);
-    expect(result.lines.join(" ")).toContain("work-2");
+    expect(result.lines.join(" ")).toContain("proj-2");
     expect(result.lines.join(" ")).toMatch(
       /at Home.*could not record.*safe within the replay window/,
     );
   } finally {
     spy.mockRestore();
+    shipped.mockRestore();
   }
 }, 30000);
