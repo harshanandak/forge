@@ -314,9 +314,19 @@ test("an unreadable project rule list says the note was saved and how to repair 
     mkdirSync(file);
     const upgrade = memoryUpgrade(dir, { known: true });
     upgrade.capture(true, undefined, false, id);
-    expect(() => upgrade.remember("note/000000001", stamp)).toThrow(
+    const message = (() => {
+      try {
+        upgrade.remember("note/000000001", stamp);
+        return "";
+      } catch (error) {
+        return String(error);
+      }
+    })();
+    expect(message).toMatch(
       /note was saved.*does not load yet.*memory convert --confirm-rules --level project/i,
     );
+    expect(message).toContain(`memory-rules-${id}`);
+    expect(message).not.toContain(dir);
     expect(existsSync(file + ".strict")).toBe(false);
   } finally {
     rmSync(dir, { recursive: true, force: true });

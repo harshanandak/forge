@@ -506,7 +506,7 @@ export function memoryUpgrade(
         if (!(e instanceof Error && "code" in e && e.code === "ENOENT"))
           refuse(
             "INPUT_INVALID",
-            `The note was saved, but the project rule list is unreadable; the rule does not load yet. Make ${file} readable or remove it, then run forge memory convert --confirm-rules --level project.`,
+            `The note was saved, but the project rule list is unreadable; the rule does not load yet. Make ${relative(root, file)} readable or remove it, then run forge memory convert --confirm-rules --level project.`,
           );
       }
       const current = text === undefined ? {} : parseRules(text);

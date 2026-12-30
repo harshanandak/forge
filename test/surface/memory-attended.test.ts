@@ -583,10 +583,23 @@ test("retrying a settled move records the typed confirmation after a failed rule
   const before = codes;
   renameSync(file, file + ".saved");
   mkdirSync(file);
-  expect((await move()).ok).toBe(false);
+  const failed = await move();
+  expect(failed).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_INVALID",
+      message: expect.stringContaining(
+        `memory-rules-${project.id.split("/")[1]}`,
+      ) as unknown,
+    },
+  });
+  expect(JSON.stringify(failed)).not.toContain(h.deviceRoot);
+  const destination = project.id.replace(/note-1$/, "note-2");
+  expect(done(await h.call("memory.show", { id: destination }))).toMatchObject({
+    note: { text: { text: "retry this rule" }, revision: 1 },
+  });
   rmdirSync(file);
   renameSync(file + ".saved", file);
-  const destination = project.id.replace(/note-1$/, "note-2");
   expect(done(await h.call("memory.show", { id: destination }))).toMatchObject({
     note: { text: { text: "retry this rule" }, revision: 1 },
   });
