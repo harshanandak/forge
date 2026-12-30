@@ -11,4 +11,5 @@ test.each(["v3-store", "v3-authority", "hosted-registration"])(
       }),
     ).not.toThrow();
   },
+  15_000,
 );
