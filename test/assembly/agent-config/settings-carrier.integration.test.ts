@@ -1833,3 +1833,114 @@ test("sender fails when cat-file batch ends early, gives a wrong length, or corr
     w.cleanup();
   }
 });
+
+for (const scenario of [
+  "subfolder pin",
+  "outside move",
+  "pin copy",
+  "deleted leak",
+  "merge leak",
+  "invalid UTF-8",
+  "tree limit",
+]) {
+  test("snapshot walk: " + scenario, async () => {
+    const w = makeWorld();
+    try {
+      const run = (...args: string[]) =>
+        git(w.deskRepo, w.gitHome, args).trim();
+      const commit = () => {
+        run("add", "-A");
+        run("commit", "-m", "snapshot");
+        return run("rev-parse", "HEAD");
+      };
+      const put = (name: string, data = "safe") =>
+        writeText(join(w.deskRepo, name), data);
+      const folder = join(w.deskRepo, "settings");
+      put("settings/keep");
+      put("plain/12345678.md");
+      const pin = makeSignedPinJson();
+      if (scenario === "subfolder pin" || scenario === "pin copy")
+        put("settings/" + PIN_PATH, pin);
+      const have = commit();
+      w.enableSettings(folder);
+      const dir = ["API", "KEY=abcde"].join("_");
+      if (scenario === "pin copy") {
+        put("other.txt", pin);
+        commit();
+      }
+      if (scenario === "outside move") {
+        run("mv", "plain", dir);
+        commit();
+      }
+      if (scenario === "deleted leak" || scenario === "merge leak") {
+        if (scenario === "merge leak") {
+          run("checkout", "-b", "side");
+          put("side");
+          commit();
+          run("checkout", "main");
+          run("merge", "--no-ff", "--no-commit", "side");
+        }
+        put("leak", FAKE_TOKEN);
+        const leak = commit();
+        run("rm", "leak");
+        const tip = commit();
+        run("replace", leak, have);
+        writeText(join(w.deskRepo, ".git/info/grafts"), tip + "\n");
+      }
+      if (scenario === "invalid UTF-8" || scenario === "tree limit") {
+        const id = Buffer.from(run("rev-parse", "HEAD:settings/keep"), "hex");
+        const entries =
+          scenario === "tree limit"
+            ? Array.from({ length: 17000 }, (_, i) =>
+                Buffer.from(String(i).padStart(5, "0")),
+              )
+            : [
+                Buffer.concat([
+                  Buffer.from([255]),
+                  Buffer.from(FAKE_TOKEN),
+                  Buffer.from([254]),
+                ]),
+              ];
+        const tree = join(w.work, "tree");
+        writeFileSync(
+          tree,
+          Buffer.concat(
+            entries.flatMap((name) => [
+              Buffer.from("100644 "),
+              name,
+              Buffer.from([0]),
+              id,
+            ]),
+          ),
+        );
+        const oid = run("hash-object", "-w", "-t", "tree", tree);
+        run(
+          "update-ref",
+          "HEAD",
+          run("commit-tree", oid, "-p", have, "-m", "raw names"),
+        );
+      }
+      setHostileLogConfig(w.deskRepo, w.gitHome, w.work);
+      run("config", "diff.relative", "true");
+      run("config", "diff.external", "missing-diff");
+      const fetch = (base?: string) =>
+        w.askInProcess({}, (ex, sig) => fetchSettingsBundle(ex, base, sig));
+      if (scenario === "subfolder pin")
+        expect((await fetch()).kind).toBe("bundle");
+      else if (scenario === "tree limit")
+        await expect(fetch(have)).rejects.toThrow(/Could not prepare/);
+      else
+        await expectSettingsRefused(
+          w,
+          have,
+          scenario === "outside move"
+            ? dir
+            : scenario === "pin copy"
+              ? pin
+              : FAKE_TOKEN,
+        );
+    } finally {
+      w.cleanup();
+    }
+  });
+}

@@ -47,7 +47,10 @@ export function gitRunner(
   offlineObjects = false,
 ): GitRunner {
   const env = userEnvironment();
-  if (offlineObjects) env.GIT_NO_LAZY_FETCH = "1";
+  if (offlineObjects) {
+    env.GIT_NO_LAZY_FETCH = "1";
+    env.GIT_GRAFT_FILE = "/dev/null";
+  }
   const port: ProcessPort = createProcessPort({ supervision: SUPERVISION });
   const git = port.resolve("git", env);
   if (git.kind !== "resolved")
