@@ -82,8 +82,38 @@ function screen(key: string, value: unknown) {
   return value;
 }
 
+function decimal(text: string) {
+  const [mantissa = "", exponent = "0"] = text.toLowerCase().split("e");
+  const [whole, fraction = ""] = mantissa.replace("-", "").split(".");
+  const digits = (whole + fraction).replace(/^0+/u, "");
+  const significant = digits.replace(/0+$/u, "");
+  return significant
+    ? significant +
+        "e" +
+        (Number(exponent) -
+          fraction.length +
+          digits.length -
+          significant.length)
+    : "0";
+}
+
 function screenedBody(body: string) {
-  const text = JSON.stringify(parseStreamBody(body), screen);
+  parseStreamBody(body);
+  const value: unknown = JSON.parse(
+    body,
+    (key: string, value: unknown, context?: { source?: string }) => {
+      if (typeof value !== "number") return value;
+      screen(key, value);
+      const source = context?.source;
+      if (!source)
+        throw new Error("Cannot verify offline number in " + (key || "body"));
+      if (decimal(source) === decimal(String(value))) return value;
+      return (JSON as JSON & { rawJSON(text: string): unknown }).rawJSON(
+        source,
+      );
+    },
+  );
+  const text = JSON.stringify(value, screen);
   if (secretShape(text)) throw new Error("Refusing secret in offline edit");
   return text;
 }

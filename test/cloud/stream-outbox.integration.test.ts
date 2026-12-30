@@ -1441,3 +1441,19 @@ test("a secret winner leaves only its revision alongside the pending edit", asyn
   await box.drain(send);
   expect(box.waiting()[0]?.conflict).toEqual({ revision: 2, body: null });
 });
+
+for (const literal of ["1234567890123456.1", "1e-400"])
+  test(`offline amount ${literal} reaches the home exactly as online`, async () => {
+    const f = fixture();
+    const body = `{"amount":${literal}}`;
+    const sender = connected(f);
+    await connected(f, "", "online").appendIfEpoch(f.epoch, [
+      { ...log, body, device: "online", sequence: 1 },
+    ]);
+    expect(f.changes().at(-1)?.body).toBe(body);
+    const box = await f.open();
+    box.enqueue("queue", { ...log, body });
+    expect(box.waiting()[0]?.item.body).toBe(body);
+    await box.drain(sender);
+    expect(f.changes().at(-1)?.body).toBe(body);
+  });
