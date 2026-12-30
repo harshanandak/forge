@@ -1,8 +1,6 @@
 import { hosted } from "./hosted-registration.ts";
 import { stampFormat } from "./format-guard.ts";
 import { checkedDepInput } from "./issue-dep.ts";
-import { readLaneControl } from "../../src/blocks/work/lane-control.ts";
-import ControlInput from "../../src/blocks/work/schemas/lane-control.input.json" with { type: "json" };
 import {
   checkedCloudRefusalReason,
   laneRefusalMessages,
@@ -984,7 +982,7 @@ const reads: Readonly<
   >
 > = {
   "lane.control": (db, image, input, _now, prefix) => {
-    if (validateWithSchema(ControlInput, input).length > 0)
+    if (!hosted.records("work").lanes.inputValid("lane.control", input))
       throw store.fail(
         "INPUT_INVALID",
         "Expected a canonical issue id or all lanes",
@@ -995,13 +993,15 @@ const reads: Readonly<
       configured(prefix);
       id = storedId(given, prefix, minted(image));
     }
-    const result = readLaneControl(
-      store.readV3GlobalControl(db, image),
-      id === undefined
-        ? undefined
-        : store.readV3Value(db, image, "control", `issue:${id}`),
-      id === undefined ? {} : { id },
-    );
+    const result = hosted
+      .records("work")
+      .lanes.read(
+        store.readV3GlobalControl(db, image),
+        id === undefined
+          ? undefined
+          : store.readV3Value(db, image, "control", `issue:${id}`),
+        id === undefined ? {} : { id },
+      );
     if (!result.ok) throw new ForgeFailure(result.error);
     return result.result;
   },

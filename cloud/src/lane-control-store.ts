@@ -1,10 +1,9 @@
-import {
-  readLaneControl,
-  transitionLaneControl,
-  type LaneControl,
-  type LaneControlGlobal,
-  type LaneScope,
-} from "../../src/blocks/work/lane-control.ts";
+import type {
+  LaneControl,
+  LaneControlGlobal,
+  LaneScope,
+} from "../../src/hosted/families.ts";
+import { hosted } from "./hosted-registration.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { StateOwner } from "../../src/core/state/index.ts";
 import type {
@@ -15,6 +14,7 @@ import type { BatchEntry } from "../../src/ports/state.ts";
 import { failure } from "../../src/surface/result.ts";
 import { storageFailure } from "./storage-failure.ts";
 
+const lanes = () => hosted.records("work").lanes;
 type Result =
   FailureEnvelope | (SuccessEnvelope & { readonly result: LaneControl });
 const NS = "forge/work";
@@ -74,7 +74,7 @@ export class LaneControlStore {
         issueId === undefined
           ? undefined
           : this.#owner.get(NS, `lane-control:${issueId}`);
-      return readLaneControl(
+      return lanes().read(
         global?.value,
         issue?.value,
         issueId === undefined ? {} : { id: issueId },
@@ -103,7 +103,7 @@ export class LaneControlStore {
       const issueKey = "id" in target ? `lane-control:${target.id}` : undefined;
       const issue =
         issueKey === undefined ? undefined : this.#owner.get(NS, issueKey);
-      const transition = transitionLaneControl(
+      const transition = lanes().transition(
         global === undefined ? initial : global.value,
         issue?.value,
         { action: "stop", scope: target },
@@ -141,7 +141,7 @@ export class LaneControlStore {
       // The global revision binds the exact epoch/incarnation read, including absence at bootstrap.
       // StateOwner checks every revision before applying any row, and rolls back audit failures.
       this.#owner.putMany(NS, entries, { kind: "agent", id: session });
-      return readLaneControl(candidate.global, candidate.issue, target);
+      return lanes().read(candidate.global, candidate.issue, target);
     } catch (error) {
       if (
         error instanceof ForgeFailure &&

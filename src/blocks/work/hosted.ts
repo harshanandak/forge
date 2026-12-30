@@ -63,12 +63,60 @@ const EXPOSED: readonly string[] = [
   "cloud.head-write",
   "cloud.head-show",
 ];
+import manifest from "./forge.block.json" with { type: "json" };
+import ControlInput from "./schemas/lane-control.input.json" with { type: "json" };
+import ControlOutput from "./schemas/lane-control.output.json" with { type: "json" };
+import StopInput from "./schemas/lane-stop.input.json" with { type: "json" };
+import ResumeInput from "./schemas/lane-resume.input.json" with { type: "json" };
+import ResumeOutput from "./schemas/lane-resume.output.json" with { type: "json" };
+import { readLaneControl, transitionLaneControl } from "./lane-control.ts";
+import Input from "./schemas/lane-dispatch.input.json" with { type: "json" };
+import Output from "./schemas/lane-dispatch.output.json" with { type: "json" };
+const control = manifest.operations["lane.control"];
+const stop = manifest.operations["lane.stop"];
+if (
+  control.input !== "schemas/lane-control.input.json" ||
+  control.output !== "schemas/lane-control.output.json" ||
+  stop.input !== "schemas/lane-stop.input.json" ||
+  stop.output !== "schemas/lane-stop.output.json"
+)
+  throw new Error("Lane control schemas changed");
+
 export const hostedWork: WorkFamily = defineHostedFamily({
   operations,
   commands: EXPOSED,
   tools: MCP_TOOLS,
   preflight: PROJECT_PREFLIGHT_TOOL,
   actions: {},
+  lanes: {
+    read: readLaneControl,
+    transition: transitionLaneControl,
+    inputValid(op: string, value: unknown) {
+      const schema =
+        op === "lane.control"
+          ? ControlInput
+          : op === "lane.resume"
+            ? ResumeInput
+            : op === "lane.dispatch"
+              ? Input
+              : StopInput;
+      return validateWithSchema(schema, value).length === 0;
+    },
+    resultValid(
+      kind: "control" | "resume" | "approval" | "dispatch",
+      value: unknown,
+    ) {
+      const schema =
+        kind === "control"
+          ? ControlOutput
+          : kind === "resume"
+            ? ResumeOutput
+            : kind === "approval"
+              ? ResumeOutput.$defs.ApprovalRequired
+              : Output;
+      return validateWithSchema(schema, value).length === 0;
+    },
+  },
   shownId,
   storedId(id: string) {
     const match = /^([a-z0-9]+(?:-[a-z0-9]+)*)-(\d+)$/i.exec(id);
