@@ -200,6 +200,7 @@ test("Changes selects the tier from the event and draft flag", () => {
 test("Changes preserves the diff, outputs and setup steps", () => {
   const changes = jobs.changes!;
   assert.deepEqual(changes.outputs, {
+    reuse: "${{ steps.previous.outputs.reuse }}",
     scope: "${{ steps.diff.outputs.scope }}",
     windows: "${{ steps.diff.outputs.windows }}",
     comment_guard: "${{ steps.diff.outputs.comment_guard }}",
@@ -220,6 +221,7 @@ test("Changes preserves the diff, outputs and setup steps", () => {
       "actions/checkout",
       "oven-sh/setup-bun",
       "predecessor",
+      "previous",
       "diff",
       "manifest-precheck",
       "merge-check",
@@ -242,16 +244,16 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     /branch=main&event=push&status=success&per_page=30/,
   );
   assert.ok(
-    changes.steps[4]?.run?.includes(
+    changes.steps[5]?.run?.includes(
       'BASE_SHA="${VERIFIED_BEFORE:-${{ github.event.before }}}"',
     ),
   );
   assert.match(
-    changes.steps[4]?.run ?? "",
+    changes.steps[5]?.run ?? "",
     /tools\/check-admit.ts test\/structure\/fixtures\/no-comments-break.patch/,
   );
   assert.equal(
-    changes.steps[4]?.run?.trim().split("\n").at(-1)?.trim(),
+    changes.steps[5]?.run?.trim().split("\n").at(-1)?.trim(),
     'bun tools/ci/change-scope.ts | tee -a "$GITHUB_OUTPUT"',
   );
 }, 1_000);
@@ -261,7 +263,7 @@ const select = jobs.changes?.steps.find((step) => step.id === "main-jobs");
 test("main jobs are selected on a ready PR only by label", () => {
   assert.equal(
     select?.if,
-    "github.event_name == 'pull_request' && !github.event.pull_request.draft",
+    "github.event_name == 'pull_request' && !github.event.pull_request.draft && steps.previous.outputs.reuse != 'true'",
   );
   assert.equal(
     select?.env?.LABELED,
@@ -368,7 +370,10 @@ test("CI loads local actions from the workflow commit", () => {
 test("Changes validates the tested merge manifest before any install on pull requests", () => {
   const steps = jobs.changes!.steps;
   const precheck = steps.find((step) => step.id === "manifest-precheck");
-  assert.equal(precheck?.if, "github.event_name == 'pull_request'");
+  assert.equal(
+    precheck?.if,
+    "github.event_name == 'pull_request' && steps.previous.outputs.reuse != 'true'",
+  );
   assert.deepEqual(precheck?.env, {
     EVENT: "${{ github.event_name }}",
     BASE_SHA: "${{ github.event.pull_request.base.sha }}",
@@ -398,7 +403,7 @@ test("Changes checks merges from main on pull requests before installs and heavy
     {
       id: "merge-check",
       name: "Check merges from main",
-      if: "github.event_name == 'pull_request'",
+      if: "github.event_name == 'pull_request' && steps.previous.outputs.reuse != 'true'",
       env: {
         BASE_SHA: "${{ github.event.pull_request.base.sha }}",
         HEAD_SHA: "${{ github.event.pull_request.head.sha }}",
@@ -628,7 +633,8 @@ const packedPrSelected = `github.event_name == 'pull_request' && ${fullScope} &&
 
 test("Heavy jobs wait for Changes and skip Quick", () => {
   for (const [id, predicate] of Object.entries({
-    "pr-title": "github.event_name == 'pull_request'",
+    "pr-title":
+      "github.event_name == 'pull_request' && needs.changes.outputs.reuse != 'true'",
     static: sourceScope,
     speed: fullScope,
     "comment-guard": "needs.changes.outputs.comment_guard == 'true'",
@@ -1103,8 +1109,13 @@ const expectedJobs: [string, string, Record<string, string>][] = [
 ];
 
 const conditionInputs: Record<string, string> = {
+  "needs.changes.outputs.reuse": "REUSE",
+  "github.event.pull_request.draft": "DRAFT",
+  "needs.changes.result": "CHANGES",
   "github.event.action": "ACTION",
-  "github.event.changes.base.ref.from": "FROM",
+  "github.event.changes.base": "BASE",
+  "github.event.changes.title": "TITLE",
+  "github.event.changes.body": "BODY",
   "github.event_name": "EVENT",
   "needs.changes.outputs.tier": "TIER",
   "needs.changes.outputs.scope": "SCOPE",
@@ -1333,21 +1344,73 @@ test("cloud conformance redacts and uploads worker logs on failure and cancellat
   }
 }, 1_000);
 
-test("title and description edits leave pending, failed and missing CI Gate results alone", () => {
-  const metadata =
-    "github.event.action == 'edited' && github.event.changes.base.ref.from == ''";
-  assert.equal(
-    gate.name,
-    "${{ " + metadata + " && 'Edited PR title' || 'CI Gate' }}",
-  );
-  assert.equal(gate.steps[1]?.if, metadata);
+test("only a ready text edit with successful Changes can reuse CI Gate", () => {
+  const previous = jobs.changes!.steps.find((step) => step.id === "previous")!;
+  const eligible =
+    "github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null && (github.event.changes.title != null || github.event.changes.body != null) && github.event.pull_request.draft == false";
+  const reuse =
+    eligible +
+    " && needs.changes.outputs.reuse == 'true' && needs.changes.result == 'success'";
+  assert.equal(previous.if, eligible);
+  assert.equal(gate.name, "CI Gate");
+  assert.equal(gate.steps[1]?.if, reuse);
   assert.equal(gate.steps[1]?.run, jobs["pr-title"]!.steps[0]!.run);
-  assert.equal(gateStep.if, jobs.changes!.if);
-  assert.ok(jobs.changes!.if);
-  for (const field of ["title", "body", "base"]) {
-    const event = { ACTION: "edited", FROM: field === "base" ? "parent" : "" };
-    assert.equal(selects(jobs.changes!.if, event), field === "base");
-    assert.equal(selects(metadata, event), field !== "base");
+  assert.equal(gateStep.if, "${{ !(" + reuse + ") }}");
+  const edit = {
+    EVENT: "pull_request",
+    ACTION: "edited",
+    BASE: "",
+    TITLE: "changed",
+    BODY: "",
+    DRAFT: "false",
+    REUSE: "true",
+    CHANGES: "success",
+  };
+  const condition = reuse
+    .replaceAll("null", "''")
+    .replace("== false", "== 'false'");
+  const text =
+    "(github.event.changes.title != '' || github.event.changes.body != '')";
+  const selected = (env: Record<string, string>) =>
+    ["title", "body"].some((field) =>
+      selects(
+        condition.replace(text, "github.event.changes." + field + " != ''"),
+        env,
+      ),
+    );
+  assert.ok(selected({ ...edit, TITLE: "", BODY: "changed" }));
+  for (const override of [
+    {},
+    { BASE: "main" },
+    { TITLE: "" },
+    { ACTION: "synchronize" },
+    { DRAFT: "true" },
+    { EVENT: "push" },
+    { EVENT: "merge_group" },
+    { EVENT: "workflow_dispatch" },
+    { REUSE: "false" },
+    { CHANGES: "failure" },
+  ]) {
+    assert.equal(
+      selected({
+        ...edit,
+        ...override,
+      }),
+      Object.keys(override).length === 0,
+    );
+  }
+  for (const [id, job] of Object.entries(jobs)) {
+    if (id === "changes" || id === "ci-gate") continue;
+    assert.equal(
+      selects(job.if!, {
+        ...edit,
+        SCOPE: "none",
+        TIER: "merge",
+        MAIN_JOBS: "false",
+      }),
+      false,
+      id,
+    );
   }
 }, 1000);
 
