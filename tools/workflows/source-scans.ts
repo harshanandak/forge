@@ -1,3 +1,6 @@
+import { resolve } from "node:path";
+
+export const repositoryRoot = resolve(import.meta.dirname, "../..");
 export const errorRetryTest = "test/contract/error-retry.test.ts";
 
 const elsewhere = [
@@ -22,13 +25,15 @@ export const leftOut: Readonly<Record<string, string>> = {
     "Builds repositories; the lint step applies the rule to this tree.",
   "test/structure/repo-files.integration.test.ts": "Builds repositories.",
   "test/tools/affected-dependencies.integration.test.ts":
-    "Builds repositories.",
+    "scanSync appears only in a fixture string.",
   "test/tools/test-shards.integration.test.ts":
     "Builds repositories; takes 10 seconds.",
 };
 
 export function sourceScans(): string[] {
-  const guards = new Bun.Glob("test/structure/**/*.test.ts").scanSync(".");
+  const guards = new Bun.Glob("test/structure/**/*.test.ts").scanSync(
+    repositoryRoot,
+  );
   return [...guards, ...elsewhere]
     .map((path) => path.replaceAll("\\", "/"))
     .filter((path) => !(path in leftOut))
