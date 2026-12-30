@@ -15,23 +15,14 @@ import type {
   LeaseWriteBody,
   RefusalDetails,
 } from "../ports/cloud-http.ts";
-import { isCloudDeliveryPolicy } from "../blocks/work/cloud-delivery-policy.ts";
-import {
-  INTENT_CONFLICT_MESSAGE,
-  INTENT_EXPIRED_MESSAGE,
-} from "../contract/retry-key.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { storageRefusal } from "../adapters/http/storage-refusal.ts";
 import {
+  requireWorkCloud,
   type CommandRefusalCode,
   type CommandWire,
-  checkedCloudRefusalReason,
-  safeCloudCommands,
-  isCloudRefusalReasonId,
-  laneRefusalMessages,
-  REOPEN_DISABLED,
   type CloudRefusalReasonId,
-} from "../blocks/work/cloud-refusal.ts";
+} from "../registration.ts";
 import type {
   AmbientContext,
   LeaseHolder,
@@ -90,23 +81,6 @@ const failure = (
 const MISMATCH =
   "This session's device is not the device the stored credential belongs to.";
 const UNAVAILABLE = "The Forge cloud gave no usable answer.";
-
-const reasonMessages: Readonly<Record<CloudRefusalReasonId, string>> =
-  Object.freeze({
-    ...laneRefusalMessages,
-    "claim.reopen_disabled": REOPEN_DISABLED,
-    "guard.epoch_changed": "Home epoch changed.",
-    "guard.deadline_passed": "Command deadline passed.",
-    "intent.conflict": INTENT_CONFLICT_MESSAGE,
-    "intent.expired": INTENT_EXPIRED_MESSAGE,
-    "receipt.delivery_mismatch":
-      "Add or correct the newest delivers link so it points to the pull request being closed in the admitted repository.",
-    "receipt.pr_open": "Pull request is not merged (it is open)",
-    "receipt.pr_closed_unmerged":
-      "Pull request is not merged (it was closed without merging)",
-    "store.unregistered_table":
-      "The cloud project contains an unregistered storage table. Ask the project owner to inspect the store.",
-  });
 
 export const invalidCloudInput = "The Forge cloud rejected the command input.";
 
@@ -250,17 +224,17 @@ function cloudExchange(
     const message =
       code === "RATE_LIMITED" && retryAfter !== undefined
         ? `The Forge cloud rate limit was reached. Wait ${retryAfter} ${retryAfter === 1 ? "second" : "seconds"} and try again.`
-        : isCloudRefusalReasonId(reasonId)
+        : requireWorkCloud().isCloudRefusalReasonId(reasonId)
           ? typeof pr === "number" &&
             Number.isSafeInteger(pr) &&
             pr > 0 &&
             (reasonId === "receipt.pr_open" ||
               reasonId === "receipt.pr_closed_unmerged")
-            ? reasonMessages[reasonId].replace(
+            ? requireWorkCloud().reasonMessages[reasonId].replace(
                 "Pull request ",
                 `Pull request #${pr} `,
               )
-            : reasonMessages[reasonId]
+            : requireWorkCloud().reasonMessages[reasonId]
           : Object.hasOwn(refusalMessages, code)
             ? refusalMessages[code as keyof typeof refusalMessages]
             : "The Forge cloud refused the request.";
@@ -391,7 +365,10 @@ export function createCloudLeaseClient(
         .then(() => {
           if (!call.includeDeliveryPolicy) return validate(result);
           const { deliveryPolicy, ...links } = result;
-          return isCloudDeliveryPolicy(deliveryPolicy) && validate(links);
+          return (
+            requireWorkCloud().isCloudDeliveryPolicy(deliveryPolicy) &&
+            validate(links)
+          );
         })
         .catch(() => false);
       if (!valid || carriesToken(result, token))
@@ -525,11 +502,7 @@ export function createCloudRecordClient(
 }
 
 export function cloudCommandPolicy(op: string): CommandPolicy {
-  return {
-    retry: safeCloudCommands.includes(op) ? "safe" : "reconcile_first",
-    reason: (id, code, intent, guarded) =>
-      checkedCloudRefusalReason(id, code, op, intent, guarded),
-  };
+  return requireWorkCloud().cloudCommandPolicy(op);
 }
 
 type ProbeResult =

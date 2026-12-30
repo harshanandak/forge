@@ -96,6 +96,7 @@ const registeredBlocks = [
   "project",
   "cloud",
   "report",
+  "work",
 ];
 
 for (const block of registeredBlocks) {
@@ -220,6 +221,23 @@ test("without report, capture and frozen dispatch stop before state or transport
     assert.equal(outcome.kind, "stale");
     assert.equal(released, true);
     assert.equal(accesses, 0);
+    `,
+  ]);
+}, 15_000);
+
+test("missing work refuses claims and lane changes before device access", () => {
+  withoutBlock("work", [
+    "--input-type=module",
+    "-e",
+    `
+    import assert from "node:assert/strict";
+    import { cloudRoute } from "./src/assembly/cloud-authority.ts";
+    import { coordinateLane } from "./src/assembly/cloud-lane-coordinator.ts";
+    const unavailable = error => error.error?.code === "UNAVAILABLE";
+    for (const op of ["issue.claim", "issue.release", "lane.close", "lane.start", "lane.release", "lane.record", "lane.next"]) {
+      assert.throws(() => cloudRoute("forge/work", op), unavailable);
+      await assert.rejects(coordinateLane({operation:{declaredOp:op}}, {}, {open:assert.fail}, assert.fail, {}), unavailable);
+    }
     `,
   ]);
 }, 15_000);

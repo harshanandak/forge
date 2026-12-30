@@ -52,7 +52,6 @@ import {
   createPackageManagerPort as assembleManager,
   type PackageManagerAdapterOptions,
 } from "../adapters/package-manager/index.ts";
-import type { DefaultLaneSnapshot } from "../blocks/work/lane-admission.ts";
 import {
   Catalog,
   externalNotice,
@@ -112,6 +111,8 @@ import {
   type PreparedOccurrence,
   type CheckConfig,
   requireProject,
+  requireWorkLanes,
+  type DefaultLaneSnapshot,
   type ProjectFiles,
   type DetectionReport,
 } from "../registration.ts";
@@ -2003,9 +2004,7 @@ async function assemble(
       .openFiles(scope, gitPin, onCleanupFailure)
       .then(async (files) => {
         try {
-          const { boundLaneRegistry } =
-            await import("../blocks/work/bound-lane.ts");
-          return boundLaneRegistry(files.value).lanes;
+          return requireWorkLanes().boundLaneRegistry(files.value).lanes;
         } finally {
           await files.close();
         }
