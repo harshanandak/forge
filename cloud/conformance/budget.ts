@@ -83,6 +83,31 @@ export const leaseBoundary = (tables: Tables): number =>
 export const finalPage = (tables: Tables): Page =>
   pageOf(0, true, null, tables);
 
+export function encodeFinalPage(tables: Tables, size: number) {
+  const bytes = Buffer.alloc(size);
+  let offset = 0;
+  const append = (text: string) => {
+    const written = bytes.write(text, offset);
+    if (written !== Buffer.byteLength(text))
+      throw new Error("page exceeds expected size");
+    offset += written;
+  };
+  const { tables: rows, ...header } = finalPage(tables);
+  append(JSON.stringify(header).slice(0, -1) + ',"tables":{');
+  for (const [index, [table, list]] of Object.entries(rows).entries()) {
+    if (index) append(",");
+    append(JSON.stringify(table) + ":[");
+    for (const [i, row] of list.entries()) {
+      if (i) append(",");
+      append(JSON.stringify(row));
+    }
+    append("]");
+  }
+  append("}}");
+  if (offset !== size) throw new Error("page differs from expected size");
+  return bytes;
+}
+
 /** Page 0 holding the first `count` rows in dump order, continued by the cursor after the last of them. */
 export function pageThrough(tables: Tables, count: number): Page {
   const entries = rowsOf(tables).slice(0, count);
@@ -161,11 +186,11 @@ export function digester(stamped = false, stop?: StopPlan) {
       for (const original of rows) {
         const row = proof ? proof.row(table, original) : original;
         if (!row) continue;
-        const text = JSON.stringify(row, (key: string, value: unknown) =>
-          stamped && (key === "created_at" || key === "expires_at")
-            ? "<time>"
-            : value,
-        );
+        const text = !stamped
+          ? JSON.stringify(row)
+          : JSON.stringify(row, (key: string, value: unknown) =>
+              key === "created_at" || key === "expires_at" ? "<time>" : value,
+            );
         entry.hash.update(stamped ? text.replace(TIME, "<time>") : text);
         entry.hash.update("\n");
         entry.rows += 1;

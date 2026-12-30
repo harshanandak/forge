@@ -194,7 +194,7 @@ async function adminCall(
   project: string,
   method: "GET" | "POST",
   route: string,
-  body?: string,
+  body?: string | Buffer<ArrayBuffer>,
   token = adminToken,
   transport: FetchLike = fetch,
 ): Promise<{ status: number; body: AdminBody }> {
@@ -748,6 +748,7 @@ export async function roundTrip(
 ) {
   const { digester, digestOf, expectedCuts } = await import("./budget.ts");
   let sourceRows: Tables | undefined;
+  let sourceDigest: Record<string, string> | undefined;
   if (comparison && comparison.seed !== false) {
     assert.equal(expected, source, "stop comparison uses the original fixture");
     const proof = digester();
@@ -768,9 +769,10 @@ export async function roundTrip(
         : comparison.seed,
     );
     sourceRows = stopOverlay(comparison.fixture, seed);
+    sourceDigest = digestOf(sourceRows);
     assert.deepEqual(
       proof.done(),
-      digestOf(sourceRows),
+      sourceDigest,
       `${label}: seed differs from original fixture`,
     );
   }
@@ -870,7 +872,7 @@ export async function roundTrip(
     );
     assert.deepEqual(
       digests,
-      digestOf(sourceRows),
+      sourceDigest,
       `${label}: restore export differs from expected source`,
     );
     assert.deepEqual(
@@ -6551,7 +6553,8 @@ if (phase === "budget-body") {
         return { ...near, size };
       };
       const fixture = async () => {
-        let near = await build(1_000);
+        const estimatedTail = 12_435;
+        let near = await build(estimatedTail);
         for (
           let n = 0;
           n < 2 && (near.size < low || near.size > limit);
@@ -6585,25 +6588,24 @@ if (phase === "budget-body") {
           near.stored <= limit && Math.max(...Object.values(rows)) + 4 <= 100,
           `the fixture holds ${near.stored} stored bytes and ${JSON.stringify(rows)} rows`,
         );
-        const text = JSON.stringify(oracle.finalPage(near.tables));
-        assert.ok(Buffer.byteLength(text) <= near.size);
         return {
-          text,
           size: near.size,
           stored: near.stored,
           rows,
           tables: near.tables,
         };
       };
-      const fixtureResult = await fixture();
-      const { size, stored, rows, tables } = fixtureResult;
+      const { size, stored, rows, tables } = await fixture();
       const [source, target] = [`${run}-body-src`, `${run}-body-dst`];
-      assert.equal(Buffer.byteLength(fixtureResult.text), size);
       okValue(
-        await adminCall(source, "POST", "restore", fixtureResult.text),
+        await adminCall(
+          source,
+          "POST",
+          "restore",
+          oracle.encodeFinalPage(tables, size),
+        ),
         "body seed",
       );
-      fixtureResult.text = "";
       const trip = await roundTrip(
         source,
         target,
@@ -6617,10 +6619,8 @@ if (phase === "budget-body") {
         trip.bytes.length > 1,
         "the near-8-MiB import exports in bounded pages",
       );
-      assert.deepEqual(
-        trip.digests,
-        oracle.digestOf(stopOverlay(tables, stopPlan(tables, stopOf(source)))),
-      );
+      if (!expectsStop())
+        assert.deepEqual(trip.digests, oracle.digestOf(tables));
       console.log(
         `INFO body: imported page ${size} bytes (${limit - size} under the restore body), export pages ${trip.bytes.join(",")} bytes, ${stored} stored bytes, rows ${JSON.stringify(rows)}, builds ${JSON.stringify(built)}`,
       );
