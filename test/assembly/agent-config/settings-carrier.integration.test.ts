@@ -384,6 +384,10 @@ test("mesh settings on refuses a subfolder before approval and accepts a linked 
           },
         },
       );
+    const invalid = join(w.work, "invalid");
+    await expect(enable(invalid)).rejects.toThrow(/Choose the root/);
+    writeFileSync(invalid, "");
+    await expect(enable(invalid)).rejects.toThrow(/Choose the root/);
     const sub = join(root, "nested");
     mkdirSync(sub);
     await expect(enable(sub)).rejects.toThrow(/larger Git repository/);
@@ -2265,3 +2269,16 @@ for (const all of [false, true]) {
     30_000,
   );
 }
+
+test("settings offer rejects missing folders and files", async () => {
+  const { w, ask } = settingsOffer();
+  try {
+    const invalid = join(w.work, "invalid");
+    w.enableSettings(invalid);
+    expect(await ask()).toEqual({ error: "not-full" });
+    writeFileSync(invalid, "");
+    expect(await ask()).toEqual({ error: "not-full" });
+  } finally {
+    w.cleanup();
+  }
+}, 30_000);

@@ -454,6 +454,7 @@ const settings: Run = async ({ mode, path }, { paths, request, signal }) => {
     mode === "on" ? resolve(typeof path === "string" ? path : paths.root) : "";
   if (dir) {
     const location = await settingsLocation(
+      dir,
       gitRunner(dir, 30_000, signal, true),
     );
     if (location === "failed")

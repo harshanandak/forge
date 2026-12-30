@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import { setImmediate as turn } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -249,8 +250,15 @@ function createBatchParser(
 }
 
 export async function settingsLocation(
+  dir: string,
   git: GitRunner,
 ): Promise<"root" | "nested" | "unavailable" | "failed"> {
+  try {
+    if (!(await stat(dir)).isDirectory()) return "unavailable";
+  } catch (error) {
+    const code = io.errorCode(error);
+    return code === "ENOENT" || code === "ENOTDIR" ? "unavailable" : "failed";
+  }
   const result = await git
     .run("settings location", [
       ...HARDENED,
@@ -342,7 +350,7 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     await turn();
     signal.throwIfAborted();
     const base = gitRunner(dir, 30_000, signal, true);
-    const location = await settingsLocation(base);
+    const location = await settingsLocation(dir, base);
     if (location === "failed") return err("failed");
     if (location === "unavailable") return err("not-full");
     if (location === "nested") return (cached.clear(), err("not-full"));
