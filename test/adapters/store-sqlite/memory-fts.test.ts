@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdtempSync,
@@ -718,3 +718,28 @@ test("hash prefixes split like query tokens and keep C# intact", async () => {
   for (const query of ["marble", "granite", "C#"])
     expect(await searchStore(path, query)).toMatchObject({ matched: 1 });
 }, 30000);
+
+test("first search commits the index schema and notes together", async () => {
+  const path = seedStore(makeTempDir(), {
+    notes: [{ number: 1, text: "wren" }],
+  });
+  const exec = spyOn(Database.prototype, "exec");
+  try {
+    expect(await searchStore(path, "wren")).toMatchObject({ matched: 1 });
+    let transaction = false;
+    let commits = 0;
+    for (const [sql] of exec.mock.calls) {
+      for (const statement of sql.split(";").map((part) => part.trim())) {
+        if (statement === "BEGIN") transaction = true;
+        if (statement.startsWith("CREATE ") && !transaction) commits++;
+        if (statement === "COMMIT") {
+          commits++;
+          transaction = false;
+        }
+      }
+    }
+    expect(commits).toBe(1);
+  } finally {
+    exec.mockRestore();
+  }
+}, 30_000);
