@@ -100,6 +100,9 @@ function profile(dir: string, name: string, blocks: string[]) {
 }
 
 for (const scenario of [
+  "automatic",
+  "send-race",
+  "next-command",
   "offline",
   "reconnect",
   "temporary",
@@ -160,12 +163,16 @@ for (const scenario of [
           );
         }
         await start();
+        const automatic = ["automatic", "send-race", "next-command"].includes(
+          scenario,
+        );
+        const offline = automatic || scenario === "offline";
         const enable = (deviceRoot: string) =>
           openCloudFiles({ deviceRoot }).write(
             "settings.json",
             JSON.stringify({ offlineEdits: "on" }),
           );
-        if (scenario === "offline") enable(a.deviceRoot);
+        if (offline) enable(a.deviceRoot);
         async function connect(c: typeof a) {
           const minted = await admin(
             "device",
@@ -267,6 +274,9 @@ for (const scenario of [
           }[];
         if (
           [
+            "automatic",
+            "send-race",
+            "next-command",
             "offline",
             "lost-answer",
             "legacy",
@@ -396,7 +406,7 @@ for (const scenario of [
             ).toBe(true);
             expect((await edits()).entries).toEqual([]);
           } else {
-            if (scenario !== "offline") {
+            if (!offline) {
               await a.issue("comment", { id, body: "online" });
               const signedOut = profile(dir, "signed-out", ["work", "cloud"]);
               enable(signedOut.deviceRoot);
@@ -428,7 +438,7 @@ for (const scenario of [
               ).ok,
             ).toBe(false);
             expect((await edits()).entries).toEqual([]);
-            if (scenario === "offline") {
+            if (offline) {
               await stop();
               expect(
                 (
@@ -443,7 +453,14 @@ for (const scenario of [
                   )
                 ).ok,
               ).toBe(false);
-              expect(await a.run(argv)).toMatchObject({
+              if (automatic && scenario !== "next-command")
+                a.env.FORGE_CLOUD_REPLY_REFRESH_DISABLE = "0";
+              const saved = await a.run(argv);
+              if (automatic && scenario !== "next-command" && !saved.ok)
+                expect(saved.error.message).toMatch(
+                  /^Saved on this device as Q\d+\. Forge will send it when Home is reachable\.$/,
+                );
+              expect(saved).toMatchObject({
                 ok: false,
                 status: "INCOMPLETE",
                 error: {
@@ -452,11 +469,30 @@ for (const scenario of [
                   observed: { state: "waiting" },
                 },
               });
+              if (automatic) {
+                await Bun.sleep(650);
+                a.env.FORGE_CLOUD_REPLY_REFRESH_DISABLE = "1";
+              }
               await start();
             } else await fault(argv, "drop");
-            expect((await edits()).entries).toMatchObject([
-              { state: scenario === "offline" ? "waiting" : "attempting" },
-            ]);
+            if (automatic) {
+              if (scenario === "next-command") {
+                a.env.FORGE_CLOUD_REPLY_REFRESH_DISABLE = "0";
+                await a.issue("comments", { id });
+                a.env.FORGE_CLOUD_REPLY_REFRESH_DISABLE = "1";
+              }
+              if (scenario === "send-race")
+                await Promise.all([edits(true), edits(true)]);
+              await until(
+                "detached comment delivery",
+                async () =>
+                  ((await edits()).entries as { state: string }[])[0]?.state ===
+                  "sent",
+              );
+            } else
+              expect((await edits()).entries).toMatchObject([
+                { state: scenario === "offline" ? "waiting" : "attempting" },
+              ]);
             expect(
               JSON.parse(
                 readFileSync(join(cloud, "pending-writes.json"), "utf8"),

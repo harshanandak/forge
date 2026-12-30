@@ -141,11 +141,12 @@ async function fixture(ttlMs = 3600000) {
   const credentials = {
     lookup: () => ({ id: tokenId, device, token: token.token }),
   };
-  const run = (override?: typeof credentials) =>
+  const run = (override?: typeof credentials, background = false) =>
     drainCommands({
       box,
       key,
       http,
+      background,
       signal: abort.signal,
       now: () => now,
       credentials: override ?? credentials,
@@ -646,3 +647,27 @@ for (const mode of ["old", "denied"] as const)
     control.offline = true;
     expect(await probe()).toBeUndefined();
   });
+
+test("background delivery releases the outbox after one second even if a probe stalls", async () => {
+  const { box, run, enqueue } = await fixture();
+  const ref = enqueue();
+  const timer = new AbortController();
+  const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(timer.signal);
+  try {
+    const result = await run(
+      {
+        lookup: () => {
+          timer.abort();
+          throw new Error("stalled");
+        },
+      },
+      true,
+    );
+    expect(timeout.mock.calls[0]?.[0]).toBe(1000);
+    expect(result.state).toBe("limit");
+    expect(box.get(ref)?.state).toBe("waiting");
+    (await box.lock()).release();
+  } finally {
+    timeout.mockRestore();
+  }
+}, 10000);

@@ -1,4 +1,8 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
+import {
+  commandsPending,
+  reserveWake,
+} from "../../src/assembly/command-wake.ts";
 import { admitComment } from "../../src/assembly/comment-admission.ts";
 import { Database } from "bun:sqlite";
 import {
@@ -358,3 +362,38 @@ test("discard failure preserves the Home refusal", async () => {
     await edit.close();
   }
 }, 10000);
+test("only waiting and uncertain edits wake their own destination", async () => {
+  expect(commandsPending(root, dest)).toBe(false);
+  const first = box.enqueue(command, valid);
+  const second = box.enqueue({ ...command, requestId: "other" }, valid);
+  expect(commandsPending(root, { ...dest, project: "other" })).toBe(false);
+  box.block(first, "restored");
+  box.attempt(second, 1, 2);
+  expect(commandsPending(root, dest)).toBe(true);
+  box.sent(second, "comment-1");
+  expect(commandsPending(root, dest)).toBe(false);
+  await expect(saveComment()).rejects.toThrow("Saved on this device");
+  expect(commandsPending(root, dest)).toBe(true);
+  box.discard("Q3");
+  expect(commandsPending(root, dest)).toBe(false);
+}, 30000);
+
+test("pending commands throttle helpers across calls per Home except immediately after saving", () => {
+  const now = Date.now();
+  expect(reserveWake(root, dest, now, false)).toBe(true);
+  expect(
+    reserveWake(root, { ...dest, project: "other" }, now + 100, false),
+  ).toBe(false);
+  expect(
+    reserveWake(
+      root,
+      { ...dest, origin: "https://other.example" },
+      now + 100,
+      false,
+    ),
+  ).toBe(true);
+  expect(reserveWake(root, dest, now + 200, true)).toBe(true);
+  expect(reserveWake(root, dest, now + 250, false)).toBe(true);
+  expect(reserveWake(root, dest, now + 10100, false)).toBe(false);
+  expect(reserveWake(root, dest, now + 10300, false)).toBe(true);
+});

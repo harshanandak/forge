@@ -1,4 +1,8 @@
-import { privateLocation } from "../adapters/fs/private-location.ts";
+import { commandsPending } from "./command-wake.ts";
+import {
+  privateLocation,
+  privateRoot,
+} from "../adapters/fs/private-location.ts";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { cloudCommandPolicy } from "./cloud-state-client.ts";
@@ -56,6 +60,7 @@ import {
   type SyncSocketTimers,
 } from "./sync-socket-client.ts";
 import {
+  CLOUD_REPLY_REFRESH_DISABLE_ENV,
   CLOUD_REPLY_REFRESH_DEVICE,
   CLOUD_REPLY_REFRESH_ENV,
   CLOUD_REPLY_REFRESH_RESPAWN_MS,
@@ -253,8 +258,22 @@ export async function runCloudReplyRefresherProcess(
     identity: project.identity,
     project: project.project,
   }));
+  const deviceRoot = privateRoot(location);
+  const pending = (key: ReplyCacheKey) =>
+    env[CLOUD_REPLY_REFRESH_DISABLE_ENV] !== "1" &&
+    commandsPending(deviceRoot, key);
   let acquired: { release(): void };
   try {
+    const first = initialKeys.find(pending);
+    if (first) {
+      const cache = await openReplyCache(
+        location,
+        first,
+        cloudReplyCacheSecurity(),
+        true,
+      );
+      if (cache) closeQuietly(cache);
+    }
     acquired = lockDirectory(
       config.schema === 1
         ? replyCacheRefresherLockPath(location, initialKeys[0]!)
@@ -406,7 +425,14 @@ export async function runCloudReplyRefresherProcess(
         selected: () => true,
         onLive: (live, retry) => {
           if (retry) options.onSyncRetry?.(retry.delayMs);
-          else refresher.live(live);
+          else {
+            refresher.live(live);
+            if (live && pending(key)) {
+              const attempt = sending.get(projectName(key));
+              if (attempt) attempt.next = now();
+              supervisor.end();
+            }
+          }
         },
         onChanged: (change) => {
           refresher.changed(change.issues);
@@ -557,12 +583,87 @@ export async function runCloudReplyRefresherProcess(
       return false;
     }
   }
+  const sending = new Map<string, { next: number; until: number }>();
+  const paused = new Set<string>();
+  async function sendWaiting(key: ReplyCacheKey) {
+    const name = projectName(key);
+    if (!pending(key)) {
+      sending.delete(name);
+      paused.delete(name);
+      return;
+    }
+    if (paused.has(name)) return;
+    const attempt = sending.get(name) ?? {
+      next: now(),
+      until: now() + CLOUD_REPLY_REFRESH_IDLE_MS,
+    };
+    if (now() < attempt.next) return;
+    sending.delete(name);
+    if (now() >= attempt.until) return;
+    paused.add(name);
+    try {
+      const { enabled } = await import("./comment-admission.ts");
+      if (!enabled(openCloudFiles(location))) return;
+      const { sendEdits } = await import("./remote-edits.ts");
+      const commands = await import("./command-outbox.ts");
+      if (!(await commands.inspectCommands(deviceRoot)).length) return;
+      const box = await commands.openCommandOutbox(deviceRoot);
+      try {
+        if (
+          !box
+            .list(key)
+            .some(
+              (row) => row.state === "waiting" || row.state === "attempting",
+            )
+        )
+          return;
+        const state = await sendEdits(
+          {
+            root: process.cwd(),
+            home: config.home,
+            deviceRoot,
+            env,
+            now,
+            signal: AbortSignal.timeout(Math.max(1, attempt.until - now())),
+            ...(options.fetch ? { fetch: options.fetch } : {}),
+            ...(options.process ? { process: options.process } : {}),
+            ...(options.handles ? { handles: options.handles } : {}),
+          },
+          { ...key, schema: 1 },
+          box,
+        );
+        if (state === "complete" || !pending(key)) {
+          paused.delete(name);
+          return;
+        }
+        if (
+          !["busy", "unavailable", "unknown", "not_reached", "limit"].includes(
+            state,
+          )
+        )
+          return;
+        paused.delete(name);
+        attempt.next = Math.min(
+          attempt.until,
+          now() + CLOUD_REPLY_REFRESH_FAILURE_BACKOFF_MS,
+        );
+        sending.set(name, attempt);
+      } finally {
+        await box.close();
+      }
+    } catch {
+      return;
+    }
+  }
 
   async function reconcile(): Promise<void> {
     const desired = desiredProjects();
     const wanted = new Map(
       desired.map((key) => [projectName(key), key] as const),
     );
+    for (const name of sending.keys())
+      if (!wanted.has(name)) sending.delete(name);
+    for (const key of desired) await sendWaiting(key);
     for (const runtime of [...runtimes.values()]) {
       if (!wanted.has(projectName(runtime.key))) {
         await retireRuntime(runtime);
@@ -614,7 +715,11 @@ export async function runCloudReplyRefresherProcess(
       );
     const retryTimes = [...retryAt.values()].filter((dueAt) => dueAt > at);
     await supervisor.pause(
-      cloudReplyRefreshPauseMs(at, [...stampTimes, ...retryTimes]),
+      cloudReplyRefreshPauseMs(at, [
+        ...stampTimes,
+        ...retryTimes,
+        ...Array.from(sending.values(), (s) => s.next),
+      ]),
     );
   }
 
@@ -624,6 +729,7 @@ export async function runCloudReplyRefresherProcess(
       await reconcile();
       for (const runtime of runtimes.values()) stampActive(runtime);
       if (
+        !sending.size &&
         ![...runtimes.values()].some((runtime) => runtime.active !== undefined)
       )
         break;

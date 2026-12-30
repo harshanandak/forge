@@ -10,6 +10,7 @@ import {
   fsyncSync,
   fstatSync,
   lstatSync,
+  lutimesSync,
   mkdirSync,
   mkdtempSync,
   linkSync,
@@ -1142,4 +1143,45 @@ export async function writeVerified(
       if (folder && sameEntry(inspect(stage), folder)) rmdirSync(stage);
     }
   }
+}
+
+export function directoryMarker(
+  root: string,
+  id: string,
+): {
+  reserve(now: number, interval: number): boolean;
+  exists(): boolean;
+  mark(): void;
+  clear(): void;
+} {
+  const path = join(root, id);
+  return {
+    reserve(now, interval) {
+      try {
+        const previous = lstatSync(path, { throwIfNoEntry: false });
+        if (previous) {
+          if (
+            !previous.isDirectory() ||
+            (now >= previous.mtimeMs && now - previous.mtimeMs < interval)
+          )
+            return false;
+          rmdirSync(path);
+        }
+        mkdirSync(path, { mode: 0o700 });
+        lutimesSync(path, new Date(now), new Date(now));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    exists: () => existsSync(path),
+    mark: () => mkdirSync(path, { recursive: true, mode: 0o700 }),
+    clear: () => {
+      try {
+        rmdirSync(path);
+      } catch {
+        return;
+      }
+    },
+  };
 }

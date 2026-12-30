@@ -43,11 +43,20 @@ function describe(e: Row) {
   return `${label} ${e.createdAt} ${e.origin} ${e.project}`;
 }
 
+export async function sendEdits(
+  deps: CloudLoginDeps,
+  key: profile.CloudBinding,
+  box: outbox.CommandOutbox,
+): Promise<Awaited<ReturnType<typeof drainCommands>>["state"]> {
+  return (await send(deps, key, box, true)).state;
+}
+
 async function send(
   deps: CloudLoginDeps,
   key: profile.CloudBinding,
   box: outbox.CommandOutbox,
-) {
+  background = false,
+): ReturnType<typeof drainCommands> {
   const files = profile.openCloudFiles(
     { deviceRoot: deps.deviceRoot },
     deps.security,
@@ -63,6 +72,7 @@ async function send(
     ...(deps.fetch ? { fetch: deps.fetch } : {}),
   });
   const report = await drainCommands({
+    background,
     box,
     key,
     http,

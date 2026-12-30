@@ -5,6 +5,7 @@ import type { CommandOutbox } from "./command-outbox.ts";
 
 type Entry = ReturnType<CommandOutbox["list"]>[number];
 type Options = Parameters<typeof createStoredEditClient>[0] & {
+  background?: boolean;
   box: CommandOutbox;
   validate: (
     op: Entry["op"],
@@ -40,7 +41,7 @@ export async function drainCommands(options: Options): Promise<Report> {
       entries,
     };
   }
-  const timeout = AbortSignal.timeout(15000);
+  const timeout = AbortSignal.timeout(options.background ? 1000 : 15000);
   const signal = options.signal
     ? AbortSignal.any([timeout, options.signal])
     : timeout;

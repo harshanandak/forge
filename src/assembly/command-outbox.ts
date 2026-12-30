@@ -1,3 +1,4 @@
+import { pendingMarker } from "./command-wake.ts";
 import { resolve } from "node:path";
 import { pathExists } from "../adapters/store-sqlite/file-ops.ts";
 import { openDeviceRecordStore } from "../adapters/store-sqlite/index.ts";
@@ -162,6 +163,12 @@ export async function openCommandOutbox(root: string): Promise<CommandOutbox> {
       allowed.map(() => "?").join(",") +
       ")";
     const params = [id, ...allowed];
+    const target =
+      status?.state === "attempting"
+        ? undefined
+        : local(() =>
+            db.get("SELECT origin,project FROM commands WHERE id=?", [id]),
+          );
     local(() =>
       db.transaction(() => {
         const result = status
@@ -174,6 +181,21 @@ export async function openCommandOutbox(root: string): Promise<CommandOutbox> {
           throw new Refusal("Command missing or in the wrong state");
       }),
     );
+    if (target) {
+      const origin = String(target.origin),
+        project = String(target.project);
+      if (
+        !local(() =>
+          db.get(
+            "SELECT 1 FROM commands" +
+              match +
+              " AND json_extract(status,'$.state') IN ('waiting','attempting') LIMIT 1",
+            [origin, project],
+          ),
+        )
+      )
+        pendingMarker(root, { origin, project }).clear();
+    }
   }
   function detail(value: string) {
     if (typeof value !== "string" || !value || value.length > 1024)
@@ -205,6 +227,7 @@ export async function openCommandOutbox(root: string): Promise<CommandOutbox> {
               JSON.stringify({ state: "waiting" }),
             ],
           );
+          pendingMarker(root, command).mark();
           return `Q${lastInsertRowid}` as Ref;
         }),
       );

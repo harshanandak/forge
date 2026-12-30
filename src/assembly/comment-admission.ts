@@ -140,7 +140,17 @@ export async function unresolved(
   return old;
 }
 
-export class SavedComment extends ForgeFailure {}
+export class SavedComment extends ForgeFailure {
+  automatic(): ForgeFailure["error"] {
+    return {
+      ...this.error,
+      message: this.error.message.replace(
+        "Run `forge remote edits --send`",
+        "Forge will send it",
+      ),
+    };
+  }
+}
 
 type Entry = Awaited<ReturnType<typeof inspectCommands>>[number];
 
