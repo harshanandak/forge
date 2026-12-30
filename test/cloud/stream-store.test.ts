@@ -204,7 +204,7 @@ test("pruning advances the floor atomically, full pages retain logs without resu
   const stored = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
   const tight = {
     ...STREAM_LIMITS,
-    changeBytes: stored + 200,
+    changeBytes: stored + 1,
   };
   const next = { ...record, sequence: 3, base: 2 };
   expect(() => appendStreams(db, on, [next], tight)).toThrow("crash");
@@ -274,16 +274,16 @@ test("one removal takes at most a batch and subsequent floors never retreat", ()
   );
   write({ ...deletion, sequence: BATCH_SIZE + 1 });
   const stored = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
-  const aboveHalf = {
+  const tight = {
     ...STREAM_LIMITS,
-    changeBytes: Math.floor(stored * 1.5),
+    changeBytes: stored + 1,
   };
-  appendStreams(db, on, [{ ...log, sequence: 1, body: '"a"' }], aboveHalf);
+  appendStreams(db, on, [{ ...log, sequence: 1, body: '"a"' }], tight);
   expect(read().tombstoneWatermarkSeq).toBe(BATCH_SIZE);
   const afterOne = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
   appendStreams(db, on, [{ ...log, sequence: 2, body: '"b"' }], {
     ...STREAM_LIMITS,
-    changeBytes: Math.floor(afterOne * 1.5),
+    changeBytes: afterOne + 1,
   });
   expect(read().tombstoneWatermarkSeq).toBe(BATCH_SIZE + 1);
   expect(read().changes.every((c) => c.item.kind === "log")).toBe(true);
@@ -460,7 +460,7 @@ test("pruning drops superseded record rows at or below the floor and updates sto
   const extra = { ...log, device: "l", sequence: 2, body: '"after"' };
   appendStreams(db, on, [extra], {
     ...STREAM_LIMITS,
-    changeBytes: stored + 200,
+    changeBytes: stored + 1,
   });
   const rows = db.all("SELECT txSeq, item FROM stream_changes ORDER BY txSeq");
   expect(rows).toHaveLength(3);
@@ -778,7 +778,7 @@ test("reclaim keeps logs and live records, updates export state, and leaves home
   const tight = {
     streams: 100,
     heads: 100,
-    changeBytes: afterEdit + 200,
+    changeBytes: afterEdit + 1,
     requests: 100,
   };
   const finalItem = {
@@ -813,13 +813,13 @@ test("reclaim inside an append keeps rebuilds accurate when floor holds or rises
   const e = { ...log, device: "l", sequence: 1, body: '"log"' };
   write(a, b, c, d, e);
   const stored = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  const a2 = { ...a, sequence: 5, base: 1, body: '"a2"' };
   const tight = {
     streams: 100,
     heads: 100,
-    changeBytes: stored + 200,
+    changeBytes: stored + Buffer.byteLength(JSON.stringify(a2)),
     requests: 100,
   };
-  const a2 = { ...a, sequence: 5, base: 1, body: '"a2"' };
   appendStreams(db, on, [a2], tight);
   const bDel = {
     ...b,
@@ -884,7 +884,7 @@ test("reclaim rolls back when a later check or limit fails in the same append", 
   const tight = {
     streams: 100,
     heads: 100,
-    changeBytes: Number(beforeHome?.bytes) + 200,
+    changeBytes: Number(beforeHome?.bytes) + 1,
     requests: 100,
   };
   deletes = 0;
@@ -932,7 +932,10 @@ test("reclaim rolls back when a later check or limit fails in the same append", 
 });
 
 test("live records that fill the limit still fail with StreamLimitError", () => {
-  const { db, write } = fixture();
+  let searches = 0;
+  const { db, write } = fixture((s) => {
+    if (s.startsWith("SELECT c.txSeq, c.item FROM stream_changes")) searches++;
+  });
   write(
     {
       ...record,
@@ -954,6 +957,7 @@ test("live records that fill the limit still fail with StreamLimitError", () => 
     changeBytes: stored,
     requests: 100,
   };
+  searches = 0;
   expect(() =>
     appendStreams(
       db,
@@ -962,5 +966,61 @@ test("live records that fill the limit still fail with StreamLimitError", () => 
       full,
     ),
   ).toThrow(StreamLimitError);
+  expect(searches).toBe(1);
   expect(db.all("SELECT txSeq FROM stream_changes")).toHaveLength(2);
+});
+
+test("log-only store above half does not search for droppable rows", () => {
+  let searches = 0;
+  const { db, write } = fixture((s) => {
+    if (s.startsWith("SELECT c.txSeq, c.item FROM stream_changes")) searches++;
+  });
+  write(
+    ...Array.from({ length: 10 }, (_, i) => ({
+      ...log,
+      sequence: i + 1,
+      body: JSON.stringify("l".repeat(100)),
+    })),
+  );
+  const stored = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  const next = { ...log, sequence: 11, body: JSON.stringify("l".repeat(100)) };
+  const nextSize = Buffer.byteLength(JSON.stringify(next));
+  const limits = {
+    ...STREAM_LIMITS,
+    changeBytes: stored + nextSize + 100,
+  };
+  expect(stored).toBeGreaterThan(limits.changeBytes / 2);
+  searches = 0;
+  appendStreams(db, on, [next], limits);
+  expect(searches).toBe(0);
+});
+
+test("reclaim drops to at most three quarters of the limit and the next append does not search", () => {
+  let searches = 0;
+  const { db, write } = fixture((s) => {
+    if (s.startsWith("SELECT c.txSeq, c.item FROM stream_changes")) searches++;
+  });
+  const keepLog = {
+    ...log,
+    device: "l",
+    body: JSON.stringify("k".repeat(400)),
+  };
+  for (let i = 0; i < 65; i++) write({ ...keepLog, sequence: i + 1 });
+  const base = { ...record, body: JSON.stringify("v".repeat(200)) };
+  for (let i = 0; i < 65; i++) write({ ...base, sequence: i + 1, base: i });
+  const stored = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  const next = { ...base, sequence: 66, base: 65 };
+  const limits = {
+    ...STREAM_LIMITS,
+    changeBytes: stored + 1,
+  };
+  searches = 0;
+  appendStreams(db, on, [next], limits);
+  expect(searches).toBeGreaterThan(0);
+  expect(
+    Number(db.get("SELECT bytes FROM stream_home")?.bytes),
+  ).toBeLessThanOrEqual(Math.floor((limits.changeBytes * 3) / 4));
+  searches = 0;
+  appendStreams(db, on, [{ ...base, sequence: 67, base: 66 }], limits);
+  expect(searches).toBe(0);
 });

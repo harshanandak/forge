@@ -268,13 +268,10 @@ function dropBatch(db: SqlDatabase, after: number) {
 
 function reclaim(db: SqlDatabase, limit: number, needed: number) {
   let bytes = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  if (bytes + needed <= limit) return;
+  const target = Math.floor((limit * 3) / 4);
   let after = 0;
-  for (
-    let i = 0;
-    i < RECLAIM_BATCHES &&
-    ((i === 0 && bytes > limit / 2) || bytes + needed > limit);
-    i++
-  ) {
+  for (let i = 0; i < RECLAIM_BATCHES && bytes + needed > target; i++) {
     const dropped = dropBatch(db, after);
     if (!dropped.count) break;
     after = dropped.after;
