@@ -142,7 +142,7 @@ for (const runtime of [process.execPath, Bun.which("node")!]) {
           owner.withoutBusyWait(() =>
             owner.put(namespace, "waiting", true, actor, { expectRevision: 0 }),
           ),
-        ).toThrow(/UNAVAILABLE: Store is busy.*nothing was saved/);
+        ).toThrow(/^database is locked$/);
         owner.put(namespace, "waiting", true, actor, { expectRevision: 0 });
       } finally {
         await slow.done;

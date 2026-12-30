@@ -173,19 +173,7 @@ function beginWrite(
   timeout: number,
 ): void {
   const begin = () => {
-    try {
-      raw.exec("BEGIN IMMEDIATE");
-    } catch (error) {
-      requireBusy(error);
-      throw Object.assign(
-        new ForgeFailure({
-          code: "UNAVAILABLE",
-          retry: "safe",
-          message: "Store is busy and nothing was saved. Try again.",
-        }),
-        { errcode: 5 },
-      );
-    }
+    raw.exec("BEGIN IMMEDIATE");
   };
   if (!timeout || !signal) return begin();
   const deadline = performance.now() + timeout;
@@ -199,7 +187,7 @@ function beginWrite(
   let acquired = false;
   try {
     try {
-      raw.exec("BEGIN IMMEDIATE");
+      begin();
     } catch (error) {
       requireBusy(error);
       const withdraw = announceWait(signal);
