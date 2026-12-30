@@ -513,16 +513,35 @@ export async function selectCloud(
   const continuation =
     declared === "issue.list" &&
     (request.input as { after?: unknown })?.after !== undefined;
+  const cacheWarnings: Warning[] = [];
+  const views = invoked.cacheReplies
+    ? (await import("./comment-admission.ts")).enabled(
+        openCloudFiles(location, security, {}),
+        cacheWarnings,
+      )
+    : undefined;
+  const present = async (answer: ResultEnvelope) =>
+    views && !isIntentRequest(request.requestId)
+      ? (await import("./comment-views.ts")).present(
+          deps.deviceRoot,
+          bound,
+          declared,
+          request.input,
+          answer,
+        )
+      : answer;
+  const fallback =
+    views && (declared === "issue.show" || declared === "issue.comments");
+  let copy: { result: unknown; fetchedAt: number } | undefined;
   const cacheable =
     !continuation &&
-    CACHED_READS.has(declared) &&
+    (fallback || CACHED_READS.has(declared)) &&
     invoked.cacheReplies === true;
   const legacyCut = (value: unknown) =>
     declared === "issue.list" &&
     (value as { truncated?: boolean })?.truncated === true &&
     !(value as { next?: string }).next;
   const invalidates = INVALIDATING_WRITES.has(declared);
-  const cacheWarnings: Warning[] = [];
   const cacheUnavailable = () => {
     if (cacheWarnings.length === 0)
       cacheWarnings.push({
@@ -631,7 +650,9 @@ export async function selectCloud(
         readAt,
       );
       const age = hit === undefined ? -1 : readAt - hit.fetchedAt;
+      if (fallback && age >= 0) copy = hit;
       if (
+        !fallback &&
         hit !== undefined &&
         !legacyCut(hit.result) &&
         age >= 0 &&
@@ -643,7 +664,7 @@ export async function selectCloud(
           clockNow(),
         );
         if (!waking) void startRefresher();
-        return {
+        return present({
           ok: true,
           op: request.op,
           status: "OK",
@@ -660,7 +681,7 @@ export async function selectCloud(
                 "The local reply cache is unavailable for background refresh, so this answer came from the local cache.",
             })),
           ],
-        };
+        });
       }
     }
     deps.signal?.throwIfAborted();
@@ -734,7 +755,8 @@ export async function selectCloud(
           : undefined;
       const files = credential ? openCloudFiles(location, security) : undefined;
       const command = { ...request, op: declared };
-      const enabled = admission?.enabled(files!, cacheWarnings);
+      const enabled =
+        admission && (views ?? admission.enabled(files!, cacheWarnings));
       const seen = await saving?.unresolved(
         deps.deviceRoot,
         http,
@@ -744,7 +766,7 @@ export async function selectCloud(
         enabled ? undefined : cursor,
       );
       const target = enabled
-        ? await admission!.destination(files!, http, credential!, signal)
+        ? await admission.destination(files!, http, credential!, signal)
         : undefined;
       const reserve = async (enqueue?: () => void) => {
         pending = credential
@@ -934,6 +956,18 @@ export async function selectCloud(
       if (!result)
         edit?.finish((sent || connection === "refused") && !refused, error);
       if (
+        fallback &&
+        !deps.signal?.aborted &&
+        (connection || (sent && deadline.aborted))
+      )
+        return present(
+          (await import("./comment-views.ts")).unavailableCopy(
+            request.op,
+            copy,
+            clockNow(),
+          ),
+        );
+      if (
         prefixHint &&
         error instanceof ForgeFailure &&
         error.error.code === "INPUT_INVALID" &&
@@ -1074,7 +1108,7 @@ export async function selectCloud(
       );
       if (!waking) void startRefresher();
     }
-    return {
+    return present({
       ok: true,
       op: request.op,
       status: "OK",
@@ -1103,7 +1137,7 @@ export async function selectCloud(
                 )),
               ]
           : cacheWarnings,
-    };
+    });
   } catch (error) {
     if (
       error instanceof ForgeFailure &&

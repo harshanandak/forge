@@ -439,6 +439,7 @@ for (const scenario of [
             ).toBe(false);
             expect((await edits()).entries).toEqual([]);
             if (offline) {
+              await comments();
               await stop();
               expect(
                 (
@@ -473,6 +474,22 @@ for (const scenario of [
                 await Bun.sleep(650);
                 a.env.FORGE_CLOUD_REPLY_REFRESH_DISABLE = "1";
               }
+              expect(await a.run(args("comments", { id }))).toMatchObject({
+                ok: false,
+                status: "INCOMPLETE",
+                result: { records: [] },
+                local: [
+                  {
+                    id,
+                    body: scenario,
+                  },
+                ],
+              });
+              expect(await a.run(args("show", { id }))).toMatchObject({
+                ok: false,
+                status: "INCOMPLETE",
+                error: { code: "UNAVAILABLE" },
+              });
               await start();
             } else await fault(argv, "drop");
             if (automatic) {

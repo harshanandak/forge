@@ -1,8 +1,4 @@
 import { setTimeout as delay } from "node:timers/promises";
-import {
-  isCloudConnectionFailure,
-  carriesToken,
-} from "../adapters/http/index.ts";
 import { isIntentRequest } from "../contract/retry-key.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { digestValue } from "../core/config/pointer.ts";
@@ -10,7 +6,7 @@ import type { InvocationRequest, Warning } from "../generated/types.ts";
 import type { CloudHttp, HomeCapabilities } from "../ports/cloud-http.ts";
 import type { DeviceFiles } from "../ports/device-files.ts";
 import type { DeviceCredential } from "./cloud-profile.ts";
-import { inspectCommands, openCommandOutbox } from "./command-outbox.ts";
+import type { CommandOutbox } from "./command-outbox.ts";
 
 export function enabled(files: DeviceFiles, warnings?: Warning[]): boolean {
   try {
@@ -42,6 +38,8 @@ export async function destination(
   credential: DeviceCredential,
   signal: AbortSignal,
 ): Promise<{ epoch: string; home?: HomeCapabilities } | undefined> {
+  const { isCloudConnectionFailure, carriesToken } =
+    await import("../adapters/http/index.ts");
   const name =
     "guard-" +
     digestValue([http.origin, http.project, credential.id])
@@ -102,14 +100,18 @@ export async function unresolved(
   http: Pick<CloudHttp, "origin" | "project">,
   request: InvocationRequest,
   reuse?: { tokenId: string; epoch: string; device: string } | null,
-  locked?: Awaited<ReturnType<typeof openCommandOutbox>>,
+  locked?: CommandOutbox,
   cursor?: { last?: number; matched?: boolean },
-): Promise<Awaited<ReturnType<typeof inspectCommands>>[number] | undefined> {
+): Promise<ReturnType<CommandOutbox["list"]>[number] | undefined> {
   if (isIntentRequest(request.requestId)) return;
   const before = cursor?.last;
   let entries;
   try {
-    entries = locked ? locked.list(http) : await inspectCommands(root, cursor);
+    entries = locked
+      ? locked.list(http)
+      : await (
+          await import("./command-outbox.ts")
+        ).inspectCommands(root, cursor);
   } catch {
     throw new Reconcile();
   }
@@ -170,7 +172,7 @@ export class SavedComment extends ForgeFailure {
   }
 }
 
-type Entry = Awaited<ReturnType<typeof inspectCommands>>[number];
+type Entry = ReturnType<CommandOutbox["list"]>[number];
 
 type Edit = {
   context: InvocationRequest["context"];
@@ -211,6 +213,7 @@ export async function reserveComment(
     message:
       "Nothing was saved or sent. Review waiting edits with `forge remote edits`.",
   });
+  const { openCommandOutbox } = await import("./command-outbox.ts");
   const box = await openCommandOutbox(root).catch(() => {
     throw new Reconcile();
   });
