@@ -1,6 +1,10 @@
 import { hosted } from "./hosted-registration.ts";
 import { withIntentId } from "./mcp-idempotency.ts";
-import { MCP_TOOLS, PROJECT_PREFLIGHT_TOOL, type McpTool } from "./mcp-read.ts";
+import {
+  MCP_TOOLS,
+  PROJECT_PREFLIGHT_TOOL,
+  type McpTool,
+} from "./mcp-project.ts";
 
 export function pinnedTools(registration: typeof hosted): readonly McpTool[] {
   return [

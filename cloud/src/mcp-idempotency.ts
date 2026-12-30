@@ -5,7 +5,7 @@ import {
   INTENT_INVALID_MESSAGE,
   intentMessage,
 } from "../../src/contract/retry-key.ts";
-import type { McpTool } from "./mcp-read.ts";
+import type { McpTool } from "./mcp-project.ts";
 
 const NOT_IDEMPOTENT_OPS: ReadonlySet<string> = new Set([
   "cloud.block-invoke",

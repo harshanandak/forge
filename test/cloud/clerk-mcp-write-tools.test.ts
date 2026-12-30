@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { createClerkMcpPort } from "../../cloud/src/adapters/clerk-mcp/index.ts";
 import { resolveIntent } from "../../cloud/src/mcp-idempotency.ts";
-import { mcpCommandBody } from "../../cloud/src/mcp-read.ts";
+import { mcpCommandBody } from "../../cloud/src/mcp-project.ts";
 import { approverOf } from "../../cloud/src/tokens.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { rsaFixture } from "./clerk-mcp.fixture.ts";

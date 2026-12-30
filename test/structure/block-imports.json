@@ -62,8 +62,8 @@
   "cloud/src/lane-dispatch.ts": {
     "work": 2
   },
-  "cloud/src/mcp-read.ts": {
-    "work": 11
+  "cloud/src/mcp-project.ts": {
+    "work": 1
   },
   "cloud/src/v3-apply.ts": {
     "work": 1

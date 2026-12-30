@@ -8,7 +8,7 @@ import { registerHosted, hosted } from "../../cloud/src/hosted-registration.ts";
 import {
   LIST_PROJECTS_TOOL,
   withProjectParameter,
-} from "../../cloud/src/mcp-read.ts";
+} from "../../cloud/src/mcp-project.ts";
 import { parseCommand } from "../../cloud/src/issue-commands.ts";
 import { pinnedTools } from "../../cloud/src/mcp-pinned-tools.ts";
 import { mcpRpc } from "../../cloud/src/mcp-rpc.ts";

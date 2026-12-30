@@ -23,7 +23,7 @@ import {
   explainIntentConflict,
   resolveIntent,
 } from "../../../cloud/src/mcp-idempotency.ts";
-import { MCP_TOOLS, mcpCommandBody } from "../../../cloud/src/mcp-read.ts";
+import { MCP_TOOLS, mcpCommandBody } from "../../../cloud/src/mcp-project.ts";
 import { BLOCK_TOOLS } from "../../../cloud/src/hosted-registration.ts";
 import { MEMORY_TOOLS } from "../../../cloud/src/hosted-registration.ts";
 import { serveStorageFor } from "../../../cloud/src/serve-bridge.ts";

@@ -4,9 +4,10 @@ import { execFileSync } from "node:child_process";
 setDefaultTimeout(15_000);
 
 test.each([
-  "mcp-read",
+  "mcp-project",
   "v3-memory-reads",
   "v3-commands",
+  "mcp-lease",
   "v3-store",
   "v3-authority",
   "hosted-registration",

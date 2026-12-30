@@ -11,7 +11,7 @@ import {
   mcpCommandBody,
   withProjectParameter,
   type McpTool,
-} from "./mcp-read.ts";
+} from "./mcp-project.ts";
 import type { CustomBlockTarget } from "../../src/hosted/families.ts";
 import {
   CATALOG_TOOL_NAMES,

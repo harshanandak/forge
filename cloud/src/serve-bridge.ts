@@ -67,7 +67,7 @@ import {
   withCatalogProfile,
 } from "./mcp-catalog.ts";
 import { PINNED_ALL_MCP_TOOLS } from "./mcp-pinned-tools.ts";
-import { mcpCommandBody } from "./mcp-read.ts";
+import { mcpCommandBody } from "./mcp-project.ts";
 import { mcpRpc, type McpRun } from "./mcp-rpc.ts";
 import { archivedCheck, checkpointV3 } from "./v3-checkpoint.ts";
 import { orientSnapshot } from "./v3-orient-claim.ts";

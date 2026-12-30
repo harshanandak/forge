@@ -7,11 +7,11 @@ import {
   setSystemTime,
   test,
 } from "bun:test";
-import { LIST_PROJECTS_TOOL, MCP_TOOLS } from "../../cloud/src/mcp-read.ts";
+import { LIST_PROJECTS_TOOL, MCP_TOOLS } from "../../cloud/src/mcp-project.ts";
 import { MEMORY_TOOLS } from "../../cloud/src/hosted-registration.ts";
 import { BLOCK_TOOLS } from "../../cloud/src/hosted-registration.ts";
 import { FEEDBACK_TOOL } from "../../cloud/src/hosted-registration.ts";
-import { mcpCommandBody } from "../../cloud/src/mcp-read.ts";
+import { mcpCommandBody } from "../../cloud/src/mcp-project.ts";
 import { guardFixture, newKey, probe } from "./v3-project.fixture.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))

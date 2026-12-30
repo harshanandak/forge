@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 import manifestSchema from "../../src/blocks/work/schemas/ListItemsInput.json" with { type: "json" };
 import { createClerkMcpPort } from "../../cloud/src/adapters/clerk-mcp/index.ts";
 import type { MemberRole } from "../../cloud/src/auth/directory.ts";
-import { MCP_TOOLS, PROJECT_PREFLIGHT_TOOL } from "../../cloud/src/mcp-read.ts";
+import {
+  MCP_TOOLS,
+  PROJECT_PREFLIGHT_TOOL,
+} from "../../cloud/src/mcp-project.ts";
 import { BLOCK_TOOLS } from "../../cloud/src/hosted-registration.ts";
 import { FEEDBACK_TOOL } from "../../cloud/src/hosted-registration.ts";
 import { MEMORY_TOOLS } from "../../cloud/src/hosted-registration.ts";

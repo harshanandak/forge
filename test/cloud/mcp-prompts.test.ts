@@ -8,7 +8,7 @@ import {
   MCP_TOOLS,
   PROJECT_PROPERTY,
   type McpTool,
-} from "../../cloud/src/mcp-read.ts";
+} from "../../cloud/src/mcp-project.ts";
 import { mcpRpc, type McpToolPolicy } from "../../cloud/src/mcp-rpc.ts";
 import { hostedSkill, SKILL_URI } from "../../cloud/src/mcp-skills.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
