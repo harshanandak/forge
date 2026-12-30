@@ -24,7 +24,12 @@ export type ServerTool = Fields & {
 export interface ToolServer {
   readonly name: string;
   readonly tools: readonly ServerTool[];
-  call(name: string, args: Fields, signal: AbortSignal): Promise<Fields>;
+  call(
+    name: string,
+    args: Fields,
+    signal: AbortSignal,
+    onSent?: () => void,
+  ): Promise<Fields>;
   readonly closed: Promise<void>;
   close(): Promise<void>;
 }
@@ -123,6 +128,7 @@ export async function open(
     params: Fields,
     cancel: AbortSignal,
     name = method,
+    onSent?: () => void,
   ): Promise<Fields> {
     return new Promise((resolve, reject) => {
       const cancelled = () =>
@@ -155,6 +161,7 @@ export async function open(
       cancel.addEventListener("abort", abort, { once: true });
       try {
         send({ id: key, method, params });
+        onSent?.();
       } catch (error) {
         finish(
           error instanceof ForgeFailure
@@ -346,7 +353,7 @@ export async function open(
       tools,
       closed,
       close,
-      async call(name, args, signal) {
+      async call(name, args, signal, onSent) {
         if (
           !validToolName(name) ||
           Buffer.byteLength(JSON.stringify(args)) > 262144
@@ -355,7 +362,13 @@ export async function open(
             "invalid tool name or arguments over 256 KiB",
             "INPUT_INVALID",
           );
-        return request("tools/call", { name, arguments: args }, signal, name);
+        return request(
+          "tools/call",
+          { name, arguments: args },
+          signal,
+          name,
+          onSent,
+        );
       },
     };
   } catch (error) {
