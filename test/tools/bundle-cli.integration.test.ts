@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   cpSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -98,9 +99,38 @@ test("the bundled CLI answers as the separate modules do, from few files", async
       bundled.modules
         .filter((path) => !path.startsWith("src/assembly/cli-"))
         .sort(),
-    ).toEqual(["bin/forge.js", "src/contract/failure.js", "src/version.js"]);
+    ).toEqual([
+      "bin/forge.js",
+      "src/contract/failure.js",
+      "src/registration.js",
+      "src/version.js",
+    ]);
     runSeparateModules(copy);
     expect(run(copy).modules).toEqual(separate.modules);
+  });
+}, 60_000);
+
+test("the bundled CLI loads block registration from its own module", async () => {
+  await packaged(async (copy) => {
+    await bundleCli(join(copy, "dist"));
+    mkdirSync(join(copy, ".forge"));
+    writeFileSync(
+      join(copy, ".forge/config.yaml"),
+      "blocks:\n  check:\n    config:\n      commands:\n        probe: node --version\n",
+    );
+    const check = run(copy, [
+      join(copy, "dist/bin/forge.js"),
+      "check",
+      "list",
+      "--json",
+    ]);
+    expect(check.exitCode).toBe(0);
+    expect(JSON.parse(check.stdout)).toMatchObject({
+      ok: true,
+      op: "check.list",
+      result: { commands: ["probe"] },
+    });
+    expect(check.modules).toContain("src/registration.js");
   });
 }, 60_000);
 
@@ -117,15 +147,14 @@ test("source maps name each module once and hold no source text", async () => {
     await bundleCli(join(copy, "dist"));
     const assembly = join(copy, "dist/src/assembly");
     const sources = readdirSync(assembly)
-      .filter(
-        (name) => /^cli-.*\.js$/.test(name) && name !== "cli-daemon-client.js",
-      )
+      .filter((name) => /^cli-.*\.js$/.test(name))
       .flatMap((name) => {
         const map = JSON.parse(
           readFileSync(join(assembly, `${name}.map`), "utf8"),
         ) as { sources: string[]; sourcesContent?: unknown };
+        expect(map.sources).not.toContain("../registration.js");
         expect(map.sourcesContent).toBeUndefined();
-        return map.sources;
+        return name === "cli-daemon-client.js" ? [] : map.sources;
       });
     for (const module of [
       "../adapters/node-runtime/isolation.js",
