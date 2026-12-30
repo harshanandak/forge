@@ -301,7 +301,7 @@ test("assembly redacts approval diagnostics at the CLI and writable MCP boundari
         memory: { source: { builtin: "forge/memory" } },
         report: { source: { builtin: "forge/report" } },
       },
-      mcp: { expose: ["memory.reject", "report.configure"] },
+      mcp: { expose: ["memory.accept", "memory.forget", "report.configure"] },
     }),
   );
   await f.withAssembly(async ({ assembly, cli, options }) => {
@@ -333,21 +333,19 @@ test("assembly redacts approval diagnostics at the CLI and writable MCP boundari
       const pending = approvalReply(
         (await run("block.admit", { digest })).envelope,
       );
-      const text = "Keep a pending rule for the approval privacy fixture.";
+      const text = "Keep a note for the approval privacy fixture.";
       const { id } = ok(
-        (await run("memory.add", { text, level: "device", tags: ["rule"] }))
+        (await run("memory.add", { text, level: "device", tags: ["fact"] }))
           .envelope,
       );
       const { note } = ok((await run("memory.show", { id })).envelope);
-      expect(note).toMatchObject({ status: "proposed" });
-      const reject = {
-        items: [{ id, revision: record(note)?.revision, text }],
-      };
+      expect(note).toMatchObject({ text: { text } });
+      const forget = { id, expectRevision: record(note)?.revision };
       const memoryPending = approvalReply(
         (
-          await run("memory.reject", {
-            ...reject,
-            approval: { by: "owner", quote: "Reject this pending rule." },
+          await run("memory.forget", {
+            ...forget,
+            approval: { by: "owner", quote: "Forget this note." },
           })
         ).envelope,
       );
@@ -372,8 +370,8 @@ test("assembly redacts approval diagnostics at the CLI and writable MCP boundari
           });
           const wire = record(
             (
-              await mcp.call("memory.reject", {
-                ...reject,
+              await mcp.call("memory.forget", {
+                ...forget,
                 approval: {
                   ...memoryPending,
                   source: { ...memoryPending.source, ...extra },
@@ -415,7 +413,10 @@ test("assembly redacts approval diagnostics at the CLI and writable MCP boundari
       const request = "unused";
       const base = { harness: "fixture", thread: "owner" };
       for (const [op, input] of [
-        ["memory.reject", reject],
+        [
+          "memory.accept",
+          { items: [{ id, revision: record(note)?.revision, text }] },
+        ],
         ["report.configure", { level: "debug" }],
       ] as const) {
         if (op === "report.configure" && !configure) {
@@ -478,8 +479,8 @@ test("assembly redacts approval diagnostics at the CLI and writable MCP boundari
         }
       }
       expect(
-        await mcp.call("memory.reject", {
-          ...reject,
+        await mcp.call("memory.forget", {
+          ...forget,
           approval: {
             ...memoryPending,
             source: {
@@ -493,7 +494,7 @@ test("assembly redacts approval diagnostics at the CLI and writable MCP boundari
           isError: false,
           structuredContent: {
             ok: true,
-            result: { results: [{ id, status: "rejected" }] },
+            result: { id, status: "forgotten" },
           },
         },
       });

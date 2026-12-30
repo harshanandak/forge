@@ -82,12 +82,6 @@ const listNotes = (requestId: string, input: object = {}) => ({
   input,
   context: { actor },
 });
-const forget = (requestId: string, input: object) => ({
-  op: "memory.propose-forget",
-  requestId,
-  input,
-  context: { actor },
-});
 const propose = (requestId: string, input: object) => ({
   op: "decision.propose",
   requestId,
@@ -133,6 +127,9 @@ test("memory.add, memory.search and memory.show round-trip a note", async () => 
   expect(hits).toHaveLength(1);
   expect(hits[0]).toMatchObject({ id: "note-1" });
   expect(typeof hits[0]?.score).toBe("number");
+  expect(result(await run(listNotes("list-notes"))).notes).toMatchObject([
+    { id: "note-1", text: "Use Bun workspaces for the monorepo" },
+  ]);
   const shown = await run(showNote("show-1", "note-1"));
   expect(shown.status).toBe(200);
   expect(result(shown)).toMatchObject({
@@ -326,216 +323,12 @@ test("a tampered memory frame is refused after restart", async () => {
   ]).toEqual([503, "UNAVAILABLE"]);
 }, 30_000);
 
-test("memory.propose-forget marks a note visibly and withdraws it", async () => {
-  const { f, run } = await open();
-  using _db = f.db;
-  const added = await run(
-    addNote("add-forget", {
-      text: "A note that can be proposed",
-      scope: "forge",
-      tags: ["memory"],
-    }),
-  );
-  expect(added.status).toBe(200);
-  const createdAt = result(added).createdAt;
-  setSystemTime(time + 1000);
-  const owner = "oauth-owner:memory";
-  const proposedReply = await f.send(
-    "mcp",
-    {
-      op: "memory.propose-forget",
-      requestId: "propose-note",
-      input: { id: "device/note-0001" },
-      context: {
-        actor: { kind: "agent", id: owner },
-        session: { id: owner },
-      },
-    },
-    {
-      "X-Forge-Owner": owner,
-      "X-Forge-Owner-Expires": String(Date.now() + 60_000),
-    },
-  );
-  expect(proposedReply.status).toBe(200);
-  const proposedResult = (proposedReply.body as Json).result as Json;
-  expect(proposedResult).toMatchObject({
-    status: "proposed",
-    id: "note-1",
-  });
-  const proposedNote = proposedResult.note as Json;
-  const proposedAt = new Date(time + 1000).toJSON();
-  expect(proposedNote).toMatchObject({
-    id: "note-1",
-    text: "A note that can be proposed",
-    scope: "forge",
-    tags: ["memory"],
-    proposedForget: true,
-    createdAt,
-    updatedAt: proposedAt,
-  });
-  const shown = await run(showNote("show-proposed", "note-1"));
-  expect(result(shown)).toMatchObject({
-    text: "A note that can be proposed",
-    proposedForget: true,
-  });
-  const found = await run(search("search-proposed", { query: "proposed" }));
-  const hits = (result(found).hits ?? []) as Json[];
-  expect(hits[0]).toMatchObject({
-    id: "note-1",
-    text: "A note that can be proposed",
-    proposedForget: true,
-  });
-  const listed = await run(listNotes("list-proposed"));
-  const notes = (result(listed).notes ?? []) as Json[];
-  expect(notes[0]).toMatchObject({
-    id: "note-1",
-    text: "A note that can be proposed",
-    proposedForget: true,
-  });
-  const repeated = await run(forget("repeat-propose", { id: "note-1" }));
-  expect(result(repeated)).toMatchObject({
-    status: "already_proposed",
-    id: "note-1",
-  });
-  expect(result(repeated).note).toMatchObject({
-    proposedForget: true,
-    updatedAt: proposedAt,
-  });
-  setSystemTime(time + 2000);
-  const withdrawn = await run(
-    forget("withdraw-note", { id: "note-1", withdraw: true }),
-  );
-  const withdrawnAt = new Date(time + 2000).toJSON();
-  expect(result(withdrawn)).toMatchObject({
-    status: "withdrawn",
-    id: "note-1",
-  });
-  const withdrawnNote = result(withdrawn).note as Json;
-  expect(withdrawnNote.proposedForget).toBeUndefined();
-  expect(withdrawnNote).toMatchObject({
-    text: "A note that can be proposed",
-    createdAt,
-    updatedAt: withdrawnAt,
-  });
-  const unmarked = await run(showNote("show-withdrawn", "note-1"));
-  expect(result(unmarked).proposedForget).toBeUndefined();
-  expect(result(unmarked).text).toBe("A note that can be proposed");
-  const repeatWithdraw = await run(
-    forget("repeat-withdraw", { id: "note-1", withdraw: true }),
-  );
-  expect(result(repeatWithdraw)).toMatchObject({
-    status: "not_proposed",
-    id: "note-1",
-  });
-  expect((result(repeatWithdraw).note as Json).proposedForget).toBeUndefined();
-  const missing = await run(forget("missing-note", { id: "note-99" }));
-  expect(result(missing)).toEqual({ status: "not_found", id: "note-99" });
-}, 30_000);
-
-test("memory.propose-forget refuses expectRevision and unknown input keys", async () => {
-  const { f, run } = await open();
-  using _db = f.db;
-  expect(
-    (await run(addNote("add-invalid-forget", { text: "Input" }))).status,
-  ).toBe(200);
-  for (const [index, input] of [
-    { id: "note-1", expectRevision: 1 },
-    { id: "note-1", extra: true },
-    { id: "note-1", withdraw: "yes" },
-    { id: "memory/note-1" },
-    {},
-  ].entries()) {
-    const refused = await run(forget(`bad-forget-${index}`, input));
-    expect(refused.status).toBe(400);
-    expect(refused.body.error).toMatchObject({
-      code: "INPUT_INVALID",
-      message: "input must be { id, withdraw? } with a valid note id",
-    });
-  }
-  const proposeFalse = await run(
-    forget("false-withdraw", { id: "note-1", withdraw: false }),
-  );
-  expect(result(proposeFalse).status).toBe("proposed");
-}, 30_000);
-
-test("memory.propose-forget replays a requestId and reloads the same state", async () => {
-  const { f, run } = await open();
-  using _db = f.db;
-  expect((await run(addNote("add-replay", { text: "Replayed" }))).status).toBe(
-    200,
-  );
-  setSystemTime(time + 1000);
-  const call = forget("same-proposal", { id: "note-1" });
-  const first = await run(call);
-  const second = await run(call);
-  expect(first.status).toBe(200);
-  expect(second).toEqual(first);
-  const before = await run(showNote("show-before-reload", "note-1"));
-  expect(before.status).toBe(200);
-  f.restart(true);
-  const after = await run(showNote("show-after-reload", "note-1"));
-  expect(after).toEqual(before);
-  expect(result(after)).toMatchObject({
-    id: "note-1",
-    text: "Replayed",
-    proposedForget: true,
-  });
-}, 30_000);
-
-test("a tampered propose-forget frame is refused after restart", async () => {
-  const tampered = async (edit: (frame: Json) => void) => {
-    const { f, run } = await open();
-    using _db = f.db;
-    expect(
-      (await run(addNote("add-tampered-forget", { text: "Original" }))).status,
-    ).toBe(200);
-    expect(
-      (await run(forget("propose-tampered", { id: "note-1" }))).status,
-    ).toBe(200);
-    const row = f.db
-      .query<{ body: string }, []>(
-        "SELECT body FROM cloud_v3_commits ORDER BY sequence DESC LIMIT 1",
-      )
-      .get();
-    expect(row).toBeDefined();
-    const frame = JSON.parse(row!.body) as Json;
-    edit(frame);
-    const body = canonicalJson(frame);
-    const sequence = Number(frame.sequence);
-    f.db.run("UPDATE cloud_v3_commits SET body=?, mac=? WHERE sequence=?", [
-      body,
-      f.sign(sequence, body),
-      sequence,
-    ]);
-    f.restart(true);
-    const reply = await f.send(probe);
-    expect([
-      reply.status,
-      (reply.body as { error?: { code?: string } }).error?.code,
-    ]).toEqual([503, "UNAVAILABLE"]);
-  };
-  await tampered((frame) => {
-    const events = frame.events as Json[];
-    events[0] = { ...events[0], withdraw: true };
-  });
-  await tampered((frame) => {
-    const outcome = frame.outcome as Json;
-    outcome.result = {
-      ...(outcome.result as Json),
-      status: "already_proposed",
-    };
-  });
-}, 30_000);
-
-test("forge-portable/6 export and restore keep a proposed forget mark", async () => {
+test("forge-portable/6 export and restore retain note content", async () => {
   const source = await open();
   using _source = source.f.db;
   expect(
     (await source.run(addNote("add-portable", { text: "Portable mark" })))
       .status,
-  ).toBe(200);
-  expect(
-    (await source.run(forget("propose-portable", { id: "note-1" }))).status,
   ).toBe(200);
   let more = true;
   while (more) {
@@ -570,7 +363,7 @@ test("forge-portable/6 export and restore keep a proposed forget mark", async ()
   }
   const shown = await target.send(
     `${probe}/command`,
-    showNote("show-restored-proposal", "note-1"),
+    showNote("show-restored-note", "note-1"),
     {
       "X-Forge-Owner": "laptop",
       "X-Forge-Owner-Expires": String(time + 3_600_000),
@@ -580,7 +373,6 @@ test("forge-portable/6 export and restore keep a proposed forget mark", async ()
   expect((shown.body as Json).result).toMatchObject({
     id: "note-1",
     text: "Portable mark",
-    proposedForget: true,
   });
 }, 30_000);
 

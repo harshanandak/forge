@@ -6,7 +6,6 @@ For a new local fact, send subject and predicate together. The same pair in the 
 
 Only an explicit project add publishes a note. Device notes and older project notes remain local.
 Use `forge memory show <id> --source shared` for the server copy. Omit `--source shared` to read a local copy with the same id, including offline.
-Use `forge memory propose-forget <id> --source shared` to mark the shared note and add `--withdraw true` to clear the mark. Neither action deletes the note. Shared notes have no revisions.
 
 A plain search stays on this device. Pass `next` as `cursor` with the same query, level, projects, scope, tag and trust to read the next page; any other search is refused, and only `limit` may change. Use `forge memory search <query> --source all` to search shared and local notes together; this sends the query to the server.
 
@@ -18,7 +17,7 @@ Use `forge memory projects` to find ids for cross-project searches. Pass the nam
 
 ## Session rules
 
-Only the owner at a terminal can activate a `rule` note. This tag is always protected, even with custom owner tags. Local notes and edits are current immediately. When an agent asks for the rule tag on ordinary evidence, Forge saves the evidence without that tag. Exact repeats in the same scope return the existing id. Similar notes appear as up to three fenced first lines with ids and scopes; read them with `forge memory show <id>`. `forge memory proposals` and `forge memory accept` are only for waiting rules: review waiting rules with `forge memory proposals`, or inspect an older unconfirmed rule with `forge memory show <id>`. Run `forge memory accept --input '{"items":[{"id":"device/note-1","revision":1,"text":"Use the release checklist."}]}'` with the actual waiting rule and any changes shown. Check the text, tags, scope and expiry and type the code. Use individual moves for rules. Forget and undo also require a code.
+Only the owner at a terminal can activate a `rule` note. This tag is always protected, even with custom owner tags. Local notes and edits are current immediately. When an agent asks for the rule tag on ordinary evidence, Forge saves the evidence without that tag. Exact repeats in the same scope return the existing id. Similar notes appear as up to three fenced first lines with ids and scopes; read them with `forge memory show <id>`. `forge memory accept` is only for waiting rules: inspect an older unconfirmed rule with `forge memory show <id>`. Run `forge memory accept --input '{"items":[{"id":"device/note-1","revision":1,"text":"Use the release checklist."}]}'` with the actual waiting rule and any changes shown. Check the text, tags, scope and expiry and type the code. Use individual moves for rules. Forget and undo also require a code.
 
 Session start omits unconfirmed or changed rules. Topic tags do not attach notes. A relayed quote, MCP, import, restore or cloud write cannot grant rule authority. This protects against mistaken or misled CLI and MCP agents running as the owner. It assumes a genuine terminal and does not cover malware that edits local files or simulates a terminal.
 

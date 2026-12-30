@@ -26,7 +26,7 @@
             "type": "array",
             "maxItems": 16,
             "items": { "type": "string", "maxLength": 64 },
-            "description": "The owner tags this proposal removes from the accepted note, as memory.add or memory.proposals reported. The call refuses if the list differs from what the proposal removes."
+            "description": "The owner tags this proposal removes from the accepted note, as memory.add reported. The call refuses if the list differs from what the proposal removes."
           },
           "changedValidTo": {
             "anyOf": [
@@ -37,13 +37,13 @@
           },
           "changedScope": {
             "anyOf": [{ "$ref": "defs.json#/$defs/Scope" }, { "type": "null" }],
-            "description": "The new scope this proposal gives the accepted note, or null when it removes the scope, as memory.add or memory.proposals reported. The call refuses if it differs or is set when the scope does not change."
+            "description": "The new scope this proposal gives the accepted note, or null when it removes the scope, as memory.add reported. The call refuses if it differs or is set when the scope does not change."
           }
         },
         "additionalProperties": false,
         "required": ["id", "revision", "text"]
       },
-      "description": "The proposed notes to accept: at most 10, the most one call takes. Each item binds the owner approval to that note revision and text."
+      "description": "The rules or rule changes to confirm: at most 10, the most one call takes. Each item binds the owner approval to that note revision and text."
     },
     "approval": {
       "type": "object",

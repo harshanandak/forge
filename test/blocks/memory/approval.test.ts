@@ -502,9 +502,50 @@ test("editing a proposed rule refuses inline approval before writing", async () 
       error: {
         code: "INPUT_INVALID",
         message:
-          "Edit without approval, then use memory accept to approve the proposed note.",
+          "Edit without approval. Confirm rule changes separately at a terminal.",
       },
     });
     expect(state.counts.put).toBe(writes);
+  }
+}, 30_000);
+
+test("moves and copies preserve a legacy deletion marker", async () => {
+  for (const keep of [false, true]) {
+    const entry = loadEntry("memory");
+    const project = memoryState();
+    const state = memoryState(undefined, {
+      inProject: true,
+      project: () =>
+        Promise.resolve({
+          identity: { id: "0123456789abcdef", name: "project" },
+          projectId: "0123456789abcdef",
+          state: project,
+        }),
+    });
+    const services = { state, levels: state };
+    state.put(
+      key,
+      {
+        text: "pending owner decision",
+        tags: [],
+        links: [],
+        previous: [],
+        proposedForget: true,
+      },
+      { expectRevision: 0 },
+    );
+    await entry["memory.move"]!({
+      input: { id: "device/note-1", to: "project", expectRevision: 1, keep },
+      services,
+    });
+    expect(
+      await entry["memory.show"]!({
+        input: { id: "project/0123456789abcdef/note-1" },
+        services,
+      }),
+    ).toMatchObject({
+      status: "found",
+      note: { proposedForget: true, text: { text: "pending owner decision" } },
+    });
   }
 }, 30_000);

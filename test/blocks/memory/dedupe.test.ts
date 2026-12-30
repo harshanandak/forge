@@ -1,22 +1,14 @@
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   blockSchema,
   decisionItems,
-  done,
+  legacyStatus,
   loadEntry,
   memoryState,
-  openHarness,
   ownerApproval,
-  type Harness,
 } from "./lib.ts";
 
 setDefaultTimeout(30_000);
-
-let harness: Harness | undefined;
-afterEach(async () => {
-  await harness?.close();
-  harness = undefined;
-});
 
 interface Note {
   status?: string;
@@ -48,7 +40,7 @@ function setup(config: object = {}) {
   const call = <T = Reply>(op: string, input: unknown) =>
     entry[op]!({ input, services, config }) as Promise<T>;
   const rules = () => call<Rules>("memory.rules", { notes: true });
-  return { call, rules };
+  return { call, rules, state };
 }
 type Call = ReturnType<typeof setup>["call"];
 const duplicate = (id: string) => ({ status: "exists", id });
@@ -61,8 +53,6 @@ async function accept(call: Call, ids: string[]) {
     approval: ownerApproval,
   });
 }
-const withdraw = (call: Call, id: string, revision: number, reason = "dup") =>
-  call("memory.withdraw", { items: [{ id, revision }], reason });
 
 // Ten distinct words; dropping one leaves 9 shared of 10 in the union: exactly the similarity threshold.
 const TEN = "alpha bravo charlie delta echo foxtrot golf hotel india juliet";
@@ -270,7 +260,7 @@ test("an edit that would repeat another owner note is not proposed", async () =>
 });
 
 test("an edit never turns another note into a second proposal of an owner note's exact text", async () => {
-  const { call } = setup();
+  const { call, state } = setup();
   const rule = await propose(call, "Write the test first.");
   const pending = await propose(call, "Merge on green CI.");
   const edited = await call("memory.add", {
@@ -283,7 +273,7 @@ test("an edit never turns another note into a second proposal of an owner note's
   expect(kept.note.status).toBe("proposed");
 
   const withdrawn = await propose(call, "Review before merging.");
-  await withdraw(call, withdrawn.id, withdrawn.note.revision);
+  legacyStatus(state, withdrawn.id, "withdrawn");
   expect(
     await call("memory.add", {
       id: withdrawn.id,
@@ -295,10 +285,7 @@ test("an edit never turns another note into a second proposal of an owner note's
   );
 
   const rejected = await propose(call, "Ship small changes.");
-  await call("memory.reject", {
-    items: await decisionItems(call, [rejected.id]),
-    approval: ownerApproval,
-  });
+  legacyStatus(state, rejected.id, "rejected");
   expect(
     await call("memory.add", {
       id: rejected.id,
@@ -371,13 +358,7 @@ test("every notice stays inside the add output limit in the worst case", async (
   expect(edited.similarTo).toHaveLength(2);
   expect(valid(JSON.parse(JSON.stringify(edited)))).toEqual([]);
   const closed = await add("Another unrelated rule about naming.");
-  await entry["memory.withdraw"]!({
-    input: {
-      items: [{ id: closed.id, revision: closed.note.revision }],
-      reason: "test",
-    },
-    services,
-  });
+  legacyStatus(store, closed.id, "withdrawn");
   const again = await call({ id: closed.id, text: `${TEN}@` });
   expect(again.notice).toContain("proposed again");
   expect(again.similarTo).toHaveLength(2);
@@ -402,124 +383,17 @@ test("an edit to close wording is kept and names the close note", async () => {
   expect(edited.notice).toContain("similar to");
 });
 
-test("the add notice tells agents which tags need the owner and how to take a proposal back", async () => {
+test("the rule notice names the attended command", async () => {
   const { call } = setup();
   const added = await propose(call, "Write the test first.");
-  expect(added.notice).toContain("directional");
-  expect(added.notice).toContain("fact, procedure or reference");
-  expect(added.notice).toContain("memory.withdraw");
+  expect(added.notice).toContain("forge memory accept --input");
   expect(added.notice!.length).toBeLessThanOrEqual(600);
 });
 
-test("withdraw closes a proposal, keeps it in history and never serves it", async () => {
-  const { call, rules } = setup();
-  const added = await propose(call, "Write the test first.");
-  const shown = await call("memory.show", { id: added.id });
-  expect(
-    await call("memory.withdraw", {
-      items: [{ id: added.id, revision: shown.note.revision }],
-      reason: "Same rule as the note the owner already approved",
-    }),
-  ).toMatchObject({ results: [{ id: added.id, status: "withdrawn" }] });
-
-  const after = await call("memory.show", { id: added.id });
-  expect(after.note.status).toBe("withdrawn");
-  expect(after.note.rejectedProposals?.[0]).toMatchObject({
-    text: { text: "Write the test first." },
-    withdrawn: {
-      by: "human",
-      reason: { text: "Same rule as the note the owner already approved" },
-    },
-  });
-  const served = await rules();
-  expect(served.text.text).not.toContain("Write the test first.");
-  expect(served.receipt.selected).toEqual([]);
-  expect(served.receipt.proposed).toBeUndefined();
-  const attached = await call<{ receipt: { selected: unknown[] } }>(
-    "memory.attach",
-    { ids: [added.id] },
-  );
-  expect(attached.receipt.selected).toEqual([]);
-});
-
-test("withdraw cannot be used to activate text or to take back an accepted note", async () => {
-  const { call, rules } = setup();
-  const rule = await propose(call, "Write the test first.");
-  await accept(call, [rule.id]);
-  const current = await call("memory.show", { id: rule.id });
-  expect(await withdraw(call, rule.id, current.note.revision)).toMatchObject({
-    results: [{ id: rule.id, status: "not_proposed" }],
-  });
-  expect((await rules()).text.text).toContain("Write the test first.");
-  expect((await call("memory.show", { id: rule.id })).note.status).toBe(
-    undefined,
-  );
-
-  const waiting = await propose(call, "Merge only on green CI.");
-  const shown = await call("memory.show", { id: waiting.id });
-  await withdraw(call, waiting.id, shown.note.revision);
-  expect((await rules()).text.text).not.toContain("Merge only on green CI.");
-  // A withdrawn note is not proposed any more, so the owner's accept leaves it alone.
-  expect(
-    await call("memory.accept", {
-      items: [
-        {
-          id: waiting.id,
-          revision: (await call("memory.show", { id: waiting.id })).note
-            .revision,
-          text: "Merge only on green CI.",
-        },
-      ],
-      approval: ownerApproval,
-    }),
-  ).toMatchObject({ results: [{ id: waiting.id, status: "not_proposed" }] });
-  expect((await rules()).text.text).not.toContain("Merge only on green CI.");
-});
-
-test("withdrawing a pending revision keeps the accepted text served", async () => {
-  const { call, rules } = setup();
-  const rule = await propose(call, "use bun");
-  await accept(call, [rule.id]);
-  const edited = await call("memory.add", { id: rule.id, text: "use npm" });
-  expect(edited.note.proposal?.text.text).toBe("use npm");
-  await withdraw(call, rule.id, edited.note.revision, "Bun is settled");
-  const shown = await call("memory.show", { id: rule.id });
-  expect(shown.note.proposal).toBeUndefined();
-  expect(shown.note.status).toBeUndefined();
-  expect(shown.note.text.text).toBe("use bun");
-  expect(shown.note.rejectedProposals?.[0]).toMatchObject({
-    text: { text: "use npm" },
-    withdrawn: { by: "human", reason: { text: "Bun is settled" } },
-  });
-  const served = await rules();
-  expect(served.text.text).toContain("use bun");
-  expect(served.text.text).not.toContain("use npm");
-  expect(served.receipt.proposed).toBeUndefined();
-});
-
-test("a stale revision is left alone and unknown ids are reported", async () => {
-  const { call } = setup();
-  const added = await propose(call, "Write the test first.");
-  const stale = await call("memory.withdraw", {
-    items: [
-      { id: added.id, revision: added.note.revision + 5 },
-      { id: "device/note-99", revision: 1 },
-    ],
-    reason: "dup",
-  });
-  expect(stale.results).toEqual([
-    { id: added.id, status: "conflict" },
-    { id: "device/note-99", status: "not_found" },
-  ]);
-  expect((await call("memory.show", { id: added.id })).note.status).toBe(
-    "proposed",
-  );
-});
-
 test("editing a withdrawn owner-tagged note proposes it again", async () => {
-  const { call } = setup();
+  const { call, state } = setup();
   const added = await propose(call, "first try");
-  await withdraw(call, added.id, added.note.revision);
+  legacyStatus(state, added.id, "withdrawn");
   const edited = await call("memory.add", {
     id: added.id,
     text: "a better try",
@@ -531,7 +405,7 @@ test("editing a withdrawn owner-tagged note proposes it again", async () => {
 test("export and restore keep a withdrawn proposal withdrawn", async () => {
   const from = setup();
   const added = await propose(from.call, "Write the test first.");
-  await withdraw(from.call, added.id, added.note.revision, "dup of note-9");
+  legacyStatus(from.state, added.id, "withdrawn");
   const bundle = JSON.parse(
     JSON.stringify(await from.call("memory.export", { level: "device" })),
   ) as { format: string };
@@ -548,33 +422,4 @@ test("export and restore keep a withdrawn proposal withdrawn", async () => {
   const served = await into.rules();
   expect(served.text.text).not.toContain("Write the test first.");
   expect(served.receipt.proposed).toBeUndefined();
-});
-
-test("an agent withdraws without owner approval and must say why", async () => {
-  harness = await openHarness(["memory"]);
-  const h = harness;
-  const added = done(
-    await h.call(
-      "memory.add",
-      { level: "device", text: "Write the test first.", tags: ["rule"] },
-      { caller: "human" },
-    ),
-  ) as Reply;
-  const none = await h.call(
-    "memory.withdraw",
-    { items: [{ id: added.id, revision: added.note.revision }], reason: "" },
-    { caller: "agent" },
-  );
-  expect(none.ok).toBe(false);
-  const result = done(
-    await h.call(
-      "memory.withdraw",
-      {
-        items: [{ id: added.id, revision: added.note.revision }],
-        reason: "Settled by the owner's earlier rule",
-      },
-      { caller: "agent" },
-    ),
-  ) as Reply;
-  expect(result.results).toEqual([{ id: added.id, status: "withdrawn" }]);
 });

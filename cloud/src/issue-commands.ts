@@ -98,7 +98,6 @@ const EXPOSED: readonly string[] = [
   "lane.resume",
   "lane.dispatch",
   "memory.add",
-  "memory.propose-forget",
   "memory.search",
   "cloud.memory-list",
   "memory.show",

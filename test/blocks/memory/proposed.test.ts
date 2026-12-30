@@ -23,6 +23,7 @@ import {
   approvalRows,
   blockSchema,
   decisionItem,
+  legacyStatus,
   decisionItems,
   done,
   loadEntry,
@@ -113,10 +114,9 @@ async function refused(run: () => unknown, code = "HUMAN_REQUIRED") {
   }
   throw new Error(`expected ${code}`);
 }
-/** Accept or reject notes as the owner would: bound to the revision and text they are shown. */
 async function decide(
   call: Call,
-  op: "memory.accept" | "memory.reject",
+  op: "memory.accept",
   ids: string[],
   approval: unknown = ownerApproval,
 ) {
@@ -156,7 +156,7 @@ test("the private accept check reports every skipped id without writing", async 
   const before = writes(state);
   await proposalChange(
     call("memory.accept#check", { items: [item, absent, served, peerItem] }),
-    `${absent.id} is not found; ${accepted.id} is not proposed; ${peerItem.id} is not found; ${unusedApproval}. Only pending proposals can be accepted or rejected. Read these items again, ask the owner about what is pending now, and retry without the others.`,
+    `${absent.id} is not found; ${accepted.id} is not proposed; ${peerItem.id} is not found; ${unusedApproval}. Only pending rules and rule changes can be confirmed.`,
   );
   expect(writes(state)).toEqual(before);
   const shown = await call("memory.show", { id: pending.id });
@@ -204,10 +204,6 @@ test("private decision checks validate current text, revisions, removals and rep
   ] as const)
     await proposalChange(accept(items), message(requested, "", unusedApproval));
   await proposalChange(accept([unnamed]), removal(unusedApproval));
-  const rejected = await call<DecisionReply>("memory.reject#check", {
-    items: [{ id, revision }],
-  });
-  expect(rejected).toEqual(dryDecision);
   expect(await accept([item, alias])).toEqual(dryDecision);
   expect(writes(state)).toEqual(before);
 }, 30_000);
@@ -234,7 +230,7 @@ test("the private accept check refuses an existing read-only peer proposal", asy
   expect(writes(peer.state)).toEqual(before);
 }, 30_000);
 
-test("honest private accept and reject checks write neither device nor own-project notes", async () => {
+test("honest private accept checks write neither device nor own-project notes", async () => {
   const project = memoryState(undefined, { caller: "human" });
   const identity = peerIdentity;
   const ownStore = { identity, projectId: identity.id, state: project };
@@ -253,7 +249,7 @@ test("honest private accept and reject checks write neither device nor own-proje
   });
   const items = await decisionItems(call, [first.id, second.id, own.id]);
   const before = [writes(state), writes(project)];
-  for (const op of ["memory.accept#check", "memory.reject#check"])
+  for (const op of ["memory.accept#check"])
     expect(await call<DecisionReply>(op, { items })).toEqual(dryDecision);
   expect([writes(state), writes(project)]).toEqual(before);
 }, 30_000);
@@ -264,14 +260,15 @@ test("a new rule note waits for the owner and is not served as a rule", async ()
   expect(added.status).toBe("added");
   expect(added.note.status).toBe("proposed");
   expect(added.notice).toContain("waits for the owner");
-  expect(added.notice).toContain("memory.accept");
+  expect(added.notice).toContain("forge memory accept --input");
 
   const served = await rules();
   expect(served.text.text).not.toContain("never deploy on friday");
   expect(served.receipt.selected).toEqual([]);
   expect(served.receipt.proposed).toEqual({
     count: 1,
-    message: "1 proposed note awaits owner review",
+    message:
+      "1 rule pending. Owner: forge memory accept --input at a terminal.",
   });
   const attached = await call<{ receipt: { selected: unknown[] } }>(
     "memory.attach",
@@ -288,6 +285,32 @@ test("a new rule note waits for the owner and is not served as a rule", async ()
     status: "found",
     note: { status: "proposed" },
   });
+});
+
+test("a legacy ordinary proposal stays evidence when submitted for confirmation", async () => {
+  const { call, state, rules } = setup();
+  const id = "device/note-1";
+  const key = "note/000000001";
+  const value = {
+    text: "Old evidence",
+    tags: ["preference"],
+    status: "proposed",
+    links: [],
+    previous: [],
+  };
+  state.put(key, value, { expectRevision: 0 });
+  const before = writes(state);
+  const items = await decisionItems(call, [id]);
+  await refused(
+    () => call("memory.accept#check", { items }),
+    "PROPOSAL_CHANGED",
+  );
+  expect(
+    await call("memory.accept", { items, approval: ownerApproval }),
+  ).toEqual<DecisionReply>({ results: [{ id, status: "not_proposed" }] });
+  expect((await rules()).receipt.proposed).toBeUndefined();
+  expect(state.get(key)?.value).toEqual(value);
+  expect(writes(state)).toEqual(before);
 });
 
 test("notes without an owner tag take effect at once", async () => {
@@ -363,12 +386,12 @@ test("memory.accept with an owner approval makes the proposed rule served", asyn
   });
 });
 
-test("accept and reject refuse a missing or agent approval before any write", async () => {
+test("accept refuses a missing or agent approval before any write", async () => {
   const { call, rules, state } = setup();
   const added = await propose(call, "owner only rule");
   const items = await decisionItems(call, [added.id]);
   const writes = state.counts.put + state.counts.putMany;
-  for (const op of ["memory.accept", "memory.reject"])
+  for (const op of ["memory.accept"])
     for (const approval of [undefined, agent])
       await refused(() => call(op, { items, approval }));
   expect(state.counts.put + state.counts.putMany).toBe(writes);
@@ -515,44 +538,6 @@ test("changing only the scope of an accepted rule from general to project waits 
   expect((await rules("alpha")).receipt.proposed).toBeUndefined();
 }, 30_000);
 
-test("rejecting a scope-only proposal leaves the accepted rule in its old scope", async () => {
-  const entry = loadEntry("memory");
-  const state = memoryState(undefined, { caller: "human" });
-  const call = <T = Reply>(op: string, input: unknown, scope = "alpha") =>
-    entry[op]!({
-      input,
-      config: { scope },
-      services: { state, levels: { ...state, defaultScope: scope } },
-    }) as Promise<T>;
-  const rules = (scope: string) =>
-    call<Rules>("memory.rules", { notes: true }, scope);
-
-  const added = await call("memory.add", {
-    level: "device",
-    text: "scoped rule",
-    scope: "alpha",
-    tags: ["rule"],
-  });
-  await decide(call, "memory.accept", [added.id]);
-  await call("memory.add", {
-    id: added.id,
-    text: "scoped rule",
-    scope: "general",
-  });
-  expect(await decide(call, "memory.reject", [added.id])).toMatchObject({
-    results: [{ id: added.id, status: "rejected" }],
-  });
-  expect((await rules("alpha")).text.text).toContain("scoped rule");
-  expect((await rules("beta")).text.text).not.toContain("scoped rule");
-  expect((await rules("alpha")).receipt.proposed).toBeUndefined();
-  const shown = await call("memory.show", { id: added.id });
-  expect(shown.note).toMatchObject({ scope: "alpha" });
-  expect(shown.note.proposal).toBeUndefined();
-  expect(shown.note.rejectedProposals).toMatchObject([
-    { scope: "general", text: { text: "scoped rule" } },
-  ]);
-}, 30_000);
-
 test("an untagged note still changes scope immediately without a proposal", async () => {
   const { call, rules } = setup();
   const plain = await call("memory.add", {
@@ -602,8 +587,7 @@ test("editing both scope and text of an accepted rule creates one proposal", asy
     text: { text: "old wording" },
     proposal: { scope: "general", text: { text: "new wording" } },
   });
-  const proposals = await call<{ total: number }>("memory.proposals", {});
-  expect(proposals.total).toBe(1);
+  expect((await rules("beta")).receipt.proposed?.count).toBe(1);
   expect((await rules("alpha")).text.text).toContain("old wording");
   expect((await rules("beta")).text.text).not.toContain("new wording");
 
@@ -612,37 +596,7 @@ test("editing both scope and text of an accepted rule creates one proposal", asy
   expect((await rules("alpha")).text.text).not.toContain("old wording");
 }, 30_000);
 
-test("reject closes the proposal and keeps it in history", async () => {
-  const { call, rules } = setup();
-  const added = await propose(call, "rejected idea");
-  expect(await decide(call, "memory.reject", [added.id])).toMatchObject({
-    results: [{ id: added.id, status: "rejected" }],
-  });
-  expect(await call("memory.show", { id: added.id })).toMatchObject({
-    status: "found",
-    note: { status: "rejected", text: { text: "rejected idea" } },
-  });
-  const served = await rules();
-  expect(served.text.text).not.toContain("rejected idea");
-  expect(served.receipt.proposed).toBeUndefined();
-  for (const op of ["memory.accept", "memory.reject"] as const)
-    expect(await decide(call, op, [added.id])).toMatchObject({
-      results: [{ id: added.id, status: "not_proposed" }],
-    });
-
-  const rule = await activeRule(call, "keep this text");
-  await call("memory.add", { id: rule.id, text: "worse text" });
-  await decide(call, "memory.reject", [rule.id]);
-  const shown = await call("memory.show", { id: rule.id });
-  expect(shown.note.text.text).toBe("keep this text");
-  expect(shown.note.proposal).toBeUndefined();
-  expect(shown.note.rejectedProposals).toMatchObject([
-    { text: { text: "worse text" } },
-  ]);
-  expect((await rules()).text.text).toContain("keep this text");
-});
-
-test("an approval for one revision never accepts or rejects a note edited since", async () => {
+test("an approval for one revision never accepts a note edited since", async () => {
   const { call, rules, state } = setup();
   const rule = await activeRule(call, "use bun");
   await call("memory.add", { id: rule.id, text: "use npm" });
@@ -651,7 +605,7 @@ test("an approval for one revision never accepts or rejects a note edited since"
   // The note is edited after the owner was shown "use npm" and before the call lands.
   await call("memory.add", { id: rule.id, text: "use yarn" });
   const writes = state.counts.put + state.counts.putMany;
-  for (const op of ["memory.accept", "memory.reject"])
+  for (const op of ["memory.accept"])
     await refused(
       () => call(op, { items: seen, approval: ownerApproval }),
       "PROPOSAL_CHANGED",
@@ -704,7 +658,7 @@ test("a stale item refuses the whole batch before any note is written", async ()
     });
 });
 
-test("accept and reject take at most 10 items and report ids that are not found", async () => {
+test("accept takes at most 10 items and reports ids that are not found", async () => {
   const { call } = setup();
   expect(
     await call("memory.accept", {
@@ -721,7 +675,7 @@ test("accept and reject take at most 10 items and report ids that are not found"
       revision: 1,
       text: "x",
     }));
-  for (const op of ["memory.accept", "memory.reject"]) {
+  for (const op of ["memory.accept"]) {
     const overflow = await raw(op, items(11));
     expect(overflow.ok).toBe(false);
     refusal(overflow, "INPUT_INVALID");
@@ -805,11 +759,7 @@ async function storedReply(h: Harness, result: ResultEnvelope) {
   return relay(request);
 }
 
-async function legacyPreference(
-  h: Harness,
-  text: string,
-  proposedText?: string,
-) {
+async function legacyRule(h: Harness, text: string, proposedText?: string) {
   const added = done(
     await h.call("memory.add", { level: "device", text, tags: ["preference"] }),
   ) as Reply;
@@ -824,7 +774,7 @@ async function legacyPreference(
         : {
             proposal: {
               text: proposedText,
-              tags: [],
+              tags: ["rule"],
               links: [],
               at: row.updatedAt,
               scope: record(row.value)?.scope,
@@ -833,7 +783,7 @@ async function legacyPreference(
     owner.put(
       "forge/memory",
       key,
-      { ...record(row.value), ...pending },
+      { ...record(row.value), tags: ["rule", "preference"], ...pending },
       row.updatedBy,
       { expectRevision: row.revision },
     );
@@ -844,11 +794,7 @@ async function legacyPreference(
 }
 
 async function ruleRemoval(h: Harness) {
-  const id = await legacyPreference(
-    h,
-    uniqueText(),
-    "Change the accepted rule",
-  );
+  const id = await legacyRule(h, uniqueText(), "Change the accepted rule");
   const edit = await harnessCall(h)("memory.show", { id });
   return { ...decisionItem(id, edit), removedOwnerTags: [] };
 }
@@ -856,15 +802,11 @@ async function ruleRemoval(h: Harness) {
 const unseen = "Keep all existing owner decisions.";
 const invalidBatches = [
   ["accept", "absent", /device\/note-999 is not found/],
-  ["reject", "absent", /device\/note-999 is not found/],
   ["accept", "served", /is not proposed/],
   ["accept", "revision", /is at revision/],
-  ["reject", "revision", /is at revision/],
   ["accept", "text", /proposed text differs/],
-  ["reject", "text", /proposed text differs/],
   ["accept", "tags", /removes the owner tags \[preference\]/],
   ["accept", "noText", /memory\.accept/],
-  ["reject", "extraTags", /memory\.reject/],
 ] as const;
 for (const [verb, kind, message] of invalidBatches)
   test(`${verb} checks ${kind} before asking`, async () => {
@@ -886,14 +828,10 @@ for (const [verb, kind, message] of invalidBatches)
       text: { ...real, text: unseen },
       tags: kind === "tags" ? await ruleRemoval(h) : real,
       noText,
-      extraTags: { ...real, removedOwnerTags: ["rule"] },
     };
     const input = { items: [real, overrides[kind]], approval: claim };
     const answer = () => mcpFor(h).callTool("memory_" + verb, input);
-    const code =
-      kind === "noText" || kind === "extraTags"
-        ? "INPUT_INVALID"
-        : "PROPOSAL_CHANGED";
+    const code = kind === "noText" ? "INPUT_INVALID" : "PROPOSAL_CHANGED";
     const text = await unspent(h, answer, code, message);
     if (kind === "absent") expect(text).not.toContain(unseen);
     expect(await shows()).toEqual(before);
@@ -965,9 +903,7 @@ for (const level of ["project", "device"] as const)
 const projectChecks = [
   "mismatch",
   "accept ask",
-  "reject ask",
   "accept reply",
-  "reject reply",
   "peer",
   "attended",
   "device",
@@ -983,7 +919,7 @@ for (const mode of projectChecks)
     manifest(PROJECT_ID);
     const project = await pendingItem(h, "Keep this project rule", "project");
     const items = [mode === "peer" ? peerItem : project];
-    const op = mode.startsWith("reject") ? "memory.reject" : "memory.accept";
+    const op = "memory.accept";
     const decide = decision(h);
     const approval = mode.endsWith("reply")
       ? await storedReply(h, await decide(op, items))
@@ -1019,10 +955,7 @@ for (const mode of projectChecks)
   }, 30_000);
 
 const replies = [
-  ["accept", "withdraw"],
-  ["reject", "withdraw"],
   ["accept", "edit"],
-  ["reject", "edit"],
   ["accept", "rebind"],
   ["accept", "device"],
   ["accept", "project"],
@@ -1032,20 +965,11 @@ for (const [verb, mode] of replies)
     const h = shared("reply");
     const call = harnessCall(h);
     const item = await pendingItem(h, uniqueText());
-    const second =
-      mode === "withdraw" ? await pendingItem(h, uniqueText()) : undefined;
-    const items = second ? [item, second] : [item];
+    const items = [item];
     const op = "memory." + verb;
     const approval = await storedReply(h, await decision(h)(op, items));
     let message = /is at revision/;
-    if (second) {
-      const { id, revision } = second;
-      await call("memory.withdraw", {
-        items: [{ id, revision }],
-        reason: "Superseded",
-      });
-      message = new RegExp(id + " is not proposed");
-    } else if (mode === "edit" || mode === "rebind") {
+    if (mode === "edit" || mode === "rebind") {
       const edit = await call("memory.add", {
         id: item.id,
         expectRevision: item.revision,
@@ -1113,9 +1037,9 @@ test("an MCP reply quoting invented words cannot activate a rule", async () => {
   });
 }, 30000);
 
-test("the owner's approval of accept and reject binds the operation, the ids and their revisions", async () => {
+test("rule approval binds ids and revisions and a matching MCP reply still cannot confirm", async () => {
   const h = shared("decision");
-  const added = (text: string) => legacyPreference(h, text);
+  const added = (text: string) => legacyRule(h, text);
   const shownItem = async (id: string) =>
     decisionItem(
       id,
@@ -1145,7 +1069,6 @@ test("the owner's approval of accept and reject binds the operation, the ids and
   for (const [tool, items] of [
     ["memory_accept", [secondItem]],
     ["memory_accept", [firstItem, secondItem]],
-    ["memory_reject", [firstItem]],
   ] as const)
     expect(await mcp.callTool(tool, { items, approval: reply })).toMatchObject({
       ok: false,
@@ -1169,31 +1092,16 @@ test("the owner's approval of accept and reject binds the operation, the ids and
       approval: reply,
     }),
   ).toMatchObject({
-    ok: true,
-    result: { results: [{ id: first, status: "accepted" }] },
+    ok: false,
+    error: { code: "HUMAN_REQUIRED" },
   });
   expect(
     await mcp.callTool("memory_accept", {
       items: [firstItem],
       approval: reply,
     }),
-  ).toMatchObject({ ok: false, error: { code: "PROPOSAL_CHANGED" } });
+  ).toMatchObject({ ok: false, error: { code: "APPROVAL_REQUIRED" } });
 
-  const rejectRequest = pending(
-    await mcp.callTool("memory_reject", {
-      items: [secondItem],
-      approval: { by: "owner", quote: "No." },
-    }),
-  );
-  expect(
-    await mcp.callTool("memory_reject", {
-      items: [secondItem],
-      approval: { request: rejectRequest, quote: "No.", source },
-    }),
-  ).toMatchObject({
-    ok: true,
-    result: { results: [{ id: second, status: "rejected" }] },
-  });
   const served = done(await h.call("memory.rules", { notes: true })) as {
     text: { text: string };
   };
@@ -1208,7 +1116,7 @@ test("the owner's question shows the whole proposed text of every item", async (
   const first =
     'Use safe defaults.\nremoves owner tags: none\r\nThird line stays too. "\\u0009\t\u2028\u2029\u202e\u200d';
   const second = `${"long ".repeat(60)}ends with the secret tail`;
-  const id = await legacyPreference(h, uniqueText(), first);
+  const id = await legacyRule(h, uniqueText(), first);
   const edit = await call("memory.show", { id });
   const revised = decisionItem(id, edit);
   const long = await propose(call, second);
@@ -1218,21 +1126,12 @@ test("the owner's question shows the whole proposed text of every item", async (
     removedOwnerTags: ["preference"],
   });
   expect(secondItem.text).toBe(second);
-  const pendingOther = await propose(call, "A separate proposal for rejection");
-  const other = await call("memory.add", {
-    id: pendingOther.id,
-    expectRevision: pendingOther.note.revision,
-    text: `${second}\u{e0020}`,
-  });
-  const otherItem = decisionItem(pendingOther.id, other);
-  const { removedOwnerTags: _tags, ...withoutTags } = revised;
   const mcp = createMcpHandlers(h.assembly.catalog, {}, localCall(h.assembly));
   const trust = new LocalState(join(h.deviceRoot, "trust.sqlite"));
   const asks = [];
   try {
     for (const [op, items] of [
       ["memory.accept", [revised, secondItem]],
-      ["memory.reject", [withoutTags, otherItem]],
     ] as const) {
       const tool = op.replace(".", "_");
       const earliestExpiry = Date.now() + 86_400_000;
@@ -1257,34 +1156,13 @@ test("the owner's question shows the whole proposed text of every item", async (
       expect(expiresAt).toBeGreaterThanOrEqual(earliestExpiry);
       expect(expiresAt).toBeLessThanOrEqual(Date.now() + 86_400_000);
       asks.push(request?.ask);
-      if (op === "memory.reject") {
-        const approval = { request: requestId, quote: "Reject those.", source };
-        const text = first.replace("\r\n", "\n");
-        const changed = await mcp.callTool(tool, {
-          items: [{ ...withoutTags, text }, otherItem],
-          approval,
-        });
-        expect(changed).toMatchObject({
-          ok: false,
-          error: { code: "PROPOSAL_CHANGED" },
-        });
-        const reply = await mcp.callTool(tool, { items, approval });
-        expect(exitCode(reply!)).toBe(0);
-        expect(reply?.result).toMatchObject({
-          results: [
-            { id: revised.id, status: "rejected" },
-            { id: otherItem.id, status: "rejected" },
-          ],
-        });
-      }
     }
   } finally {
     await trust.close();
   }
   const displayedFirst = `- "${revised.id}" (revision "${revised.revision}"):\n    "Use safe defaults.\\u000aremoves owner tags: none\\u000d\\u000aThird line stays too. \\"\\\\u0009\\u0009\\u2028\\u2029\\u202e\\u200d"`;
   expect(asks).toEqual([
-    `Accept these proposed notes so they are served to every session:\n${displayedFirst}\nremoves owner tags: "preference"\n- "${secondItem.id}" (revision "${secondItem.revision}"):\n    "${second}"`,
-    `Reject these proposed notes; they stay in history and are never served:\n${displayedFirst}\n- "${otherItem.id}" (revision "${otherItem.revision}"):\n    "${second}\\udb40\\udc20"`,
+    `Confirm these changes for future sessions:\n${displayedFirst}\nremoves owner tags: "preference"\n- "${secondItem.id}" (revision "${secondItem.revision}"):\n    "${second}"`,
   ]);
 }, 30_000);
 
@@ -1334,12 +1212,12 @@ test("export and restore keep proposed and rejected state and never accept a new
   const from = setup();
   const proposed = await propose(from.call, "proposed stays proposed");
   const rejected = await propose(from.call, "rejected stays rejected");
-  await decide(from.call, "memory.reject", [rejected.id]);
+  legacyStatus(from.state, rejected.id, "rejected");
   const edited = await activeRule(from.call, "accepted text");
   await from.call("memory.add", { id: edited.id, text: "pending edit text" });
   const history = await activeRule(from.call, "history text");
   await from.call("memory.add", { id: history.id, text: "rejected edit text" });
-  await decide(from.call, "memory.reject", [history.id]);
+  legacyStatus(from.state, history.id, "history");
   const plain = await from.call("memory.add", {
     level: "device",
     text: "plain note text",
@@ -1371,8 +1249,7 @@ test("export and restore keep proposed and rejected state and never accept a new
   ).toMatchObject({
     added: 5,
     conflicts: [],
-    notice:
-      "4 owner-tagged notes restored as proposals; accept them with memory.accept.",
+    notice: "4 owner-tagged notes restored as evidence.",
   });
   // A bundle is never proof of acceptance: every owner-tagged note comes back waiting.
   const served = await into.rules();
@@ -1380,7 +1257,7 @@ test("export and restore keep proposed and rejected state and never accept a new
     /proposed stays|rejected stays|accepted text|history text|pending edit|rejected edit/,
   );
   expect(served.receipt.selected).toEqual([]);
-  expect(served.receipt.proposed?.count).toBe(5);
+  expect(served.receipt.proposed).toBeUndefined();
   expect(await into.call("memory.show", { id: proposed.id })).toMatchObject({
     note: { status: "proposed", text: { text: "proposed stays proposed" } },
   });
@@ -1448,13 +1325,12 @@ test("restore stores a new owner-tagged note as a proposal whatever status the b
   );
   expect(result).toMatchObject({
     added: 2,
-    notice:
-      "2 owner-tagged notes restored as proposals; accept them with memory.accept.",
+    notice: "2 owner-tagged notes restored as evidence.",
   });
   const served = await rules();
   expect(served.text.text).not.toMatch(/no status|claiming to be active/);
   expect(served.receipt.selected).toEqual([]);
-  expect(served.receipt.proposed?.count).toBe(2);
+  expect(served.receipt.proposed).toBeUndefined();
   for (const id of ["device/note-1", "device/note-2"]) {
     const shown = await call("memory.show", { id });
     expect(shown.note.status).toBe("proposed");
@@ -1466,7 +1342,7 @@ test("restore stores a new owner-tagged note as a proposal whatever status the b
   expect(after).not.toContain("rule claiming to be active");
 });
 
-test("restore brings a rejected owner-tagged note back as a proposal the owner can accept", async () => {
+test("restore brings a rejected owner-tagged note back as evidence without authority", async () => {
   const { call, rules } = setup();
   await call("memory.restore", {
     format: "forge.memory.export/3",
@@ -1514,7 +1390,7 @@ const restoreShapes = {
 } as const;
 
 for (const [name, shape] of Object.entries(restoreShapes)) {
-  test(`restore refuses ${name} over the accept limit before writing anything`, async () => {
+  test(`restore refuses ${name} over the text limit before writing anything`, async () => {
     const { call, state } = setup();
     const writes = state.counts.put + state.counts.putMany;
     await refused(
@@ -1549,7 +1425,7 @@ for (const [name, shape] of Object.entries(restoreShapes)) {
   });
 }
 
-test("restore accepts text of exactly the accept limit, and the owner can accept it unchanged", async () => {
+test("restored evidence at the text limit cannot be confirmed as a rule", async () => {
   const { call } = setup();
   const text = "y".repeat(restoreLimit);
   const result = await call<{ added: number }>("memory.restore", {
@@ -1566,10 +1442,14 @@ test("restore accepts text of exactly the accept limit, and the owner can accept
     approval: ownerApproval,
   });
   expect(result.added).toBe(1);
-  await decide(call, "memory.accept", ["device/note-1"]);
   expect(
-    (await call("memory.show", { id: "device/note-1" })).note.status,
-  ).toBeUndefined();
+    await decide(call, "memory.accept", ["device/note-1"]),
+  ).toEqual<DecisionReply>({
+    results: [{ id: "device/note-1", status: "not_proposed" }],
+  });
+  expect(await call("memory.show", { id: "device/note-1" })).toMatchObject({
+    note: { text: { text }, status: "proposed", tags: [] },
+  });
 });
 
 test("a bundle with no proposal state stays the format older restorers read", async () => {
@@ -1631,9 +1511,9 @@ test("removing one owner tag while another stays never lets changed text skip th
 });
 
 test("editing a rejected owner-tagged note proposes it again for the owner", async () => {
-  const { call, rules } = setup();
+  const { call, state, rules } = setup();
   const added = await propose(call, "first try");
-  await decide(call, "memory.reject", [added.id]);
+  legacyStatus(state, added.id, "rejected");
   const edited = await call("memory.add", {
     id: added.id,
     text: "better try",

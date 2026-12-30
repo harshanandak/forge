@@ -25,7 +25,11 @@ test("memory blame attributes current text past metadata writes, hides other sco
   });
   setTime(day(3));
   setActor({ kind: "agent", id: "flagger-agent" });
-  await call("memory.propose-forget", { id: note.id, expectRevision: 2 });
+  await call("memory.add", {
+    validTo: "2099-01-01T00:00:00.000Z",
+    id: note.id,
+    expectRevision: 2,
+  });
   setTime(day(4));
   await call("memory.add", {
     level: "device",
@@ -145,7 +149,11 @@ test("memory blame reports compacted history explicitly without inventing missin
   })) as { id: string };
   setTime(day(3));
   setActor({ kind: "agent", id: "meta-actor" });
-  await call("memory.propose-forget", { id: meta.id, expectRevision: 1 });
+  await call("memory.add", {
+    validTo: "2099-01-01T00:00:00.000Z",
+    id: meta.id,
+    expectRevision: 1,
+  });
   setCompacted(true);
   const blamed = (await call("memory.blame", { scope: "alpha" })) as {
     compacted?: boolean;
@@ -252,7 +260,11 @@ test("a compacted move with a later metadata edit never credits the metadata wri
     expectRevision: 2,
   });
   setActor({ kind: "agent", id: "metadata-writer" });
-  await call("memory.propose-forget", { id: to, expectRevision: 1 });
+  await call("memory.add", {
+    validTo: "2099-01-01T00:00:00.000Z",
+    id: to,
+    expectRevision: 1,
+  });
   setCompacted(true);
   const result = await call("memory.blame", { scope: "alpha" });
   expect(result).toMatchObject({

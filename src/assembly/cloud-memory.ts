@@ -31,7 +31,6 @@ const SERVED: Readonly<Record<string, readonly string[]>> = {
     "rawTrail",
   ],
   "memory.show": ["id", "source"],
-  "memory.propose-forget": ["id", "source", "withdraw"],
   "memory.add": [
     "text",
     "level",
@@ -64,7 +63,6 @@ const projectKey = (identity: string) =>
   identity.replaceAll("-", "").slice(0, 16);
 
 export async function checkSharedForget(
-  commandsFor: (declaredOp: string) => readonly string[],
   id: unknown,
   binding: () => Promise<import("./cloud-binding.ts").CloudBindingState>,
   show: (id: string) => Promise<ResultEnvelope>,
@@ -79,7 +77,7 @@ export async function checkSharedForget(
   const shared = await show(id);
   if (shared.ok)
     throw refused(
-      `This note is shared. Run ${commandsFor("memory.propose-forget")[0] ?? "forge memory propose-forget"} ${id} --source shared. Nothing was changed.`,
+      "This note is shared. Forgetting shared notes is unavailable. Nothing was changed.",
     );
   if (shared.error.code !== "NOT_FOUND") throw new ForgeFailure(shared.error);
 }
@@ -91,7 +89,7 @@ export function memoryRoute(
 ): "local" | "cloud" | ForgeFailure {
   const { id, level } = isObject(input) ? input : ({} as Json);
   if (
-    (declared === "memory.show" || declared === "memory.propose-forget") &&
+    declared === "memory.show" &&
     isObject(input) &&
     input.source === "shared"
   )
@@ -262,9 +260,8 @@ export function memoryCall(
       },
     };
   }
-  const byId =
-    declared === "memory.show" || declared === "memory.propose-forget";
-  const { id, withdraw } = search;
+  const byId = declared === "memory.show";
+  const { id } = search;
   if (byId && (typeof id !== "string" || !id.startsWith(own)))
     throw refused(
       "Use a shared note id from this connected project. Nothing was sent.",
@@ -294,7 +291,6 @@ export function memoryCall(
     input: byId
       ? {
           id: (id as string).slice(own.length),
-          ...(withdraw === undefined ? {} : { withdraw }),
         }
       : declared === "memory.search"
         ? search
@@ -309,33 +305,10 @@ export function memoryCall(
         };
       if (declared === "memory.show")
         return { connected: true, status: "found", note: note(raw) };
-      if (byId)
-        return {
-          connected: true,
-          status: raw.status,
-          id,
-          ...(raw.note === undefined ? {} : { note: note(raw.note as Json) }),
-        };
       const added = note(raw);
       return { connected: true, status: "added", id: added.id, note: added };
     },
     failed(error: unknown): unknown {
-      if (
-        declared === "memory.propose-forget" &&
-        error instanceof ForgeFailure &&
-        ["UNAVAILABLE", "INVOCATION_CANCELLED", "INVOCATION_TIMEOUT"].includes(
-          error.error.code,
-        )
-      )
-        return new ForgeFailure({
-          ...error.error,
-          retry: "reconcile_first",
-          message: withdraw
-            ? "The server did not confirm the withdrawal."
-            : "The server did not confirm the proposal.",
-          repair:
-            "Open the shared note with memory show --source shared and check whether it is marked for forgetting before trying again.",
-        });
       if (
         declared === "memory.show" &&
         error instanceof ForgeFailure &&

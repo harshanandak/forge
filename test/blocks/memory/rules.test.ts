@@ -155,7 +155,7 @@ test("alias changes between pages do not reorder or repeat baseline search resul
   expect(second.next).toBeUndefined();
 }, 60_000);
 
-test("a forget proposal between pages does not repeat or skip an equally scored note", async () => {
+test("a metadata edit between pages does not repeat or skip an equally scored note", async () => {
   harness = await openHarness(["memory"]);
   const ids: string[] = [];
   for (const scope of ["alpha", "beta"]) {
@@ -179,7 +179,13 @@ test("a forget proposal between pages does not repeat or skip an equally scored 
     ) as { hits: { id: string }[]; next?: string };
   const first = await page();
   expect(first.hits.map((hit) => hit.id)).toEqual([ids[1]!]);
-  done(await harness.call("memory.propose-forget", { id: ids[0]! }));
+  done(
+    await harness.call("memory.add", {
+      id: ids[0]!,
+      validTo: "2099-01-01T00:00:00.000Z",
+      expectRevision: 1,
+    }),
+  );
   expect(first.next).toBeDefined();
   const refused = await harness.call("memory.search", {
     query: "proposalneedle",

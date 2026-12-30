@@ -149,7 +149,7 @@
     },
     "NoteStatus": {
       "enum": ["proposed", "rejected", "withdrawn"],
-      "description": "Absent when accepted. proposed: waits for the owner; never served as a rule. rejected/withdrawn: kept readable, never served."
+      "description": "Absent when accepted. proposed: waits for the owner; never served as a rule. rejected/withdrawn: kept readable. Only a pending rule can be confirmed at a terminal."
     },
     "Proposal": {
       "type": "object",
@@ -367,7 +367,7 @@
     },
     "ProposedForget": {
       "const": true,
-      "description": "The owner has been asked to forget this note. Its content remains readable."
+      "description": "A legacy deletion request. The note remains readable."
     },
     "ReadOnly": {
       "const": true,

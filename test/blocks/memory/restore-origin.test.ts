@@ -274,13 +274,6 @@ for (const filters of [{}, { tag: "pending", trust: "unreviewed" }]) {
   );
 }
 
-test("restored proposal queue names the proposal", { timeout }, async () => {
-  const b = await restored(true);
-  expect(await b.call("memory.proposals", {})).toMatchObject({
-    groups: [{ items: [{ text: pendingText }] }],
-  });
-});
-
 test(
   "restored show separates proposal and accepted sources",
   { timeout },
@@ -312,12 +305,15 @@ for (const path of ["add", "accept"]) {
     { timeout },
     async () => {
       const b = await restored(path === "accept");
-      if (path === "accept")
+      if (path === "accept") {
+        Object.assign(b.project.get("note/000000001")!.value as object, {
+          tags: ["rule"],
+        });
         await b.call("memory.accept", {
           items: await decisionItems(b.call, [id]),
           approval: ownerApproval,
         });
-      else
+      } else
         await b.call("memory.add", { id, expectRevision: 1, text: "meadow" });
       const source = "memory:" + id;
       expect(await b.call("memory.show", { id, revision: 1 })).toMatchObject({

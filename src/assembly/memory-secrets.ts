@@ -92,8 +92,6 @@ export function checkMemoryInput(op: string, input: unknown): void {
       "memory.move",
       "memory.forget",
       "memory.accept",
-      "memory.reject",
-      "memory.withdraw",
       "decision.propose",
       "decision.supersede",
       "decision.adopt",

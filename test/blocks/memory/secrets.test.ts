@@ -31,8 +31,6 @@ test("all memory operations are accounted for when adding a new writer", () => {
     "memory.move",
     "memory.forget",
     "memory.accept",
-    "memory.reject",
-    "memory.withdraw",
     "decision.propose",
     "decision.adopt",
     "decision.supersede",
@@ -47,9 +45,7 @@ test("all memory operations are accounted for when adding a new writer", () => {
     "memory.show",
     "memory.diff",
     "memory.blame",
-    "memory.propose-forget",
     "memory.export",
-    "memory.proposals",
     "decision.doc-sync",
     "decision.show",
     "decision.list",
@@ -262,7 +258,7 @@ test("accept replaces stale approval quotes", async () => {
   const f = legacyMoves([
     {
       status: "proposed",
-      tags: ["preference"],
+      tags: ["rule"],
       approval: legacyApproval,
       versionApproval: legacyApproval,
     },

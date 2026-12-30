@@ -392,10 +392,7 @@ export async function selectCloud(
   if (route === "local") return undefined;
   const bound = binding();
   if (bound.kind === "unbound") {
-    if (
-      blockId === MEMORY_BLOCK &&
-      (declared === "memory.show" || declared === "memory.propose-forget")
-    )
+    if (blockId === MEMORY_BLOCK && declared === "memory.show")
       throw fail(
         "UNAVAILABLE",
         "Connect this project before using source=shared.",

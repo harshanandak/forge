@@ -91,43 +91,6 @@ test("new notes durably retain creation time beyond retained versions and expose
   ).not.toContain('"createdAtApprox":true');
 });
 
-const legacyTime = "2020-01-01T00:00:00.000Z";
-function legacyNote() {
-  const { state, call, setTime } = setup();
-  setTime(legacyTime);
-  state.put(
-    key,
-    { text: "legacy", tags: [], links: [], previous: [] },
-    { expectRevision: 0 },
-  );
-  setTime("2026-10-01T00:00:00Z");
-  return call;
-}
-
-test("proposing to forget an archived legacy note preserves its age", async () => {
-  const call = legacyNote();
-  const id = "device/note-1";
-  const archived = { note: { age: "archived" } };
-  expect(await call("memory.show", { id })).toMatchObject(archived);
-  await call("memory.propose-forget", { id });
-  expect(await call("memory.show", { id })).toMatchObject(archived);
-});
-
-test("a legacy export dates the current text before the forget proposal", async () => {
-  const call = legacyNote();
-  await call("memory.propose-forget", { id: "device/note-1" });
-  expect(await call("memory.export", { level: "device" })).toMatchObject({
-    notes: [
-      {
-        history: {
-          textAt: legacyTime,
-          versions: [{ revision: 1, at: legacyTime }],
-        },
-      },
-    ],
-  });
-});
-
 test("legacy creation time uses the oldest retained version and marks approximation without backfilling", async () => {
   const { state, call, setDay } = setup();
   for (let n = 1; n <= 9; n++) {
@@ -182,8 +145,12 @@ test("rule lines carry ids and UTC creation/change dates while ignoring metadata
     links: ["device/note-2"],
   });
   for (let n = 0; n < 4; n++) {
-    await call("memory.propose-forget", { id: "note-1" });
-    await call("memory.propose-forget", { id: "note-1", withdraw: true });
+    await call("memory.forget", { id: "note-1", approval: ownerApproval });
+    await call("memory.forget", {
+      id: "note-1",
+      undo: true,
+      approval: ownerApproval,
+    });
   }
   await call("memory.forget", { id: "note-1", approval: ownerApproval });
   await call("memory.forget", {
@@ -314,8 +281,12 @@ test("show retains every version timestamp and only its approval after metadata 
   await call("memory.add", { id: "note-1", text: "third" });
   setDay(4);
   for (let n = 0; n < 4; n++) {
-    await call("memory.propose-forget", { id: "note-1" });
-    await call("memory.propose-forget", { id: "note-1", withdraw: true });
+    await call("memory.forget", { id: "note-1", approval: ownerApproval });
+    await call("memory.forget", {
+      id: "note-1",
+      undo: true,
+      approval: ownerApproval,
+    });
   }
   const shown = (await call("memory.show", { id: "note-1" })) as {
     note: { versions: { revision: number; at: string; approval?: unknown }[] };
