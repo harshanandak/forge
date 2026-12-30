@@ -5383,7 +5383,11 @@ module.exports = {
                 ? {}
                 : { rawTrail: edit.rawTrail }),
               tags: edit.tags,
-              links: [...new Set([idIn(target, number), ...edit.links])],
+              ...(edit.links.length === 16
+                ? { from: idIn(target, number), links: edit.links }
+                : {
+                    links: [...new Set([idIn(target, number), ...edit.links])],
+                  }),
               previous: [],
             } satisfies NoteValue,
           });

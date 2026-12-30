@@ -503,3 +503,42 @@ for (const status of ["rejected", "withdrawn", "proposed"])
       });
     },
   );
+
+async function waitingBackup(
+  links: string[] = [],
+  at = "2026-01-01T00:00:00Z",
+) {
+  const a = fixture(sourceId);
+  await a.add("orchard", "project");
+  const page = await a.exported();
+  return {
+    ...page,
+    approval: ownerApproval,
+    notes: [
+      {
+        ...page.notes[0]!,
+        tags: ["rule"],
+        proposal: {
+          text: { kind: "untrusted", text: "meadow" },
+          tags: [],
+          links,
+          at,
+        },
+      },
+    ],
+  };
+}
+
+test(
+  "waiting backup retains all sixteen links and its parent",
+  { timeout },
+  async () => {
+    const links = Array.from(
+      { length: 16 },
+      (_, i) => "device/note-" + (i + 1),
+    );
+    const b = fixture(targetId);
+    await b.call("memory.restore", await waitingBackup(links));
+    expect((await b.exported()).notes[1]).toMatchObject({ from: id, links });
+  },
+);
