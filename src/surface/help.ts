@@ -1,3 +1,4 @@
+import { discoveryHints } from "../generated/core-discovery.ts";
 import { commandsFor, type McpCandidate } from "../contract/mcp.ts";
 import { cliWords, inputFlag } from "../contract/naming.ts";
 import { renderExample } from "../contract/example.ts";
@@ -183,7 +184,15 @@ export function renderHelp(
     "  --mcp          Start the MCP stdio server",
     "  -v, --version  Print the installed version",
     "",
-    `PowerShell stdin: '{"query":"probe"}' | ${commandsFor(catalog, "memory.search", (entry) => entry.builtin !== false)[0] ?? "forge memory search"} --input -`,
+    ...discoveryHints.flatMap(({ stdin }) => {
+      if (!stdin) return [];
+      const command =
+        commandsFor(catalog, stdin.op, (entry) => entry.builtin !== false)[0] ??
+        `forge ${stdin.op.replaceAll(".", " ")}`;
+      return [
+        `PowerShell stdin: '${JSON.stringify(stdin.input)}' | ${command} --input -`,
+      ];
+    }),
     "Full contract: add --json to help (forge --help --json).",
     "",
   );

@@ -1,7 +1,3 @@
-// The user's own package manager: found from their lockfile or packageManager field, never chosen
-// by Forge, and used only to run a script their package.json declares. The lockfile and manifest
-// reading is the project block's Node detector, so what this adapter reports and what
-// `project.detect` shows can never disagree.
 import type { Unavailable } from "../../generated/types.ts";
 import type {
   DetectedPackageManager,

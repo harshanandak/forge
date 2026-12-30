@@ -1,3 +1,4 @@
+import { discoveryHints } from "../generated/core-discovery.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
 import {
@@ -646,19 +647,20 @@ async function dispatchRaw(
         kind: "bug",
         message: `INTERNAL ${op}: ${result.error.message}`,
       });
-    if (
-      !result.ok &&
-      result.error.code === "HUMAN_REQUIRED" &&
-      entry?.blockId === "forge/memory"
-    )
-      return {
-        ...result,
-        error: {
-          ...result.error,
-          message: `${op}: ${result.error.message}`,
-          repair: humanRepair(entry.declaredOp ?? op),
-        },
-      };
+    if (!result.ok && result.error.code === "HUMAN_REQUIRED" && entry) {
+      const relayed = discoveryHints.find(
+        (hint) => hint.id === entry.blockId,
+      )?.relayed;
+      if (relayed)
+        return {
+          ...result,
+          error: {
+            ...result.error,
+            message: `${op}: ${result.error.message}`,
+            repair: humanRepair(relayed.includes(entry.declaredOp ?? op)),
+          },
+        };
+    }
     return result.ok ? result : invocationFailure(result);
   } catch (error) {
     if (error instanceof ForgeFailure) {
@@ -692,17 +694,8 @@ async function dispatchRaw(
   }
 }
 
-const RELAYED_OPS = new Set([
-  "memory.forget",
-  "memory.restore",
-  "memory.accept",
-  "memory.reject",
-  "decision.adopt",
-  "decision.supersede",
-]);
-/** Forget, restore, accept, reject and adopt need Forge's request first, then the owner's relayed reply. */
-function humanRepair(op: string): string {
-  return RELAYED_OPS.has(op)
+function humanRepair(relayed: boolean): string {
+  return relayed
     ? `Retry once with approval: {by: "owner", quote: "asking"} to get result.request.ask and a request id. Ask the owner that question in this chat and wait for their reply. Then retry the same input with approval: {request, quote: <their reply, verbatim>, source: {harness, thread}}. Never invent a quote.`
     : "Ask the owner in the conversation, then retry with approval by owner and their words.";
 }
@@ -791,6 +784,9 @@ async function heldContext(
     !result.ok &&
     result.error.code === homeUnreachable.code &&
     result.error.message === homeUnreachable.message;
+  const field = discoveryHints.find((hint) => hint.leaseLookup?.op === op)
+    ?.leaseLookup?.field;
+  const value = field && record(input)?.[field];
   let shown: ResultEnvelope | undefined;
   try {
     const request = {
@@ -799,9 +795,7 @@ async function heldContext(
       op: show,
       input: {
         id,
-        ...(op === "lane.close" && typeof record(input)?.attempt === "string"
-          ? { attempt: record(input)!.attempt }
-          : {}),
+        ...(field && typeof value === "string" ? { [field]: value } : {}),
       },
       caller: options.caller,
       context,

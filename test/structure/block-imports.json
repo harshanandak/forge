@@ -146,9 +146,6 @@
   "src/assembly/mirror-filter.ts": {
     "agent-config": 1
   },
-  "src/assembly/recheck.ts": {
-    "work": 1
-  },
   "src/assembly/stream-outbox.ts": {
     "agent-config": 1
   },

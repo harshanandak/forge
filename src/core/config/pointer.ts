@@ -1,6 +1,3 @@
-// JSON Pointer (RFC 6901) helpers over plain JSON trees, plus the short dotted form people type:
-// `check.commands.test` addresses `/blocks/check/config/commands/test`. A dotted key segment needs
-// the pointer form, so dots in real keys are never split.
 import { createHash } from "node:crypto";
 
 export type JsonObject = { [key: string]: unknown };

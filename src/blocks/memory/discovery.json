@@ -1,0 +1,5 @@
+{
+  "stdin": { "op": "memory.search", "input": { "query": "probe" } },
+  "approvalReference": "defs.json#/$defs/RelayedApproval",
+  "searchRange": ["note/", "note0"]
+}

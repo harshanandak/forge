@@ -97,6 +97,8 @@ const registeredBlocks = [
   "cloud",
   "report",
   "work",
+  "agent",
+  "mesh",
 ];
 
 for (const block of registeredBlocks) {
@@ -270,5 +272,20 @@ test("missing work cannot open a writer without record admission", () => {
       await state.close();
     }
     `,
+  ]);
+}, 15_000);
+
+test("missing adapter schema refuses derived observations", () => {
+  withoutBlock("agent", [
+    "--input-type=module",
+    "-e",
+    `
+    import assert from "node:assert/strict";
+    import { agentAdapterObservation } from "./src/assembly/providers.ts";
+    import { firstPartyBlocks } from "./src/assembly/first-party.ts";
+    firstPartyBlocks["forge/agent"] = new URL("missing/", firstPartyBlocks["forge/agent"]);
+    assert.throws(() => agentAdapterObservation("router"),
+      (error) => error.error.code === "UNAVAILABLE");
+  `,
   ]);
 }, 15_000);
