@@ -28,7 +28,7 @@ export interface JoinDevice {
 export interface JoinOptions extends JoinDevice {
   line: string;
   connect(hosts: string[], port: number, signal: AbortSignal): Promise<Duplex>;
-  showCode(code: string): void;
+  showCode(code: string, inviter?: JoinPeer): void;
 }
 type Reason = Extract<JoinReply, { status: "refused" }>["reason"];
 const refused = (reason: Reason): JoinReply => ({ status: "refused", reason });
@@ -100,7 +100,7 @@ export interface LiveInvite {
 type InviteOptions = JoinDevice &
   Omit<JoinInvite, "inviter"> & {
     acceptedRole: JoinPeer["role"];
-    pending?(peer: JoinPeer, role: JoinPeer["role"]): void;
+    pending?(peer: JoinPeer): void;
   };
 export function openInvite(d: InviteOptions): LiveInvite {
   const line = makeJoinLine({ ...d, inviter: d.own });
@@ -111,9 +111,10 @@ export function openInvite(d: InviteOptions): LiveInvite {
   const result = Promise.withResolvers<JoinResult>();
   void result.promise.catch(() => undefined);
   const stop = new AbortController();
-  const signal = AbortSignal.any([stop.signal, d.signal]);
   const waiting = new Set<(reply: JoinReply) => void>();
   let active = 0;
+  let closing = false;
+  let drain: ReturnType<typeof setTimeout> | undefined;
   let timer = setTimeout(expire, ttl);
   function finish(reply: JoinReply, known?: JoinPeer) {
     if (final) return;
@@ -140,12 +141,21 @@ export function openInvite(d: InviteOptions): LiveInvite {
     if (remaining <= 0) finish(refused("expired"));
     else timer = setTimeout(expire, remaining);
   }
-  function close() {
+  function abortNow() {
+    clearTimeout(drain);
+    drain = undefined;
+    d.signal.removeEventListener("abort", close);
     stop.abort();
-    finish(refused("invalid"));
   }
-  signal.addEventListener("abort", close, { once: true });
-  if (signal.aborted) close();
+  function close() {
+    if (closing) return;
+    closing = true;
+    finish(refused("invalid"));
+    if (!active) return abortNow();
+    drain = setTimeout(abortNow, 250);
+  }
+  d.signal.addEventListener("abort", close, { once: true });
+  if (d.signal.aborted) close();
   const confirm: LiveInvite["confirm"] = (typedCode) => {
     expire();
     if (final) return "over";
@@ -226,7 +236,7 @@ export function openInvite(d: InviteOptions): LiveInvite {
       if (known === "conflict") finish(refused("trusted"));
       else {
         first = { peer: body, t };
-        d.pending?.(body, known?.role ?? body.role);
+        d.pending?.(body);
         until = d.clock() + ttl;
         expire();
       }
@@ -265,12 +275,12 @@ export function openInvite(d: InviteOptions): LiveInvite {
     await link.close();
   }
   async function answer(raw: Duplex) {
-    if (signal.aborted || active >= 16) {
+    if (closing || stop.signal.aborted || active >= 16) {
       raw.destroy();
       return;
     }
     active++;
-    const cancel = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
+    const cancel = AbortSignal.any([stop.signal, AbortSignal.timeout(60000)]);
     try {
       await session(raw, cancel, 5000, d.identity, (socket, n, b) => {
         const link = openLink(socket, raw, cancel, limits);
@@ -281,6 +291,7 @@ export function openInvite(d: InviteOptions): LiveInvite {
       raw.destroy();
     } finally {
       active--;
+      if (closing && active === 0) abortNow();
     }
   }
   return { line, answer, confirm, result: result.promise, close };
@@ -346,10 +357,11 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
     if (!first) {
       first = t;
       until = d.clock() + ttl;
-      d.showCode(code(t));
+      d.showCode(code(t), peer);
     }
     return readJoinReply(await link.read(limit).catch(dropped));
   }
+  let retries = 0;
   while (!d.signal.aborted && d.clock() < until) {
     let raw: Duplex | undefined;
     const end = new AbortController();
@@ -363,7 +375,8 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
       raw = await d.connect(invite.addresses, invite.port, signal);
       reply = await exchange(raw, signal);
     } catch (error) {
-      if (!first || (raw && error !== transport)) throw invalid;
+      if (!first || (raw && error !== transport) || ++retries >= 5)
+        throw invalid;
       reply = { status: "pending" };
     } finally {
       end.abort();

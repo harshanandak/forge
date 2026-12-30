@@ -13,7 +13,7 @@ import {
 } from "../../src/assembly/mesh-config.ts";
 import { join, openInvite } from "../../src/assembly/mesh-join.ts";
 import type { JoinPeer } from "../../src/assembly/mesh-join-codec.ts";
-import { pair } from "../../src/assembly/mesh-pair.ts";
+import { describePeer, pair } from "../../src/assembly/mesh-pair.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 
 setDefaultTimeout(20000);
@@ -491,4 +491,241 @@ test("peer omitting optional lan field is refused before done", async () => {
     refusedSent: true,
   });
   expect(readMeshNodeConfig(root).peers).toEqual([]);
+});
+
+test("stopping the inviting side ends the joining side in under 2 seconds with nothing saved", async () => {
+  const inviterRoot = deviceRoot();
+  const joinerRoot = deviceRoot();
+  const inviterDev = makeDevice("device-a", "hub");
+  setupInviter(inviterRoot, []);
+  const server = createServer();
+  server.listen(0, host);
+  await once(server, "listening");
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const stopInviter = new AbortController();
+  const live = openInvite({
+    own: { ...inviterDev.own, lan: { host, port } },
+    identity: inviterDev.identity,
+    addresses: [host],
+    port,
+    acceptedRole: "worker",
+    clock: Date.now,
+    lookup: () => undefined,
+    signal: stopInviter.signal,
+  });
+  server.on("connection", (socket) => void live.answer(socket));
+  const stopJoiner = AbortSignal.timeout(3000);
+  let sentLine = false;
+  let stoppedAt = 0;
+  let showedCode = false;
+  try {
+    const joinerErr = await runPair(
+      joinerRoot,
+      false,
+      port,
+      stopJoiner,
+      (text, type) => {
+        if (!sentLine && text.includes("Paste the invite line:")) {
+          sentLine = true;
+          queueMicrotask(() => type(live.line + "\r"));
+        }
+        if (
+          !showedCode &&
+          text.includes("Type this code on the inviting device:")
+        ) {
+          showedCode = true;
+          stoppedAt = performance.now();
+          stopInviter.abort();
+        }
+      },
+    ).catch((error: unknown) => error);
+    const elapsed = performance.now() - stoppedAt;
+    expect(showedCode).toBe(true);
+    expect(joinerErr).toBeInstanceOf(ForgeFailure);
+    expect(stopJoiner.aborted).toBe(false);
+    expect(elapsed).toBeLessThan(2000);
+    await expect(live.result).rejects.toThrow("invalid");
+    expect(readMeshNodeConfig(inviterRoot).peers).toEqual([]);
+    expect(readMeshNodeConfig(joinerRoot).peers).toEqual([]);
+  } finally {
+    live.close();
+    stopInviter.abort();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("closed connection without a final message fails in under 2 seconds", async () => {
+  const inviter = makeDevice("device-a", "hub");
+  const joiner = makeDevice("device-b", "worker");
+  const server = createServer();
+  server.listen(0, host);
+  await once(server, "listening");
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const live = openInvite({
+    own: { ...inviter.own, lan: { host, port } },
+    identity: inviter.identity,
+    addresses: [host],
+    port,
+    acceptedRole: "worker",
+    clock: Date.now,
+    lookup: () => undefined,
+    signal: AbortSignal.timeout(10000),
+  });
+  let firstSocket: import("node:net").Socket | undefined;
+  server.on("connection", (socket) => {
+    firstSocket ??= socket;
+    void live.answer(socket);
+  });
+  let droppedAt = 0;
+  const safety = AbortSignal.timeout(3000);
+  try {
+    const err = await join({
+      ...joiner,
+      own: { ...joiner.own, lan: { host, port: 5432 } },
+      line: live.line,
+      clock: Date.now,
+      signal: safety,
+      lookup: () => undefined,
+      async connect(_hosts, p, cancel) {
+        const socket = connect({ host, port: p, signal: cancel });
+        await once(socket, "connect", { signal: cancel });
+        return socket;
+      },
+      showCode() {
+        droppedAt = performance.now();
+        firstSocket?.destroy();
+        server.close();
+      },
+    }).catch((error: unknown) => error);
+    const elapsed = performance.now() - droppedAt;
+    expect(droppedAt).toBeGreaterThan(0);
+    expect(safety.aborted).toBe(false);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe("invalid");
+    expect(elapsed).toBeLessThan(2000);
+  } finally {
+    live.close();
+    firstSocket?.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("joining side shows inviter name, granted role, allowed access and fingerprint before saving", async () => {
+  const joinerRoot = deviceRoot();
+  const inviterDev = makeDevice("device-a", "hub");
+  writeMeshNodeConfig(joinerRoot, {
+    v: 1,
+    enabled: false,
+    role: "worker",
+    nodeId: "device-b",
+    peers: [],
+  });
+  const server = createServer();
+  server.listen(0, host);
+  await once(server, "listening");
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const stop = new AbortController();
+  const live = openInvite({
+    own: { ...inviterDev.own, lan: { host, port } },
+    identity: inviterDev.identity,
+    addresses: [host],
+    port,
+    acceptedRole: "worker",
+    clock: Date.now,
+    lookup: () => undefined,
+    signal: stop.signal,
+  });
+  server.on("connection", (socket) => void live.answer(socket));
+  let sentLine = false;
+  let sentCode = false;
+  let joinerOutput = "";
+  try {
+    await runPair(joinerRoot, false, port, stop.signal, (text, type) => {
+      joinerOutput = text;
+      if (!sentLine && text.includes("Paste the invite line:")) {
+        sentLine = true;
+        queueMicrotask(() => type(live.line + "\r"));
+      }
+      const codeMatch = /inviting device: ([A-Z2-9]{8})/.exec(text);
+      if (!sentCode && codeMatch) {
+        sentCode = true;
+        queueMicrotask(() => live.confirm(codeMatch[1]!));
+      }
+    });
+    const fp = sha256(inviterDev.own.publicKeyPem);
+    expect(joinerOutput).toContain("Joining device-a (hub). SHA-256 " + fp);
+    expect(joinerOutput).toContain(
+      "Accepted by device-a (hub) as worker. SHA-256 " + fp,
+    );
+    expect(joinerOutput).toContain("status and copy offered files");
+    expect(joinerOutput.match(/Paste the invite line:/g)).toHaveLength(1);
+    expect(readMeshNodeConfig(joinerRoot).peers).toHaveLength(1);
+  } finally {
+    live.close();
+    stop.abort();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("describePeer strips control characters, bounds length, and restricts role words", () => {
+  const peer = makeDevice("bad\x1b[31m\n\x00\u202e" + "x".repeat(100), "hub");
+  const text = describePeer(
+    { ...peer.own, role: "admin" as JoinPeer["role"] },
+    "superuser",
+  );
+  const shownName = text.slice(0, text.indexOf(" ("));
+  expect(shownName.length).toBeLessThanOrEqual(64);
+  expect(/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(text)).toBe(false);
+  expect(text).toContain(" (unknown) as unknown.");
+  expect(text).not.toContain("admin");
+  expect(text).not.toContain("superuser");
+  expect(text).toContain("SHA-256 " + sha256(peer.own.publicKeyPem));
+});
+
+test("inviting side saves as soon as exchange completes while an idle socket stays open", async () => {
+  const root = deviceRoot();
+  const joiner = makeDevice("device-b", "worker");
+  setupInviter(root, []);
+  const stop = new AbortController();
+  const waiter = makeLineWaiter();
+  let sendCode!: (code: string) => void;
+  let inviterOutput = "";
+  const inviter = runInviter(root, stop.signal, (text, type) => {
+    inviterOutput = text;
+    sendCode = type;
+    waiter.onPrompt(text);
+  });
+  const line = await waiter.line;
+  const { port } = JSON.parse(
+    Buffer.from(line.split(".")[1]!, "base64url").toString(),
+  ) as { port: number };
+  const idle = connect({ host, port });
+  await once(idle, "connect");
+  try {
+    const joined = await dialJoiner(
+      line,
+      { ...joiner, own: { ...joiner.own, lan: { host, port: 5432 } } },
+      stop.signal,
+      (code) => {
+        void waiter.prompt.then(() => sendCode(code + "\r"));
+      },
+    );
+    expect(joined.ok).toBe(true);
+    let saved = false;
+    for (let i = 0; i < 40; i++) {
+      if (readMeshNodeConfig(root).peers.length === 1) {
+        saved = true;
+        break;
+      }
+      await Bun.sleep(25);
+    }
+    expect(saved).toBe(true);
+    expect(inviterOutput).toContain("Closing pairing connections...");
+  } finally {
+    idle.destroy();
+  }
+  await inviter;
 });

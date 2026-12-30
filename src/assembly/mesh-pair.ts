@@ -5,6 +5,7 @@ import { join as path } from "node:path";
 import { lockDirectory } from "../adapters/fs/clone-files.ts";
 import { processStartTime } from "../adapters/process/index.ts";
 import { refuse } from "../core/trust/index.ts";
+import { escapeDisplayText } from "../contract/display-text.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { meshIdentity, withMeshLock } from "./mesh-identity.ts";
 import * as mesh from "./mesh-config.ts";
@@ -18,6 +19,22 @@ const fingerprint = (pem: string) =>
   createHash("sha256")
     .update(createPublicKey(pem).export({ format: "der", type: "spki" }))
     .digest("hex");
+function safeText(value: string, max = 64): string {
+  let out = "";
+  for (const ch of value) {
+    const escaped = escapeDisplayText(ch, "fragment");
+    if (out.length + escaped.length > max) break;
+    out += escaped;
+  }
+  return out || "unknown";
+}
+function safeRole(role: unknown): "hub" | "worker" | "unknown" {
+  return role === "hub" || role === "worker" ? role : "unknown";
+}
+export function describePeer(peer: JoinPeer, grantedRole?: string): string {
+  const access = grantedRole ? ` as ${safeRole(grantedRole)}` : "";
+  return `${safeText(peer.nodeId)} (${safeRole(peer.role)})${access}. SHA-256 ${fingerprint(peer.publicKeyPem)}. Can ask for status and copy offered files; sharing stays unchanged.`;
+}
 
 function terminal(parent: AbortSignal) {
   const stop = new AbortController();
@@ -66,7 +83,13 @@ function terminal(parent: AbortSignal) {
 }
 
 type Ask = ReturnType<typeof terminal>["ask"];
-async function invite(root: string, d: JoinDevice, ask: Ask) {
+type InviteResult = Awaited<ReturnType<typeof openInvite>["result"]>;
+async function invite(
+  root: string,
+  d: JoinDevice,
+  ask: Ask,
+  save: (result: InviteResult) => Promise<void>,
+) {
   let lock;
   try {
     lock = lockDirectory(path(root, "mesh-invite.lock"), processStartTime);
@@ -74,6 +97,9 @@ async function invite(root: string, d: JoinDevice, ask: Ask) {
     refuse("INPUT_CONFLICT", "Close the active invite before another invite.");
   }
   const server = createServer();
+  let closing: Promise<void> | undefined;
+  const closeServer = () =>
+    (closing ??= new Promise<void>((resolve) => server.close(() => resolve())));
   try {
     server.listen({ host, port: 0, signal: d.signal });
     await once(server, "listening", { signal: d.signal });
@@ -87,7 +113,7 @@ async function invite(root: string, d: JoinDevice, ask: Ask) {
       pending(peer) {
         options.acceptedRole = peer.role;
         void ask(
-          `${peer.nodeId} (${peer.role}) requests access. SHA-256 ${fingerprint(peer.publicKeyPem)}\nType the code shown on that device:`,
+          `${safeText(peer.nodeId)} (${safeRole(peer.role)}) requests access. SHA-256 ${fingerprint(peer.publicKeyPem)}\nType the code shown on that device:`,
         )
           .then((code) => live.confirm(code))
           .catch(() => live.close());
@@ -99,9 +125,13 @@ async function invite(root: string, d: JoinDevice, ask: Ask) {
     say(
       `Copy this line to the other device. Valid for 5 minutes.\n${live.line}`,
     );
-    return await live.result;
+    const result = await live.result;
+    void closeServer();
+    await save(result);
+    return result;
   } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    say("Closing pairing connections...");
+    await closeServer();
     lock.release();
   }
 }
@@ -188,10 +218,42 @@ export async function pair(
         }
       },
     };
+    async function saveTrust({ peer, repair, grant }: InviteResult) {
+      if (!inviting) say("Accepted by " + describePeer(peer, grant.role));
+      await withMeshLock(root, () => {
+        signal.throwIfAborted();
+        const cfg = mesh.readMeshNodeConfig(root);
+        const { nodeId, role, publicKeyPem } = peer;
+        const lan = { host, port: Number(port ?? remotePort) };
+        const known = lookup(peer, cfg);
+        if (!!known !== repair)
+          refuse("INPUT_CONFLICT", "Trust changed during pairing.");
+        if (known) {
+          known.lan = lan;
+          cfg.enabled = true;
+          cfg.transports.lan.enabled = true;
+          return mesh.writeMeshNodeConfig(root, cfg);
+        }
+        mesh.writeMeshNodeConfig(root, {
+          ...cfg,
+          enabled: true,
+          transports: { ...cfg.transports, lan: { enabled: true } },
+          peers: [...cfg.peers, { nodeId, role, publicKeyPem, lan }],
+        });
+      }).catch((error: unknown) => {
+        refuse(
+          error instanceof ForgeFailure && error.error.code === "INPUT_CONFLICT"
+            ? "INPUT_CONFLICT"
+            : "UNAVAILABLE",
+          `Pairing confirmed with ${safeText(peer.nodeId)}. Local trust could not be saved reliably. The other device may already trust you. Check local settings and retry with a new invite.`,
+        );
+      });
+    }
     if (!inviting) device.own.lan = { host, port: await pickFreePort() };
-    const { peer, repair } = inviting
-      ? await invite(root, device, ask)
-      : await join({
+    if (inviting) await invite(root, device, ask, saveTrust);
+    else
+      await saveTrust(
+        await join({
           ...device,
           line: await ask("Paste the invite line:"),
           async connect(_hosts, p, signal) {
@@ -199,37 +261,12 @@ export async function pair(
             await once(socket, "connect", { signal });
             return socket;
           },
-          showCode: (code) =>
-            say("Type this code on the inviting device: " + code),
-        });
-    await withMeshLock(root, () => {
-      signal.throwIfAborted();
-      const cfg = mesh.readMeshNodeConfig(root);
-      const { nodeId, role, publicKeyPem } = peer;
-      const lan = { host, port: Number(port ?? remotePort) };
-      const known = lookup(peer, cfg);
-      if (!!known !== repair)
-        refuse("INPUT_CONFLICT", "Trust changed during pairing.");
-      if (known) {
-        known.lan = lan;
-        cfg.enabled = true;
-        cfg.transports.lan.enabled = true;
-        return mesh.writeMeshNodeConfig(root, cfg);
-      }
-      mesh.writeMeshNodeConfig(root, {
-        ...cfg,
-        enabled: true,
-        transports: { ...cfg.transports, lan: { enabled: true } },
-        peers: [...cfg.peers, { nodeId, role, publicKeyPem, lan }],
-      });
-    }).catch((error: unknown) => {
-      refuse(
-        error instanceof ForgeFailure && error.error.code === "INPUT_CONFLICT"
-          ? "INPUT_CONFLICT"
-          : "UNAVAILABLE",
-        `Pairing confirmed with ${peer.nodeId}. Local trust could not be saved reliably. The other device may already trust you. Check local settings and retry with a new invite.`,
+          showCode(code, inviter) {
+            if (inviter) say("Joining " + describePeer(inviter));
+            say("Type this code on the inviting device: " + code);
+          },
+        }),
       );
-    });
     say(`Run forge mesh listen --port ${device.own.lan?.port}`);
     say("Both devices trust each other. Sharing settings are unchanged.");
     return { host, port: device.own.lan?.port };
