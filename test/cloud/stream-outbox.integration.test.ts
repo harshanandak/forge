@@ -255,8 +255,34 @@ for (const large of [false, true])
         ...log,
         body: large ? JSON.stringify("x".repeat(32766)) : "null",
       };
-      let count = 0;
+      let count: number;
       if (large) {
+        box.enqueue("queue", edit);
+        const sql = new Database(join(f.root, "stream-outbox.sqlite"));
+        try {
+          const row = sql
+            .query<{ item: string }, []>("SELECT item FROM pending WHERE seq=1")
+            .get();
+          const item = JSON.parse(String(row?.item)) as StreamItem;
+          const itemBytes = Buffer.byteLength(
+            JSON.stringify({ ...item, sequence: 1000 }),
+          );
+          const prefill = Math.floor(
+            (8 * 1024 * 1024 - 4 * itemBytes) / itemBytes,
+          );
+          sql.transaction(() => {
+            const insert = sql.prepare(
+              "INSERT INTO pending VALUES(?,?,?,NULL)",
+            );
+            for (let sequence = 2; sequence <= prefill; sequence++)
+              insert.run(sequence, JSON.stringify({ ...item, sequence }), null);
+            insert.finalize();
+            sql.run("UPDATE cursor SET sequence=?", [prefill]);
+          })();
+          count = prefill;
+        } finally {
+          sql.close();
+        }
         while (count < 1001) {
           try {
             box.enqueue("queue", edit);
