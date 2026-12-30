@@ -84,5 +84,11 @@
     "report": 2,
     "routing": 2,
     "work": 12
+  },
+  "tools/gen/router-entry.ts": {
+    "routing": 1
+  },
+  "tools/import-v3-compare.ts": {
+    "work": 1
   }
 }

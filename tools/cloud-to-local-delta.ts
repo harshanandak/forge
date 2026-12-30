@@ -7,7 +7,7 @@ import { windowsPrivateFiles } from "../src/adapters/process/windows-acl.ts";
 import { copyPrivateFile } from "../src/adapters/store-sqlite/file-ops.ts";
 import { createSqliteStore } from "../src/adapters/store-sqlite/index.ts";
 import { privateFileGuard } from "../src/adapters/store-sqlite/private-files.ts";
-import { validateDeclaredWorkRecord } from "../src/blocks/work/state-families.ts";
+import { requireWorkState } from "../src/registration.ts";
 import { ForgeFailure } from "../src/contract/failure.ts";
 import { canonicalJson, isObject } from "../src/core/config/pointer.ts";
 import { parseRestoreJson } from "../src/core/state/restore-json.ts";
@@ -356,7 +356,10 @@ export async function compute(options: Options) {
         if (
           record.namespace === namespace &&
           family === "allocation" &&
-          validateDeclaredWorkRecord(record.key, record.value) !== undefined
+          requireWorkState().validateDeclaredWorkRecord(
+            record.key,
+            record.value,
+          ) !== undefined
         )
           invalid("allocation floor does not match its declared shape");
         if (ordinaryKey(record.namespace, record.key)) {

@@ -1,3 +1,5 @@
+export { commandArguments } from "./command.ts";
+export { default as defaults } from "./schemas/config.json" with { type: "json" };
 import type { ResultEnvelope } from "../../generated/types.ts";
 import type { CheckReceipt, GateResult, MergeResult } from "./types.ts";
 import entry from "./entry.cts";

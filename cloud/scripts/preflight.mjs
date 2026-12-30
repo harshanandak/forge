@@ -82,7 +82,7 @@ try {
     name,
     selector,
     schema,
-    work,
+    registration,
     clerkMcp,
     poppy,
     mergePolicy,
@@ -93,9 +93,7 @@ try {
     import("../src/project-name.ts"),
     import("../src/v3-selector.ts"),
     import("../../src/contract/schema.ts"),
-    import("../../src/blocks/work/schemas/config.json", {
-      with: { type: "json" },
-    }),
+    import("../../src/registration.ts"),
     import("../src/clerk-mcp.ts"),
     import("../src/poppy.ts"),
     import("../src/merge-policy.ts"),
@@ -112,7 +110,7 @@ try {
     ...mergePolicy,
     ...formatGuard,
     ...githubCredential,
-    idPrefix: work.default.properties.idPrefix,
+    idPrefix: registration.requireWorkState().workConfig.properties.idPrefix,
   };
 } catch {
   bad("the Worker's config rules could not be loaded");

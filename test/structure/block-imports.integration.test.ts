@@ -32,7 +32,7 @@ function mergeBase() {
 
 function source(path: string) {
   return (
-    /^(src|cloud\/src|shared)\//.test(path) &&
+    /^(src|cloud|tools|shared)\//.test(path) &&
     !path.startsWith("src/blocks/") &&
     CODE_FILE.test(path)
   );
@@ -63,6 +63,28 @@ test("moving an import preserves only its own block budget", async () => {
   expect(growth(blockImports(edges(files.slice(1))), base)).toEqual([]);
   expect(growth(blockImports(edges(files)), base)).toHaveLength(1);
   expect(growth(base, { old: { other: 1 } })).toHaveLength(1);
+}, 5000);
+
+test("tools and cloud scripts count block imports but ignore path lists", async () => {
+  const files = [
+    {
+      path: "tools/a.ts",
+      text: 'import type { A } from "../src/blocks/work/a.ts";',
+    },
+    {
+      path: "cloud/scripts/a.mjs",
+      text: 'await import("../../src/blocks/check/a.ts");',
+    },
+    {
+      path: "tools/list.ts",
+      text: 'const paths = ["../src/blocks/work/a.ts"];',
+    },
+  ].filter(({ path }) => source(path));
+  const edges = await importEdges(files);
+  expect(blockImports(edges(files))).toEqual({
+    "tools/a.ts": { work: 1 },
+    "cloud/scripts/a.mjs": { check: 1 },
+  });
 }, 5000);
 
 function fixture(name: string) {

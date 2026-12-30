@@ -6,10 +6,7 @@ import * as fs from "node:fs";
 import { createSqliteStore } from "../src/adapters/store-sqlite/index.ts";
 import { type PrivateFileGuard } from "../src/adapters/store-sqlite/private-files.ts";
 import { canonicalJson, isObject } from "../src/core/config/pointer.ts";
-import {
-  validateDeclaredWorkRecord,
-  workFamilyDeclarations,
-} from "../src/blocks/work/state-families.ts";
+import { requireWorkState } from "../src/registration.ts";
 import {
   assertNoCheckpoint,
   checkpointTables,
@@ -211,6 +208,7 @@ export const importDispositions: Readonly<
   ),
 ]);
 function disposition(key: string) {
+  const { workFamilyDeclarations } = requireWorkState();
   const names = Object.keys(workFamilyDeclarations).filter(
     (name) => workFamilyDeclarations[name]!.key.exec(key)?.[0] === key,
   );
@@ -279,7 +277,8 @@ export function admitSource(key: string, value: unknown, checkValue = true) {
     invalid({
       id: key,
       reason:
-        validateDeclaredWorkRecord(key, value) ?? "WORK_VALUE_DISPOSITION",
+        requireWorkState().validateDeclaredWorkRecord(key, value) ??
+        "WORK_VALUE_DISPOSITION",
     });
   let repaired = false;
   if (declared.convert && checkValue) {
@@ -298,7 +297,7 @@ export function admitSource(key: string, value: unknown, checkValue = true) {
       value = repairedReasons;
       repaired = true;
     }
-    const reason = validateDeclaredWorkRecord(key, value);
+    const reason = requireWorkState().validateDeclaredWorkRecord(key, value);
     if (reason) invalid({ id: key, reason });
   }
   return { ...declared, value, repaired };

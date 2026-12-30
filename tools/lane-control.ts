@@ -3,18 +3,22 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createAssembly, localCall } from "../src/assembly/index.ts";
 import { cloudBinding } from "../src/assembly/cloud-binding.ts";
-import * as bound from "../src/blocks/work/bound-lane.ts";
+import {
+  requireWorkState,
+  requireWorkLanes,
+  type BoundCommand,
+} from "../src/registration.ts";
 import { ForgeFailure } from "../src/contract/failure.ts";
 import { validateWithSchema } from "../src/contract/schema.ts";
 import { dispatch } from "../src/surface/dispatch.ts";
 import { createAssemblyProviders } from "../src/assembly/providers.ts";
-import schema from "../src/blocks/work/schemas/lane-control.output.json" with { type: "json" };
 
-export async function readLaneControl(command: bound.BoundCommand, id: string) {
+export async function readLaneControl(command: BoundCommand, id: string) {
   try {
     if (!/^work-[1-9]\d*$/.test(id)) return "unknown";
     const result = await command("lane.control", { id });
-    if (validateWithSchema(schema, result).length) return "unknown";
+    if (validateWithSchema(requireWorkState().laneControlOutput, result).length)
+      return "unknown";
     return (result as { stopped: boolean }).stopped ? "stopped" : "running";
   } catch {
     return "unknown";
@@ -30,7 +34,7 @@ const clock = {
   },
 };
 export function boundDispatch(
-  command: bound.BoundCommand,
+  command: BoundCommand,
   id: string,
   generation: number,
   timing = clock,
@@ -102,7 +106,7 @@ async function connectRunner(root: string) {
     deviceRoot: process.env.FORGE_DEVICE_ROOT ?? join(homedir(), ".forge"),
   });
   const options = localCall(assembly);
-  const command: bound.BoundCommand = async (op, input, generation) => {
+  const command: BoundCommand = async (op, input, generation) => {
     const result = await dispatch(assembly.catalog, op, input, {
       ...options,
       ...(generation === undefined
@@ -123,7 +127,7 @@ async function connectRunner(root: string) {
         processContainment: "supervised" as const,
       };
       const providers = createAssemblyProviders(root);
-      return bound.boundLaneGit(
+      return requireWorkLanes().boundLaneGit(
         {
           ...scope,
           process: providers.process(scope),

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { LaneControlStore } from "../src/lane-control-store.ts";
 import { LANE_APPROVALS, LANE_BROWSER } from "../src/lane-approval.ts";
-import type { LaneControlGlobal } from "../../src/blocks/work/lane-control.ts";
+import type { LaneControlGlobal } from "../../src/registration.ts";
 import { digests, fold, tally, type Table } from "./digest.ts";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import { comparisonCheck, comparisonRecord } from "./comparison-check.ts";

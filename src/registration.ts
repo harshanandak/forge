@@ -148,6 +148,8 @@ export const requireWorkState: () => typeof WorkState = registration(
   new URL("./blocks/work/state-host.ts", import.meta.url),
 );
 
+export type LaneControlGlobal = WorkState.LaneControlGlobal;
+
 import type * as Routing from "./blocks/routing/host.ts";
 export const requireRouting: () => typeof Routing = registration(
   "forge/routing",
