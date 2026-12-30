@@ -1,5 +1,5 @@
 ﻿import assert from "node:assert/strict";
-import { mock, spyOn, test } from "bun:test";
+import { mock, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
@@ -54,6 +54,7 @@ await mock.module(
     },
   }),
 );
+const { roundTrip } = await import("../../cloud/conformance/conformance.ts");
 
 const at = "2027-01-15T08:00:00.000Z";
 const actor = { kind: "agent", id: "cloud-restore" } as const;
@@ -182,8 +183,8 @@ type Comparison = {
   seed: StopDelta | (() => StopDelta) | false;
   target: StopDelta | (() => StopDelta);
 };
-// Main ignores the extra parameter: red is a comparison assertion, not an import failure.
-const compare = async (
+type Transport = (input: string, init?: RequestInit) => Promise<Response>;
+const compare = (
   source: string,
   target: string,
   label: string,
@@ -191,10 +192,18 @@ const compare = async (
   each: undefined,
   expected: undefined,
   comparison: Comparison,
-) => {
-  const { roundTrip } = await import("../../cloud/conformance/conformance.ts");
-  return roundTrip(source, target, label, budget, each, expected, comparison);
-};
+  transport: Transport,
+) =>
+  roundTrip(
+    source,
+    target,
+    label,
+    budget,
+    each,
+    expected,
+    comparison,
+    transport,
+  );
 
 test("stop delta: none preserves references and sparse merge preserves SQL order", () => {
   const source = fixture(false);
@@ -310,96 +319,87 @@ test.each(cases)(
             : row,
         ),
       };
-      const transport = spyOn(globalThis, "fetch").mockImplementation(
-        Object.assign(
-          async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-            await Promise.resolve();
-            assert.ok(typeof input === "string");
-            const request = new Request(input, init),
-              url = new URL(request.url);
-            if (url.pathname.endsWith("/status"))
-              return Response.json({
-                ok: true,
-                value: { initialized: restored },
-              });
-            if (request.method === "POST") {
-              restored = true;
-              return Response.json({
-                ok: true,
-                value: {
-                  page: 0,
-                  done: true,
-                  stopWindow: deltas[0]!.window,
-                  restored: Object.fromEntries(
-                    Object.entries(source).map(([t, rows]) => [t, rows.length]),
-                  ),
-                },
-              });
-            }
-            if (url.pathname.includes("/source/")) seedRead = true;
-            return Response.json({
-              ok: true,
-              value: page(
-                url.pathname.includes("/target/")
-                  ? target
-                  : kind === "source drift" && sourceExports++ > 0
-                    ? drifted
-                    : source,
+      const transport: Transport = async (input, init) => {
+        await Promise.resolve();
+        const request = new Request(input, init),
+          url = new URL(request.url);
+        if (url.pathname.endsWith("/status"))
+          return Response.json({
+            ok: true,
+            value: { initialized: restored },
+          });
+        if (request.method === "POST") {
+          restored = true;
+          return Response.json({
+            ok: true,
+            value: {
+              page: 0,
+              done: true,
+              stopWindow: deltas[0]!.window,
+              restored: Object.fromEntries(
+                Object.entries(source).map(([t, rows]) => [t, rows.length]),
               ),
-            });
-          },
-          { preconnect: () => {} },
-        ),
-      );
-      try {
-        const run = () =>
-          compare(
-            "source",
-            "target",
-            "stop fixture",
-            16384,
-            undefined,
-            undefined,
-            {
-              fixture: kind === "observed source" ? source : original,
-              seed:
-                kind === "observed source"
-                  ? false
-                  : kind === "live callbacks"
-                    ? () => {
-                        assert.ok(seedRead, "metadata follows seed read");
-                        return deltas[0]!;
-                      }
-                    : deltas[0]!,
-              target:
-                kind === "live callbacks" || kind === "observed source"
-                  ? () => {
-                      assert.ok(restored, "metadata follows target restore");
-                      return deltas[1]!;
-                    }
-                  : deltas[1]!,
             },
-          );
-        if (
-          kind === "correct" ||
-          kind === "live callbacks" ||
-          kind === "observed source"
-        )
-          await assert.doesNotReject(run);
-        else {
-          await assert.rejects(
-            run,
-            /stop|state_records|state_events|seed|expected image/i,
-          );
-          if (kind === "bad seed")
-            assert.equal(
-              restored,
-              false,
-              "seed verification precedes target restore",
-            );
+          });
         }
-      } finally {
-        transport.mockRestore();
+        if (url.pathname.includes("/source/")) seedRead = true;
+        return Response.json({
+          ok: true,
+          value: page(
+            url.pathname.includes("/target/")
+              ? target
+              : kind === "source drift" && sourceExports++ > 0
+                ? drifted
+                : source,
+          ),
+        });
+      };
+      const run = () =>
+        compare(
+          "source",
+          "target",
+          "stop fixture",
+          16384,
+          undefined,
+          undefined,
+          {
+            fixture: kind === "observed source" ? source : original,
+            seed:
+              kind === "observed source"
+                ? false
+                : kind === "live callbacks"
+                  ? () => {
+                      assert.ok(seedRead, "metadata follows seed read");
+                      return deltas[0]!;
+                    }
+                  : deltas[0]!,
+            target:
+              kind === "live callbacks" || kind === "observed source"
+                ? () => {
+                    assert.ok(restored, "metadata follows target restore");
+                    return deltas[1]!;
+                  }
+                : deltas[1]!,
+          },
+          transport,
+        );
+      if (
+        kind === "correct" ||
+        kind === "live callbacks" ||
+        kind === "observed source"
+      )
+        await assert.doesNotReject(run);
+      else {
+        await assert.rejects(
+          run,
+          /stop|state_records|state_events|seed|expected image/i,
+        );
+        if (kind === "bad seed")
+          assert.equal(
+            restored,
+            false,
+            "seed verification precedes target restore",
+          );
       }
       const scan = () => {
         const got = tally(undefined, stopPlan(source, deltas[1])),
@@ -679,46 +679,40 @@ test.each([
       source = inject(original, 1, false);
     let target: Tables | undefined,
       restored = false;
-    const transport = spyOn(globalThis, "fetch").mockImplementation(
-      Object.assign(
-        async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-          await Promise.resolve();
-          assert.ok(typeof input === "string");
-          const request = new Request(input, init),
-            url = new URL(request.url);
-          if (url.pathname.endsWith("/status"))
-            return Response.json({
-              ok: true,
-              value: { initialized: restored },
-            });
-          if (request.method === "POST") {
-            restored = true;
-            const from = Date.now() + offset,
-              window = [from, from + width] as const,
-              readbackAt = new Date(from + readbackOffset).toISOString();
-            target = inject(source, 2, false, readbackAt);
-            return Response.json({
-              ok: true,
-              value: {
-                page: 0,
-                done: true,
-                stopWindow: window,
-                restored: Object.fromEntries(
-                  Object.entries(source).map(([t, rows]) => [t, rows.length]),
-                ),
-              },
-            });
-          }
-          if (url.pathname.includes("/target/")) {
-            const tables = target;
-            assert.ok(tables, "target readback follows restore");
-            return Response.json({ ok: true, value: page(tables) });
-          }
-          return Response.json({ ok: true, value: page(source) });
-        },
-        { preconnect: () => {} },
-      ),
-    );
+    const transport: Transport = async (input, init) => {
+      await Promise.resolve();
+      const request = new Request(input, init),
+        url = new URL(request.url);
+      if (url.pathname.endsWith("/status"))
+        return Response.json({
+          ok: true,
+          value: { initialized: restored },
+        });
+      if (request.method === "POST") {
+        restored = true;
+        const from = Date.now() + offset,
+          window = [from, from + width] as const,
+          readbackAt = new Date(from + readbackOffset).toISOString();
+        target = inject(source, 2, false, readbackAt);
+        return Response.json({
+          ok: true,
+          value: {
+            page: 0,
+            done: true,
+            stopWindow: window,
+            restored: Object.fromEntries(
+              Object.entries(source).map(([t, rows]) => [t, rows.length]),
+            ),
+          },
+        });
+      }
+      if (url.pathname.includes("/target/")) {
+        const tables = target;
+        assert.ok(tables, "target readback follows restore");
+        return Response.json({ ok: true, value: page(tables) });
+      }
+      return Response.json({ ok: true, value: page(source) });
+    };
     const previous = process.env.CLOUD_RESTORE_STOP;
     process.env.CLOUD_RESTORE_STOP = "1";
     try {
@@ -739,13 +733,13 @@ test.each([
               return live.get("target")!;
             },
           },
+          transport,
         );
       if (refusal === null) await assert.doesNotReject(run);
       else await assert.rejects(run, refusal);
     } finally {
       if (previous === undefined) delete process.env.CLOUD_RESTORE_STOP;
       else process.env.CLOUD_RESTORE_STOP = previous;
-      transport.mockRestore();
     }
   },
   5000,

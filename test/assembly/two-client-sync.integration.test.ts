@@ -294,10 +294,16 @@ async function observeDelivery(
       child.stdin.write("resume\n");
       await until("reconnected cache", () => cached("Away sapphire"), 4500);
       const head = Number(events[push]?.split(" ")[2]);
+      const hello = "changed hello " + (head + 1) + " " + id;
       expect(events.filter((line) => line.startsWith("changed "))).toEqual([
         "changed push " + head + " " + id,
-        "changed hello " + (head + 1) + " " + id,
+        hello,
       ]);
+      await until(
+        "reconnect fetch",
+        () => events[events.indexOf(hello) + 1] === "fetch",
+        4500,
+      );
       const count = events.length;
       await revoke();
       await update("Revoked sapphire", 3);
