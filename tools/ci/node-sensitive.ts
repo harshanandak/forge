@@ -62,6 +62,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Packs changed copies of the example block with Node and npm.",
   "test/assembly/sync-dep.integration.test.ts":
     "Runs the serve host and the CLI in separate Node processes.",
+  "test/assembly/node-version.integration.test.ts":
+    "Parses the built entry and runs it with an unsupported Node version.",
   "test/assembly/doctor.integration.test.ts":
     "Checks the Node CLI and its supervised MCP server.",
   "test/adapters/l5-state/store-lock-preservation.integration.test.ts":
