@@ -1457,3 +1457,16 @@ for (const literal of ["1234567890123456.1", "1e-400"])
     await box.drain(sender);
     expect(f.changes().at(-1)?.body).toBe(body);
   });
+
+test("a busy queue gives retry guidance without consuming a sequence", async () => {
+  const { root, open } = fixture();
+  const box = await open();
+  withOutboxDb(root, (db) => {
+    db.exec(
+      "CREATE TRIGGER busy BEFORE INSERT ON pending BEGIN SELECT RAISE(FAIL, 'database is locked'); END",
+    );
+    expect(() => box.enqueue("queue", log)).toThrow(/UNAVAILABLE.*try again/u);
+    db.exec("DROP TRIGGER busy");
+  });
+  expect(box.enqueue("queue", log)).toBe(1);
+});

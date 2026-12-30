@@ -54,6 +54,32 @@ export interface StreamOutbox {
   close(): Promise<void>;
 }
 
+function local<T>(operation: () => T): T {
+  try {
+    return operation();
+  } catch (error) {
+    if (error instanceof ForgeFailure || !(error instanceof Error)) throw error;
+    const { code, errcode, errno } = error as NodeJS.ErrnoException & {
+      errcode?: number;
+    };
+    const primary = (errcode ?? errno ?? 0) & 255;
+    if (
+      primary !== 5 &&
+      primary !== 6 &&
+      code !== "SQLITE_BUSY" &&
+      code !== "SQLITE_LOCKED" &&
+      !/database (?:table )?is locked|SQLITE_BUSY/iu.test(error.message)
+    )
+      throw error;
+    throw new ForgeFailure({
+      code: "UNAVAILABLE",
+      message:
+        "Another Forge process is using the offline queue. Wait for it to finish and try again.",
+      retry: "safe",
+    });
+  }
+}
+
 function initialize(db: SqlDatabase, device: string, epoch: string) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS cursor(device TEXT, epoch TEXT, sequence INTEGER, tx INTEGER)",
@@ -166,7 +192,7 @@ export async function openStreamOutbox(
   if (!opened?.ok) throw new Error("Private stream outbox unavailable");
   const db = opened.handle.value;
   try {
-    db.transaction(() => initialize(db, device, epoch));
+    local(() => db.transaction(() => initialize(db, device, epoch)));
   } catch (error) {
     await opened.handle.close();
     throw error;
@@ -176,10 +202,10 @@ export async function openStreamOutbox(
     enqueue(offline, edit) {
       if (offline !== "queue")
         throw new Error("This stream refuses offline edits");
-      return db.transaction(() => enqueue(db, device, edit));
+      return local(() => db.transaction(() => enqueue(db, device, edit)));
     },
     waiting: () =>
-      db.all("SELECT * FROM pending ORDER BY seq").map((row) => ({
+      local(() => db.all("SELECT * FROM pending ORDER BY seq")).map((row) => ({
         item: decode(row),
         conflict: row.winner
           ? (JSON.parse(String(row.winner)) as Waiting["conflict"])
@@ -197,21 +223,25 @@ export async function openStreamOutbox(
 }
 
 async function drain(db: SqlDatabase, send: Sender, device: string) {
-  const cursor = db.get("SELECT * FROM cursor");
+  const cursor = local(() => db.get("SELECT * FROM cursor"));
   let tx = Number(cursor?.tx);
   let bound = String(cursor?.epoch ?? "");
   for (;;) {
     const remote = await send.epoch();
     if (bound && remote !== bound) throw new Error(EPOCH_CHANGED);
-    const rows = db.all(
-      "SELECT item FROM pending p WHERE seq<=? AND winner IS NULL AND NOT EXISTS (SELECT 1 FROM pending c WHERE c.winner IS NOT NULL AND c.target=p.target) ORDER BY seq LIMIT ?",
-      [Number(cursor?.sequence), BATCH_SIZE],
+    const rows = local(() =>
+      db.all(
+        "SELECT item FROM pending p WHERE seq<=? AND winner IS NULL AND NOT EXISTS (SELECT 1 FROM pending c WHERE c.winner IS NOT NULL AND c.target=p.target) ORDER BY seq LIMIT ?",
+        [Number(cursor?.sequence), BATCH_SIZE],
+      ),
     );
     const items = rows.map(decode);
     const first = items[0];
     if (!first) return tx;
     if (!bound && remote) {
-      db.transaction(() => db.run("UPDATE cursor SET epoch=?", [remote]));
+      local(() =>
+        db.transaction(() => db.run("UPDATE cursor SET epoch=?", [remote])),
+      );
       bound = remote;
     }
     const record = items.findIndex((item) => item.kind === "record");
