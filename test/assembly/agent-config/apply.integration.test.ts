@@ -1,8 +1,9 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { promisify } from "node:util";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -70,7 +71,10 @@ const targetFor = (op: string): McpCandidate => ({
   inputSchema: schemas[op]!,
 });
 
-function fixture(folder = "config") {
+function fixture(
+  folder = "config",
+  compareRoutes: "none" | "single" | "multiple" = "none",
+) {
   const work = realpathSync.native(
     mkdtempSync(join(tmpdir(), "forge-agent-config-apply-")),
   );
@@ -166,7 +170,7 @@ profile:
   const approveOp = (op: string, input: Record<string, unknown> = {}) =>
     runHandler(op, input, { approve: () => Promise.resolve(approvalToken) });
 
-  const cli = (
+  const command = (
     args: readonly string[],
     extraEnv: Record<string, string | undefined> = {},
   ) => {
@@ -193,6 +197,50 @@ profile:
     };
   };
 
+  const cli = (
+    args: readonly string[],
+    env: Record<string, string | undefined> = {},
+  ) => {
+    const builtin = command(args, env);
+    if (
+      args[0] === "setup" &&
+      args[1] === "route" &&
+      (compareRoutes === "single" ||
+        (compareRoutes === "multiple" &&
+          args[args.indexOf("--project") + 1] === "demo"))
+    ) {
+      const block = command(["routing", "get", ...args.slice(2)], env);
+      const answer = (reply: ResultEnvelope) =>
+        reply.ok
+          ? reply.result
+          : { code: reply.error.code, message: reply.error.message };
+      const expected = structuredClone(answer(builtin.envelope)) as {
+        quota?: { warning?: string };
+      };
+      if (
+        expected.quota?.warning?.startsWith("quota snapshot ignored") ||
+        expected.quota?.warning === "quota snapshot unreadable"
+      ) {
+        expected.quota.warning = "quota snapshot ignored";
+        expect(JSON.stringify(block.envelope)).not.toContain("private-pool");
+      }
+      if (
+        args[args.indexOf("--role") + 1] === "other" &&
+        !builtin.envelope.ok &&
+        builtin.envelope.error.code === "INPUT_CONFLICT"
+      ) {
+        expect(answer(block.envelope)).toEqual({
+          code: "INPUT_INVALID",
+          message: "Unknown routing role.",
+        });
+        expect(block.exitCode).toBe(6);
+        return builtin;
+      }
+      expect(answer(block.envelope)).toEqual(expected);
+      expect(block.exitCode).toBe(builtin.exitCode);
+    }
+    return builtin;
+  };
   const nodeApply = (
     input: Record<string, unknown>,
     extraEnv: Record<string, string | undefined> = {},
@@ -1033,8 +1081,159 @@ function configureRoute(f: ReturnType<typeof fixture>) {
   return { first, second, options, manifest, policy };
 }
 
+test("routing gives agents the applied target over MCP and leaves default tools and instructions unchanged when off", async () => {
+  using f = routerFixture();
+  configureRoute(f);
+  await f.approveOp("setup.init");
+  await f.approveOp("setup.trust");
+  expect(
+    f.cli(["setup", "apply", "--non-interactive", "--json"]).exitCode,
+  ).toBe(0);
+  const refused = f.cli([
+    "routing",
+    "get",
+    "--project",
+    "tools",
+    "--role",
+    "build",
+    "--json",
+  ]).envelope;
+  expect(refused).toMatchObject({
+    ok: false,
+    error: {
+      code: "INPUT_INVALID",
+      repair: expect.stringContaining("forge setup route") as string,
+    },
+  });
+  const mcp = (enabled?: boolean) => {
+    f.config(
+      ".forge/config.yaml",
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        ...(enabled ? { mcp: { expose: ["routing.get"] } } : {}),
+        blocks:
+          enabled === undefined
+            ? {}
+            : { routing: { source: { path: "./router" }, enabled } },
+      }),
+    );
+    const input =
+      [
+        {
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-11-25",
+            capabilities: {},
+            clientInfo: { name: "router", version: "1" },
+          },
+        },
+        { method: "notifications/initialized" },
+        { id: 2, method: "tools/list", params: {} },
+        ...(enabled
+          ? [
+              {
+                id: 3,
+                method: "tools/call",
+                params: {
+                  name: "catalog_call",
+                  arguments: { op: "routing.get", input: { role: "build" } },
+                },
+              },
+            ]
+          : []),
+      ]
+        .map((frame) => JSON.stringify({ jsonrpc: "2.0", ...frame }))
+        .join("\n") + "\n";
+    const raw = execFileSync(Bun.which("node")!, [bin, "--mcp"], {
+      cwd: f.root,
+      env: {
+        PATH: process.env.PATH,
+        HOME: f.home,
+        USERPROFILE: f.home,
+        FORGE_DEVICE_ROOT: f.deviceRoot,
+        FORGE_DAEMON: "0",
+      },
+      input,
+      encoding: "utf8",
+      timeout: 15000,
+    });
+    const replies = raw
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            id: number;
+            result: {
+              instructions: string;
+              tools: unknown[];
+              structuredContent: unknown;
+            };
+          },
+      );
+    return { raw, replies };
+  };
+  const surface = (enabled?: boolean) => {
+    const { raw, replies } = mcp(enabled);
+    const instructions = replies.find((r) => r.id === 1)?.result.instructions;
+    const tools = replies.find((r) => r.id === 2)?.result.tools;
+    expect(typeof instructions).toBe("string");
+    expect(tools?.length).toBeGreaterThan(0);
+    return raw;
+  };
+  expect(surface(false)).toBe(surface());
+  expect(
+    mcp(true).replies.find((r) => r.id === 3)?.result.structuredContent,
+  ).toMatchObject({
+    ok: true,
+    result: { primary: { provider: "codex", model: "alpha" } },
+  });
+}, 60000);
+
+function routerFixture(mode: "single" | "multiple" = "single") {
+  const f = fixture("demo", mode);
+  try {
+    cpSync(
+      resolve(import.meta.dirname, "../../../blocks/routing"),
+      join(f.root, "router"),
+      {
+        recursive: true,
+      },
+    );
+    f.config(
+      ".forge/config.yaml",
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: {
+          "agent-config": { source: { builtin: "forge/agent-config" } },
+          routing: { source: { path: "./router" } },
+        },
+      }),
+    );
+    execFileSync(
+      Bun.which("node")!,
+      [resolve(import.meta.dirname, "router-driver.mjs"), bin],
+      {
+        cwd: f.root,
+        env: {
+          PATH: process.env.PATH,
+          HOME: f.home,
+          USERPROFILE: f.home,
+          FORGE_DEVICE_ROOT: f.deviceRoot,
+          FORGE_DAEMON: "0",
+        },
+      },
+    );
+    return f;
+  } catch (error) {
+    f[Symbol.dispose]();
+    throw error;
+  }
+}
+
 test("a legacy scope accepts an unused denied placement but never routes to it", async () => {
-  using f = fixture();
+  using f = routerFixture();
   const { manifest, first, second, options } = configureRoute(f);
   manifest.profile.routingScope.placements.foreign = {
     provider: "opencode",
@@ -1072,7 +1271,7 @@ test("a legacy scope accepts an unused denied placement but never routes to it",
 }, 60_000);
 
 test("setup route accepts USERPROFILE without HOME on Windows and requires HOME on POSIX", async () => {
-  using f = fixture();
+  using f = routerFixture();
   configureRoute(f);
   expect((await f.approveOp("setup.init")).ok).toBe(true);
   expect((await f.approveOp("setup.trust")).ok).toBe(true);
@@ -1088,7 +1287,7 @@ test("setup route accepts USERPROFILE without HOME on Windows and requires HOME 
 });
 
 test("setup route verifies committed ownership and returns only trusted placements without writes", async () => {
-  using f = fixture();
+  using f = routerFixture();
   const { first, second, options, manifest, policy } = configureRoute(f);
   const snapshot = () =>
     readdirSync(f.work, { recursive: true, encoding: "utf8" })
@@ -1249,7 +1448,7 @@ function moveToFormerPath(f: ReturnType<typeof fixture>, policy: string) {
 }
 
 test("setup apply leaves another tool's routing file alone and setup route still works", async () => {
-  using f = fixture();
+  using f = routerFixture();
   const other = join(f.home, formerPolicy);
   f.write(other, otherToolPolicy);
   const { policy, apply, routeExit } = await appliedRoute(f);
@@ -1260,7 +1459,7 @@ test("setup apply leaves another tool's routing file alone and setup route still
 });
 
 test("setup apply moves an applied routing policy off the former path and rollback restores it", async () => {
-  using f = fixture();
+  using f = routerFixture();
   const { policy, apply, routeExit } = await appliedRoute(f);
   expect(apply().exitCode).toBe(0);
   moveToFormerPath(f, policy);
@@ -1278,7 +1477,7 @@ test("setup apply moves an applied routing policy off the former path and rollba
 });
 
 test("setup apply refuses to remove a former routing file that changed after apply", async () => {
-  using f = fixture();
+  using f = routerFixture();
   const { policy, apply, routeExit } = await appliedRoute(f);
   expect(apply().exitCode).toBe(0);
   moveToFormerPath(f, policy);
@@ -1312,7 +1511,7 @@ test("setup apply refuses to remove a former routing file that changed after app
 });
 
 test("setup route paces by FORGE_QUOTA_SNAPSHOT and honors explicit targets", async () => {
-  using f = fixture();
+  using f = routerFixture();
   const { first, second, options, manifest, policy } = configureRoute(f);
   (manifest.profile.routingScope.placements as Record<string, unknown>).canary =
     { zoneOrOrg: "personal", provider: "claude", model: "fable-2" };
@@ -1396,6 +1595,15 @@ test("setup route paces by FORGE_QUOTA_SNAPSHOT and honors explicit targets", as
     JSON.stringify({ schemaVersion: "other", pools: {} }),
   );
   const warned = run([]);
+  writeFileSync(
+    snapshotPath,
+    JSON.stringify({
+      schemaVersion: "forge.quota-snapshot/1",
+      observedAt,
+      pools: { "private-pool": { usedPct: 200 } },
+    }),
+  );
+  expect(run([]).exitCode).toBe(0);
   expect(warned.exitCode).toBe(0);
   expect(warned.envelope.result).toMatchObject({
     primary: { ...first, options },
@@ -1435,7 +1643,7 @@ test("setup route paces by FORGE_QUOTA_SNAPSHOT and honors explicit targets", as
 });
 
 test("setup route stays fail-open when the quota snapshot path is untraversable or a directory", async () => {
-  using f = fixture();
+  using f = routerFixture();
   const { first, second, options } = configureRoute(f);
   expect((await f.approveOp("setup.init")).ok).toBe(true);
   expect((await f.approveOp("setup.trust")).ok).toBe(true);
@@ -1807,7 +2015,7 @@ profile:
 }, 60_000);
 
 test("setup route verifies the whole bundle before choosing independent project chains", async () => {
-  using f = fixture();
+  using f = routerFixture("multiple");
   const { manifest, policy, first, second, options } = configureRoute(f);
   const { user, zoneOrOrg, placements } = manifest.profile.routingScope;
   const foreign = { provider: "pi", model: "gamma" };

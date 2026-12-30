@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "forge.block/1",
+  "id": "southbrick/routing",
+  "version": "0.2.0",
+  "authorAbi": "forge.author/v2",
+  "profile": "trusted-action/v2",
+  "entry": "index.cjs",
+  "requires": [
+    {
+      "slot": "routing",
+      "interface": "forge.routing-source@1"
+    }
+  ],
+  "operations": {
+    "routing.get": {
+      "input": "route-input.json",
+      "output": "route-output.json",
+      "context": "stateless",
+      "timeoutMs": 15000,
+      "effects": ["files:read"],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    }
+  },
+  "docs": "docs.json"
+}

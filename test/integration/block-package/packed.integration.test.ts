@@ -6,6 +6,7 @@ import {
   cpSync,
   existsSync,
   mkdtempSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -69,10 +70,57 @@ test("a block that needs the project id gets one in the test project", () => {
   }
 }, 90_000);
 
+function setupRouting(project: string, env: NodeJS.ProcessEnv, digest: string) {
+  const target = { provider: "codex", model: "alpha" };
+  mkdirSync(join(project, "routing"));
+  writeFileSync(
+    join(project, "agent-config.yaml"),
+    JSON.stringify({
+      schemaVersion: "forge.agent-config/1",
+      profile: {
+        name: "personal",
+        dataRule: "zdr",
+        deniedProviders: ["opencode"],
+        harnesses: ["claude"],
+        routing: "routing/policy.json",
+        routingScope: {
+          user: "owner",
+          project: "project",
+          zoneOrOrg: "personal",
+          placements: { first: { ...target, zoneOrOrg: "personal" } },
+        },
+      },
+    }),
+  );
+  writeFileSync(
+    join(project, "routing/policy.json"),
+    JSON.stringify({
+      schemaVersion: "forge.routing-policy/2",
+      providers: {},
+      roles: { build: { target: "first" } },
+      targets: { first: target },
+    }),
+  );
+  execFileSync(
+    Bun.which("node")!,
+    [
+      join(root, "test/assembly/agent-config/router-driver.mjs"),
+      forgeBin(),
+      digest,
+    ],
+    { cwd: project, env, timeout: 30000, windowsHide: true },
+  );
+}
+
 const blocks = join(root, "blocks");
 for (const name of existsSync(blocks) ? readdirSync(blocks) : [])
   test(`the packed ${name} block installs and runs`, () => {
-    runBlockPackage(join(blocks, name), forgeBin());
+    runBlockPackage(
+      join(blocks, name),
+      forgeBin(),
+      undefined,
+      name === "routing" ? setupRouting : undefined,
+    );
   }, 90_000);
 
 test("the packed artifacts block keeps, offers and withdraws a file, and explains each refusal", () => {

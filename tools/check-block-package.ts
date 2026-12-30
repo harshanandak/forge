@@ -225,6 +225,7 @@ export function runBlockPackage(
   folder: string,
   forgeBin: string,
   inspect: (block: InstalledBlock) => void = () => undefined,
+  setup?: (project: string, env: NodeJS.ProcessEnv, digest: string) => void,
 ): void {
   const work = realpathSync.native(
     mkdtempSync(join(tmpdir(), "forge-block-package-")),
@@ -294,7 +295,9 @@ export function runBlockPackage(
         Object.values(manifest.operations).flatMap((op) => op.effects),
       ),
     ];
-    must("config", "grant", "--input", JSON.stringify({ digest, effects }));
+    if (setup) setup(project, env, digest);
+    else
+      must("config", "grant", "--input", JSON.stringify({ digest, effects }));
     const [op, input] = exampleOf(installed, manifest);
     const result = must(...op.split("."), "--input", JSON.stringify(input));
     inspect({ installed, digest, result, forge });
