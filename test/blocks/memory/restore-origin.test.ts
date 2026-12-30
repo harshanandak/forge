@@ -181,3 +181,55 @@ test(
     expect((await source.exported()).notes[0]).not.toHaveProperty("from");
   },
 );
+test(
+  "repeated project backups retain the first text source without duplicating notes",
+  { timeout },
+  async () => {
+    const a = fixture(sourceId);
+    await a.add("orchard", "project");
+    const b = fixture(targetId);
+    await b.call("memory.restore", { ...(await a.exported()), approval });
+    const c = fixture("aaaaaaaaaaaaaaaa");
+    const input = { ...(await b.exported()), approval };
+    expect(await c.call("memory.restore", input)).toMatchObject({ added: 1 });
+    expect(await c.call("memory.restore", input)).toMatchObject({
+      added: 0,
+      skipped: 1,
+    });
+    const source = "memory:project/" + sourceId + "/note-1";
+    expect(await c.show(1)).toMatchObject({ note: { text: { source } } });
+    expect(await c.call("memory.search", { query: "orchard" })).toMatchObject({
+      hits: [{ snippet: { source } }],
+    });
+    expect((await c.exported()).notes).toMatchObject([{ text: { source } }]);
+  },
+);
+
+test(
+  "missing or malformed backup sources fall back to the exported note id",
+  { timeout },
+  async () => {
+    const page = await (await movedNote()).exported();
+    for (const source of [
+      undefined,
+      "memory:project/short/note-1",
+      "memory:device/note-0",
+      "gh" + "p_" + "A".repeat(36),
+      "memory:device/note-" + "1".repeat(100),
+    ]) {
+      const target = fixture(targetId);
+      const notes = page.notes.map((note) => ({
+        ...note,
+        text: {
+          kind: "untrusted",
+          text: "moved note",
+          ...(source === undefined ? {} : { source }),
+        },
+      }));
+      await target.call("memory.restore", { ...page, notes, approval });
+      expect(await target.show(1)).toMatchObject({
+        note: { text: { source: "memory:" + page.notes[0]!.id } },
+      });
+    }
+  },
+);

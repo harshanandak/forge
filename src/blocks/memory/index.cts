@@ -125,6 +125,7 @@ interface NoteValue {
   readonly restored?: {
     readonly id: string;
     readonly sourceId: string;
+    readonly textSource?: string;
     readonly pending?: readonly string[];
   };
   /** The note this one was moved or copied from: the transfer's identity. */
@@ -1172,7 +1173,9 @@ function evidence(value: NoteValue) {
     : {};
 }
 function noteSourceId(value: NoteValue, id: string) {
-  return `memory:${value.restored?.sourceId ?? id}`;
+  return (
+    value.restored?.textSource ?? `memory:${value.restored?.sourceId ?? id}`
+  );
 }
 function present(
   source: Source,
@@ -4768,7 +4771,7 @@ module.exports = {
         links: readonly string[];
         replaces?: readonly string[];
         from?: string;
-        text: { text: string };
+        text: { text: string; source?: string };
         status?: "proposed" | "rejected" | "withdrawn";
         proposal?: RestoredProposal;
         rejectedProposals?: readonly RestoredProposal[];
@@ -5006,6 +5009,16 @@ module.exports = {
       let proposals = 0;
       for (const { key, note, source, number, replacements } of adding) {
         const sourceId = `${source}/note-${number}`;
+        const label = note.text.source;
+        const textSource =
+          typeof label === "string" &&
+          label.length <= 46 &&
+          label.startsWith("memory:") &&
+          label.includes("/") &&
+          parseRef(label.slice(7))?.number &&
+          !services.levels.memoryProblem?.({ text: label })
+            ? label
+            : undefined;
         const ownerTagged = ownerTag(note.tags, config) !== undefined;
         const status =
           note.status === "withdrawn"
@@ -5078,7 +5091,14 @@ module.exports = {
             links: relinked(note.links, number),
             ...(note.from === undefined ? {} : { from: qualified(note.from) }),
             ...(replaces.length ? { replaces } : {}),
-            restored: { id: restoreId, sourceId, pending: pendingLinks },
+            restored: {
+              id: restoreId,
+              sourceId,
+              pending: pendingLinks,
+              ...(textSource && textSource !== "memory:" + sourceId
+                ? { textSource }
+                : {}),
+            },
             previous: [],
             // A pending revision cannot ride on a note that was never accepted.
             ...(note.proposal === undefined || status !== undefined
