@@ -2,6 +2,7 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "offline": { "type": "string", "enum": ["on", "off"] },
     "send": { "type": "boolean", "x-cli-switch": true },
     "all": { "type": "boolean", "x-cli-switch": true },
     "discard": {

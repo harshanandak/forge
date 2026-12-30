@@ -84,6 +84,7 @@ export async function remoteEdits(
 ): Promise<{
   entries: Row[];
   lines: string[];
+  offline?: string;
   delivery?: string;
   discarded?: string;
 }> {
@@ -93,13 +94,41 @@ export async function remoteEdits(
     discard,
     maybeSent,
     all,
-  } = value as Flags & { discard?: Entry["ref"] };
+    offline,
+  } = value as Flags & { discard?: Entry["ref"]; offline?: "on" | "off" };
+  if (offline && (deliver || discard || maybeSent || all))
+    refuse("Use --offline alone.");
   if ((deliver && (discard || all)) || (maybeSent && !discard))
     refuse("Use --send alone or --discard Q1 with optional --maybe-sent.");
   const unavailable =
     "Cannot read or update offline edits. Check the device outbox.";
   const { deviceRoot, security } = deps;
   try {
+    const files = profile.openCloudFiles(
+      { deviceRoot },
+      security,
+      offline ? undefined : {},
+      !!offline,
+    );
+    const name = "settings.json";
+    let config: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(files.read(name) ?? "{}");
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+        config = { ...parsed };
+    } catch (error) {
+      if (offline && !(error instanceof SyntaxError)) throw error;
+    }
+    const state = offline ?? (config.offlineEdits === "on" ? "on" : "off");
+    const status = "Offline edits are " + state + ".";
+    if (offline) {
+      files.write(name, JSON.stringify({ ...config, offlineEdits: offline }));
+      const next =
+        offline === "on"
+          ? "Run forge remote edits --send to send saved edits."
+          : "Saved edits are kept. Run forge remote edits to review them.";
+      return { offline, entries: [], lines: [status, next] };
+    }
     const key =
       all || discard
         ? undefined
@@ -110,14 +139,8 @@ export async function remoteEdits(
       if (discard && !rows.some((e) => e.ref === discard))
         refuse("No such edit. Run forge remote edits --all.");
       if (deliver) {
-        const files = profile.openCloudFiles({ deviceRoot }, security);
-        const config = JSON.parse(files.read("settings.json") ?? "{}") as {
-          offlineEdits?: string;
-        };
-        if (config?.offlineEdits !== "on")
-          refuse(
-            "Sending is off. Set offlineEdits to on in this device's cloud/settings.json.",
-          );
+        if (state !== "on")
+          refuse("Sending is off. Run forge remote edits --offline on.");
         if (!key) refuse("Connect to Home before sending edits.");
       }
       const box = await outbox.openCommandOutbox(deps.deviceRoot);
@@ -177,9 +200,15 @@ export async function remoteEdits(
     const lines = entries.map(describe);
     if (!lines.length) lines.push("Nothing is waiting to be sent.");
     if (delivery) lines.unshift("Sending: " + delivery);
+    else lines.unshift(status);
     if (key && rows.length > entries.length)
       lines.push("Next: forge remote edits --all");
-    return { entries, lines, ...(delivery ? { delivery } : {}) };
+    return {
+      offline: state,
+      entries,
+      lines,
+      ...(delivery ? { delivery } : {}),
+    };
   } catch (error) {
     if (error instanceof ForgeFailure) throw error;
     refuse(unavailable, "UNAVAILABLE");

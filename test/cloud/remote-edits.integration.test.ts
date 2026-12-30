@@ -1,5 +1,7 @@
 import { expect, test, setDefaultTimeout, afterEach } from "bun:test";
 import {
+  chmodSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -31,7 +33,10 @@ function fixture() {
 }
 test("empty and unreadable queues remain untouched", async () => {
   const { root, run } = fixture();
-  expect((await run()).lines).toEqual(["Nothing is waiting to be sent."]);
+  expect((await run()).lines).toEqual([
+    "Offline edits are off.",
+    "Nothing is waiting to be sent.",
+  ]);
   const path = join(root, "command-outbox.sqlite");
   writeFileSync(path, "broken", { flag: "wx", mode: 0o600 });
   await expect(run()).rejects.toThrow("Cannot read");
@@ -64,7 +69,11 @@ test("signed out with sending off, inspect and discard across Homes without expo
   } finally {
     await box.close();
   }
-  await expect(run({ send: true })).rejects.toThrow("offlineEdits");
+  await expect(run({ send: true })).rejects.toThrow(
+    "forge remote edits --offline on",
+  );
+  await run({ offline: "on" });
+  await run({ offline: "off" });
   const shown = await run();
   expect(JSON.stringify(shown)).not.toContain("marker");
   expect(shown.entries.map((e) => e.state)).toEqual([
@@ -123,11 +132,8 @@ test("signed out with sending off, inspect and discard across Homes without expo
   const dry = cli("--discard", "Q1", "--dry-run");
   expect(dry.stdout.toString()).toContain("dry-run");
   expect((await run()).entries).toHaveLength(3);
-  mkdirSync(join(root, "cloud"), { mode: 0o700 });
-  writeFileSync(
-    join(root, "cloud", "settings.json"),
-    JSON.stringify({ offlineEdits: "on" }),
-    { mode: 0o600 },
+  expect(cli("--offline", "on").stdout.toString()).toContain(
+    "Offline edits are on",
   );
   const sent = cli("--send", "--json");
   expect(sent.stdout.toString()).not.toContain("marker");
@@ -143,4 +149,43 @@ test("signed out with sending off, inspect and discard across Homes without expo
       (await run({ discard, maybeSent: discard === "Q2" })).lines.join(" "),
     ).toContain(discard);
   expect((await run()).entries).toHaveLength(0);
+});
+
+test("switching offline edits is local, repeatable and preserves settings", async () => {
+  const { root, run } = fixture();
+  const folder = join(root, "cloud");
+  mkdirSync(folder, { mode: 0o700 });
+  const path = join(folder, "settings.json");
+  writeFileSync(path, '{"offlineEdits":"on","other":{"key":1}}');
+  if (process.platform !== "win32") chmodSync(path, 0o644);
+  expect((await run()).offline).toBe("off");
+  for (const offline of ["on", "on", "off", "off"]) {
+    expect((await run({ offline })).lines.join(" ")).toContain(
+      "Offline edits are " + offline,
+    );
+    expect(await run()).toMatchObject({ offline });
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+      other: { key: 1 },
+      offlineEdits: offline,
+    });
+  }
+  writeFileSync(path, "{");
+  await run({ offline: "on" });
+  expect((await run()).lines).toContain("Offline edits are on.");
+  linkSync(path, join(root, "linked"));
+  await expect(run({ offline: "off" })).rejects.toThrow(/integrity|private/);
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+    offlineEdits: "on",
+  });
+});
+
+test("offline must be used alone", async () => {
+  const { run } = fixture();
+  for (const flag of [
+    { send: true },
+    { discard: "Q1" },
+    { maybeSent: true },
+    { all: true },
+  ])
+    await expect(run({ offline: "on", ...flag })).rejects.toThrow("--offline");
 });

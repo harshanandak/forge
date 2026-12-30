@@ -292,6 +292,7 @@ export function openCloudFiles(
   security?: DeviceFileChecks,
   /** Inspection only: the folder is verified, never rewritten. `native` stands in for the Windows calls. */
   inspect?: { readonly native?: (() => PrivateFiles) | undefined },
+  repairSettings = false,
 ): DeviceFiles {
   if (home === undefined || home === "")
     throw new ForgeFailure({
@@ -323,7 +324,14 @@ export function openCloudFiles(
           },
         }
       : undefined);
-  return createDeviceFiles(home, host, "cloud", processStartTime);
+  function owned(path: string) {
+    if (security) return security.file(path);
+    if (!host) return;
+    const acl = native();
+    if (acl.owner(path) !== acl.sid) throw integrity();
+  }
+  const repair = repairSettings ? owned : undefined;
+  return createDeviceFiles(home, host, "cloud", processStartTime, repair);
 }
 
 /** Parse and check the Worker's credential string; the token is never quoted in a failure. */
