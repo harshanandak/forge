@@ -3,7 +3,6 @@ import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
-  existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -1424,37 +1423,37 @@ for (const name of ["proj.sqlite", "other.sqlite-wal", "admin.token"])
     }),
   );
 
-for (const name of ["proj.sqlite", "other.sqlite-wal", "admin.token"])
-  test.skipIf(process.platform === "win32")(
-    `serve up refuses a ${name} with mode 0644 on Unix before opening anything`,
-    async () => {
-      const root = mkdtempSync(join(tmpdir(), "forge-serve-up-unix-mode-"));
-      const data = join(root, "data");
-      try {
-        mkdirSync(data, { mode: 0o700 });
-        const { metaPath } = seedRegistry(data);
-        chmodSync(metaPath, 0o600);
-        const wideFile = join(data, name);
-        writeFileSync(wideFile, "x");
-        chmodSync(wideFile, 0o644);
-        const failure = await invokeUp(data, "proj").then(
-          () => undefined,
-          (error: unknown) => error,
-        );
-        expect(failure).toBeInstanceOf(ForgeFailure);
-        const err = (failure as ForgeFailure).error;
-        expect(err.code).toBe("UNAVAILABLE");
-        expect(err.message).toContain(
-          "The Serve home folder could not be made private.",
-        );
-        expect(err.message).not.toContain(data);
-        expect(err.message).not.toContain(wideFile);
-        expect(existsSync(join(data, "serve.lock.sqlite"))).toBeFalse();
-      } finally {
-        rmSync(root, { recursive: true, force: true });
-      }
-    },
-  );
+test.skipIf(process.platform === "win32")(
+  "serve up does not refuse mode 0644 databases inside a mode 0700 Unix home",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-serve-up-unix-mode-"));
+    const data = join(root, "data");
+    try {
+      mkdirSync(data, { mode: 0o700 });
+      chmodSync(data, 0o700);
+      const { metaPath } = seedRegistry(data);
+      const projectPath = join(data, "other.sqlite");
+      const walPath = join(data, "other.sqlite-wal");
+      writeFileSync(projectPath, "p");
+      writeFileSync(walPath, "w");
+      chmodSync(metaPath, 0o644);
+      chmodSync(projectPath, 0o644);
+      chmodSync(walPath, 0o644);
+      const failure = await invokeUp(data, "proj").then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      const message = (failure as ForgeFailure).error.message;
+      expect(message).toContain("Restore your private copy of admin.token");
+      expect(message).not.toContain(
+        "The Serve home folder could not be made private.",
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
 
 for (const wideWal of [false, true])
   test.skipIf(process.platform !== "win32")(

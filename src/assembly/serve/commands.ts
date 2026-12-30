@@ -7,7 +7,6 @@ import { createProcessPort } from "../../adapters/process/index.ts";
 import { windowsPrivateFiles } from "../../adapters/process/windows-acl.ts";
 import { hardenPrivatePaths } from "../../adapters/store-sqlite/private-acl.ts";
 import {
-  privateEntry,
   privateFileGuard,
   requirePrivateEntry,
 } from "../../adapters/store-sqlite/private-files.ts";
@@ -494,14 +493,6 @@ function checkServeHomeFiles(
   return { hasToken, toHarden };
 }
 
-function requirePrivateUnixHomeFiles(dataDir: string): void {
-  try {
-    for (const file of serveHomeFiles(dataDir)) privateEntry(file, false);
-  } catch {
-    refuse("UNAVAILABLE", SERVE_HOME_ACL_FAILURE);
-  }
-}
-
 async function secureServeUpHome(dataDir: string): Promise<void> {
   try {
     const native = windowsPrivateFiles();
@@ -605,7 +596,6 @@ const handler =
     if (op === "serve.up") {
       requireServeHomeFolder(dataDir);
       if (process.platform === "win32") await secureServeUpHome(dataDir);
-      else if (pathIsDirectory(dataDir)) requirePrivateUnixHomeFiles(dataDir);
     }
     const lock = await acquireServeSharedLock(dataDir);
     let meta: OpenMeta;
