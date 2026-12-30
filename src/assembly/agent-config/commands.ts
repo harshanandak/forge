@@ -57,19 +57,11 @@ import {
   type LinkedClaudeSkills,
 } from "../../blocks/agent-config/plan.ts";
 import {
-  poolKeyFor,
-  parseQuotaSnapshot,
+  requireRouting,
+  type CheckedRouting,
   type SnapshotParse,
-} from "../../blocks/routing/quota-pace.ts";
+} from "../../registration.ts";
 import type { ConfigProblem } from "../../contract/secrets.ts";
-import { selectRoutingScope } from "../../blocks/routing/routing-scope.ts";
-import type { RoutingPolicy } from "../../blocks/routing/routing-policy.ts";
-import {
-  eligibleChain,
-  matches,
-  resolveRouteChain,
-  type VerifiedScope,
-} from "../../blocks/routing/resolve-route.ts";
 import { PIN_PATH, parseSource } from "../../blocks/agent-config/source.ts";
 import {
   normalizePublicKeyPem,
@@ -289,16 +281,15 @@ function quotaSnapshot(
   if (read.kind !== "ok")
     return { warning: `quota snapshot ignored: ${read.kind}` };
   try {
-    return parseQuotaSnapshot(JSON.parse(read.text));
+    return requireRouting().parseQuotaSnapshot(JSON.parse(read.text));
   } catch {
     return { warning: "quota snapshot ignored: not JSON" };
   }
 }
 
-type CheckedRouting = {
-  policy: Extract<RoutingPolicy, { available: true }>;
-  scope: VerifiedScope;
-};
+export const restrictRouting: ReturnType<
+  typeof requireRouting
+>["restrictRouting"] = (...args) => requireRouting().restrictRouting(...args);
 
 export function routingSource(
   root: string,
@@ -320,6 +311,7 @@ function readSource(
       quota: SnapshotParse["snapshot"];
       warning: SnapshotParse["warning"];
     }) {
+  requireRouting();
   try {
     return trustedSource(root, deviceRoot, project, env) ?? "untrusted";
   } catch {
@@ -380,7 +372,7 @@ function trustedSource(
   );
   const policy = bundle.routingPolicy;
   if (!policy.available) return;
-  const selected = selectRoutingScope(scope, project);
+  const selected = requireRouting().selectRoutingScope(scope, project);
   if (!selected) return "invalid-project" as const;
   const source = restrictRouting(policy, selected, denied);
   if (!source) return;
@@ -392,7 +384,7 @@ function trustedSource(
   const keys = new Set(
     quota &&
       Object.values(source.policy.targets).map((target) =>
-        poolKeyFor(target, quota),
+        requireRouting().poolKeyFor(target, quota),
       ),
   );
   return {
@@ -405,54 +397,6 @@ function trustedSource(
     },
     warning: warning && "quota snapshot ignored",
   };
-}
-
-export function restrictRouting(
-  policy: Extract<RoutingPolicy, { available: true }>,
-  selected: NonNullable<ReturnType<typeof selectRoutingScope>>,
-  denied: ReadonlySet<string>,
-): CheckedRouting | undefined {
-  if (
-    Object.values(policy.targets).some((target) =>
-      denied.has(target.provider.toLowerCase()),
-    )
-  )
-    return;
-  const scope = {
-    ...selected,
-    placements: Object.fromEntries(
-      Object.entries(selected.placements).filter(
-        ([, placement]) =>
-          placement.zoneOrOrg === selected.zoneOrOrg &&
-          !denied.has(placement.provider.toLowerCase()),
-      ),
-    ),
-    restrictions: { user: {}, zoneOrOrg: {}, project: {} },
-  };
-  const targets: Record<string, (typeof policy.targets)[string]> = {};
-  function projectRoute(first: string) {
-    const ids = eligibleChain(policy, scope, first);
-    for (const id of ids) {
-      const { fallbacks: _fallbacks, ...target } = policy.targets[id]!;
-      targets[id] = target;
-    }
-    return { target: ids[0] ?? "", ...(ids.length > 1 ? { chain: ids } : {}) };
-  }
-  const roles = Object.fromEntries(
-    Object.entries(policy.roles)
-      .filter(([, role]) => matches(scope, role.scope))
-      .map(([name, role]) => [name, { ...role, ...projectRoute(role.target) }]),
-  );
-  const temporary = policy.temporary
-    .filter(
-      (entry) =>
-        Object.hasOwn(roles, entry.role) && matches(scope, entry.scope),
-    )
-    .map(({ reason: _reason, ...entry }) => ({
-      ...entry,
-      ...projectRoute(entry.target),
-    }));
-  return { policy: { available: true, roles, temporary, targets }, scope };
 }
 
 function route(
@@ -480,7 +424,7 @@ function route(
   const result =
     found === "untrusted"
       ? undefined
-      : resolveRouteChain(
+      : requireRouting().resolveRouteChain(
           found.policy,
           found.scope,
           String(args.role),

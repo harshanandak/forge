@@ -96,8 +96,7 @@
     "work": 1
   },
   "src/assembly/agent-config/commands.ts": {
-    "agent-config": 7,
-    "routing": 4
+    "agent-config": 7
   },
   "src/assembly/agent-config/listed-blocks.ts": {
     "agent-config": 2
@@ -138,6 +137,7 @@
     "policy": 2,
     "project": 2,
     "report": 2,
+    "routing": 2,
     "work": 12
   }
 }
