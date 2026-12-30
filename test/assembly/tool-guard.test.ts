@@ -359,17 +359,17 @@ test("separate quoted arguments stay quoted for every Windows shell", () => {
     powerShellGuardCases.fileLog,
     'powershell -c "C:\\Program Files\\Git\\bin\\git.exe" commit -m "fix: avoid git push --force"',
     'cmd /c "" "do not git push --force"',
-    'powershell -File x.ps1 -Message "git push --no-verify"',
-    `pwsh -File x.ps1 "it's" "avoid git push --force"`,
+    powerShellGuardCases.fileNoVerify,
+    powerShellGuardCases.fileApostrophe,
     `cmd /c echo "don't" "avoid git push --force"`,
     `powershell -c "C:\\Program Files\\Git\\bin\\git.exe" commit -m "it's" -m "fix: avoid git push --force"`,
-    `powershell -File commit.ps1 -Author "O'Brien" -Message "docs: explain git push --force"`,
-    `powershell -File x.ps1 -Tag 'a"b' -Msg "say 'hi' git push --force"`,
-    `pwsh -f x.ps1 "git push --force"`,
-    `pwsh -fi x.ps1 "git push --force"`,
-    `pwsh -fil x.ps1 "git push --force"`,
-    `pwsh -File x.ps1 -Command "git push --force"`,
-    `powershell -File x.ps1 -Message "don't \\"git push --force\\"; \\$(git push --force)\nnext"`,
+    powerShellGuardCases.fileAuthor,
+    powerShellGuardCases.fileTag,
+    powerShellGuardCases.fileShortF,
+    powerShellGuardCases.fileShortFi,
+    powerShellGuardCases.fileShortFil,
+    powerShellGuardCases.fileWithCommandFlag,
+    powerShellGuardCases.fileMixedQuotes,
   ])
     expect(win(command).result).toBe("run");
   for (const command of [
@@ -385,11 +385,11 @@ test("own rule matches nested shells and unquoted heredoc shell substitutions", 
     "git push --force",
     'bash -c "git push --force"',
     'sudo -u x bash -lc "git push --force"',
-    'pwsh -Command "git push --force"',
+    powerShellGuardCases.commandForce,
     "pwsh -c git push '--force'",
     "cmd /c git push --force",
     'cmd /c "git push --force"',
-    `pwsh -Command "bash -c 'git push --force'"`,
+    powerShellGuardCases.commandNestedBash,
     'cat <<EOF\n$(pwsh -c "git push --force")\nEOF',
     'cat <<EOF\n$(bash -c "git push --force")\nEOF',
   ])
@@ -423,9 +423,5 @@ test("repeated shell names at 250 KB finish within budget without stalling", () 
 });
 
 test("built-in commandRule refuses delete before a heredoc mentioning pwsh", () => {
-  expect(
-    commandRule(
-      "del /s ~\ncat <<E > notes.txt\nthe shell lives in /usr/bin/pwsh",
-    ),
-  ).toBe("rm-root");
+  expect(commandRule(powerShellGuardCases.delBeforeHeredoc)).toBe("rm-root");
 });

@@ -11,6 +11,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
+import { powerShellGuardCases } from "../../powershell.ts";
 
 setDefaultTimeout(30_000);
 const repo = resolve(import.meta.dirname, "../../..");
@@ -391,11 +392,7 @@ const localRoundTwo: typeof localRoundOne = [
       ["cat <<EOF\nordinary text\nEOF\nenv", 2, "env-dump"],
       ["cat <<EOF; env\nordinary text\nEOF", 2, "env-dump"],
       ['pwsh "rm -rf ~" "z"', 2, "rm-root"],
-      [
-        "del /s ~\ncat <<E > notes.txt\nthe shell lives in /usr/bin/pwsh",
-        2,
-        "rm-root",
-      ],
+      [powerShellGuardCases.delBeforeHeredoc, 2, "rm-root"],
     ],
   ],
 ];

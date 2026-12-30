@@ -29,4 +29,17 @@ export const powerShellGuardCases = {
     'powershell -Command "Remove-Item -Recurse -Force ~; Write-Output" "done"',
   readWithExtraArg:
     'powershell -Command "Get-Content .env | Select-String" "KEY"',
+  fileNoVerify: 'powershell -File x.ps1 -Message "git push --no-verify"',
+  fileApostrophe: `pwsh -File x.ps1 "it's" "avoid git push --force"`,
+  fileAuthor: `powershell -File commit.ps1 -Author "O'Brien" -Message "docs: explain git push --force"`,
+  fileTag: `powershell -File x.ps1 -Tag 'a"b' -Msg "say 'hi' git push --force"`,
+  fileShortF: `pwsh -f x.ps1 "git push --force"`,
+  fileShortFi: `pwsh -fi x.ps1 "git push --force"`,
+  fileShortFil: `pwsh -fil x.ps1 "git push --force"`,
+  fileWithCommandFlag: `pwsh -File x.ps1 -Command "git push --force"`,
+  fileMixedQuotes: `powershell -File x.ps1 -Message "don't \\"git push --force\\"; \\$(git push --force)\nnext"`,
+  commandForce: 'pwsh -Command "git push --force"',
+  commandNestedBash: `pwsh -Command "bash -c 'git push --force'"`,
+  delBeforeHeredoc:
+    "del /s ~\ncat <<E > notes.txt\nthe shell lives in /usr/bin/pwsh",
 } as const;
