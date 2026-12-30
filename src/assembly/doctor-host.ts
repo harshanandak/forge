@@ -1,3 +1,4 @@
+import { nodeRemedy } from "../version.ts";
 import { packageManager } from "../adapters/process/doctor-host.ts";
 import { senderRuntimeSupported } from "../adapters/process/report-sender-launch.ts";
 
@@ -17,7 +18,7 @@ const remedies = {
   cat: "Install cat from coreutils.",
   vmstat: "Make the virtual memory statistics readable.",
   prefix: "Provide a writable local installation folder in your home.",
-  node: "Install Node 24.15 or later in 24.x, or Node 26 or newer.",
+  node: `${nodeRemedy}`,
   disk: `Reduce home disk usage below ${diskLimit}%.`,
 };
 type Code = keyof typeof remedies;

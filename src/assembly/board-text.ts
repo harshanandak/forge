@@ -1,3 +1,4 @@
+import type { Overview } from "./mesh-overview.ts";
 import type { LeaseHolder } from "../generated/types.ts";
 import type { SurfaceCatalog } from "../surface/catalog.ts";
 type Edge = { id?: string; holder?: LeaseHolder };
@@ -18,6 +19,18 @@ const edge = (e: Edge) => (e.holder ? `${e.id} (${who(e)})` : e.id);
 
 type Renderer = NonNullable<SurfaceCatalog["textLines"]>;
 export const boardText: Renderer = (entry, input, result) => {
+  if (
+    entry.builtin &&
+    entry.blockId === "forge/mesh" &&
+    entry.declaredOp === "mesh.status"
+  )
+    return overviewLines(result);
+  if (
+    entry.builtin &&
+    entry.blockId === "forge/cloud" &&
+    entry.declaredOp === "cloud.remote-edits"
+  )
+    return (result as { lines: string[] }).lines;
   if (!entry.builtin || entry.declaredOp !== "issue.board") return;
   if (entry.blockId !== "forge/work") return;
   const { items, cursor } = result as { items: Row[]; cursor?: string };
@@ -40,3 +53,25 @@ export const boardText: Renderer = (entry, input, result) => {
   if (cursor) lines.push(`cursor ${cursor}`);
   return lines;
 };
+
+function overviewLines(value: unknown) {
+  const { local, home, peers, next } = value as Overview;
+  if (!local) return;
+  const build = (b: Overview["local"]["build"] | null) =>
+    b
+      ? [b.version, b.commit?.slice(0, 8), b.modified ? "modified" : ""]
+          .filter(Boolean)
+          .join(" ")
+      : "unknown";
+  return [
+    `Here  ${local.name} (${local.role})  Forge ${build(local.build)}  listening ${local.listening}  configuration ${local.configuration}  tools ${local.tools}`,
+    home
+      ? `Home  ${home.project}  reachable ${home.reachable}  access until ${home.expiresAt ?? "unknown"}  waiting edits ${home.waiting ?? "unknown"}`
+      : "Home  none",
+    ...peers.map(
+      (p) =>
+        `${p.name}  ${p.status}  Forge ${build(p.build)}  shared from here: files ${p.files}, tools ${p.tools}, settings ${p.settings}`,
+    ),
+    ...next.map((command) => "Next  " + command),
+  ];
+}

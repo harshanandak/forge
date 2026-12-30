@@ -7,29 +7,22 @@ import {
   INTERNAL_UNAVAILABLE,
 } from "../adapters/http/index.ts";
 import type {
+  HomeCapabilities,
+  EditGuard,
   CommandPolicy,
   CloudHttp,
   LeaseRoute,
   LeaseWriteBody,
   RefusalDetails,
 } from "../ports/cloud-http.ts";
-import { isCloudDeliveryPolicy } from "../blocks/work/cloud-delivery-policy.ts";
-import {
-  INTENT_CONFLICT_MESSAGE,
-  INTENT_EXPIRED_MESSAGE,
-} from "../contract/retry-key.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { storageRefusal } from "../adapters/http/storage-refusal.ts";
 import {
+  requireWorkCloud,
   type CommandRefusalCode,
   type CommandWire,
-  checkedCloudRefusalReason,
-  safeCloudCommands,
-  isCloudRefusalReasonId,
-  laneRefusalMessages,
-  REOPEN_DISABLED,
   type CloudRefusalReasonId,
-} from "../blocks/work/cloud-refusal.ts";
+} from "../registration.ts";
 import type {
   AmbientContext,
   LeaseHolder,
@@ -88,21 +81,6 @@ const failure = (
 const MISMATCH =
   "This session's device is not the device the stored credential belongs to.";
 const UNAVAILABLE = "The Forge cloud gave no usable answer.";
-
-const reasonMessages: Readonly<Record<CloudRefusalReasonId, string>> =
-  Object.freeze({
-    ...laneRefusalMessages,
-    "claim.reopen_disabled": REOPEN_DISABLED,
-    "intent.conflict": INTENT_CONFLICT_MESSAGE,
-    "intent.expired": INTENT_EXPIRED_MESSAGE,
-    "receipt.delivery_mismatch":
-      "Add or correct the newest delivers link so it points to the pull request being closed in the admitted repository.",
-    "receipt.pr_open": "Pull request is not merged (it is open)",
-    "receipt.pr_closed_unmerged":
-      "Pull request is not merged (it was closed without merging)",
-    "store.unregistered_table":
-      "The cloud project contains an unregistered storage table. Ask the project owner to inspect the store.",
-  });
 
 export const invalidCloudInput = "The Forge cloud rejected the command input.";
 
@@ -246,17 +224,17 @@ function cloudExchange(
     const message =
       code === "RATE_LIMITED" && retryAfter !== undefined
         ? `The Forge cloud rate limit was reached. Wait ${retryAfter} ${retryAfter === 1 ? "second" : "seconds"} and try again.`
-        : isCloudRefusalReasonId(reasonId)
+        : requireWorkCloud().isCloudRefusalReasonId(reasonId)
           ? typeof pr === "number" &&
             Number.isSafeInteger(pr) &&
             pr > 0 &&
             (reasonId === "receipt.pr_open" ||
               reasonId === "receipt.pr_closed_unmerged")
-            ? reasonMessages[reasonId].replace(
+            ? requireWorkCloud().reasonMessages[reasonId].replace(
                 "Pull request ",
                 `Pull request #${pr} `,
               )
-            : reasonMessages[reasonId]
+            : requireWorkCloud().reasonMessages[reasonId]
           : Object.hasOwn(refusalMessages, code)
             ? refusalMessages[code as keyof typeof refusalMessages]
             : "The Forge cloud refused the request.";
@@ -387,7 +365,10 @@ export function createCloudLeaseClient(
         .then(() => {
           if (!call.includeDeliveryPolicy) return validate(result);
           const { deliveryPolicy, ...links } = result;
-          return isCloudDeliveryPolicy(deliveryPolicy) && validate(links);
+          return (
+            requireWorkCloud().isCloudDeliveryPolicy(deliveryPolicy) &&
+            validate(links)
+          );
         })
         .catch(() => false);
       if (!valid || carriesToken(result, token))
@@ -521,9 +502,119 @@ export function createCloudRecordClient(
 }
 
 export function cloudCommandPolicy(op: string): CommandPolicy {
+  return requireWorkCloud().cloudCommandPolicy(op);
+}
+
+type ProbeResult =
+  | { kind: "supported"; value: HomeCapabilities }
+  | { kind: "unsupported" | "sign_in_ended" | "unavailable" };
+type EditResult =
+  | { kind: "accepted"; result: Record<string, unknown> }
+  | { kind: "refused" | "sign_in_ended" | "not_reached" | "unknown" }
+  | { kind: "epoch_changed" | "deadline_passed" };
+type StoredCommand = Pick<CommandWire, "requestId" | "input" | "context"> & {
+  op: "issue.create" | "issue.comment" | "memory.add";
+};
+function ended(error: unknown) {
+  return error instanceof ForgeFailure && error.error.code.startsWith("AUTH_");
+}
+export interface StoredEditClient {
+  probe(): Promise<ProbeResult>;
+  send(
+    call: StoredCommand,
+    guard: EditGuard,
+    validate: (result: unknown) => boolean,
+  ): Promise<EditResult>;
+}
+export function createStoredEditClient(
+  options: CloudLeaseOptions & { http: Pick<CloudHttp, "capabilities"> },
+): StoredEditClient {
+  const { stored, retryRead, contextFor } = cloudExchange(options);
+  const { http, signal } = options;
   return {
-    retry: safeCloudCommands.includes(op) ? "safe" : "reconcile_first",
-    reason: (id, code, intent) =>
-      checkedCloudRefusalReason(id, code, op, intent),
+    async probe(): Promise<ProbeResult> {
+      try {
+        const timeout = AbortSignal.timeout(3000);
+        const limit = signal ? AbortSignal.any([signal, timeout]) : timeout;
+        const credential = { ...(await stored(true)) };
+        const answer = await retryRead(credential, (t) =>
+          http.capabilities(t, limit),
+        );
+        if (answer.kind === "refused")
+          return {
+            kind: answer.code.startsWith("AUTH_")
+              ? "sign_in_ended"
+              : "unavailable",
+          };
+        if (
+          answer.kind === "supported" &&
+          carriesToken(answer.value, credential.token)
+        )
+          return { kind: "unsupported" };
+        return answer;
+      } catch (error) {
+        return { kind: ended(error) ? "sign_in_ended" : "unavailable" };
+      }
+    },
+    async send(
+      call: StoredCommand,
+      guard: EditGuard,
+      validate: (result: unknown) => boolean,
+    ): Promise<EditResult> {
+      let sent = false;
+      try {
+        const { token, device } = await stored();
+        const { requestId, op, input } = call;
+        if (
+          !["issue.create", "issue.comment", "memory.add"].includes(op) ||
+          typeof guard?.epoch !== "string" ||
+          !/^sha256:[a-f0-9]{64}$/.test(guard.epoch) ||
+          !Number.isSafeInteger(guard.deadline) ||
+          guard.deadline < 0
+        )
+          return { kind: "refused" };
+        const context = contextFor(call.context, device);
+        if (signal?.aborted) return { kind: "not_reached" };
+        sent = true;
+        const answer = await http.command(
+          token,
+          {
+            requestId,
+            op,
+            input,
+            context,
+            guard: { epoch: guard.epoch, deadline: guard.deadline },
+          },
+          signal,
+        );
+        if (answer.kind === "refused") {
+          if (answer.code === "INPUT_CONFLICT") {
+            if (answer.reasonId === "guard.epoch_changed")
+              return { kind: "epoch_changed" };
+            if (answer.reasonId === "guard.deadline_passed")
+              return { kind: "deadline_passed" };
+          }
+          if (answer.code === "AUTH_FORBIDDEN") return { kind: "refused" };
+          if (answer.code.startsWith("AUTH_")) return { kind: "sign_in_ended" };
+          return {
+            kind: ["INTERNAL", "UNAVAILABLE", "RATE_LIMITED"].includes(
+              answer.code,
+            )
+              ? "unknown"
+              : "refused",
+          };
+        }
+        if (
+          answer.kind !== "ok" ||
+          carriesToken(answer.result, token) ||
+          !validate(answer.result)
+        )
+          return { kind: "unknown" };
+        return { kind: "accepted", result: answer.result };
+      } catch (error) {
+        if (sent) return { kind: "unknown" };
+        return { kind: ended(error) ? "sign_in_ended" : "not_reached" };
+      }
+    },
   };
 }

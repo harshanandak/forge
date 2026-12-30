@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { submitFeedback } from "../../../cloud/src/mcp-feedback.ts";
+import { submitFeedback } from "../../../cloud/src/hosted-registration.ts";
 import {
   readDeviceReport,
   reportFixture,

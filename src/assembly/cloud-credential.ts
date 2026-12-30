@@ -126,7 +126,31 @@ export async function resolveProjectCredential(
   key: { readonly origin: string; readonly project: string },
   nowMs: number,
 ): Promise<DeviceCredential> {
-  const found = credentials.lookupProject(key, nowMs);
-  if (found === undefined) throw failure("AUTH_REQUIRED", missingCredential);
-  return resolveStoredCredential(found, credentials.handles);
+  return resolveChangingCredential(
+    () => credentials.lookupProject(key, nowMs),
+    credentials.handles,
+  );
+}
+
+export async function resolveChangingCredential(
+  lookup: () => DeviceCredential | undefined,
+  handles: CredentialStore["handles"],
+): Promise<DeviceCredential> {
+  let found = lookup();
+  if (!found) throw failure("AUTH_REQUIRED", missingCredential);
+  for (let retries = 0; ; retries++) {
+    try {
+      return await resolveStoredCredential(found, handles);
+    } catch (error) {
+      if (
+        retries >= 3 ||
+        !(error instanceof ForgeFailure) ||
+        error.error.code !== "AUTH_REQUIRED"
+      )
+        throw error;
+      const again = lookup();
+      if (!again || again.token === found.token) throw error;
+      found = again;
+    }
+  }
 }

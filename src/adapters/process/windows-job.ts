@@ -59,6 +59,11 @@ interface NativeApi {
     readonly [bigint, bigint],
     number
   >;
+  readonly getCurrentProcess: NativeFunction<readonly [], bigint>;
+  readonly isProcessInJob: NativeFunction<
+    readonly [bigint, bigint, Buffer],
+    number
+  >;
   readonly queryInformationJobObject: NativeFunction<
     readonly [bigint, number, Buffer, number, null],
     number
@@ -211,6 +216,16 @@ function loadNativeApi(): NativeApi {
         handle,
       ]),
     ),
+    getCurrentProcess: asNativeFunction(
+      kernel32.func("__stdcall", "GetCurrentProcess", handle, []),
+    ),
+    isProcessInJob: asNativeFunction(
+      kernel32.func("__stdcall", "IsProcessInJob", "int", [
+        handle,
+        handle,
+        byteOutput,
+      ]),
+    ),
     queryInformationJobObject: asNativeFunction(
       kernel32.func("__stdcall", "QueryInformationJobObject", "int", [
         handle,
@@ -311,6 +326,46 @@ function nativeError(
   return new Error(
     `${operation} failed with Windows error ${api.getLastError()}.`,
   );
+}
+
+const JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x0800;
+const JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK = 0x1000;
+const LIMIT_FLAGS_OFFSET = 16;
+
+export function currentJobLimits(): {
+  breakaway: boolean;
+  killOnClose: boolean;
+} {
+  const api = loadNativeApi();
+  const membership = Buffer.alloc(4);
+  const known = api.isProcessInJob(api.getCurrentProcess(), 0n, membership);
+  const inJob = known ? membership.readInt32LE() !== 0 : undefined;
+  if (!inJob) return jobLimits(inJob, undefined);
+  const limits = Buffer.alloc(api.extendedLimitSize);
+  const queried = api.queryInformationJobObject(
+    0n,
+    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+    limits,
+    limits.length,
+    null,
+  );
+  return jobLimits(
+    inJob,
+    queried ? limits.readUInt32LE(LIMIT_FLAGS_OFFSET) : undefined,
+  );
+}
+
+export function jobLimits(
+  inJob: boolean | undefined,
+  flags: number | undefined,
+): { breakaway: boolean; killOnClose: boolean } {
+  if (!inJob || flags === undefined)
+    return { breakaway: false, killOnClose: inJob !== false };
+  const inherited = (flags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK) === 0;
+  return {
+    breakaway: inherited && (flags & JOB_OBJECT_LIMIT_BREAKAWAY_OK) !== 0,
+    killOnClose: (flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) !== 0,
+  };
 }
 
 function emptyExtendedLimits(): Readonly<Record<string, unknown>> {

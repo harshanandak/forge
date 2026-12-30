@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
+import type { BoundProject } from "../registration.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { isObject } from "../core/config/pointer.ts";
 import type { StateOwner } from "../core/state/index.ts";

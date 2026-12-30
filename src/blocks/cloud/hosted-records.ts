@@ -2,12 +2,7 @@ import {
   canonicalJson,
   digestValue,
   isObject,
-} from "../../src/core/config/pointer.ts";
-import { MAX_SCAN_ROWS } from "./issue-list.ts";
-
-export const registryAccepts = (slotCount: number, exists: boolean): boolean =>
-  exists || slotCount < MAX_SCAN_ROWS;
-
+} from "../../core/config/pointer.ts";
 export interface BlockOperation {
   readonly name: string;
   readonly description: string;
@@ -146,7 +141,15 @@ export function validateBlockManifest(
 export function blockResult(
   value: BlockValue,
   status: "registered" | "exists",
-) {
+): {
+  id: string;
+  version: string;
+  digest: string;
+  status: "registered" | "exists";
+  operationCount: number;
+  registeredAt: string;
+  updatedAt: string;
+} {
   return {
     id: value.id,
     version: value.version,
@@ -158,7 +161,14 @@ export function blockResult(
   };
 }
 
-export function blockEffect(manifest: BlockManifest, time: number) {
+export function blockEffect(
+  manifest: BlockManifest,
+  time: number,
+): {
+  events: (Omit<BlockValue, "digest" | "updatedAt"> & { key: string })[];
+  writes: BlockWrite[];
+  result: ReturnType<typeof blockResult>;
+} {
   const at = new Date(time).toJSON();
   const event = {
     key: blockSlotKey(manifest.id, manifest.version),

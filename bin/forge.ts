@@ -1,10 +1,21 @@
 #!/usr/bin/env node
+import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import type { EarlyExitGuard } from "../src/assembly/early-exit.ts";
-import { buildIdentity, version } from "../src/version.ts";
+import {
+  buildIdentity,
+  version,
+  supportsNode,
+  nodeRemedy,
+} from "../src/version.ts";
 
+const isMain =
+  import.meta.main ??
+  (process.argv[1] !== undefined &&
+    pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url);
 const directRequests = new WeakSet<object>();
 export function consumeDirectRequest(request: object): boolean {
-  return import.meta.main && directRequests.delete(request);
+  return isMain && directRequests.delete(request);
 }
 
 let guard: EarlyExitGuard | undefined;
@@ -48,6 +59,19 @@ async function main(): Promise<void> {
       process.stdout.write(`${JSON.stringify(buildIdentity)}\n`);
     else process.stdout.write(`${version}\n`);
     process.exitCode = 0;
+    return;
+  }
+  if (
+    !supportsNode(process.versions.node) &&
+    !(await import("../src/assembly/doctor-command.ts")).isDoctorCommand(argv)
+  ) {
+    const message = `Running Node ${process.versions.node}. ${nodeRemedy} See https://nodejs.org/.`;
+    const { failure, respond } = await import("../src/surface/result.ts");
+    const response = respond(failure("UNAVAILABLE", message));
+    if (argv.includes("--json") && argv[0] !== "--mcp")
+      process.stdout.write(response.stdout);
+    else process.stderr.write(message + "\n");
+    process.exitCode = response.exitCode;
     return;
   }
   if (argv[0] !== "--mcp" && argv[0] !== "--hook")
@@ -141,4 +165,4 @@ async function main(): Promise<void> {
   );
 }
 
-if (import.meta.main) void main().then(() => guard?.finish());
+if (isMain) void main().then(() => guard?.finish());

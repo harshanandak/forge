@@ -1,3 +1,4 @@
+import { reportAvailable } from "../registration.ts";
 import { eligibleClosedDay } from "../../field-reports/src/contract.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import type { HttpPost, ReportPostOutcome } from "../ports/http-post.ts";
@@ -89,6 +90,7 @@ export async function dispatchFrozenReport(
   const attemptCheck = () =>
     owner.withoutBusyWait(() => check(owner, session, now, suppressors));
   try {
+    if (!reportAvailable()) return stale();
     expected = attemptCheck();
   } catch (error) {
     if (!isBusyStep(error)) return stale();

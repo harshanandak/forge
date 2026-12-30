@@ -129,6 +129,7 @@ report.sharing
 report.show
 report.top
 remote.dump
+remote.edits
 remote.hold
 remote.provision
 remote.restore

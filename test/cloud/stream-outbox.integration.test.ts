@@ -28,7 +28,7 @@ import {
   type StreamOutbox,
 } from "../../src/assembly/stream-outbox.ts";
 
-setDefaultTimeout(90000);
+setDefaultTimeout(30000);
 const { origin, project } = entry(Date.now());
 const destination = { origin, project };
 const log = {
@@ -249,20 +249,72 @@ for (const large of [false, true])
       ? "8 MiB refuses a new edit without eviction"
       : "1000 waiting edits refuse a new edit without eviction",
     async () => {
-      const box = await fixture().open();
+      const f = fixture();
+      const box = await f.open();
       const edit = {
         ...log,
         body: large ? JSON.stringify("x".repeat(32766)) : "null",
       };
-      let count = 0;
-      while (count < 1001) {
+      let count: number;
+      if (large) {
+        box.enqueue("queue", edit);
+        const sql = new Database(join(f.root, "stream-outbox.sqlite"));
         try {
-          box.enqueue("queue", edit);
-          count++;
-        } catch (error) {
-          expect(String(error)).toContain("full");
-          break;
+          const row = sql
+            .query<{ item: string }, []>("SELECT item FROM pending WHERE seq=1")
+            .get();
+          const item = JSON.parse(String(row?.item)) as StreamItem;
+          const itemBytes = Buffer.byteLength(
+            JSON.stringify({ ...item, sequence: 1000 }),
+          );
+          const prefill = Math.floor(
+            (8 * 1024 * 1024 - 4 * itemBytes) / itemBytes,
+          );
+          sql.transaction(() => {
+            const insert = sql.prepare(
+              "INSERT INTO pending VALUES(?,?,?,NULL)",
+            );
+            for (let sequence = 2; sequence <= prefill; sequence++)
+              insert.run(sequence, JSON.stringify({ ...item, sequence }), null);
+            insert.finalize();
+            sql.run("UPDATE cursor SET sequence=?", [prefill]);
+          })();
+          count = prefill;
+        } finally {
+          sql.close();
         }
+        while (count < 1001) {
+          try {
+            box.enqueue("queue", edit);
+            count++;
+          } catch (error) {
+            expect(String(error)).toContain("full");
+            break;
+          }
+        }
+      } else {
+        box.enqueue("queue", edit);
+        const sql = new Database(join(f.root, "stream-outbox.sqlite"));
+        try {
+          const row = sql
+            .query<{ item: string }, []>("SELECT item FROM pending WHERE seq=1")
+            .get();
+          const item = JSON.parse(String(row?.item)) as StreamItem;
+          sql.transaction(() => {
+            const insert = sql.prepare(
+              "INSERT INTO pending VALUES(?,?,?,NULL)",
+            );
+            for (let sequence = 2; sequence <= 999; sequence++)
+              insert.run(sequence, JSON.stringify({ ...item, sequence }), null);
+            insert.finalize();
+            sql.run("UPDATE cursor SET sequence=?", [999]);
+          })();
+        } finally {
+          sql.close();
+        }
+        box.enqueue("queue", edit);
+        expect(() => box.enqueue("queue", edit)).toThrow("full");
+        count = 1000;
       }
       if (!large) expect(count).toBe(1000);
       const rows = box.waiting();
@@ -282,6 +334,11 @@ for (const large of [false, true])
       }
       expect(rows[0]?.item.sequence).toBe(1);
       expect(rows.at(-1)?.item.sequence).toBe(count);
+      if (!large) {
+        expect(await box.drain(f.send)).toBe(1001);
+        expect(box.waiting()).toEqual([]);
+        expect(f.changes()).toHaveLength(1000);
+      }
     },
   );
 

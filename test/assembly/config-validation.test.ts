@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   cpSync,
   mkdirSync,
@@ -11,6 +11,70 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssembly, localCall } from "../../src/assembly/index.ts";
 import { runCli } from "../../src/surface/cli.ts";
+import { blockCapture } from "../../src/assembly/capture.ts";
+
+for (const npm of [false, true]) {
+  test(`config show preserves detection across CLI listing in an unconfigured ${npm ? "npm" : "empty"} folder`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-list-config-"));
+    if (npm) {
+      writeFileSync(
+        join(root, "package.json"),
+        JSON.stringify({ scripts: { test: "vitest run" } }),
+      );
+      writeFileSync(join(root, "package-lock.json"), '{"lockfileVersion":3}');
+    }
+    const open = blockCapture.open.bind(blockCapture);
+    const capture = spyOn(blockCapture, "open").mockImplementation((path) => {
+      const handle = open(path);
+      return {
+        ...handle,
+        value: {
+          ...handle.value,
+          read: (name, budget) =>
+            name === "index.cjs"
+              ? new TextEncoder().encode("module.exports={};")
+              : handle.value.read(name, budget),
+        },
+      };
+    });
+    const assembly = await createAssembly({
+      root,
+      deviceRoot: join(root, "device"),
+      singleFlight: true,
+    });
+    try {
+      const show = async () =>
+        (
+          await runCli(
+            assembly.catalog,
+            ["config", "show", "--json"],
+            localCall(assembly),
+          )
+        ).envelope;
+      const before = await show();
+      expect(before).toMatchObject({ ok: true, result: { configured: false } });
+      if (npm) {
+        const result = before.result as { values: { pointer: string }[] };
+        expect(
+          result.values.find(
+            (entry) => entry.pointer === "/blocks/check/config/commands/test",
+          ),
+        ).toMatchObject({
+          pointer: "/blocks/check/config/commands/test",
+          value: "npm test",
+          layer: "derived",
+          origin: { file: "package.json", pointer: "/scripts/test" },
+        });
+      }
+      assembly.catalog.list();
+      expect(await show()).toEqual(before);
+    } finally {
+      await assembly.close();
+      capture.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30000);
+}
 
 setDefaultTimeout(30_000);
 

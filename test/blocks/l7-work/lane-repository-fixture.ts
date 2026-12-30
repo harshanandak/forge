@@ -200,6 +200,7 @@ export async function laneCommands(
   repo: string,
   device?: string,
   processPort?: ReturnType<typeof createProcessPort>,
+  searchPath = process.env.PATH ?? process.env.Path,
 ) {
   const { createAssembly, localContext } = (await import(
     built("assembly/index")
@@ -213,9 +214,7 @@ export async function laneCommands(
     ...process.env,
     ...(device && { FORGE_DEVICE_ID: device }),
   };
-  env.PATH = [join(root, "bin"), process.env.PATH ?? process.env.Path].join(
-    delimiter,
-  );
+  env.PATH = [join(root, "bin"), searchPath].join(delimiter);
   const assembly = await createAssembly({
     root: repo,
     deviceRoot,

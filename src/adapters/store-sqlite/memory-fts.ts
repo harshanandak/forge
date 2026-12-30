@@ -1,3 +1,4 @@
+import { discoveryHints } from "../../generated/core-discovery.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import type {
@@ -69,12 +70,17 @@ function one<T = Record<string, unknown>>(
 }
 async function readStamp(sourcePath: string | undefined) {
   if (!sourcePath || !pathExists(sourcePath)) return undefined;
+  const source = discoveryHints.find((hint) => hint.searchRange);
+  if (!source?.searchRange) return undefined;
   let db: Binding | undefined;
   try {
     db = (await loadBinding())(sourcePath, true);
     const row = one(
       db,
-      "SELECT identity, (SELECT CAST(sequence AS TEXT) FROM state_namespace_watermarks WHERE namespace='forge/memory') AS seq, EXISTS(SELECT 1 FROM state_records WHERE namespace='forge/memory' AND key >= 'note/' AND key < 'note0') AS has_notes FROM state_store_generation WHERE id=1",
+      "SELECT identity, (SELECT CAST(sequence AS TEXT) FROM state_namespace_watermarks WHERE namespace=?) AS seq, EXISTS(SELECT 1 FROM state_records WHERE namespace=? AND key >= ? AND key < ?) AS has_notes FROM state_store_generation WHERE id=1",
+      source.id,
+      source.id,
+      ...source.searchRange,
     );
     if (!row) return undefined;
     return {

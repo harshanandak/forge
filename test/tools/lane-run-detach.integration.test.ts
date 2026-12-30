@@ -15,10 +15,8 @@ import {
 import { join } from "node:path";
 
 import { waitForExit } from "../../src/adapters/process/windows-job.ts";
-import { spawnBudget } from "../spawn-budget.ts";
 import { cliTopologyFixture } from "./cli-topology-fixture.ts";
 import {
-  DEFAULT_TIMEOUT_MS,
   EXIT_CONFIRM_STEP_MS,
   laneRunFixtures,
   OWNED_PROCESS,
@@ -353,7 +351,7 @@ for (const reason of [
     }
   });
 
-test("list never locks idle history during 25 concurrent detached autos", async () => {
+function idleHistory(count: number) {
   const f = autoFixture("auto-clean");
   expect(f.auto().code).toBe(0);
   const topology = cliTopologyFixture({ ...f, script });
@@ -368,9 +366,19 @@ test("list never locks idle history during 25 concurrent detached autos", async 
     autoHelper,
     `${topology.setup}${readFileSync(detachProbe(f).helper, "utf8")}`,
   );
+  return { f, topology, helper, autoHelper, marker, count };
+}
+
+async function raceIdleHistory({
+  f,
+  helper,
+  autoHelper,
+  marker,
+  count,
+}: ReturnType<typeof idleHistory>) {
   let refusals = 0;
   const detached: number[] = [];
-  for (let i = 0; i < 25; i++) {
+  for (let i = 0; i < count; i++) {
     const listing = f.launch(helper, false, ["list"]);
     let competing: ReturnType<typeof f.launch> | undefined;
     let detachedPid: number | undefined;
@@ -417,14 +425,28 @@ test("list never locks idle history during 25 concurrent detached autos", async 
   }
   expect(refusals).toBe(0);
   expect(existsSync(marker)).toBe(false);
-  expect(detached).toHaveLength(25);
+  expect(detached).toHaveLength(count);
   expect(existsSync(join(f.main, ".git", "forge-lane-one.lock"))).toBe(false);
-  topology.verify();
-  const cachedCalls = readFileSync(topology.calls, "utf8")
-    .trim()
-    .split("\n").length;
+  return detached;
+}
+
+test("list never locks idle history during 25 concurrent detached autos", async () => {
+  const histories = [idleHistory(13), idleHistory(12)];
+  const races = await Promise.allSettled(histories.map(raceIdleHistory));
+  const detached = races.flatMap((race) => {
+    if (race.status === "rejected") throw race.reason;
+    return race.value;
+  });
+  expect(detached).toHaveLength(25);
+  let cachedCalls = 0;
+  for (const { topology } of histories) {
+    topology.verify();
+    cachedCalls += readFileSync(topology.calls, "utf8")
+      .trim()
+      .split("\n").length;
+  }
   console.info(
-    `list/auto fixture: kept 75 CLI processes; reused ${cachedCalls} topology reads with 4 setup and 4 verification Git children`,
+    `list/auto fixture: kept 75 CLI processes; reused ${cachedCalls} topology reads with 8 setup and 8 verification Git children`,
   );
 });
 
@@ -438,14 +460,15 @@ for (const operation of ["reclaim", "rename"])
     );
     const lock = join(f.main, ".git", "forge-lane-one.lock");
     mkdirSync(lock);
-    const dead = spawnBudget(DEFAULT_TIMEOUT_MS).run(
-      "node -e (exited pid)",
-      process.execPath,
-      ["-e", ""],
-      {},
-      0,
-    );
-    const owner = join(lock, `owner-${dead.pid}-${randomUUID()}`);
+    const dead = 2_147_483_647;
+    let probe: NodeJS.ErrnoException | undefined;
+    try {
+      process.kill(dead, 0);
+    } catch (error) {
+      probe = error as NodeJS.ErrnoException;
+    }
+    expect(probe?.code).toBe("ESRCH");
+    const owner = join(lock, `owner-${dead}-${randomUUID()}`);
     writeFileSync(owner, "");
     const helper = join(f.root, "lock-error.ts");
     writeFileSync(

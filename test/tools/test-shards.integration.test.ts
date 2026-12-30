@@ -108,6 +108,7 @@ test("the classifier self-test fails when a named policy case is wrong", () => {
   try {
     mkdirSync(ci, { recursive: true });
     for (const name of [
+      "affected-selection.ts",
       "change-scope.ts",
       "packed-scope.ts",
       "subsystem-scope.ts",

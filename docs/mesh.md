@@ -1,8 +1,19 @@
 # Connect your own devices
 
+[Try one Home with two devices](try-sync.md).
+
 One of your devices can ask another whether it is up, which Forge build it
 runs and how loaded it is, and can copy the files you offer it. They talk
 directly, with no cloud. The commands work in any folder.
+
+## Check all devices
+
+Run `forge mesh status` for a short overview or add `--json` for structured output.
+Sharing shows what this device offers trusted devices. An unreachable device
+may be asleep or have no working route. Forge checks peers together for up to
+five seconds. It does not contact the project home or renew access. It shows
+unknown when it cannot confirm reachability or an active listener.
+Use `forge mesh status desk` for one device's build and load.
 
 ## Name this device
 
@@ -197,14 +208,18 @@ route. If none proves the expected identity and you see
 
 Upgrade Forge and restart the listener on every device before turning this on.
 On the desk, confirm `forge mesh files on` in a terminal. All trusted devices
-can then see names, kinds, sizes and modification times in **any folder your
-account can access**. Listing starts off. Check it with `forge mesh key`.
+can then see names, kinds, sizes and modification times in accessible folders. Forge hides
+private files and applies the owner's listing rules. Listing starts off. Check it with `forge mesh key`.
 
 From the laptop, run `forge mesh list desk` for the desk's home folder or
 `forge mesh list desk "My Documents"` for a folder under it. An entry without a
 size is one the desk could not read. Quote `~` to
 expand it on the desk. Absolute paths use the desk's path conventions.
-Confirm `forge mesh files off` on the desk to stop listing immediately.
+Confirm `forge mesh files off` on the desk to stop listing and file access immediately.
+
+On Linux and Windows, `forge mesh listen --copy` asks separately for permission to read
+and create files. Approval lasts only until that listener stops. Created files are readable only by you. The file
+transfer command is not available yet.
 
 ### Extra command rules
 
@@ -243,6 +258,8 @@ commands containing both words in one command segment.
 Run `forge mesh guard set rules.json` and confirm the additions and removals
 in a local terminal. To clear extra rules, set a file containing `[]`.
 Only a person can confirm either change. Built-in restrictions always apply.
+Forge also refuses remote tool calls that access private folders such as
+`.forge`, `.ssh`, `.aws` and `.gnupg`.
 
 `forge mesh guard check --shell bash --command "npm publish" --json`
 returns `{"decision":"refused","rule":"user-1"}` in `result`. It checks

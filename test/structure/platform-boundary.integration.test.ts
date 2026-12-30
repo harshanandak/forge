@@ -8,7 +8,11 @@ import {
 import { format, listRepoFiles, readRepoFiles } from "./lib/repo.ts";
 
 test("core, contract and ports import no platform module and read no ambient process state", async () => {
-  const files = readRepoFiles(listRepoFiles().filter(isPureFile));
+  const files = readRepoFiles(
+    listRepoFiles().filter(
+      (path) => isPureFile(path) || path === "src/registration.ts",
+    ),
+  );
   expect(format(await findPlatformViolations(files))).toEqual([]);
 }, 30_000);
 
@@ -275,3 +279,20 @@ test("src starts no worker threads because store locks are kept per thread", () 
       .map(({ path }) => path),
   ).toEqual([]);
 }, 30_000);
+
+test("pure modules cannot reach the platform through block registration", async () => {
+  const files = planted(
+    'import { requireCheck } from "../../registration.ts";',
+  );
+  const violations = await findPlatformViolations([
+    ...files,
+    {
+      path: "src/registration.ts",
+      text: readRepoFiles(["test/structure/fixtures/registration.txt"])[0]!
+        .text,
+    },
+  ]);
+  expect(violations.map((v) => v.message)).toContain(
+    "block registration loads ./blocks/check/host.ts through node:module",
+  );
+}, 5000);

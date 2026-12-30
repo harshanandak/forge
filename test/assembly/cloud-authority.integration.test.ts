@@ -3710,10 +3710,113 @@ test("an explicit generation reaches the cloud unchanged, a stale one is refused
     });
   }));
 
+const refusedConnection = () => {
+  throw new TypeError("fetch failed", {
+    cause: Object.assign(new Error("refused"), { code: "ECONNREFUSED" }),
+  });
+};
+
+test("a refused comment can be retried without replaying an uncertain write", () =>
+  using({ steps: [refusedConnection, refusedConnection] }, async (r) => {
+    for (const requestId of ["comment-first", "comment-second"]) {
+      const result = await act(r, "issue.comment", COMMENT, holding(r), {
+        requestId,
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          code: "UNAVAILABLE",
+          retry: "safe",
+          message: "The Home is unreachable.",
+        },
+      });
+    }
+    expect(sent(r)).toEqual(["issue.comment", "issue.comment"]);
+  }));
+
+for (const [op, input, first] of [
+  ["issue.update", UPDATE, "issue.show"],
+  ["issue.release", { id: "forge-1" }, "issue.show"],
+  ["issue.claim", { id: "forge-1" }, "issue.claim"],
+] as const)
+  test(`${op} explains a stopped Home without retrying`, () =>
+    using(
+      {
+        steps: [refusedConnection],
+      },
+      async (r) => {
+        const result = await act(r, op, input, holding(r));
+        expect(sent(r)).toEqual([first]);
+        expect(result).toMatchObject({
+          ok: false,
+          op,
+          error: {
+            code: "UNAVAILABLE",
+            message:
+              "The Home is unreachable. This action needs a live claim. Nothing was changed at the Home.",
+            retry: "safe",
+            repair: "Run forge remote status to check the saved connection.",
+          },
+        });
+      },
+    ));
+
+test("a refused later request keeps an earlier request's sent state", () =>
+  using({ steps: [() => answer(ISSUE), refusedConnection] }, async (r) => {
+    const result = await selectCloud(
+      {
+        root: r.s.root,
+        deviceRoot: r.s.deviceRoot,
+        scope: () => {},
+        env: { HOME: r.s.home, FORGE_DEVICE_ID: "dev-1" },
+        cloud: { fetch: r.net.fetch, now: () => NOW },
+      },
+      {
+        preflight: () => ({
+          block: {
+            manifest: { id: "forge/work" },
+            shipped: true,
+            validate: () => true,
+          },
+          operation: {
+            declaredOp: "issue.resume",
+            declaration: {
+              context: "leased",
+              output: "schemas/resume.output.json",
+              effects: [],
+            },
+          },
+          config: {},
+          context: {},
+        }),
+        deadline: () => ({
+          remaining: () => 5000,
+          message: () => "The Forge command timed out.",
+        }),
+      } as never,
+      r.request("issue.resume", { id: ISSUE.id }),
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(sent(r)).toEqual(["issue.show", "issue.comments"]);
+    expect(result).toBeInstanceOf(ForgeFailure);
+    expect((result as ForgeFailure).error).toMatchObject({
+      code: "UNAVAILABLE",
+      retry: "safe",
+    });
+    expect((result as ForgeFailure).error.message).not.toContain(
+      "Nothing was changed",
+    );
+  }));
+
 test("with no live lease in the cloud show the runtime's own CONTEXT_MISSING stands, and no update request is sent", () =>
   using({ steps: [() => answer()] }, async (r) => {
     const result = await edit(r, "issue.update", holding(r));
     expect(failed(result, "CONTEXT_MISSING")).toBe(6);
+    expect(result).toMatchObject({
+      error: { message: "The claim on forge-1 expired or is not held." },
+    });
     expect(sent(r)).toEqual(["issue.show"]);
   }));
 
@@ -8009,6 +8112,60 @@ test("another device resumes untrusted notes across pages after a lost answer an
     },
   );
 });
+
+test("checkpoint needs a live claim before posting to a stopped Home", () =>
+  using({ steps: [refusedConnection] }, async (r) => {
+    expect(await saveHandoff(r, "offline")).toMatchObject({
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        retry: "safe",
+        message:
+          "The Home is unreachable. This action needs a live claim. Nothing was changed at the Home.",
+      },
+    });
+    expect(sent(r)).toEqual(["issue.show"]);
+  }));
+
+test("a refused checkpoint retry after a lost comment answer still needs reconciliation", () =>
+  using(
+    {
+      steps: [
+        () => answer(claimedIssue),
+        () => {
+          throw new Error("lost answer");
+        },
+        refusedConnection,
+      ],
+    },
+    async (r) => {
+      expect((await saveHandoff(r, "original")).ok).toBe(false);
+      const retry = await saveHandoff(r, "retry");
+      expect(sent(r)).toEqual(["issue.show", "issue.comment", "issue.comment"]);
+      expect(retry).toMatchObject({
+        ok: false,
+        error: { code: "UNAVAILABLE", retry: "reconcile_first" },
+      });
+      expect(JSON.stringify(retry)).not.toContain("Nothing was changed");
+    },
+  ));
+
+test("a lost claim response still needs reconciliation", () =>
+  using(
+    {
+      steps: [
+        () => {
+          throw new Error("connection lost");
+        },
+      ],
+    },
+    async (r) => {
+      expect(await act(r, "issue.claim", ITEM, holding(r))).toMatchObject({
+        ok: false,
+        error: { code: "UNAVAILABLE", retry: "reconcile_first" },
+      });
+    },
+  ));
 
 test("checkpoint rejects missing, foreign or expired claims before commenting", async () => {
   for (const item of [

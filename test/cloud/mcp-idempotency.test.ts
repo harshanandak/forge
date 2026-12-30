@@ -28,8 +28,8 @@ import {
   REPLAY_ENDED_MESSAGE,
 } from "../../src/contract/retry-key.ts";
 import { MCP_TOOLS, mcpCommandBody } from "../../cloud/src/mcp-read.ts";
-import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
-import { BLOCK_TOOLS } from "../../cloud/src/mcp-blocks.ts";
+import { MEMORY_TOOLS } from "../../cloud/src/hosted-registration.ts";
+import { BLOCK_TOOLS } from "../../cloud/src/hosted-registration.ts";
 
 if (!("timingSafeEqual" in crypto.subtle))
   Object.defineProperty(crypto.subtle, "timingSafeEqual", {

@@ -819,6 +819,12 @@
         },
         {
           "blockId": "forge/cloud",
+          "declaredOp": "cloud.remote-edits",
+          "cli": "forge remote edits",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/cloud",
           "declaredOp": "cloud.remote-status",
           "cli": "forge remote status",
           "mcp": { "exposure": "human-only" }
@@ -1414,6 +1420,18 @@
         },
         {
           "blockId": "forge/serve",
+          "declaredOp": "serve.status",
+          "cli": "forge serve status",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
+          "declaredOp": "serve.stop",
+          "cli": "forge serve stop",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
           "declaredOp": "serve.up",
           "cli": "forge serve up",
           "mcp": { "exposure": "human-only" }
@@ -1447,7 +1465,7 @@
     {
       "id": "forge.mesh",
       "title": "Direct device commands",
-      "summary": "Name and trust your own devices, listen, ask one for its status and copy the files it offers, with no cloud.",
+      "summary": "Check all trusted devices and sharing with forge mesh status, or name one device to see its load. Listen and copy offered files directly.",
       "status": "beta",
       "docs": ["docs/mesh.md"],
       "operations": [

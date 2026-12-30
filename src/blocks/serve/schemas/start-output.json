@@ -3,6 +3,9 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "address": { "type": "string" },
+    "log": { "type": "string" },
+    "stop": { "type": "string" },
     "host": {
       "type": "string"
     },
@@ -10,5 +13,8 @@
       "type": "integer"
     }
   },
-  "required": ["host", "port"]
+  "anyOf": [
+    { "required": ["host", "port"] },
+    { "required": ["address", "log", "stop"] }
+  ]
 }

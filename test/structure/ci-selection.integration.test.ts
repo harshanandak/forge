@@ -45,7 +45,12 @@ const fallbackTests = [
   nonConsumer,
 ].sort();
 
+const configPath = ".forge/config.yaml";
+function configured(commands: Record<string, string>) {
+  return JSON.stringify({ blocks: { check: { config: { commands } } } });
+}
 const seedFiles: Record<string, string> = {
+  [configPath]: configured({}),
   ...Object.fromEntries(
     [...fallbackTests, packed].map((name) => [name, "export {};"]),
   ),
@@ -1221,3 +1226,119 @@ test.each([
   },
   10_000,
 );
+
+for (const trigger of ["import", "normal member"] as const)
+  test(`packed groups stay whole through ${trigger}`, async () => {
+    await withRepo(async ({ cwd, git, ancestor, manifest }) => {
+      const other = "test/other/packed.integration.test.ts";
+      const files = treeWith({
+        [configPath]: configured({
+          "first-regression": `bun test ${changedTest} ${packed}`,
+          "second-regression": `bun test ${other} ${nonConsumer}`,
+        }),
+        [packed]: 'import "../../src/blocks/work/value.ts";',
+        [other]: "export {};",
+      });
+      const source = trigger === "import" ? workValue : changedTest;
+      const at = importHistory(cwd, [
+        { name: "base", message: "groups", parents: [ancestor], files },
+        {
+          name: "edit",
+          message: "edit",
+          parents: ["base"],
+          files: { ...files, [source]: "export const value = 2;" },
+        },
+      ]);
+      git("checkout", "-q", "--detach", at("edit"));
+      const result = await manifest(at("base"), at("edit"));
+      expect(result.linuxMode).toBe("affected");
+      expect(result.linuxPacked).toBe("all");
+      expect(result.tests).toContain(changedTest);
+      expect(result.tests).toContain(nonConsumer);
+      expect(result.tests).not.toContain(packed);
+      expect(result.tests).not.toContain(other);
+    });
+  }, 30000);
+
+test("affected regression membership comes from the tested commit and includes packed tests", async () => {
+  await withRepo(async ({ cwd, git, write, ancestor, manifest }) => {
+    const config = configured({
+      "work-regression": `bun test ${workTests[0]} ${nonConsumer} ${packed}`,
+    });
+    const at = importHistory(cwd, [
+      {
+        name: "configured",
+        message: "define group",
+        parents: [ancestor],
+        files: treeWith({ [configPath]: config }),
+      },
+      {
+        name: "edit",
+        message: "change work",
+        parents: ["configured"],
+        files: { ...headFiles, [configPath]: config },
+      },
+    ]);
+    git("checkout", "-q", "--detach", at("edit"));
+    write(configPath, configured({}));
+    const result = await manifest(at("configured"), at("edit"));
+    expect(result.linuxMode).toBe("affected");
+    expect(result.tests).toContain(nonConsumer);
+    expect(result.tests).not.toContain(packed);
+    expect(result.linuxPacked).toBe("all");
+  });
+}, 30000);
+
+for (const command of ["npm test", "bun test test/missing.test.ts"])
+  test(`full fallback rejects invalid regression ${command}`, async () => {
+    await withRepo(({ cwd, git, ancestor, manifest }) => {
+      const at = importHistory(cwd, [
+        {
+          name: "broken",
+          message: "change config",
+          parents: [ancestor],
+          files: treeWith({
+            [configPath]: configured({ "broken-regression": command }),
+          }),
+        },
+      ]);
+      git("checkout", "-q", "--detach", at("broken"));
+      expect(() => manifest(ancestor, at("broken"))).toThrow(
+        "broken-regression",
+      );
+    });
+  }, 30000);
+for (const [job, member] of [
+  ["packed", packed],
+  ["team", "test/team/group.test.ts"],
+  ["cloud", "test/cloud/group.test.ts"],
+] as const)
+  test(`regression enables ${job} in changes output`, async () => {
+    await withRepo(async ({ cwd, git, ancestor, manifest }) => {
+      const source = "test/assembly/board/direct.test.ts";
+      const files = treeWith({
+        [configPath]: configured({
+          "board-regression": `bun test ${source} ${member}`,
+        }),
+        [member]: "export {};",
+        [source]: "export {};",
+      });
+      const at = importHistory(cwd, [
+        { name: "base", message: "group", parents: [ancestor], files },
+        {
+          name: "edit",
+          message: "edit",
+          parents: ["base"],
+          files: { ...files, [source]: "export const value = 2;" },
+        },
+      ]);
+      git("checkout", "-q", "--detach", at("edit"));
+      const result = await manifest(at("base"), at("edit"));
+      expect(result.linuxMode).toBe("affected");
+      if (job === "packed") expect(result.linuxPacked).toBe("all");
+      else expect(result.tests).toContain(member);
+      const output = runChanges(cwd, at("base"), at("edit"), at("edit"));
+      expect(output.status).toBe(0);
+      expect(output.stdout).toContain(`${job}=true`);
+    });
+  }, 30000);

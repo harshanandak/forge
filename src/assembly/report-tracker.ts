@@ -1,5 +1,5 @@
+import { requireReport } from "../registration.ts";
 import { resolveIn } from "../adapters/fs/index.ts";
-import { renderReportBundle } from "../blocks/report/bundle.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { digest, refuse } from "../core/trust/index.ts";
 import { dispatch, record } from "../surface/dispatch.ts";
@@ -50,7 +50,8 @@ async function deliver(host: Host, [key, revision, settingRevision]: Commit) {
   const { level, tracker, links } = readReportSettings(setting?.value);
   if (setting?.revision !== settingRevision || level !== "debug") return;
   const bundle = owner.get(REPORTS, `bundle/${key}`)?.value as
-    Parameters<typeof renderReportBundle>[0] | undefined;
+    | Parameters<ReturnType<typeof requireReport>["renderReportBundle"]>[0]
+    | undefined;
   if (
     owner.get(REPORTS, key)?.revision !== revision ||
     bundle?.fingerprint !== key ||
@@ -105,7 +106,7 @@ async function deliver(host: Host, [key, revision, settingRevision]: Commit) {
     },
   });
   const hash = digest(JSON.stringify(bundle)).slice(7);
-  const body = renderReportBundle(bundle, hash);
+  const body = requireReport().renderReportBundle(bundle, hash);
   const claim = { revision, target, hash: digest(body) };
   try {
     verify();

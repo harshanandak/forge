@@ -1,3 +1,4 @@
+import { HOSTED_ROUTING_KIND } from "./hosted-routing-schema.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import {
   COMMITS,
@@ -9,7 +10,7 @@ import { sealBody } from "./v3-rows.ts";
 
 export const RESEAL_ROW_LIMIT = 16;
 export const RESEAL_BYTE_LIMIT = PAGE_BYTES;
-export const HOSTED_ROUTING_KIND = "hosted-routing";
+export { HOSTED_ROUTING_KIND };
 
 const TABLES = [
   { table: PAGES, key: "id", kind: "page" },

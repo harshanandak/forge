@@ -42,11 +42,7 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { inputError } from "../contract/input-error.ts";
 import { type JsonSchema, validateWithSchema } from "../contract/schema.ts";
 import { interfaceSatisfies } from "../contract/version.ts";
-import {
-  newestBlockingReceipt,
-  verifyReceipt,
-  type ReceiptSummary,
-} from "../blocks/check/receipt.ts";
+import { requireCheck, type ReceiptSummary } from "../registration.ts";
 import type { StateClient } from "../ports/state.ts";
 import { yamlConfigCodec } from "../adapters/config-yaml/index.ts";
 import { DEFAULT_PARSE_LIMITS } from "../contract/untrusted.ts";
@@ -122,7 +118,7 @@ export function createReceiptsService(
       value === null ||
       !("inputsDigest" in value) ||
       typeof value.inputsDigest !== "string" ||
-      !verifyReceipt(value, value.inputsDigest) ||
+      !requireCheck().verifyReceipt(value, value.inputsDigest) ||
       value.id !== id
     )
       refuse("RECEIPT_INVALID", "Receipt integrity failed");
@@ -194,7 +190,10 @@ export function createReceiptsService(
           return [];
         }
       });
-      const blocker = newestBlockingReceipt(presented, candidates);
+      const blocker = requireCheck().newestBlockingReceipt(
+        presented,
+        candidates,
+      );
       return blocker === undefined ? undefined : evidence(blocker);
     },
   });
@@ -671,12 +670,19 @@ export function agentAdapterObservation(
   instance: string,
 ): readonly DetectionObservation[] {
   const directory = new URL("agents/", firstPartyTemplates.delivery);
-  const schema = JSON.parse(
-    readFileSync(
-      new URL("schemas/adapter.json", firstPartyBlocks["forge/agent"]),
-      "utf8",
-    ),
-  ) as JsonSchema;
+  let schema: JsonSchema;
+  try {
+    schema = JSON.parse(
+      readFileSync(
+        new URL("schemas/adapter.json", firstPartyBlocks["forge/agent"]),
+        "utf8",
+      ),
+    ) as JsonSchema;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT")
+      refuse("UNAVAILABLE", "The forge/agent block is unavailable.");
+    throw error;
+  }
   const adapters = readdirSync(directory)
     .filter((name) => name.endsWith(".yaml"))
     .sort()
@@ -965,6 +971,11 @@ export function createAssemblyProviders(
               ...options.cloudLogin,
             }).remoteMigrate(input);
           });
+        },
+        remoteEdits(input) {
+          if (!options.deviceRoot)
+            refuse("UNAVAILABLE", "Offline edits require a device folder");
+          return adminClient(true).then((client) => client.remoteEdits(input));
         },
         remoteStatus(input) {
           active(scope);

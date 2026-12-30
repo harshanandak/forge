@@ -42,9 +42,10 @@ import { freePort } from "./support.ts";
 const { foreground } = (await import(
   new URL("../../dist/src/assembly/serve/commands.js", import.meta.url).href
 )) as typeof import("../../src/assembly/serve/commands.ts");
-const { acquireServeExclusiveLock } = (await import(
+const { acquireServeExclusiveLock, acquireServeUpLock } = (await import(
   new URL("../../dist/src/assembly/serve/backup.js", import.meta.url).href
 )) as {
+  acquireServeUpLock: (dataDir: string) => Promise<{ release(): void }>;
   acquireServeExclusiveLock: (dataDir: string) => Promise<{ release(): void }>;
 };
 const { ForgeFailure } = (await import(
@@ -64,6 +65,8 @@ const schemas: Readonly<Record<string, unknown>> = {
   "serve.restore": restoreInput,
   "serve.up": upInput,
   "serve.start": startInput,
+  "serve.status": initInput,
+  "serve.stop": initInput,
 };
 
 const targetFor = (op: string): McpCandidate => {
@@ -297,6 +300,32 @@ test("backup and restore keep who placed a hold and the restored hold can be rel
     }
   });
 }, 30_000);
+
+test.skipIf(process.platform !== "win32")(
+  "serve.up checks the startup lock before inspecting a busy sidecar",
+  async () => {
+    await withTempDir(async (root) => {
+      const dataDir = join(root, "data");
+      await seeded(dataDir);
+      const lock = await acquireServeUpLock(dataDir);
+      const sidecar = join(dataDir, "busy.sqlite-wal");
+      mkdirSync(sidecar);
+      const up = () =>
+        invoke(
+          "serve.up",
+          { dataDir, project: "proj", port: 0 },
+          { signal: AbortSignal.abort() },
+        );
+      try {
+        await expect(up()).rejects.toThrow("already starting or running");
+      } finally {
+        lock.release();
+      }
+      await expect(up()).rejects.toThrow("could not be made private");
+    });
+  },
+  30000,
+);
 
 for (const [first, second] of [
   ["serve.start", "serve.start"],
@@ -683,7 +712,7 @@ test("a newer reader is refused before switching DELETE journaling to WAL", asyn
   });
 }, 30_000);
 
-test("every Serve entry point refuses a newer reader without changing rows or schema", async () => {
+test("a newer store refuses registry operations but allows status and stop without changes", async () => {
   await withTempDir(async (root) => {
     const dataDir = join(root, "data");
     const out = join(root, "backup");
@@ -726,7 +755,19 @@ test("every Serve entry point refuses a newer reader without changing rows or sc
       "serve.backup": { dataDir, out },
       "serve.restore": { dataDir: restored, from: dataDir },
     };
-    expect(Object.keys(cases).sort()).toEqual([...foreground.keys()].sort());
+    const controls = ["serve.status", "serve.stop"];
+    expect([...Object.keys(cases), ...controls].sort()).toEqual(
+      [...foreground.keys()].sort(),
+    );
+    const entries = readdirSync(dataDir).sort();
+    for (const op of controls) {
+      expect(await invoke(op, { dataDir })).toMatchObject({
+        ok: true,
+        result: { running: false },
+      });
+      expect(readdirSync(dataDir).sort()).toEqual(entries);
+      expect(registryContents(dataDir)).toEqual(snapshot);
+    }
     for (const [op, input] of Object.entries(cases)) {
       await expect(
         invoke(op, input, { signal: AbortSignal.abort() }),

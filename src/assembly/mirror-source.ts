@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import { errorCode } from "../adapters/fs/durable-io.ts";
 import { StoreRestoringError } from "../adapters/store-sqlite/index.ts";
-import { workFamilyDeclarations } from "../blocks/work/state-families.ts";
-import { validateWorkRecord } from "../blocks/work/validation.ts";
+import { requireWorkState } from "../registration.ts";
 import { canonicalJson, isObject } from "../core/config/pointer.ts";
 import {
   assertStoreSchema,
@@ -43,7 +42,6 @@ const localMemory = words(
 const knownFamilies = new Set([
   "forge/check/runs",
   identity + "/identity",
-  ...Object.keys(workFamilyDeclarations).map((k) => work + "/" + k),
   ...[...localMemory].map((k) => memory + "/" + k),
 ]);
 
@@ -127,7 +125,11 @@ function snapshot(db: SqlDatabase, approved: Approval) {
     const revision = Number(row.revision);
     const prefix = key.split(/[:/]/, 1)[0]!;
     const label = ns + "/" + prefix;
-    const family = knownFamilies.has(label) ? label : unknownFamily(row);
+    const family =
+      knownFamilies.has(label) ||
+      (ns === work && requireWorkState().knownWorkFamily(prefix))
+        ? label
+        : unknownFamily(row);
     if (
       (ns === identity && key === "identity") ||
       (ns === "forge/check" && prefix === "runs") ||
@@ -139,7 +141,10 @@ function snapshot(db: SqlDatabase, approved: Approval) {
     }
     if (ns !== work || prefix !== "issue") refuse(family);
     const { value, updatedAt } = record(row, family);
-    if (!isObject(value) || validateWorkRecord(key, value, legacy))
+    if (
+      !isObject(value) ||
+      requireWorkState().validateWorkRecord(key, value, legacy)
+    )
       refuse(family);
     const payload: MirrorRecord = { value, updatedAt };
     const id = ns + "/" + key;

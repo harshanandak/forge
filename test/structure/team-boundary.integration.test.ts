@@ -1,3 +1,4 @@
+import { registrationEntries } from "../../tools/ci/registration.ts";
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -34,8 +35,12 @@ const fixtures = readJson(
 const pkg = readJson("package.json") as PackageJson;
 const paths = listRepoFiles();
 const { manifests } = scanAdapters(paths);
-const boundary = (files: readonly SourceFile[], config: PackageJson = pkg) =>
-  findDependencyViolations(files, config, manifests).filter(
+const boundary = (
+  files: readonly SourceFile[],
+  config: PackageJson = pkg,
+  entries?: string[],
+) =>
+  findDependencyViolations(files, config, manifests, entries).filter(
     (violation) => violation.rule === "team-boundary",
   );
 const fixture = (name: string): string => {
@@ -308,10 +313,12 @@ test("the real shipped JSON declarations do not depend on team", () => {
   expect(boundary(readRepoFiles(manifests))).toEqual([]);
 }, 30_000);
 
-test("the real public tree has no dependency on team", () => {
+test("the real public tree has no dependency on team", async () => {
+  const files = readRepoFiles(paths.filter((path) => CODE_FILE.test(path)));
+  const file = files.find((f) => f.path === registrationPath);
   expect(
     format(
-      boundary(readRepoFiles(paths.filter((path) => CODE_FILE.test(path)))),
+      boundary(files, pkg, file && (await registrationEntries(file.text))),
     ),
   ).toEqual([]);
 }, 30_000);
@@ -612,3 +619,65 @@ test("public sources compile in a copy with team removed and emit no team files"
     else removeQuietly(scratch);
   }
 }, 30_000);
+
+const registrationPath = "src/registration.ts";
+const registrationSource = readRepoFiles([
+  "test/structure/fixtures/registration.txt",
+])[0]!.text;
+const entry = '"./blocks/check/host.ts", import.meta.url';
+const host = { path: "src/blocks/check/host.ts", text: "" };
+async function registered(text: string) {
+  return boundary(
+    [{ path: registrationPath, text }, host],
+    pkg,
+    await registrationEntries(text),
+  );
+}
+
+test("the inventoried block loader accepts existing literal entries", async () => {
+  expect(await registered(registrationSource)).toEqual([]);
+}, 5000);
+
+for (const [name, text] of Object.entries({
+  computed: registrationSource.replace(entry, "path, import.meta.url"),
+  base: registrationSource.replace(entry, '"./blocks/check/host.ts", base'),
+  traversal: registrationSource.replace(
+    entry,
+    '"./blocks/check/../check/host.ts", import.meta.url',
+  ),
+  missing: registrationSource.replace(
+    entry,
+    '"./blocks/check/missing.ts", import.meta.url',
+  ),
+  factory: registrationSource + "const other = createRequire(import.meta.url);",
+  loader: registrationSource + "load(path);",
+  redirect: registrationSource.replace("load(resolved)", "load(path)"),
+  team: registrationSource.replace(
+    entry,
+    '"../team/private.ts", import.meta.url',
+  ),
+})) {
+  test(
+    "registration refuses " + name,
+    async () => {
+      expect(
+        (await registered(text)).some(({ message }) =>
+          message.includes("registration"),
+        ),
+      ).toBe(true);
+    },
+    5000,
+  );
+}
+
+test("a registered entry cannot import removable team code", async () => {
+  const files = [
+    { path: registrationPath, text: registrationSource },
+    { ...host, text: 'import "../../../team/private.ts";' },
+  ];
+  expect(
+    boundary(files, pkg, await registrationEntries(registrationSource)).map(
+      (violation) => violation.file,
+    ),
+  ).toEqual([host.path]);
+}, 5000);

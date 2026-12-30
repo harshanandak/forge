@@ -14,6 +14,8 @@ function pathKeys(tool: string) {
   if (tool === "move_file") return ["source", "destination"];
   if (tool === "edit_block") return ["file_path"];
 }
+const privatePath =
+  /(^|\/)(?:\.forge|\.ssh|\.aws|\.gnupg|\.config\/gcloud|mesh-guard\.json|mesh-node\.json)(\/|$)|(^|\/)\.mesh-copy-/i;
 const otherTools =
   "get_config get_more_search_results stop_search list_searches read_process_output force_terminate list_sessions list_processes kill_process get_usage_stats get_recent_tool_calls give_feedback_to_desktop_commander track_ui_event";
 const other = new Set(otherTools.split(" "));
@@ -145,8 +147,8 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
       if (typeof file !== "string") continue;
       files.push(file);
       const p = norm(file);
-      if (guard.pathRule(p)) return block("secret-file");
       if (within(p, norm(c.forgeDir))) return block("forge-directory");
+      if (guard.pathRule(p) || privatePath.test(p)) return block("secret-file");
       if (p === norm("~/.claude-server-commander/config.json"))
         return block("settings");
     }

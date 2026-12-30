@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "offline": { "type": "string", "enum": ["on", "off"] },
+    "send": { "type": "boolean", "x-cli-switch": true },
+    "all": { "type": "boolean", "x-cli-switch": true },
+    "discard": {
+      "type": "string",
+      "pattern": "^Q[1-9][0-9]*$",
+      "description": "Remove a reviewed local reference."
+    },
+    "maybeSent": { "type": "boolean", "x-cli-switch": true }
+  }
+}

@@ -124,7 +124,7 @@ export const firstSliceMutations: readonly FirstSliceMutation[] = [
 
   {
     file: "src/assembly/index.js",
-    from: "detectProject(detectionFiles(recorder)).observations",
+    from: "requireProject().detectProject(detectionFiles(recorder)).observations",
     to: "[]",
     mode: "detection",
     evidence: "derived npm command",

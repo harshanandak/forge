@@ -15,6 +15,7 @@ import * as attribution from "./cleanup-attribution.ts";
 import { laneRunFixtures, OWNED_PROCESS } from "./lane-run-fixture.ts";
 import {
   killOwned,
+  killWindowsTree,
   own,
   ownedRecord,
   processStartTime,
@@ -180,3 +181,18 @@ test("cleanup removes the root and reports an unreadable issue-calls file", asyn
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("Windows cleanup checks ownership after pinning a recycled id", () => {
+  let owner = "fixture";
+  const killed: string[] = [];
+  killWindowsTree(
+    42,
+    () => owner === "fixture",
+    () => Boolean(killed.push(owner)),
+    (_, task) => {
+      owner = "stranger";
+      return task();
+    },
+  );
+  expect(killed).toEqual([]);
+}, 1000);

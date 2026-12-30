@@ -1,4 +1,4 @@
-import { plainChildName } from "../../contract/file-names.ts";
+import { pathComponent, plainChildName } from "../../contract/file-names.ts";
 import {
   fchmodSync,
   closeSync,
@@ -93,13 +93,13 @@ export interface CloneFilesService {
   write(path: string, text: string, options?: CloneFileWriteOptions): void;
   remove(path: string, options?: CloneFileCondition): void;
   inspect(path: string, area?: CloneFileArea): CloneFileInspection | undefined;
-  safeLanePath?(path: string): boolean;
+  safeLanePath?(path: string, submodule?: boolean): boolean;
   temporaryIndex?(): { path: string; release(): void };
   reserveLane?(
     path: string,
     lanes: string,
   ): { owned(): boolean; abandon(): void };
-  lane(path: string, lanes: string): CloneLaneState;
+  lane(path: string, lanes: string, modulePath?: string): CloneLaneState;
   laneDiscard(
     path: string,
     lanes: string,
@@ -654,6 +654,8 @@ const laneLocal = (candidate: string): boolean =>
   !candidate
     .split(/[\\/]/)
     .some((segment) => segment === "." || segment === "..");
+const modulePart = (part: string) =>
+  pathComponent(part) && !/^\.git$/i.test(part);
 const laneRefused = (): never =>
   failure(
     "INPUT_INVALID",
@@ -1366,8 +1368,8 @@ function createCloneFilesAccess(
         size: Number(info.size),
       };
     },
-    safeLanePath(path: string) {
-      return path.split("/").every(plainChildName);
+    safeLanePath(path: string, submodule = false) {
+      return path.split("/").every(submodule ? modulePart : plainChildName);
     },
     temporaryIndex() {
       checkActive();
@@ -1409,7 +1411,7 @@ function createCloneFilesAccess(
         },
       };
     },
-    lane(path: string, lanes: string): CloneLaneState {
+    lane(path: string, lanes: string, modulePath?: string): CloneLaneState {
       checkActive();
       if (!options.read)
         failure(
@@ -1418,7 +1420,15 @@ function createCloneFilesAccess(
         );
       laneChecks(path, lanes);
       if (stat(lanes) === null) return "missing";
-      const target = laneTarget(path, lanes);
+      let target = laneTarget(path, lanes);
+      const parts = modulePath?.split("/") ?? [];
+      if (!parts.every(modulePart)) laneRefused();
+      for (const part of parts) {
+        target = join(target, part);
+        const entry = stat(target);
+        if (!entry) return "missing";
+        if (!entry.isDirectory()) return "leftover";
+      }
       const info = stat(target);
       if (info === null) return "missing";
       if (!info.isDirectory()) return "leftover";

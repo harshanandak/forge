@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import {
   createHash,
   generateKeyPairSync,
@@ -27,13 +27,9 @@ import { digest } from "../../../src/core/trust/index.ts";
 import { memory } from "../../adapters/artifact-store/memory.ts";
 
 const { signal } = new AbortController();
-const owner = { namespace: "example.org/one", project: randomUUID() };
-const others = [
-  { ...owner, namespace: "example.org/two" },
-  { ...owner, project: randomUUID() },
-];
+let owner: { namespace: string; project: string };
 const bytes = randomBytes(100);
-const asked = { ...owner, digest: digest(bytes) };
+let asked: typeof owner & { digest: string };
 let root: string;
 let state: LocalState;
 let held: ReturnType<typeof memory>;
@@ -59,16 +55,21 @@ async function put(content: Uint8Array) {
   });
   return at;
 }
-beforeEach(async () => {
+beforeAll(async () => {
   root = realpathSync.native(mkdtempSync(join(tmpdir(), "offers-")));
   state = LocalState.deviceRecords(root);
+  await state.open(true, signal);
+});
+beforeEach(async () => {
+  owner = { namespace: "example.org/one", project: randomUUID() };
+  asked = { ...owner, digest: digest(bytes) };
   held = memory();
   key = await put(bytes);
   known = new Map(["laptop", "phone", "tablet"].map((id) => [id, publicKey]));
   since = new Map([["/project v1", 1]]);
   offers = createArtifactOffers(state, () => held.store, rules);
 });
-afterEach(async () => {
+afterAll(async () => {
   await state.close();
   rmSync(root, { recursive: true, force: true });
 });
@@ -89,14 +90,22 @@ const code = (work: Promise<unknown>) =>
   );
 
 test("nobody may read before an offer, and asking creates no record", async () => {
-  expect(await allowed("laptop")).toEqual([]);
-  expect(await mine().list()).toEqual([]);
-  expect(readdirSync(root)).toEqual([]);
-  for (const devices of [[], [" "]])
-    expect(await code(mine().offer(asked.digest, key, devices))).toBe(
-      "INPUT_INVALID",
-    );
-  expect(await mine().list()).toEqual([]);
+  const emptyRoot = realpathSync.native(mkdtempSync(join(tmpdir(), "offers-")));
+  const empty = LocalState.deviceRecords(emptyRoot);
+  try {
+    offers = createArtifactOffers(empty, () => held.store, rules);
+    expect(await allowed("laptop")).toEqual([]);
+    expect(await mine().list()).toEqual([]);
+    expect(readdirSync(emptyRoot)).toEqual([]);
+    for (const devices of [[], [" "]])
+      expect(await code(mine().offer(asked.digest, key, devices))).toBe(
+        "INPUT_INVALID",
+      );
+    expect(await mine().list()).toEqual([]);
+  } finally {
+    await empty.close();
+    rmSync(emptyRoot, { recursive: true, force: true });
+  }
 }, 5000);
 
 test("an offer names its devices, grows, and is withdrawn from one device or all", async () => {
@@ -132,6 +141,10 @@ test("an offer names its devices, grows, and is withdrawn from one device or all
 
 test("another block or project cannot see, use or withdraw an offer", async () => {
   await mine().offer(asked.digest, key, ["laptop"]);
+  const others = [
+    { ...owner, namespace: "example.org/two" },
+    { ...owner, project: randomUUID() },
+  ];
   for (const other of others) {
     const block = offers.forBlock(other, signal, from);
     expect(await block.list()).toEqual([]);

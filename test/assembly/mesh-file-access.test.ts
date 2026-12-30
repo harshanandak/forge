@@ -1,0 +1,509 @@
+import { setupAccess } from "./mesh-file-access.fixture.ts";
+import { expect, test, afterEach } from "bun:test";
+import { createHash } from "node:crypto";
+import { folderPage } from "../../src/adapters/fs/durable-io.ts";
+import { join } from "node:path";
+import {
+  chmodSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { answerList, gatherList } from "../../src/assembly/mesh-list.ts";
+import { tmpdir } from "node:os";
+import { meshFiles, filePolicy } from "../../src/assembly/mesh-file-access.ts";
+import {
+  writeMeshNodeConfig,
+  writeGuard,
+} from "../../src/assembly/mesh-config.ts";
+import { validateMeshNodeConfig } from "../../src/contract/mesh-config.ts";
+const linux = test.skipIf(process.platform !== "linux");
+const linuxNonRoot = test.skipIf(
+  process.platform !== "linux" || process.getuid?.() === 0,
+);
+const folder = realpathSync.native(mkdtempSync(join(tmpdir(), "mesh-access-")));
+afterEach(() => rmSync(folder, { recursive: true, force: true }));
+const data = Buffer.from("hello");
+const hash = createHash("sha256").update(data).digest("hex");
+const setup = () => setupAccess(folder);
+test("listing alone grants no bytes and keeps the old configuration shape", async () => {
+  const { root, path, open } = setup();
+  writeFileSync(path, data);
+  await expect(open().read(path, 5242880)).rejects.toThrow();
+  await expect(open().create(path + "2", [data], 5, hash)).rejects.toThrow();
+  const saved = JSON.parse(
+    readFileSync(join(root, "mesh-node.json"), "utf8"),
+  ) as Record<string, unknown>;
+  expect(
+    Object.keys(saved).every((k) =>
+      "v files enabled role nodeId transports telemetry peers"
+        .split(" ")
+        .includes(k),
+    ),
+  ).toBe(true);
+  expect(validateMeshNodeConfig(saved).files).toBe(true);
+}, 15000);
+test("private names, traversal, blocked, approval and damaged rules refuse access", () => {
+  const { root, dir, path } = setup();
+  for (const name of [
+    root,
+    root.toUpperCase(),
+    join(dir, ".forge", "state"),
+    join(dir, "node-key.pem"),
+    dir + "/../owner/key",
+  ]) {
+    expect(() => filePolicy(root, "list_directory")(name)).toThrow();
+  }
+  for (const result of ["block", "require_approval"] as const) {
+    writeGuard(root, [
+      { field: "path", pathPrefixes: [dir], result, message: "stop" },
+    ]);
+    for (const tool of [
+      "read_file",
+      "write_file",
+      "create_directory",
+      "list_directory",
+    ] as const)
+      expect(() => filePolicy(root, tool)(path)).toThrow();
+  }
+  writeFileSync(join(root, "mesh-guard.json"), "{");
+  expect(() => filePolicy(root, "read_file")(path)).toThrow();
+}, 15000);
+linux(
+  "publishes verified bytes exclusively and refuses links and devices",
+  async () => {
+    const { path, dir, open, root } = setup();
+    const files = open(true);
+    await files.create(path, [data], 5, hash);
+    await expect(files.read(path, 4)).rejects.toThrow();
+    expect(await files.read(path, 5)).toEqual(data);
+    symlinkSync(path, path + "sym");
+    symlinkSync(root, dir + "alias", "dir");
+    linkSync(path, path + "hard");
+    for (const name of [
+      path,
+      path + "hard",
+      path + "sym",
+      dir + "alias/file",
+      "/dev/null",
+      dir,
+    ])
+      await expect(files.read(name, 5)).rejects.toThrow();
+  },
+  15000,
+);
+linux(
+  "parent replacement cannot redirect publication to the device",
+  async () => {
+    const { root, path, dir, open } = setup();
+    writeFileSync(join(root, "node-key.pem"), "secret");
+    function* swap() {
+      renameSync(dir, dir + "old");
+      symlinkSync(root, dir);
+      yield data;
+    }
+    await expect(open(true).create(path, swap(), 5, hash)).rejects.toThrow();
+    expect(existsSync(path)).toBe(false);
+    expect(readdirSync(dir + "old")).toEqual([]);
+    await expect(
+      open(true).read(join(dir, "node-key.pem"), 5),
+    ).rejects.toThrow();
+  },
+  15000,
+);
+for (const mode of [0o711, 0o300, 0o100]) {
+  (mode === 0o711 ? linux : linuxNonRoot)(
+    `listing, reading and creating work below a parent with mode ${mode.toString(8)}`,
+    async () => {
+      const { root, peer, open } = setup();
+      const parent = join(folder, "parent");
+      const below = join(parent, "below");
+      mkdirSync(below, { recursive: true, mode: 0o700 });
+      writeFileSync(join(below, "data"), data);
+      chmodSync(parent, mode);
+      try {
+        const handle = answerList(root);
+        const list = (path: string) =>
+          gatherList(
+            {
+              exchange: async (request, signal) =>
+                handle(request, peer, signal),
+            },
+            new AbortController().signal,
+            path,
+          );
+        expect(await list(below)).toMatchObject({
+          entries: [{ name: "data", kind: "file" }],
+        });
+        const files = open(true);
+        expect(await files.read(join(below, "data"), 5)).toEqual(data);
+        await files.create(join(below, "created"), [data], 5, hash);
+        expect(readFileSync(join(below, "created"))).toEqual(data);
+      } finally {
+        chmodSync(parent, 0o700);
+      }
+    },
+    15000,
+  );
+}
+for (const mode of [0o300, 0o100]) {
+  linuxNonRoot(
+    `listing a last folder with mode ${mode.toString(8)} is refused`,
+    async () => {
+      const { root, peer } = setup();
+      const target = join(folder, "unreadable");
+      mkdirSync(target, { mode: 0o700 });
+      writeFileSync(join(target, "data"), data);
+      chmodSync(target, mode);
+      try {
+        const handle = answerList(root);
+        expect(
+          await gatherList(
+            {
+              exchange: async (request, signal) =>
+                handle(request, peer, signal),
+            },
+            new AbortController().signal,
+            target,
+          ),
+        ).toEqual({ error: "Permission denied on that device." });
+      } finally {
+        chmodSync(target, 0o700);
+      }
+    },
+    15000,
+  );
+}
+linux(
+  "a parent swapped for a link during listing is still refused",
+  async () => {
+    const { root, peer } = setup();
+    const parent = join(folder, "parent");
+    const below = join(parent, "below");
+    const decoy = join(folder, "decoy");
+    mkdirSync(below, { recursive: true, mode: 0o700 });
+    mkdirSync(decoy, { mode: 0o700 });
+    writeFileSync(join(below, "data"), data);
+    writeFileSync(join(decoy, "decoy"), data);
+    const handle = answerList(root, async (at, cursor, limit, allowed) => {
+      renameSync(parent, parent + "-old");
+      symlinkSync(decoy, parent, "dir");
+      return folderPage(at, cursor, limit, allowed);
+    });
+    expect(
+      await gatherList(
+        { exchange: async (request, signal) => handle(request, peer, signal) },
+        new AbortController().signal,
+        below,
+      ),
+    ).toEqual({ error: "Permission denied on that device." });
+  },
+  15000,
+);
+linux(
+  "unusual names stay listed while private entries, guard rules and backslash access stay refused",
+  async () => {
+    const { root, dir, peer, open } = setup();
+    mkdirSync(join(dir, ".ssh"));
+    writeFileSync(join(dir, ".ssh", "id"), "secret");
+    writeFileSync(join(dir, ".ssh\\secret"), "secret");
+    writeFileSync(join(dir, "prefix\\.ssh"), "secret");
+    writeFileSync(join(dir, "guarded\\file"), "secret");
+    writeFileSync(join(dir, "back\\slash"), data);
+    writeFileSync(join(dir, "ordinary"), data);
+    writeFileSync(
+      Buffer.concat([Buffer.from(join(dir, "odd-")), Buffer.from([0x80])]),
+      data,
+    );
+    writeGuard(root, [
+      {
+        field: "path",
+        tool: "list_directory",
+        pathPrefixes: [join(dir, "guarded")],
+        result: "block",
+        message: "stop",
+      },
+    ]);
+    const handle = answerList(root);
+    const list = (path: string) =>
+      gatherList(
+        { exchange: async (request, signal) => handle(request, peer, signal) },
+        new AbortController().signal,
+        path,
+      );
+    expect(await list(dir)).toEqual({
+      entries: [
+        {
+          name: "back\\slash",
+          kind: "file",
+          size: 5,
+          modifiedMs: expect.any(Number) as number,
+        },
+        {
+          name: "odd-\\x80 [invalid UTF-8 / Forge cannot open]",
+          kind: "other",
+        },
+        {
+          name: "ordinary",
+          kind: "file",
+          size: 5,
+          modifiedMs: expect.any(Number) as number,
+        },
+      ],
+    });
+    const files = open(true);
+    await expect(files.read(join(dir, "back\\slash"), 5)).rejects.toThrow();
+    await expect(
+      files.create(join(dir, "new\\slash"), [data], 5, hash),
+    ).rejects.toThrow();
+    expect(existsSync(join(dir, "new\\slash"))).toBe(false);
+  },
+  15000,
+);
+linux(
+  "short, corrupt, interrupted, revoked and competing writes leave only the winner",
+  async () => {
+    const { root, path, dir, open, config } = setup();
+    const files = open(true);
+    await expect(files.create(path, [data], 6, hash)).rejects.toThrow();
+    await expect(files.create(path, [data], 5, "bad")).rejects.toThrow();
+    for (const action of [
+      () => {
+        throw Object.assign(new Error(), { code: "ENOSPC" });
+      },
+      () => writeMeshNodeConfig(root, { ...config, files: false }),
+      () => writeMeshNodeConfig(root, { ...config, peers: [] }),
+      () => writeFileSync(path, "winner"),
+    ]) {
+      writeMeshNodeConfig(root, config);
+      function* stream() {
+        yield data.subarray(0, 2);
+        action();
+        yield data.subarray(2);
+      }
+      await expect(files.create(path, stream(), 5, hash)).rejects.toThrow();
+    }
+    expect(readFileSync(path, "utf8")).toBe("winner");
+    expect(readdirSync(dir)).toEqual(["data"]);
+  },
+  15000,
+);
+
+test("listing filters private entries before metadata and denies the device and its aliases", async () => {
+  const { root, dir, peer, path } = setup();
+  writeFileSync(path, data);
+  writeFileSync(join(dir, "node-key.pem"), "secret");
+  writeFileSync(join(dir, "blocked"), "secret");
+
+  writeGuard(root, [
+    {
+      field: "path",
+      tool: "list_directory",
+      pathPrefixes: [join(dir, "blocked")],
+      result: "require_approval",
+      message: "stop",
+    },
+  ]);
+  const handle = answerList(root);
+  const list = (path: string) =>
+    gatherList(
+      { exchange: async (request, signal) => handle(request, peer, signal) },
+      new AbortController().signal,
+      path,
+    );
+  expect(await list(dir)).toMatchObject({
+    entries: [{ name: "data", kind: "file" }],
+  });
+  expect(await list(join(dir, "blocked"))).toEqual({
+    error: "Folder blocked by device policy.",
+  });
+  expect(await list(root)).toHaveProperty("error");
+  const alias = dir + "-alias";
+  symlinkSync(root, alias, process.platform === "win32" ? "junction" : "dir");
+  expect(await list(alias)).toHaveProperty("error");
+  writeFileSync(join(root, "mesh-guard.json"), "{");
+  expect(await list(dir)).toHaveProperty("error");
+}, 15000);
+linux(
+  "revoking listing between read chunks withholds the whole result",
+  async () => {
+    const { open, path, root, config } = setup();
+    writeFileSync(path, Buffer.alloc(1024 * 1024));
+    const pending = open(true).read(path, 5242880);
+    writeMeshNodeConfig(root, { ...config, files: false });
+    await expect(pending).rejects.toThrow();
+  },
+  15000,
+);
+linux(
+  "cleanup preserves a replacement for the unfinished file",
+  async () => {
+    const { dir, path, open } = setup();
+    function* change() {
+      yield data;
+      const temp = join(dir, readdirSync(dir)[0]!);
+      renameSync(temp, path + "old");
+      writeFileSync(temp, "replacement");
+    }
+    await expect(open(true).create(path, change(), 5, hash)).rejects.toThrow();
+    expect(existsSync(path)).toBe(false);
+    expect(
+      readFileSync(
+        join(
+          dir,
+          readdirSync(dir).find((name) => name.startsWith(".mesh-copy-"))!,
+        ),
+        "utf8",
+      ),
+    ).toBe("replacement");
+  },
+  15000,
+);
+
+test("listing through a link preserves hard links and ordinary configuration folders", async () => {
+  const { root, dir, peer, path } = setup();
+  writeFileSync(path, data);
+  linkSync(path, path + "2");
+  mkdirSync(join(dir, ".config"));
+  const alias = dir + "-link";
+  symlinkSync(dir, alias, process.platform === "win32" ? "junction" : "dir");
+  const handle = answerList(root);
+  const list = (path: string) =>
+    gatherList(
+      { exchange: async (request, signal) => handle(request, peer, signal) },
+      new AbortController().signal,
+      path,
+    );
+  for (const name of [dir, alias])
+    expect(await list(name)).toEqual(await folderPage(name, "", 512));
+}, 15000);
+linux(
+  "listing on a separate tmpfs mount matches folderPage",
+  async () => {
+    const { root, peer } = setup();
+    const dir = mkdtempSync("/dev/shm/mesh-list-");
+    try {
+      writeFileSync(join(dir, "data"), data);
+      const handle = answerList(root);
+      expect(
+        await gatherList(
+          {
+            exchange: async (request, signal) => handle(request, peer, signal),
+          },
+          new AbortController().signal,
+          dir,
+        ),
+      ).toEqual(await folderPage(dir, "", 512));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  15000,
+);
+
+const windows = test.skipIf(process.platform !== "win32");
+windows(
+  "Windows holds parents through binary reads and creates",
+  async () => {
+    const { path, dir, open } = setup();
+    const bytes = Buffer.alloc(1048576, 0xff);
+    bytes[1] = 0;
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    const files = open(true);
+    await files.create(path, [bytes], bytes.length, digest);
+    const pending = files.read(path, bytes.length);
+    expect(() => renameSync(dir, dir + "old")).toThrow();
+    expect(
+      createHash("sha256")
+        .update(await pending)
+        .digest("hex"),
+    ).toBe(digest);
+    await expect(files.read(path, bytes.length - 1)).rejects.toThrow();
+    symlinkSync(dir, dir + "alias", "junction");
+    await expect(
+      files.read(join(dir + "alias", "data"), bytes.length),
+    ).rejects.toThrow();
+    linkSync(path, path + "hard");
+    await expect(files.read(path, bytes.length)).rejects.toThrow();
+  },
+  30000,
+);
+windows(
+  "Windows rejects private aliases and ambiguous names",
+  async () => {
+    const { dir, open } = setup();
+    writeFileSync(join(dir, "node-key.pem"), data);
+    writeFileSync(join(dir, "data"), data);
+    const files = open(true);
+
+    const long = join(dir, "longer-private");
+    mkdirSync(long);
+    writeFileSync(join(long, "node-key.pem"), data);
+    const short = join(dir, "LONGER~1", "node-key.pem");
+    if (existsSync(short)) expect(readFileSync(short)).toEqual(data);
+    await expect(files.read(short, 5)).rejects.toThrow();
+    for (const name of [
+      "node-key.pem",
+      "NODE-KEY.PEM",
+      "node-key.pem::$DATA",
+      "data::$DATA",
+      "NUL",
+      "data.",
+      "data ",
+    ])
+      await expect(files.read(join(dir, name), 5)).rejects.toThrow(
+        "File access refused.",
+      );
+  },
+  15000,
+);
+function canLink() {
+  if (process.platform !== "win32") return false;
+  try {
+    symlinkSync(join(folder, "missing"), join(folder, "probe"), "file");
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EPERM") return false;
+    throw error;
+  }
+}
+test.skipIf(!canLink())(
+  "Windows refuses a file symlink",
+  async () => {
+    const { path, open } = setup();
+    writeFileSync(path, data);
+    symlinkSync(path, path + "alias", "file");
+    await expect(open(true).read(path + "alias", 5)).rejects.toThrow();
+  },
+  15000,
+);
+windows(
+  "Windows keeps a concurrent destination and honors cancellation",
+  async () => {
+    const { path, open, root, peer, dir } = setup();
+    function* race() {
+      yield data;
+      writeFileSync(path, "winner");
+    }
+    await expect(open(true).create(path, race(), 5, hash)).rejects.toThrow();
+    expect(readFileSync(path, "utf8")).toBe("winner");
+    expect(readdirSync(dir)).toEqual(["data"]);
+    writeFileSync(path, Buffer.alloc(1048576));
+    const stop = new AbortController();
+    const pending = meshFiles(root, true)(peer, stop.signal).read(
+      path,
+      1048576,
+    );
+    stop.abort();
+    await expect(pending).rejects.toThrow();
+  },
+  20000,
+);

@@ -1,6 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "properties": {},
+  "properties": {
+    "offlineEdits": {
+      "type": "string",
+      "enum": ["off", "on"],
+      "default": "off",
+      "description": "Allow offline sending on this device. Only private cloud/settings.json can enable sending."
+    }
+  },
   "additionalProperties": false
 }

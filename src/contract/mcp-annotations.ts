@@ -23,3 +23,11 @@ export const UNKNOWN_WRITE_TOOL_ANNOTATIONS: McpToolAnnotations = {
   destructiveHint: true,
   idempotentHint: false,
 };
+
+export interface McpTool {
+  readonly op: string;
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly annotations: McpToolAnnotations;
+}

@@ -127,11 +127,14 @@ function readSnapshot(
   }
   return config;
 }
-function readConfig(deviceRoot: string, live: boolean): MeshNodeConfig {
+function readConfig(
+  deviceRoot: string,
+  live: boolean,
+): MeshNodeConfig | undefined {
   const path = join(deviceRoot, file);
   try {
     const held = inspect(path);
-    if (!held) return defaultMeshNodeConfig();
+    if (!held) return;
     try {
       return readSnapshot(deviceRoot, path, held, live);
     } catch (error) {
@@ -143,17 +146,21 @@ function readConfig(deviceRoot: string, live: boolean): MeshNodeConfig {
     }
   } catch (error) {
     if (error instanceof SettingsReplaced) throw error;
-    if (errorCode(error) === "ENOENT") return defaultMeshNodeConfig();
+    if (errorCode(error) === "ENOENT") return;
     return invalidMeshConfig();
   }
 }
 export function readMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
-  return readConfig(deviceRoot, false);
+  return readConfig(deviceRoot, false) ?? defaultMeshNodeConfig();
 }
 export function readLiveMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
   for (let retries = 2; ; retries--)
     try {
-      return readConfig(deviceRoot, true);
+      const config = readConfig(deviceRoot, true);
+      if (config) return config;
+      if (process.platform !== "win32" || retries === 0)
+        return defaultMeshNodeConfig();
+      pause(5);
     } catch (error) {
       if (retries > 0) continue;
       if (error instanceof SettingsReplaced) return error.config;

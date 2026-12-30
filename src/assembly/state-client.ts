@@ -23,7 +23,7 @@ import type {
 } from "../ports/state.ts";
 import { refuse } from "../core/trust/index.ts";
 import { jsonEqual } from "../contract/schema.ts";
-import { formatComment } from "../blocks/work/comment.ts";
+import { requireWorkState } from "../registration.ts";
 
 type ClientPutOptions = PutOptions &
   Pick<WriteOptions, "readSet" | "guard"> & { readonly subject?: string };
@@ -247,7 +247,8 @@ export function createStateClient(options: {
       });
     },
     now: () => Date.now(),
-    formatComment,
+    formatComment: (base: string, entries: readonly string[]) =>
+      requireWorkState().formatComment(base, entries),
     withWriter: <T>(body: () => T) => writable().withWriter(body),
     withoutBusyWait: <T>(body: () => T) => writable().withoutBusyWait(body),
     namespaceRevision: () => owner?.namespaceRevision(namespace) ?? 0,

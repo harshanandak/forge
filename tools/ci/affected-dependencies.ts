@@ -1,3 +1,4 @@
+import { reviewedRegistration, registrationPath } from "./registration.ts";
 import { isBuiltin } from "node:module";
 import { posix, resolve } from "node:path";
 import * as ts from "typescript/unstable/ast";
@@ -530,7 +531,7 @@ function scanDependencies(
   importer: string,
   moduleDependency: (node: ts.Node | undefined) => void,
   assetDependency: (path: string | undefined) => void,
-  unsupported: () => void,
+  unsupported: (node: ts.Node) => void,
 ): void {
   const globalUrl = !mightShadow(source, "URL");
   const subprocesses = new Map<string, string>();
@@ -639,14 +640,15 @@ function scanDependencies(
       moduleDependency(node.expression);
       const specifier = literal(node.expression) ?? "";
       if (fsModule.test(specifier) || subprocessModule.test(specifier))
-        unsupported();
+        unsupported(node);
     }
     if (ts.isExportDeclaration(node)) {
       const { moduleSpecifier, exportClause: clause } = node;
       if (moduleSpecifier) moduleDependency(moduleSpecifier);
       const specifier = literal(moduleSpecifier) ?? "";
       const fromFs = fsModule.test(specifier);
-      if (!node.isTypeOnly && subprocessModule.test(specifier)) unsupported();
+      if (!node.isTypeOnly && subprocessModule.test(specifier))
+        unsupported(node);
       if (!node.isTypeOnly && (fromFs || !moduleSpecifier)) {
         const escapes =
           clause && ts.isNamedExports(clause)
@@ -662,7 +664,7 @@ function scanDependencies(
                       namespaces.get(name) === true;
               })
             : fromFs;
-        if (escapes) unsupported();
+        if (escapes) unsupported(node);
       }
       return;
     }
@@ -674,7 +676,7 @@ function scanDependencies(
       const member = name.split(".").at(-1) ?? "";
       const input = node.arguments?.[0];
       if (name === "require.resolve" && (node.arguments?.length ?? 0) > 1)
-        unsupported();
+        unsupported(node);
       else if (
         callee.kind === ts.SyntaxKind.ImportKeyword ||
         moduleLoad.has(name)
@@ -682,7 +684,7 @@ function scanDependencies(
         moduleDependency(input);
         const specifier = literal(input) ?? "";
         if (fsModule.test(specifier) || subprocessModule.test(specifier))
-          unsupported();
+          unsupported(node);
       }
       const subprocess = subprocessMethod(name);
       if (subprocess !== undefined) {
@@ -693,7 +695,7 @@ function scanDependencies(
           globalUrl,
           globalProcess,
         );
-        if (path === undefined) unsupported();
+        if (path === undefined) unsupported(node);
         else assetDependency(path);
       }
       if (readsFile(name, member) || member === "Worker")
@@ -704,7 +706,7 @@ function scanDependencies(
           literal(callee.argumentExpression) === undefined &&
           namespaces.has(expressionName(callee.expression)))
       )
-        unsupported();
+        unsupported(node);
       if (
         ts.isNewExpression(node) &&
         name === "URL" &&
@@ -723,14 +725,14 @@ function scanDependencies(
         ),
       )
     )
-      unsupported();
+      unsupported(node);
     if (
       !typeOnly &&
       (ts.isIdentifier(node) || ts.isAccessExpression(node)) &&
       isReferenceUse(reference, parent) &&
       loaderReference(node)
     )
-      unsupported();
+      unsupported(node);
     const inType = typeOnly || isTypeOnly(node);
     ts.visitEachChild(node, (child) => {
       if (ts.isOuterExpression(node) && node.expression === child)
@@ -846,6 +848,8 @@ async function scanTree(
       const configurations = [
         ...new Set([nearest, ...compilerConfigs.values()]),
       ];
+      const registered =
+        importer === registrationPath && reviewedRegistration(source);
       scanDependencies(
         source,
         importer,
@@ -872,7 +876,14 @@ async function scanTree(
           else if (paths.has(path)) edge(path, importer);
           else report(importer, "unresolved-asset");
         },
-        () => report(importer, "unsupported-loader"),
+        (node) => {
+          if (
+            !registered ||
+            node.getStart(source) < registered.start ||
+            node.end > registered.end
+          )
+            report(importer, "unsupported-loader");
+        },
       );
     }
   } finally {

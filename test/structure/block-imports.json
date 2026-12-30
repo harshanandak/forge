@@ -1,6 +1,9 @@
 {
-  "cloud/src/hosted-routing.ts": {
-    "routing": 3
+  "cloud/src/hosted-registration.ts": {
+    "cloud": 1,
+    "memory": 1,
+    "routing": 1,
+    "report": 1
   },
   "cloud/src/issue-appended.ts": {
     "work": 2
@@ -12,8 +15,6 @@
     "work": 1
   },
   "cloud/src/issue-commands.ts": {
-    "cloud": 1,
-    "memory": 1,
     "work": 3
   },
   "cloud/src/issue-comment.ts": {
@@ -50,7 +51,6 @@
     "work": 1
   },
   "cloud/src/lane-approval.ts": {
-    "memory": 1,
     "work": 2
   },
   "cloud/src/lane-commands.ts": {
@@ -61,15 +61,6 @@
   },
   "cloud/src/lane-dispatch.ts": {
     "work": 2
-  },
-  "cloud/src/mcp-blocks.ts": {
-    "cloud": 7
-  },
-  "cloud/src/mcp-feedback.ts": {
-    "report": 1
-  },
-  "cloud/src/mcp-memory.ts": {
-    "memory": 8
   },
   "cloud/src/mcp-read.ts": {
     "work": 11
@@ -118,8 +109,7 @@
     "agent-config": 1
   },
   "src/assembly/agent-config/orientation.ts": {
-    "agent-config": 3,
-    "work": 2
+    "agent-config": 3
   },
   "src/assembly/agent-config/rollback.ts": {
     "agent-config": 4
@@ -130,38 +120,8 @@
   "src/assembly/agent-config/trust-store.ts": {
     "agent-config": 2
   },
-  "src/assembly/check-budget.ts": {
-    "check": 2
-  },
-  "src/assembly/check-result.ts": {
-    "check": 1
-  },
-  "src/assembly/cloud-authority.ts": {
-    "work": 2
-  },
-  "src/assembly/cloud-lane-coordinator.ts": {
-    "work": 4
-  },
-  "src/assembly/cloud-login.ts": {
-    "cloud": 1,
-    "work": 1
-  },
-  "src/assembly/cloud-memory.ts": {
-    "work": 1
-  },
-  "src/assembly/cloud-state-client.ts": {
-    "work": 2
-  },
-  "src/assembly/context-resources.ts": {
-    "project": 1,
-    "work": 1
-  },
-  "src/assembly/doc-coverage.ts": {
-    "memory": 1
-  },
   "src/assembly/doctor-redactor.ts": {
-    "agent-config": 1,
-    "report": 1
+    "agent-config": 1
   },
   "src/assembly/first-party.ts": {
     "accounts": 1,
@@ -177,32 +137,8 @@
     "serve": 1,
     "work": 1
   },
-  "src/assembly/git-scope.ts": {
-    "work": 1
-  },
-  "src/assembly/home-checkpoint.ts": {
-    "work": 1
-  },
-  "src/assembly/home-issues.ts": {
-    "work": 1
-  },
-  "src/assembly/index.ts": {
-    "check": 2,
-    "project": 1,
-    "report": 3,
-    "work": 2
-  },
-  "src/assembly/issue-orient.ts": {
-    "work": 1
-  },
   "src/assembly/mcp-install.ts": {
     "agent-config": 1
-  },
-  "src/assembly/memory-secrets.ts": {
-    "memory": 1
-  },
-  "src/assembly/merge-outcome.ts": {
-    "check": 3
   },
   "src/assembly/mesh-config.ts": {
     "agent-config": 1
@@ -210,61 +146,16 @@
   "src/assembly/mirror-filter.ts": {
     "agent-config": 1
   },
-  "src/assembly/mirror-source.ts": {
-    "work": 2
-  },
-  "src/assembly/policy/commands.ts": {
-    "policy": 3
-  },
-  "src/assembly/project-preflight.ts": {
-    "work": 2
-  },
-  "src/assembly/providers.ts": {
-    "check": 1
-  },
-  "src/assembly/recheck.ts": {
-    "work": 1
-  },
-  "src/assembly/report-batch.ts": {
-    "report": 1
-  },
-  "src/assembly/report-capture.ts": {
-    "report": 3
-  },
-  "src/assembly/report-debug.ts": {
-    "report": 2
-  },
-  "src/assembly/report-jsonl.ts": {
-    "report": 1
-  },
-  "src/assembly/report-promote.ts": {
-    "report": 1
-  },
-  "src/assembly/report-sharing-observations.ts": {
-    "report": 3
-  },
-  "src/assembly/report-sharing-preview.ts": {
-    "report": 1
-  },
-  "src/assembly/report-tracker.ts": {
-    "report": 1
-  },
-  "src/assembly/reports.ts": {
-    "report": 2
-  },
-  "src/assembly/state-client.ts": {
-    "work": 1
-  },
-  "src/assembly/state.ts": {
-    "work": 1
-  },
   "src/assembly/stream-outbox.ts": {
     "agent-config": 1
   },
-  "src/assembly/work-map-read.ts": {
-    "work": 3
-  },
-  "src/assembly/work-map.ts": {
-    "work": 2
+  "src/registration.ts": {
+    "check": 2,
+    "cloud": 1,
+    "memory": 2,
+    "policy": 2,
+    "project": 2,
+    "report": 2,
+    "work": 12
   }
 }

@@ -1,7 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import { AGENT_MCP_TOOLS } from "../../cloud/src/clerk-mcp.ts";
-import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
+import { MEMORY_TOOLS } from "../../cloud/src/hosted-registration.ts";
 import { authorityFault } from "../../cloud/src/v3-authority.ts";
 import {
   obligationKey,
@@ -13,7 +13,7 @@ import {
   type SupersedeInput,
   type SupersedeWrite,
 } from "../../cloud/src/v3-decision-supersede.ts";
-import { decisionEffect } from "../../cloud/src/v3-memory.ts";
+import { decisionEffect } from "../../src/blocks/memory/hosted-records.ts";
 import { verifyRecordFrame } from "../../cloud/src/v3-record-transitions.ts";
 import type { Frame } from "../../cloud/src/v3-store.ts";
 

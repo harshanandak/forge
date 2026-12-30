@@ -1,5 +1,4 @@
-import { resolveFileOverlap } from "../blocks/work/file-overlap.ts";
-import { normalizeFileDeclarations } from "../blocks/work/file-declarations.ts";
+import { requireWorkReads } from "../registration.ts";
 import { escapeDisplayText } from "../contract/display-text.ts";
 import {
   boundWarnings,
@@ -108,7 +107,8 @@ function scanWarnings(
   const reasons = new Set<string>(snapshot.reasons.map(({ kind }) => kind));
   if (extraReason) reasons.add(extraReason);
   const candidate = snapshot.candidate;
-  const left = candidate && normalizeFileDeclarations(candidate);
+  const left =
+    candidate && requireWorkReads().normalizeFileDeclarations(candidate);
   if (!candidate || !left?.ok) {
     reasons.add(candidate ? "invalid-declarations" : "candidate unavailable");
     return { warnings: [incomplete([...reasons].join(", "))], omitted };
@@ -125,7 +125,7 @@ function scanWarnings(
     const other = holder.issue;
     if (other.id === candidate.id) continue;
     if (other.id.length > maxIssueId) reasons.add("invalid-issue-id");
-    const right = normalizeFileDeclarations(other);
+    const right = requireWorkReads().normalizeFileDeclarations(other);
     if (!right.ok) {
       reasons.add("invalid-declarations");
       continue;
@@ -147,7 +147,7 @@ function scanWarnings(
       reasons.add("resolution-budget");
       break;
     }
-    const result = resolveFileOverlap({
+    const result = requireWorkReads().resolveFileOverlap({
       left: left.patch,
       right: right.patch,
       trackedPaths: globWork ? paths : [],

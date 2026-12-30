@@ -1,3 +1,4 @@
+import { HOSTED_ROUTING_TABLE } from "./hosted-routing-schema.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { dropV3ReadCaches } from "./v3-read-cache.ts";
 import {
@@ -74,8 +75,8 @@ import {
   verifyRecordFrame,
 } from "./v3-record-transitions.ts";
 import { recordAlias, refusalOf } from "./v3-refusals.ts";
-import type { MemorySlot, MemoryWrite } from "./v3-memory.ts";
-import type { BlockSlot, BlockWrite } from "./v3-block.ts";
+import type { MemorySlot, MemoryWrite } from "../../src/hosted/families.ts";
+import type { BlockSlot, BlockWrite } from "../../src/hosted/families.ts";
 import type { HeadSlot, HeadWrite } from "./v3-issue-head.ts";
 import { isV3Held } from "./v3-hold.ts";
 import { bindProjectIdentity } from "./v3-project-identity.ts";
@@ -295,7 +296,7 @@ export const hasV3Root = (db: SqlDatabase): boolean => hasTable(db, ROOT);
 export const V3_TOKENS = "cloud_v3_tokens";
 export const V3_APPROVALS = "cloud_v3_approvals";
 export const V3_APPROVAL_BROWSER = "cloud_v3_approval_browser";
-export const HOSTED_ROUTING_TABLE = "cloud_hosted_routing";
+export { HOSTED_ROUTING_TABLE };
 const priorV3Tables = [
   "stream_home",
   "cloud_v3_publisher",
@@ -2662,12 +2663,14 @@ function append(
     db: SqlDatabase,
     image: V3Image,
     incarnation: string,
+    root: V3Image["root"],
   ) => void,
 ) {
   if (!batch.every(validAppendFrame))
     throw fail("INPUT_INVALID", "Invalid v3 frame");
   return db.transaction(() => {
-    const { activationDigest, coveredHead, incarnation } = readV3Root(db, seal);
+    const root = readV3Root(db, seal);
+    const { activationDigest, coveredHead, incarnation } = root;
     if (activationDigest) throw stopped();
     const last = db.get(
       `SELECT sequence FROM ${COMMITS} ORDER BY sequence DESC LIMIT 1`,
@@ -2779,7 +2782,7 @@ function append(
     });
     admitFrames(db, image, prepared);
     if (snapshotCheck !== undefined)
-      snapshotCheck(db, image, incarnation as string);
+      snapshotCheck(db, image, incarnation as string, root);
     image.stale = true;
     for (const [i, body] of bodies.entries()) {
       const sequence = head + i + 1;

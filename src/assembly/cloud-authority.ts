@@ -15,8 +15,12 @@ import { confirmWrite } from "./write-delivery.ts";
 import { pendingWrite } from "./cloud-pending-writes.ts";
 import { isIntentRequest } from "../contract/retry-key.ts";
 import { ForgeFailure } from "../contract/failure.ts";
-import { BOUND_LANES } from "../blocks/work/bound-lane-ops.ts";
-import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
+import {
+  homeUnreachable,
+  liveClaimUnavailable,
+} from "../contract/home-errors.ts";
+import { requireWorkCloud } from "../registration.ts";
+import type { BoundProject } from "../registration.ts";
 import { canonicalJson } from "../core/config/pointer.ts";
 import {
   DEFAULT_RUNTIME_LIMITS,
@@ -211,14 +215,14 @@ export function cloudRoute(
     return declared === "store.reinit" ? notServed(declared) : "local";
   if (blockId !== "forge/work") return "local";
   if (declared === "issue.orient" || declared === "issue.why") return "local";
-  if (BOUND_LANES.has(declared)) return "coordinator";
+  if (requireWorkCloud().isBoundLane(declared)) return "coordinator";
   return CLOUD_SERVED.has(declared) ? "cloud" : notServed(declared);
 }
 
 /** The input the cloud cannot serve for an operation it routes yet, refused in one shape before any request. */
 function unserved(declared: string, input: unknown): ForgeFailure | undefined {
   if (
-    BOUND_LANES.has(declared) &&
+    requireWorkCloud().isBoundLane(declared) &&
     (![
       "lane.show",
       "lane.status",
@@ -649,7 +653,7 @@ export async function selectCloud(
     }
     deps.signal?.throwIfAborted();
     const [
-      { createCloudHttp },
+      { createCloudHttp, cloudConnectionFailure },
       { createCloudLeaseClient, cloudCommandPolicy, invalidCloudInput },
     ] = await Promise.all([loadHttp(), loadLeaseClient()]);
     const budget = runtime.deadline(operation);
@@ -673,6 +677,7 @@ export async function selectCloud(
     const startedAt = clockNow();
     let result: Record<string, unknown> | undefined;
     let sent = false;
+    let connection: ReturnType<typeof cloudConnectionFailure>;
     let pending: Awaited<ReturnType<typeof pendingWrite>>;
     const expired = new Promise<never>((_resolve, reject) => {
       deadline.throwIfAborted();
@@ -731,8 +736,13 @@ export async function selectCloud(
           command: (...args) => {
             signal.throwIfAborted();
             budget.remaining();
+            const wasSent = sent;
             if (!checkpoint || args[1].op === "issue.comment") sent = true;
-            return http.command(...args);
+            return http.command(...args).catch((error: unknown) => {
+              connection = cloudConnectionFailure(error);
+              if (connection === "refused") sent = wasSent;
+              throw error;
+            });
           },
         },
         signal,
@@ -879,6 +889,19 @@ export async function selectCloud(
             ].includes(error.error.code)))
       )
         await pending.clear(issueWrite && sent ? undefined : "unconfirmed");
+      if (
+        connection &&
+        error instanceof ForgeFailure &&
+        error.error.code === "UNAVAILABLE"
+      ) {
+        if (declared.endsWith(".show")) throw new ForgeFailure(homeUnreachable);
+        if (!pending?.recovered && !sent) {
+          if (checkpoint || operation.declaration.context === "leased")
+            throw new ForgeFailure(liveClaimUnavailable);
+          if (declared === "issue.comment")
+            throw new ForgeFailure(homeUnreachable);
+        }
+      }
       if (
         !(deadline.aborted && signal.reason === deadline.reason) &&
         !(

@@ -1,23 +1,15 @@
 import type { Preflight } from "../core/runtime/index.ts";
 import type { TrackerItem } from "../generated/types.ts";
 import {
-  attachBoundLane,
-  boundLaneRead,
-  boundLaneStart,
-  boundLaneRelease,
-  boundLaneProgress,
-  type BoundProgressInput,
-  boundLaneGit,
+  requireWorkLanes,
+  requireLaneState,
+  type BoundProject,
   type BoundCommand,
-} from "../blocks/work/bound-lane.ts";
-import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
+  type BoundProgressInput,
+  type BoundLaneRecord,
+} from "../registration.ts";
 import type { LocalState } from "./state.ts";
 import type { AssemblyProviders } from "./providers.ts";
-import {
-  boundLaneKey,
-  validBoundHead,
-  writeBoundLane,
-} from "../blocks/work/bound-lane-state.ts";
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
 import { wireDeviceId } from "./wire-device.ts";
 import { ForgeFailure } from "../contract/failure.ts";
@@ -35,6 +27,8 @@ export async function readBoundLaneHead(
   worktree: string,
   signal?: AbortSignal,
 ): Promise<string> {
+  const { boundLaneGit } = requireWorkLanes();
+  const { validBoundHead } = requireLaneState();
   const timeoutMs = flight.operation.declaration.timeoutMs ?? 60000;
   const scope = {
     op: flight.request.op,
@@ -74,6 +68,14 @@ export async function coordinateLane(
     signal?: AbortSignal;
   },
 ): Promise<unknown> {
+  const {
+    attachBoundLane,
+    boundLaneRead,
+    boundLaneStart,
+    boundLaneRelease,
+    boundLaneProgress,
+  } = requireWorkLanes();
+  const { boundLaneKey, writeBoundLane } = requireLaneState();
   const { signal } = options;
   const open = async (write: boolean) => {
     const owner = await device.open(write, signal);
@@ -103,10 +105,7 @@ export async function coordinateLane(
         ],
         retry: "never",
       });
-    const save = async (
-      record: import("../blocks/work/bound-lane-state.ts").BoundLaneRecord,
-      revision: number,
-    ) =>
+    const save = async (record: BoundLaneRecord, revision: number) =>
       writeBoundLane(
         (await open(true))!.client("forge/work", flight.request.context.actor!),
         project,

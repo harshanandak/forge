@@ -292,6 +292,7 @@ export function openCloudFiles(
   security?: DeviceFileChecks,
   /** Inspection only: the folder is verified, never rewritten. `native` stands in for the Windows calls. */
   inspect?: { readonly native?: (() => PrivateFiles) | undefined },
+  repairSettings = false,
 ): DeviceFiles {
   if (home === undefined || home === "")
     throw new ForgeFailure({
@@ -323,7 +324,18 @@ export function openCloudFiles(
           },
         }
       : undefined);
-  return createDeviceFiles(home, host, "cloud", processStartTime);
+  function owned(path: string) {
+    if (security) return security.file(path);
+    if (!host) return;
+    try {
+      return host.file(path);
+    } catch {
+      const acl = native();
+      if (acl.owner(path) !== acl.sid) throw integrity();
+    }
+  }
+  const repair = repairSettings ? owned : undefined;
+  return createDeviceFiles(home, host, "cloud", processStartTime, repair);
 }
 
 /** Parse and check the Worker's credential string; the token is never quoted in a failure. */
@@ -821,6 +833,7 @@ export function credentialStore(
     strict = false,
     heal = false,
     warnOnRepair = false,
+    applied?: (name: string) => void,
   ): States {
     const valid: States = {};
     let read = false;
@@ -842,6 +855,7 @@ export function credentialStore(
         Object.hasOwn(all, change.name) &&
         fingerprint(all[change.name]!) === change.fingerprint
       ) {
+        applied?.(change.name);
         if (change.state === null) delete file.entries[change.name];
         else file.entries[change.name] = change.state;
       }
@@ -873,6 +887,14 @@ export function credentialStore(
           reportInvalid("Discarded damaged device renewal state.");
         return valid;
       }
+      if (strict && !read)
+        throw new ForgeFailure({
+          code: "ACCOUNT_INTEGRITY",
+          message: "Could not read renewals.json.",
+          retry: "never",
+          repair:
+            "Restore read access to ~/.forge/cloud/renewals.json and retry.",
+        });
       if (strict) throw integrity();
       reportInvalid(
         "Device renewal state unavailable. Reconnect with a keyed mint.",
@@ -961,7 +983,7 @@ export function credentialStore(
       const secret = enrollment?.privateKey
         ? JSON.stringify([entry.token, enrollment.privateKey])
         : entry.token;
-      if (enrollment) staged?.push(name);
+      staged?.push(name);
       const put = await handleStore.set(name, secret);
       if (unavailableOf(put)) return undefined;
       const back = await handleStore.get(name);
@@ -1005,8 +1027,26 @@ export function credentialStore(
   > {
     const nextCredentials = await referenced(credentials, staged);
     if (nextCredentials === undefined) return undefined;
-    const nextProjects = await referenced(projects);
+    const nextProjects = await referenced(projects, staged);
     if (nextProjects === undefined) return undefined;
+    if (
+      Object.entries(previousCredentials).some(
+        ([name, entry]) =>
+          nextCredentials[name] &&
+          entry.token !== nextCredentials[name].token &&
+          inlineCloudToken(entry.token, entry.id),
+      )
+    ) {
+      let applied: string | undefined;
+      const states = renewals(loadAll(), true, true, false, (name) => {
+        applied = name;
+      });
+      if (
+        applied &&
+        previousCredentials[applied]?.token !== nextCredentials[applied]?.token
+      )
+        writeStates(states);
+    }
     const keep = new Set([
       ...refHandles(nextCredentials),
       ...refHandles(nextProjects),
@@ -1065,16 +1105,32 @@ export function credentialStore(
     await dropStaged(names);
   }
 
-  async function dropStaged(names: readonly string[]): Promise<void> {
+  async function dropStaged(
+    names: readonly string[],
+    fresh = false,
+    checkProjects = true,
+  ): Promise<void> {
     if (handleStore === undefined || !names.length) return;
     let used: Set<string>;
     try {
       const all = loadAll();
-      const projectsText = files.read(PROJECT_CREDENTIAL_FILE);
+      const projectsText = checkProjects
+        ? files.read(PROJECT_CREDENTIAL_FILE)
+        : undefined;
       const projects =
         projectsText === undefined ? {} : parseProjectFile(projectsText);
-      const states = renewals(all, true);
       used = new Set([...refHandles(all), ...refHandles(projects)]);
+      let states: States;
+      try {
+        states = renewals(all, true);
+      } catch {
+        const owners = new Set(Object.values(all).map((entry) => entry.id));
+        for (const name of names) {
+          const id = TOKEN_REFERENCE.exec(HANDLE_HEAD + name)?.[1];
+          if (!fresh && (!id || owners.has(id))) used.add(name);
+        }
+        states = {};
+      }
       for (const [name, state] of Object.entries(states)) {
         const handle =
           state.pending === undefined
@@ -1329,24 +1385,36 @@ export function credentialStore(
     },
     async snapshot(key, device, id) {
       const all = load();
-      const { resolveStoredCredential } = await import("./cloud-credential.ts");
+      const { resolveChangingCredential } =
+        await import("./cloud-credential.ts");
       const entries: CredentialSnapshotEntry[] = [];
-      for (const [name, entry] of matching(all, {
+      const target = {
         identity: key.identity,
         project: key.project,
         device,
         id,
-      })) {
+      };
+      for (const [name, entry] of matching(all, target)) {
         let resolved: string | undefined;
+        let stored = entry;
+        let first = true;
         try {
-          resolved = (await resolveStoredCredential(entry, options.handles))
-            .token;
+          resolved = (
+            await resolveChangingCredential(() => {
+              const next = first
+                ? entry
+                : matching(load(), target).find(([k]) => k === name)?.[1];
+              first = false;
+              if (next) stored = next;
+              return next;
+            }, options.handles)
+          ).token;
         } catch {
           resolved = undefined;
         }
         entries.push({
           key: name,
-          token: entry.token,
+          token: stored.token,
           ...(resolved === undefined ? {} : { resolved }),
         });
       }
@@ -1437,7 +1505,7 @@ export function credentialStore(
           committed = true;
           await bestEffortCleanup(prepared.superseded);
         } finally {
-          if (!committed) await dropStaged(staged);
+          if (!committed) await dropStaged(staged, true);
         }
       });
     },
@@ -1703,6 +1771,7 @@ export function credentialStore(
       }
       const staged: string[] = [];
       let committed = false;
+      let projectWriteAttempted = false;
       try {
         const prepared = await prepareMigration(
           next,
@@ -1793,6 +1862,7 @@ export function credentialStore(
             projectsReadable &&
             previousProjectsText !== undefined
           ) {
+            projectWriteAttempted = true;
             writeProjects(
               previousProjectsText,
               prepared.projects,
@@ -1840,7 +1910,7 @@ export function credentialStore(
           await bestEffortCleanup(prepared.superseded);
         return bound;
       } finally {
-        if (!committed) await dropStaged(staged);
+        if (!committed) await dropStaged(staged, true, projectWriteAttempted);
       }
     });
   }

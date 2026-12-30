@@ -37,6 +37,14 @@ The server does not send the token's expiry, so none is stored or shown. `forge 
 `configured`: it reports what is saved on this device and does not contact the server. Run
 `forge issue list` to check the connection. `forge remote disconnect` removes it and stops any tunnel supervisor.
 
+Offline edits default to off. Run `forge remote edits --offline on` on this device.
+Run `forge remote edits --send` for one pass to the connected Home.
+Run `forge remote edits --offline off` to stop sending and keep saved edits.
+Run `forge remote edits --text` to review local references, or add `--all` for earlier Homes.
+After checking the destination, `forge remote edits --discard Q1` removes the local entry.
+If an attempt may have reached Home, check there first and add `--maybe-sent` to discard.
+Discarding a confirmation leaves the delivered edit at Home.
+
 Dump allows 12 days overall. If interrupted, the server is unchanged. Discard any folder marked `.incomplete` and retry in a new folder. Adjust `operationTimeouts["cloud.remote-dump"]` in milliseconds within `runtime.timeoutMs` if needed.
 
 Restore allows 12 days overall. An interruption leaves local pages unchanged. Check server status before restarting at page 0 because the last page may have committed. Adjust `operationTimeouts["cloud.remote-restore"]` in milliseconds within `runtime.timeoutMs` if needed.

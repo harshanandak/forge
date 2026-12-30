@@ -1,3 +1,4 @@
+import { requireWorkState } from "../registration.ts";
 import { storeRoot } from "../adapters/store-sqlite/caller.ts";
 import { basename, dirname, join } from "node:path";
 import { closeSync, existsSync } from "node:fs";
@@ -536,10 +537,7 @@ export class LocalState {
     let verifiedExisting = false;
     const clock = { now: () => Date.now() };
     let result: Awaited<ReturnType<StorePort["open"]>> | undefined;
-    const pendingFamilies = write
-      ? import("../blocks/work/state-families.ts")
-      : undefined;
-    if (pendingFamilies) void pendingFamilies.catch(() => undefined);
+    const families = write ? requireWorkState().localEvidenceFamilies : [];
     if (this.#deviceRecords) {
       const strictRead = !write && this.#strictDeviceRead;
       result = await openDeviceRecordStore(
@@ -608,9 +606,6 @@ export class LocalState {
       });
     }
     try {
-      const families = pendingFamilies
-        ? (await pendingFamilies).localEvidenceFamilies
-        : [];
       signal?.throwIfAborted();
       if (!write) assertReadable(result.handle.value, this.#requireSchema);
       const owner = new StateOwner(result.handle.value, clock, families);

@@ -3,7 +3,7 @@ import {
   FEEDBACK_TOOL,
   submitFeedback,
   type SubmitFeedbackRequest,
-} from "../../cloud/src/mcp-feedback.ts";
+} from "../../cloud/src/hosted-registration.ts";
 
 setDefaultTimeout(30_000);
 

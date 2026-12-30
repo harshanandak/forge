@@ -20,19 +20,21 @@ Agents: use `forge <noun> <verb> --help --json` or `forge catalog describe <noun
 
 Runbook: [docs/workflows/README.md](docs/workflows/README.md).
 
-| Need                          | Run                                              |
-| ----------------------------- | ------------------------------------------------ |
-| Record help after build       | `bun tools/workflows/help-fingerprints.ts`       |
-| Gate before `git push`        | `bun tools/workflows/pr-preflight.ts`            |
-| Open PR gate and review state | `bun tools/workflows/ci-drain.ts`                |
-| Cancel superseded CI runs     | `bun tools/workflows/ci-drain.ts --cancel-stale` |
-| Group failures in CI logs     | `bun tools/workflows/ci-failures.ts <logs>`      |
+| Need            | Run                                              |
+| --------------- | ------------------------------------------------ |
+| Record help     | `bun tools/workflows/help-fingerprints.ts`       |
+| Pre-push gate   | `bun tools/workflows/pr-preflight.ts`            |
+| PR checks       | `bun tools/workflows/ci-drain.ts`                |
+| Review ready    | `bun tools/workflows/review-ready.ts`            |
+| List findings   | `bun tools/workflows/review-findings.ts`         |
+| Cancel stale CI | `bun tools/workflows/ci-drain.ts --cancel-stale` |
+| Group failures  | `bun tools/workflows/ci-failures.ts <logs>`      |
 
 Script recurring friction or >2x speedups in `tools/workflows/` and list here in the same PR.
 
 ## Standards
 
-Read [CODING_STANDARDS.md](CODING_STANDARDS.md) before writing or reviewing code, adding a dependency or test, or retiring something. Most rules are guarded in `test/structure`.
-Review guidelines: check every diff against [docs/review-guidelines.md](docs/review-guidelines.md).
+Read [CODING_STANDARDS.md](CODING_STANDARDS.md) before code, review, dependencies, tests or retirement. Guards in `test/structure`.
+Check every diff against [review guidelines](docs/review-guidelines.md).
 Context Docs live in `docs/context/` (frontmatter schema `schemas/context-doc.json`).
 Index and orient packet library: `src/blocks/work/context-docs/`.

@@ -2,10 +2,7 @@ import { nodeConfigFiles, resolveIn } from "../adapters/fs/index.ts";
 import { relative, sep, isAbsolute } from "node:path";
 import { cloudBinding } from "./cloud-binding.ts";
 import { LocalState } from "./state.ts";
-import {
-  boundLaneKey,
-  readBoundLane,
-} from "../blocks/work/bound-lane-state.ts";
+import { requireLaneState } from "../registration.ts";
 import { projectManifestRoot, type GitScope } from "./providers.ts";
 
 import { reopenGitScope } from "./saved-git-scope.ts";
@@ -25,6 +22,7 @@ export async function deviceGitScope(
       return reopenGitScope(root, explicit);
     const owner = await device.open(false);
     const target = resolveIn(projectManifestRoot(root), ".", "follow");
+    const { boundLaneKey, readBoundLane } = requireLaneState();
     const prefix = boundLaneKey(binding);
     let saved: GitScope | undefined;
     for (const row of owner?.list("forge/work", prefix) ?? []) {

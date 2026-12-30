@@ -1,3 +1,7 @@
+import {
+  request,
+  valueOf,
+} from "../../src/assembly/remote-migrate-protocol.ts";
 import { createHash } from "node:crypto";
 import {
   deviceRootOverride,
@@ -27,7 +31,8 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { freePort } from "../serve/support.ts";
+import { Registry } from "../../src/serve/registry.ts";
+import { freePort, makeDatabase } from "../serve/support.ts";
 import { commandReply } from "./command-reply.fixture.ts";
 import { spawnCapture } from "../spawn-capture.ts";
 import { killOwned, processStartTime } from "../tools/owned-process.ts";
@@ -71,6 +76,56 @@ test("client failure waits for the sibling and preserves the first error", async
   expect(events).toEqual(["sibling", "teardown"]);
 }, 1000);
 
+function cliSession(cwd: string, env: NodeJS.ProcessEnv) {
+  const child = spawn(
+    "node",
+    [resolve(import.meta.dirname, "sync-cli.fixture.ts")],
+    {
+      cwd,
+      env,
+      stdio: "pipe",
+      windowsHide: true,
+    },
+  );
+  const closed = once(child, "close");
+  const lines = createInterface({ input: child.stdout })[
+    Symbol.asyncIterator
+  ]();
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  return {
+    async run(args: string[]) {
+      const timer = setTimeout(() => child.kill(), 10_000);
+      try {
+        stderr = "";
+        child.stdin.write(JSON.stringify(args) + "\n");
+        let stdout = "";
+        for (;;) {
+          const line = await lines.next();
+          if (line.done) throw new Error("CLI exited: " + stderr);
+          if (line.value.startsWith("exit ")) {
+            return commandReply(args, {
+              stdout,
+              stderr,
+              status: Number(line.value.slice(5)),
+              signal: null,
+              error: null,
+            });
+          }
+          stdout += line.value + "\n";
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    async close() {
+      child.kill();
+      await closed;
+    },
+  };
+}
 function profile(dir: string, name: string, blocks: string[]) {
   const cwd = join(dir, name);
   const home = join(dir, name + "-home");
@@ -102,7 +157,14 @@ function profile(dir: string, name: string, blocks: string[]) {
     FORGE_DAEMON: "0",
     FORGE_CLOUD_REPLY_REFRESH_DISABLE: "1",
   };
+  let session: ReturnType<typeof cliSession> | undefined;
   async function run(args: string[], input?: string) {
+    if (
+      session &&
+      args[0] !== "remote" &&
+      env.FORGE_CLOUD_REPLY_REFRESH_DISABLE === "1"
+    )
+      return session.run(args);
     const out = await spawnCapture("node", [bin, ...args], {
       cwd,
       env,
@@ -125,6 +187,8 @@ function profile(dir: string, name: string, blocks: string[]) {
     home,
     run,
     call,
+    open: () => (session ??= cliSession(cwd, env)),
+    close: () => session?.close(),
     issue: (verb: string, input: object = {}) =>
       call(["issue", verb, "--input", JSON.stringify(input)]),
   };
@@ -328,6 +392,7 @@ async function observeDelivery(
 test("two isolated CLI clients share issues and project memory through a restarted loopback serve", async () => {
   const dir = mkdtempSync(join(homedir(), "forge-sync-"));
   let host: ChildProcess | undefined;
+  const clients: ReturnType<typeof profile>[] = [];
   async function stop() {
     if (!host || host.exitCode !== null || host.signalCode !== null) return;
     const exited = once(host, "close");
@@ -340,6 +405,7 @@ test("two isolated CLI clients share issues and project memory through a restart
       profile(dir, "alpha", ["work", "cloud", "memory"]),
       profile(dir, "bravo", ["work", "cloud", "memory"]),
     ] as const;
+    clients.push(a, b);
     const port = await freePort();
     const origin = "http://127.0.0.1:" + port;
     const fake = entry(Date.now(), {
@@ -385,10 +451,21 @@ test("two isolated CLI clients share issues and project memory through a restart
       };
     `,
     );
-    const data = ["--data-dir", join(dir, "data")];
-    const admin = (...args: string[]) => h.call(["serve", ...args, ...data]);
-    await admin("init");
-    await admin("register", "--project", project);
+    const dataDir = join(dir, "data");
+    mkdirSync(dataDir, { mode: 0o700 });
+    const db = makeDatabase(join(dataDir, "serve-meta.sqlite"));
+    let adminToken: string;
+    try {
+      const registry = new Registry(db);
+      adminToken = registry.init();
+      registry.register(
+        project,
+        join(dataDir, project + ".sqlite"),
+        Date.now(),
+      );
+    } finally {
+      db.close();
+    }
     async function start() {
       host = spawn(
         "node",
@@ -398,7 +475,8 @@ test("two isolated CLI clients share issues and project memory through a restart
           bin,
           "serve",
           "start",
-          ...data,
+          "--data-dir",
+          dataDir,
           "--port",
           String(port),
         ],
@@ -416,19 +494,23 @@ test("two isolated CLI clients share issues and project memory through a restart
     }
     await start();
     let tokenId = "";
-    for (const c of [a, b]) {
-      const minted = await admin(
-        "device",
-        "mint",
-        "--project",
-        project,
-        "--device",
-        c.env.FORGE_DEVICE_ID,
-        "--session",
-        c.env.FORGE_SESSION,
-        "--ttl-ms",
-        "7200000",
+    const post = async (route: string, body: object) =>
+      valueOf(
+        await request(
+          { origin, project, adminToken },
+          fetch,
+          AbortSignal.timeout(10_000),
+          route,
+          "POST",
+          JSON.stringify(body),
+        ),
       );
+    async function connect(c: typeof a) {
+      const minted = await post("devices", {
+        device: c.env.FORGE_DEVICE_ID,
+        session: c.env.FORGE_SESSION,
+        ttlMs: 7200000,
+      });
       if (typeof minted["token"] !== "string")
         throw new Error("Missing device credential");
       if (c === b) tokenId = String(minted["id"]);
@@ -437,6 +519,7 @@ test("two isolated CLI clients share issues and project memory through a restart
         minted["token"],
       );
     }
+    await settleClients([connect(a), connect(b)]);
     expect(snapshot()).toEqual(before);
     const connectedRoot = a.env.FORGE_DEVICE_ROOT;
     a.env.FORGE_DEVICE_ROOT = join(dir, "empty-device");
@@ -446,12 +529,14 @@ test("two isolated CLI clients share issues and project memory through a restart
     );
     expect(readdirSync(join(a.cwd, ".forge"))).not.toContain("state.sqlite");
     a.env.FORGE_DEVICE_ROOT = connectedRoot;
-    const id = String(
-      (await a.issue("create", { title: "Amber", kind: "task" }))["id"],
-    );
-    const other = String(
-      (await b.issue("create", { title: "Indigo", kind: "task" }))["id"],
-    );
+    a.open();
+    b.open();
+    const [amber, indigo] = await settleClients([
+      a.issue("create", { title: "Amber", kind: "task" }),
+      b.issue("create", { title: "Indigo", kind: "task" }),
+    ]);
+    const id = String(amber["id"]);
+    const other = String(indigo["id"]);
     async function received(reader: typeof a, id: string, title: string) {
       expect((await reader.issue("list"))["items"]).toContainEqual(
         expect.objectContaining({ id, title }),
@@ -546,7 +631,7 @@ test("two isolated CLI clients share issues and project memory through a restart
       await observeRefresh(b, a, port, String(detached["id"]));
     }
     await observeDelivery(a, b, origin, away, () =>
-      admin("device", "revoke", "--project", project, "--id", tokenId),
+      post("revoke", { id: tokenId }),
     );
     const denied = await b.run(["issue", "create", "--title", "Denied"]);
     expect(denied.ok ? "accepted" : denied.error.code).toBe("AUTH_REVOKED");
@@ -555,6 +640,7 @@ test("two isolated CLI clients share issues and project memory through a restart
     expect(readdirSync(dir)).not.toContain("leak");
   } finally {
     await stop();
+    await settleClients(clients.map((client) => client.close()));
     rmSync(dir, { recursive: true, force: true });
   }
 }, 55000);

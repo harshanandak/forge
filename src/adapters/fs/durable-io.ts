@@ -22,6 +22,8 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
+  statSync,
+  realpathSync,
   statfsSync,
   unlinkSync,
   writeFileSync,
@@ -859,6 +861,9 @@ export function removeSameEntry(path: string, held: BigIntStats): boolean {
 export const linuxLocalFilesystems: ReadonlySet<number> =
   localPosixAclFilesystems;
 
+export const canonicalPath = (path: string): string =>
+  realpathSync.native(path);
+const LINUX_O_PATH = 0o10000000;
 export const linuxDeviceFs = {
   supported: (): boolean =>
     [
@@ -868,10 +873,7 @@ export const linuxDeviceFs = {
       constants.O_NOCTTY,
     ].every((flag) => !!flag),
   openDir: (path: string): number =>
-    openSync(
-      path,
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-    ),
+    openSync(path, LINUX_O_PATH | constants.O_DIRECTORY | constants.O_NOFOLLOW),
   openChild: (path: string): number =>
     openSync(
       path,
@@ -999,6 +1001,7 @@ export async function folderPage(
   folder: string,
   after: string,
   limit: number,
+  allowed?: (name: string) => boolean,
 ): Promise<{ entries: FolderEntry[]; cursor?: string }> {
   let kinds: Promise<import("node:fs").Dirent[]> | undefined;
   const found = (await readdir(folder, { encoding: "buffer" }))
@@ -1013,7 +1016,7 @@ export async function folderPage(
         );
       return { name: escaped + " [invalid UTF-8 / Forge cannot open]" };
     })
-    .filter(({ name }) => name > after)
+    .filter(({ name }) => name > after && (!allowed || allowed(name)))
     .sort((a, b) => (a.name < b.name ? -1 : 1));
   const entries = await Promise.all(
     found.slice(0, limit).map(async (item): Promise<FolderEntry> => {
@@ -1036,4 +1039,107 @@ export async function folderPage(
     entries,
     ...(found.length > limit && { cursor: found[limit - 1]!.name }),
   };
+}
+
+export const openWindowsRead = (path: string): number => openSync(path, "r");
+async function* interruptible(
+  source: AsyncIterable<Uint8Array>,
+  signal: AbortSignal,
+) {
+  const iterator = source[Symbol.asyncIterator]();
+  let done = false;
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const stopped = Promise.withResolvers<never>();
+      const abort = () => stopped.reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      let step;
+      try {
+        step = await Promise.race([iterator.next(), stopped.promise]);
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
+      if (step.done) {
+        done = true;
+        return;
+      }
+      yield step.value;
+    }
+  } finally {
+    if (!done) {
+      const closing = iterator.return?.();
+      if (signal.aborted) void closing?.catch(() => {});
+      else await closing;
+    }
+  }
+}
+
+export async function writeVerified(
+  target: string,
+  source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
+  bytes: number,
+  sha256: string,
+  check: () => void,
+  guard?: {
+    directory(path: string, created: boolean): void;
+    file(path: string): void;
+    holdDirectory?(path: string): () => void;
+  },
+  signal?: AbortSignal,
+): Promise<void> {
+  const parent = dirname(target);
+  const info = statSync(parent);
+  const refused = new Error("File creation refused.");
+  if (process.platform !== "win32") {
+    if (info.uid !== process.getuid?.()) throw refused;
+    if (info.mode & 0o022)
+      throw Object.assign(refused, { code: "writableParent" });
+  }
+  const stage = join(parent, ".mesh-copy-" + randomUUID());
+  const windows = process.platform === "win32";
+  const temp = windows ? join(stage, "data") : stage;
+  let folder: BigIntStats | undefined;
+  let release: (() => void) | undefined;
+  let fd: number | undefined;
+  try {
+    if (windows) {
+      if (!guard?.holdDirectory) throw refused;
+      mkdirSync(stage, 0o700);
+      folder = lstatSync(stage, { bigint: true });
+      release = guard.holdDirectory(stage);
+      guard.directory(stage, true);
+      if (!sameEntry(inspect(stage), folder) || readdirSync(stage).length)
+        throw refused;
+    }
+    fd = createPrivateFile(temp, false);
+    if (windows) guard!.file(temp);
+    const hash = createHash("sha256");
+    let total = 0;
+    const chunks =
+      signal && Symbol.asyncIterator in source
+        ? interruptible(source, signal)
+        : source;
+    for await (const chunk of chunks) {
+      check();
+      total += chunk.length;
+      if (total > bytes || writeSync(fd, chunk) !== chunk.length) throw refused;
+      hash.update(chunk);
+    }
+    if (total !== bytes || hash.digest("hex") !== sha256) throw refused;
+    fsyncSync(fd);
+    check();
+    const held = linuxDeviceFs.fstat(fd);
+    if (!sameEntry(inspect(temp), held) || held.nlink !== 1n) throw refused;
+    publishExclusive(temp, target);
+  } finally {
+    try {
+      if (fd !== undefined && removeSameEntry(temp, linuxDeviceFs.fstat(fd)))
+        syncParentDirectory(target);
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+      release?.();
+      if (folder && sameEntry(inspect(stage), folder)) rmdirSync(stage);
+    }
+  }
 }

@@ -1,8 +1,19 @@
 import { test, expect } from "bun:test";
 import { Database } from "bun:sqlite";
-import { spawn, type ChildProcess } from "node:child_process";
+import { powerShellArgs } from "../powershell.ts";
+import {
+  processStartTime,
+  whileWindowsIdIsHeld,
+} from "../tools/owned-process.ts";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { replyCacheOriginRefresherLockPath } from "../../src/adapters/store-sqlite/reply-cache.ts";
@@ -13,12 +24,29 @@ import { CLOUD_REPLY_REFRESH_HOT_WINDOW_MS } from "../../src/assembly/cloud-refr
 import { bin, profile, project } from "./sync-client.fixture.ts";
 import { syncProxy } from "./live-sync-proxy.fixture.ts";
 
-async function stopRefresher(lock: string) {
+function refresherOwner(lock: string) {
   if (!existsSync(lock)) return;
-  const marker = readdirSync(lock).find((name) =>
+  return readdirSync(lock).find((name) =>
     /^owner-[1-9]\d*-[a-f0-9-]{36}$/.test(name),
   );
-  if (!marker) throw new Error("Missing refresher owner");
+}
+
+async function stopRefresher(lock: string, owner: string | undefined) {
+  const markers = new Set(
+    [owner, refresherOwner(lock)].filter((name) => name !== undefined),
+  );
+
+  if (!markers.size && existsSync(lock))
+    throw new Error("Missing refresher owner");
+  const results = await Promise.allSettled(
+    [...markers].map((marker) => stopOwner(lock, marker)),
+  );
+  for (const result of results) {
+    if (result.status === "rejected") throw result.reason;
+  }
+}
+
+async function stopOwner(lock: string, marker: string) {
   const pid = Number(marker.split("-")[1]);
   const gone = () => {
     try {
@@ -29,7 +57,33 @@ async function stopRefresher(lock: string) {
       throw error;
     }
   };
-  if (!gone()) process.kill(pid, "SIGKILL");
+  if (!existsSync(join(lock, marker))) {
+    await until("detached refresher exit", gone, 3000);
+    return;
+  }
+  if (process.platform === "win32") {
+    whileWindowsIdIsHeld(pid, () => {
+      const started = processStartTime(pid)?.split(":")[1];
+      const path = join(lock, marker);
+      if (!started || !existsSync(path)) return false;
+      const created = statSync(path, { bigint: true }).birthtimeNs;
+      const epoch = 116444736000000000n;
+      if ((BigInt(started) - epoch) * 100n > created) return false;
+      const query = `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`;
+      const result = spawnSync("powershell.exe", powerShellArgs(query), {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 3000,
+      });
+      return (
+        result.status === 0 &&
+        result.stdout.includes(join("bin", "cloud-reply-refresher.js")) &&
+        existsSync(path) &&
+        !gone() &&
+        process.kill(pid, "SIGKILL")
+      );
+    });
+  } else if (!gone()) process.kill(pid, "SIGKILL");
   await until("detached refresher exit", gone, 3000);
 }
 
@@ -38,6 +92,7 @@ test("built CLI refresher receives a push, replays one missed change and loses a
   const dir = mkdtempSync(join(tmpdir(), "forge-sync-"));
   let proxy: ReturnType<typeof syncProxy> | undefined;
   let lock = "";
+  let owner: string | undefined;
   let host: ChildProcess | undefined;
   async function stop() {
     if (!host || host.exitCode !== null || host.signalCode !== null) return;
@@ -131,6 +186,8 @@ test("built CLI refresher receives a push, replays one missed change and loses a
       () => events.join().includes("replay,fetch"),
       6000,
     );
+    owner = refresherOwner(lock);
+    expect(owner).toBeDefined();
     const files = cacheFiles();
     expect(files).toHaveLength(1);
     const db = new Database(join(folder, files[0]!), { readonly: true });
@@ -208,7 +265,7 @@ test("built CLI refresher receives a push, replays one missed change and loses a
     }
   } finally {
     try {
-      await stopRefresher(lock);
+      await stopRefresher(lock, owner);
     } finally {
       await proxy?.stop();
       await stop();

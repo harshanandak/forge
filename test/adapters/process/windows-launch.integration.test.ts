@@ -1,10 +1,11 @@
 // [integration] The Windows launcher starts a command inside its job and builds what Node's spawn builds.
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  waitForJson,
   corpus,
   fixturePath,
   grandchildScenario,
@@ -16,6 +17,21 @@ import {
   type Echo,
   type GrandchildReport,
 } from "./windows-launch.fixture.ts";
+
+import {
+  asNativeFunction,
+  openWindowsJob,
+  windowsJobHandle,
+  windowsNativeFoundation,
+} from "../../../src/adapters/process/windows-job.ts";
+import {
+  launchInJob,
+  closeLaunchedProcess,
+} from "../../../src/adapters/process/windows-launch.ts";
+import {
+  isRunning,
+  waitUntilGone,
+} from "../../node-fixtures/process/liveness.ts";
 
 const windows = process.platform === "win32";
 const dir = windows
@@ -82,6 +98,107 @@ function expectRefused(report: ReturnType<typeof relativeScenario>): void {
 }
 
 describe.skipIf(!windows)("windows launcher", () => {
+  for (const scenario of ["breakaway", "contained", "nested", "persistent"]) {
+    const breakaway = scenario !== "contained";
+    const persistent = scenario === "persistent";
+    const nested = scenario === "nested" || persistent;
+    test(
+      persistent
+        ? "a detached Home survives both jobs closing without warning when the outer job allows survival"
+        : nested
+          ? "a detached handoff warns and dies with the outer job after leaving the inner job"
+          : breakaway
+            ? "a detached handoff survives a breakaway job closing"
+            : "a detached handoff reports containment and dies with the Forge job",
+      async () => {
+        const job = openWindowsJob({
+          cleanupTimeoutMs: 5000,
+          pollIntervalMs: 25,
+        });
+        const outer = nested
+          ? openWindowsJob({ cleanupTimeoutMs: 5000, pollIntervalMs: 25 })
+          : undefined;
+        const file = join(dir, scenario + ".json");
+        const ready = file + ".ready";
+        let pid: number | undefined;
+        try {
+          if (breakaway) {
+            const { kernel32, koffi } = windowsNativeFoundation();
+            const setLimits = asNativeFunction<
+              [bigint, number, Buffer, number],
+              number
+            >(
+              kernel32.func("__stdcall", "SetInformationJobObject", "int", [
+                "void *",
+                "int",
+                "void *",
+                "uint32_t",
+              ]),
+            );
+            const limits = Buffer.alloc(
+              koffi.sizeof("void *") === 8 ? 144 : 112,
+            );
+            if (outer && persistent)
+              expect(
+                setLimits(windowsJobHandle(outer), 9, limits, limits.length),
+              ).toBe(1);
+            limits.writeUInt32LE(0x2800, 16);
+            expect(
+              setLimits(windowsJobHandle(job), 9, limits, limits.length),
+            ).toBe(1);
+          }
+          const parent = launchInJob(
+            {
+              file: nodePath,
+              args: [fixturePath, "handoff", file, ...(nested ? [ready] : [])],
+              windowsVerbatimArguments: false,
+            },
+            outer ?? job,
+            { cwd: tmpdir(), env: {} },
+          );
+          try {
+            if (outer) {
+              job.attach(parent.pid);
+              writeFileSync(ready, "true");
+            }
+          } finally {
+            closeLaunchedProcess(parent);
+          }
+          const report = await waitForJson<{
+            pid: number;
+            killOnClose: boolean;
+            warnings: { code: string; message: string }[];
+          }>(file);
+          pid = report.pid;
+          expect(isRunning(pid)).toBe(true);
+          job.close();
+          expect(await waitUntilGone([pid])).toBe(!breakaway);
+          if (outer) {
+            expect(outer.members()).toContain(pid);
+            outer.close();
+            expect(await waitUntilGone([pid])).toBe(!persistent);
+          }
+          if (persistent || (!nested && breakaway && !report.killOnClose))
+            expect(report.warnings).toEqual([]);
+          else {
+            expect(report.warnings).toHaveLength(1);
+            expect(report.warnings[0]?.code).toBe("UNAVAILABLE");
+            expect(report.warnings[0]?.message).toContain(
+              "This Home may stop when this session ends.",
+            );
+          }
+        } finally {
+          job.close();
+          outer?.close();
+          if (pid !== undefined && isRunning(pid)) {
+            process.kill(pid);
+            expect(await waitUntilGone([pid])).toBe(true);
+          }
+        }
+      },
+      35000,
+    );
+  }
   test("under node, a detached grandchild is in the job and ends with it", () => {
     expectGrandchild(underNode().grandchild);
   }, 150_000);

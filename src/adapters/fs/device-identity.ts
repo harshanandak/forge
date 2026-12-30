@@ -186,6 +186,7 @@ export function createDeviceFiles(
   security?: DeviceFileChecks,
   folder: DeviceFilesDirectory = "accounts",
   processStartTime?: (pid: number) => string | undefined,
+  repairSettings?: (path: string) => void,
 ): DeviceFiles {
   const parent = privateRoot(home),
     root = join(parent, folder);
@@ -286,6 +287,10 @@ export function createDeviceFiles(
     return directory(root, create, true);
   }
   /** A plain, single-link, owned, private file; the one check every read and replace shares. */
+  const repairing = (path: string) =>
+    folder === "cloud" &&
+    repairSettings &&
+    path === join(root, "settings.json");
   function checkFile(
     path: string,
     maxBytes: number | null = DEVICE_FILE_LIMIT,
@@ -299,7 +304,8 @@ export function createDeviceFiles(
     )
       refuse();
     if (foreign(st)) permissions();
-    if (security) secure(() => security.file(path));
+    if (repairing(path)) secure(() => repairSettings!(path));
+    else if (security) secure(() => security.file(path));
     else if ((Number(st.mode) & 0o077) !== 0) permissions();
     return st;
   }
@@ -322,7 +328,10 @@ export function createDeviceFiles(
         (maxBytes !== null && opened.size > BigInt(maxBytes))
       )
         refuse();
-      if (foreign(opened) || (!security && (Number(opened.mode) & 0o077) !== 0))
+      if (
+        foreign(opened) ||
+        (!security && !repairing(path) && (Number(opened.mode) & 0o077) !== 0)
+      )
         permissions();
       return { fd, size: Number(opened.size) };
     } catch (error) {

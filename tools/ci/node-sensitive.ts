@@ -7,7 +7,11 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Imports the generator with its Node bundle target.",
   "test/tools/gen-write.test.ts":
     "Imports the generator with its Node bundle target.",
+  "test/assembly/registration.integration.test.ts":
+    "Runs Node with omitted blocks.",
   "test/assembly/tool-server.integration.test.ts": "Starts a Node MCP fixture.",
+  "test/adapters/process/zombie.integration.test.ts":
+    "Starts a Node parent that delays reaping its child.",
   "test/adapters/process/owner-exit.integration.test.ts":
     "Kills a Node owner and verifies tunnel and tool server cleanup.",
   "test/tools/internal-canary/report.test.ts":
@@ -42,7 +46,11 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches the built CLI on Node to name a device and listen until stopped.",
   "test/assembly/mesh-pair.integration.test.ts":
     "Launches two Node CLIs to pair temporary devices.",
+  "test/assembly/mesh-copy.integration.test.ts":
+    "Loads mesh commands and real listeners.",
   "test/assembly/mesh-list.test.ts":
+    "Loads the mesh commands that launch Node.",
+  "test/assembly/mesh-overview.integration.test.ts":
     "Loads the mesh commands that launch Node.",
   "test/assembly/mesh-status-commands.integration.test.ts":
     "Launches the built CLI on Node to trust, listen and ask between two devices.",
@@ -54,6 +62,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Packs changed copies of the example block with Node and npm.",
   "test/assembly/sync-dep.integration.test.ts":
     "Runs the serve host and the CLI in separate Node processes.",
+  "test/assembly/node-version.integration.test.ts":
+    "Parses the built entry and runs it with an unsupported Node version.",
   "test/assembly/doctor.integration.test.ts":
     "Checks the Node CLI and its supervised MCP server.",
   "test/adapters/l5-state/store-lock-preservation.integration.test.ts":
@@ -100,6 +110,10 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to verify background processes do not hold the caller's output open.",
   "test/adapters/process/daemon-shim-output.integration.test.ts":
     "Launches selected Node through stock npm shims to verify a cold daemon does not hold the caller's output open.",
+  "test/cloud/hosted-imports.integration.test.ts":
+    "Loads each hosted entry point first in a fresh Node process.",
+  "test/cloud/remote-edits.integration.test.ts":
+    "Runs the Node CLI to verify dry-run refusal and sending only to the connected Home.",
   "test/cloud/workerd-exit.integration.test.ts":
     "Runs a real Node process with the exit recorder preloaded.",
   "test/cloud/v3-backup-tool.integration.test.ts":
@@ -278,6 +292,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for attempt lanes and registry recovery coverage.",
   "test/blocks/l7-work/lane-acceptance.integration.test.ts":
     "Launches selected Node for lane acceptance CLI boundary coverage.",
+  "test/blocks/l7-work/lane-modules.integration.test.ts":
+    "Uses Node filesystem fixtures for real Git submodule checkouts.",
   "test/blocks/l7-work/lane-close.integration.test.ts":
     "Launches selected Node for lane close process cleanup coverage.",
   "test/blocks/l7-work/lane-close-verified-cleanup.integration.test.ts":
@@ -358,6 +374,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for sandbox seal and Forge accounts guard coverage.",
   "test/sandbox/command.integration.test.ts":
     "Launches selected Node to check the sandbox subprocess wrapper.",
+  "test/serve/background.integration.test.ts":
+    "Launches the Node CLI to check detached home lifetime and shutdown.",
   "test/serve/backup.integration.test.ts":
     "Launches Node to verify Serve backup and restore behavior.",
   "test/serve/concurrent-open.integration.test.ts":

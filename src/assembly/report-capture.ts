@@ -1,11 +1,5 @@
+import { requireReport, reportAvailable } from "../registration.ts";
 import { createHash } from "node:crypto";
-import { reportFingerprint } from "../blocks/report/fingerprint.ts";
-import { redactReport } from "../blocks/report/redact.ts";
-import {
-  CORE_ERROR_CODES,
-  recordOccurrence,
-  recordOccurrenceWith,
-} from "../blocks/report/store.ts";
 import type { ReportFailure } from "../surface/dispatch.ts";
 import { hasReportFallback, ingestReportFallback } from "./report-jsonl.ts";
 import {
@@ -40,7 +34,8 @@ export function createReportCapture(options: {
   let capturing = false;
   async function runIngest(harness: "cli" | "mcp"): Promise<boolean> {
     try {
-      if (!hasReportFallback(options.deviceRoot)) return false;
+      if (!reportAvailable() || !hasReportFallback(options.deviceRoot))
+        return false;
       const owner = await state.open(
         true,
         undefined,
@@ -56,24 +51,26 @@ export function createReportCapture(options: {
         harness === "mcp",
       );
       const named = (report: { readonly op: string }) =>
-        redactReport(report.op, host.labels) === report.op
+        requireReport().redactReport(report.op, host.labels) === report.op
           ? report.op
           : "unknown";
       owner.withoutBusyWait(() =>
         ingestReportFallback(options.deviceRoot, {
           sha256: sha256Hex,
           fingerprint: (report) =>
-            reportFingerprint(
+            requireReport().reportFingerprint(
               sha256Hex,
               [
                 named(report),
-                CORE_ERROR_CODES.has(report.code) ? report.code : "unknown",
+                requireReport().CORE_ERROR_CODES.has(report.code)
+                  ? report.code
+                  : "unknown",
                 report.kind,
               ],
-              redactReport(report.message, host.labels),
+              requireReport().redactReport(report.message, host.labels),
             ),
           record: (report, markerKey) =>
-            recordOccurrenceWith(
+            requireReport().recordOccurrenceWith(
               { ...report, op: named(report), auto: true },
               {
                 state: {
@@ -101,6 +98,7 @@ export function createReportCapture(options: {
     harness: "cli" | "mcp",
   ): Promise<void> {
     try {
+      if (!reportAvailable()) return;
       const owner = await state.open(
         true,
         undefined,
@@ -118,10 +116,10 @@ export function createReportCapture(options: {
           harness === "mcp",
         );
         const op =
-          redactReport(failure.op, host.labels) === failure.op
+          requireReport().redactReport(failure.op, host.labels) === failure.op
             ? failure.op
             : "unknown";
-        recordOccurrence(
+        requireReport().recordOccurrence(
           { ...failure, op, auto: true },
           {
             state: {

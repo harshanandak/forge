@@ -53,14 +53,6 @@ import {
   type PackageManagerAdapterOptions,
 } from "../adapters/package-manager/index.ts";
 import {
-  detectProject,
-  createFolderFiles,
-  resolveNodePackageManager,
-  scriptArguments,
-  type ProjectFiles,
-} from "../blocks/project/index.ts";
-import type { DefaultLaneSnapshot } from "../blocks/work/lane-admission.ts";
-import {
   Catalog,
   externalNotice,
   type CapturedBlock,
@@ -112,8 +104,18 @@ import {
   SURFACE_NOUNS,
 } from "../contract/naming.ts";
 import { checkBlockDocs } from "./block-docs.ts";
-import { validateConfiguration } from "../blocks/check/budget.ts";
-import type { CheckConfig } from "../blocks/check/types.ts";
+import {
+  requireCheck,
+  requireReport,
+  reportAvailable,
+  type PreparedOccurrence,
+  type CheckConfig,
+  requireProject,
+  requireWorkLanes,
+  type DefaultLaneSnapshot,
+  type ProjectFiles,
+  type DetectionReport,
+} from "../registration.ts";
 import {
   validateConfigDocument,
   validateInvocationRequest,
@@ -951,6 +953,7 @@ async function assemble(
         !existsSync(join(deviceRoot, "records.sqlite"))
       )
         return undefined;
+      if (!reportAvailable()) return undefined;
       return (await getObservations()).start(op, signal);
     },
   };
@@ -1296,7 +1299,7 @@ async function assemble(
   const sharedBuiltins = new Map<string, CapturedBlock>();
   let beforeExecution:
     | {
-        detected?: ReturnType<typeof detectProject>["observations"];
+        detected?: DetectionReport["observations"];
         detectedRecorder?: SetupFileRecorder;
         readonly current: () => boolean;
         readonly shows: Map<string, ShowResult>;
@@ -1437,10 +1440,8 @@ async function assemble(
       },
     };
   }
-  function detectionFiles(
-    recorder: SetupFileRecorder,
-  ): ReturnType<typeof createFolderFiles> {
-    const files = createFolderFiles(root);
+  function detectionFiles(recorder: SetupFileRecorder): ProjectFiles {
+    const files = requireProject().createFolderFiles(root);
     const track = <T>(path: string, run: () => T): T => {
       recordProjectPath(path, recorder);
       return run();
@@ -1710,7 +1711,11 @@ async function assemble(
       captured,
       shipped,
       config: rememberingShow(
-        createConfig(environment),
+        createConfig({
+          ...environment,
+          detect: (instances) =>
+            instances?.length === 0 ? derived : environment.detect(),
+        }),
         derived,
         inProject,
         setupGeneration,
@@ -1725,7 +1730,9 @@ async function assemble(
       return beforeExecution.detected;
     }
     const recorder = new SetupFileRecorder(setupPathRecord());
-    const observations = detectProject(detectionFiles(recorder)).observations;
+    const observations = requireProject().detectProject(
+      detectionFiles(recorder),
+    ).observations;
     if (beforeExecution !== undefined) {
       beforeExecution.detected = observations;
       beforeExecution.detectedRecorder = recorder;
@@ -1997,9 +2004,7 @@ async function assemble(
       .openFiles(scope, gitPin, onCleanupFailure)
       .then(async (files) => {
         try {
-          const { boundLaneRegistry } =
-            await import("../blocks/work/bound-lane.ts");
-          return boundLaneRegistry(files.value).lanes;
+          return requireWorkLanes().boundLaneRegistry(files.value).lanes;
         } finally {
           await files.close();
         }
@@ -2180,7 +2185,7 @@ async function assemble(
       configured = { ...instance, config: checked.config };
     }
     if (block.shipped && block.manifest.id === "forge/check")
-      validateConfiguration(
+      requireCheck().validateConfiguration(
         configured.config as unknown as CheckConfig,
         `blocks.${name}.config`,
       );
@@ -2702,6 +2707,7 @@ async function assemble(
     "cloud.remote-status",
     "cloud.remote-hold",
     "cloud.remote-dump",
+    "cloud.remote-edits",
     "cloud.remote-restore",
     "cloud.remote-provision",
     "cloud.remote-revoke",
@@ -5302,6 +5308,7 @@ async function assemble(
         }
         const checkOp =
           target?.blockId === "forge/check" ? target.declaredOp : undefined;
+        if (checkOp) requireCheck();
         const runtimeCatalog =
           checkOp === "check.run"
             ? (await loadCheckBudget()).withCheckRunBudget(
@@ -5816,10 +5823,8 @@ async function assemble(
                   upgrade.capture(false, owner, write && !converting);
                 if (showing || topping || promoting) {
                   if (showing) {
-                    const [{ showReport }, obs] = await Promise.all([
-                      import("../blocks/report/show.ts"),
-                      getObservations(),
-                    ]);
+                    const { showReport } = requireReport();
+                    const obs = await getObservations();
                     const input = request.input as Parameters<
                       typeof showReport
                     >[2];
@@ -5828,8 +5833,7 @@ async function assemble(
                       showReport(owner, namespace!, input, keys, obs.validate);
                     clients[binding.slot] = { host: { show } };
                   } else if (topping) {
-                    const { topReport } =
-                      await import("../blocks/report/top.ts");
+                    const { topReport } = requireReport();
                     const input = request.input as Parameters<
                       typeof topReport
                     >[2];
@@ -5902,9 +5906,7 @@ async function assemble(
                             suppressors,
                             host,
                           ),
-                          saveDebug: (
-                            occurrence: import("../blocks/report/store.ts").PreparedOccurrence,
-                          ) => {
+                          saveDebug: (occurrence: PreparedOccurrence) => {
                             const saved = reportDebug!.saveReportBundle(
                               owner,
                               namespace!,
@@ -7149,8 +7151,10 @@ export function createPackageManagerPort(
 ): ReturnType<typeof assembleManager> {
   return assembleManager({
     ...options,
-    files: options.files ?? createFolderFiles,
-    resolve: resolveNodePackageManager,
-    scriptArguments,
+    files:
+      options.files ?? ((root) => requireProject().createFolderFiles(root)),
+    resolve: (files) => requireProject().resolveNodePackageManager(files),
+    scriptArguments: (manager, script, args) =>
+      requireProject().scriptArguments(manager, script, args),
   });
 }

@@ -14,7 +14,10 @@ const clean = (s: string) =>
 const short = (s: string) => clean(s).slice(0, 160);
 const path = (s: string) => s.replaceAll("\\", "/");
 
-function parse(text: string) {
+export function parse(
+  text: string,
+  onTest?: (name: string, text: string, path: string | null) => void,
+) {
   const names = new Set<string>();
   let first = "",
     error = "",
@@ -46,8 +49,10 @@ function parse(text: string) {
         !recap &&
         !/^failing tests?:?$/.test(name) &&
         !/ # (?:SKIP|TODO)/i.test(line)
-      )
+      ) {
         names.add(testFile + name);
+        onTest?.(testFile + name, line, testFile.slice(0, -3) || null);
+      }
     }
     if (/^.+\(\d+,\d+\): error TS\d+:/.test(line)) names.add(path(line));
     const location = /^at (.+:\d+:\d+)$/.exec(line);

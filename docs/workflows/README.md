@@ -2,6 +2,16 @@
 
 One-command routines. Add one when friction recurs or a change makes work more than 2x faster: script it in `tools/workflows/` and list it in `AGENTS.md` in the same pull request.
 
+## Before requesting review
+
+Run `bun tools/workflows/review-ready.ts <pr> --head <40 hex> --brief <file>` for a read-only snapshot. Exit codes are 0 READY, 1 NOT_READY and 2 INCOMPLETE. Name the PR (`#123`) and full head in the brief. Use nonempty Markdown sections for Expected result, Edge cases and failures, Tests, Reused work, Scope, Risk cases, Acceptance and Evidence.
+
+This does not replace CI or the merge gate, count rounds or authorize a reviewer. The dispatch guard still requires `Review fallback: codex-quota-exhausted <evidence>` for quota fallback.
+
+## Collect review findings
+
+Use the [shared brief](review-brief.md). Run `bun tools/workflows/review-findings.ts <pr> --head <40 hex> --answer <name>=<file> [--answer ...] [--ci-log <file> ...]` for one read-only JSON report. Ranges use the first line. Entries within three lines reference each other by one-based number. Missing locations in answers go to `unparsed`. Unresolved threads and failed tests count as blocking. Exit 2 means no report.
+
 ## Before a push: `pr-preflight`
 
 ```sh
@@ -59,6 +69,8 @@ Never rerun CI for an old pull request head: the rerun joins the pull request's 
 ## Which OS runs
 
 `.github/workflows/ci.yml` picks jobs from the changed paths. Draft pull requests get the quick tier. The Windows test shards run only when `tools/ci/windows-risk.ts` says the change can affect Windows. The native client jobs (Linux, Windows) run only for native changes. macOS jobs run nightly from `ci-macos-nightly.yml`, and packages are built twice a day from `ci-packages.yml`. See [CI tiers](../reference/ci-tiers.md).
+
+On a pull request that changes code and is not a draft, CI Gate requires every configured regression covering the tested head to run in full, including after conflict resolution.
 
 ## Waking the Forge box
 

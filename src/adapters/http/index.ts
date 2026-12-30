@@ -139,7 +139,11 @@ export const INTERNAL_UNAVAILABLE = "The Forge cloud had an internal error.";
 // The failures this adapter made itself. A ForgeFailure from anywhere else, such as the transport
 // or its stream, is not passed on: its text could hold the bearer token.
 const own = new WeakSet<ForgeFailure>();
-const connectionFailures = new WeakSet<ForgeFailure>();
+const connectionFailures = new WeakMap<ForgeFailure, "refused" | "unknown">();
+export const cloudConnectionFailure = (
+  error: unknown,
+): "refused" | "unknown" | undefined =>
+  error instanceof ForgeFailure ? connectionFailures.get(error) : undefined;
 export const isCloudConnectionFailure = (error: unknown): boolean =>
   error instanceof ForgeFailure && connectionFailures.has(error);
 const mine = (failure: ForgeFailure): ForgeFailure => (
@@ -388,6 +392,7 @@ function decodeCommand(
     wireReasonId,
     code,
     isIntentRequest(call.requestId),
+    call.guard !== undefined,
   );
   const refused = {
     kind: "refused" as const,
@@ -424,6 +429,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
     );
     const signal =
       caller === undefined ? deadline : AbortSignal.any([caller, deadline]);
+    let received = false;
     let onAbort: () => void = () => undefined;
     const stop = new Promise<never>((_, reject) => {
       onAbort = () => reject(new Error("aborted"));
@@ -451,9 +457,14 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         () => undefined,
       );
       const response = await Promise.race([pending, stop]);
+      received = true;
       if (response.status >= 300 && response.status < 400) {
         void response.body?.cancel().catch(() => undefined);
         throw unavailable("a redirect was refused");
+      }
+      if (path === "capabilities" && response.status === 404) {
+        void response.body?.cancel().catch(() => undefined);
+        return { status: 404, value: {} };
       }
       let parsed: unknown;
       try {
@@ -478,9 +489,12 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       } catch (error) {
         if (error instanceof ForgeFailure) throw error;
         if (signal.aborted) throw error;
+        if (path === "capabilities" && error instanceof SyntaxError)
+          return { status: response.status, value: {} };
         throw unavailable("the answer is not JSON");
       }
-      const value = object(parsed);
+      const value =
+        object(parsed) ?? (path === "capabilities" ? {} : undefined);
       if (value === undefined) throw unavailable("the answer is not an object");
       const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
       return {
@@ -498,7 +512,14 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         deadline.aborted ? "the request timed out" : "the request failed",
         retry,
       );
-      connectionFailures.add(failure);
+      connectionFailures.set(
+        failure,
+        !received &&
+          (object(error)?.code === "ECONNREFUSED" ||
+            object(object(error)?.cause)?.code === "ECONNREFUSED")
+          ? "refused"
+          : "unknown",
+      );
       throw failure;
     } finally {
       signal.removeEventListener("abort", onAbort);
@@ -648,6 +669,52 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         subject,
         signal,
       ),
+
+    async capabilities(token, signal) {
+      if (!TOKEN.test(token))
+        throw invalid("the device token is not well formed");
+      const { status, value: body } = await exchange(
+        "GET",
+        "capabilities",
+        undefined,
+        token,
+        signal,
+        4096,
+      );
+      if (status === 404) return { kind: "unsupported" };
+      const code = object(body.error)?.code;
+      if (
+        body.ok === false &&
+        typeof code === "string" &&
+        Object.hasOwn(COMMAND_STATUS, code) &&
+        COMMAND_STATUS[code as keyof typeof COMMAND_STATUS] === status
+      )
+        return { kind: "refused", code };
+      if (status >= 500 || status === 429)
+        throw unavailable("the Home is unavailable");
+      const value = object(body.value);
+      if (
+        status !== 200 ||
+        body.ok !== true ||
+        Object.keys(body).length !== 2 ||
+        !value ||
+        Object.keys(value).length !== 3
+      )
+        return { kind: "unsupported" };
+      const { epoch, now, expiresAt } = value;
+      if (
+        typeof epoch !== "string" ||
+        !/^sha256:[a-f0-9]{64}$/.test(epoch) ||
+        typeof now !== "number" ||
+        !Number.isSafeInteger(now) ||
+        now < 0 ||
+        typeof expiresAt !== "number" ||
+        !Number.isSafeInteger(expiresAt) ||
+        expiresAt <= now
+      )
+        return { kind: "unsupported" };
+      return { kind: "supported", value: { epoch, now, expiresAt } };
+    },
     async command(token, body, signal) {
       if (!TOKEN.test(token))
         throw invalid("the device token is not well formed");

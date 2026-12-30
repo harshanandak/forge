@@ -1,13 +1,11 @@
+import { requirePolicy } from "../../registration.ts";
 import { readFileChunks } from "../../adapters/fs/index.ts";
-import { verifyAuditChain } from "../../blocks/policy/audit-chain.ts";
 import {
   verifyTeamPolicy,
   evaluateTeamPolicy,
   type TeamPolicyRole,
   type TeamPolicyAnchor,
 } from "../../core/team-policy/index.ts";
-import { parseCooldownDurationMs } from "../../blocks/policy/cooldown.ts";
-import { policyCooldowns } from "../../blocks/policy/store.ts";
 import { bindContext } from "../../contract/context.ts";
 import { quoteDisplayText } from "../../contract/display-text.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
@@ -26,7 +24,7 @@ const handler =
   (
     mode: "cool" | "lock" | "show",
     execute: (
-      store: ReturnType<typeof policyCooldowns>,
+      store: ReturnType<ReturnType<typeof requirePolicy>["policyCooldowns"]>,
       args: Record<string, unknown>,
       actor: Actor,
     ) => object,
@@ -54,7 +52,7 @@ const handler =
     const project = localProject();
     if (!project) refuse("CONTEXT_MISSING", "Initialize the Forge project.");
     if (mode === "cool") {
-      parseCooldownDurationMs(args.for as string);
+      requirePolicy().parseCooldownDurationMs(args.for as string);
       const ask = (format: (text: string) => string) =>
         `Record a cooldown for policy rule ${format(String(args.scope))} in project ${format(project)} for ${format(String(args.for))}. ${notice}`;
       const approval = await paths.attendedApproval?.(
@@ -87,9 +85,17 @@ const handler =
             "The Forge project changed during state open.",
           );
         if (mode === "lock" && !write && !state.value)
-          return execute(policyCooldowns(undefined, project), args, actor);
+          return execute(
+            requirePolicy().policyCooldowns(undefined, project),
+            args,
+            actor,
+          );
         if (mode === "lock" && !write) return undefined;
-        return execute(policyCooldowns(state.value, project), args, actor);
+        return execute(
+          requirePolicy().policyCooldowns(state.value, project),
+          args,
+          actor,
+        );
       } finally {
         await state.close().catch(() =>
           warnings.push({
@@ -134,6 +140,7 @@ async function jsonFile(file: string) {
   return decode(Buffer.concat(parts));
 }
 async function audit(file: string, expectedHead: unknown) {
+  const { verifyAuditChain } = requirePolicy();
   let result = verifyAuditChain([]);
   function check(rows: unknown[]) {
     result = verifyAuditChain(rows, result);

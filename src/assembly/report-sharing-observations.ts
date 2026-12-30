@@ -1,4 +1,10 @@
 import {
+  requireReport,
+  reportAvailable,
+  type ReportKind,
+  type ReportHost,
+} from "../registration.ts";
+import {
   eligibleClosedDay,
   isWireRow,
   MAX_CLOSED_DAYS,
@@ -9,9 +15,6 @@ import {
   publicContext,
   type FieldReportRow,
 } from "../../field-reports/src/contract.ts";
-import type { ReportKind } from "../blocks/report/fingerprint.ts";
-import { redactReport } from "../blocks/report/redact.ts";
-import type { ReportHost } from "../blocks/report/types.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { refuse } from "../core/trust/index.ts";
 import { record } from "../surface/dispatch.ts";
@@ -239,6 +242,7 @@ export function observeSharing(
   expectedRevision?: number,
 ): void {
   try {
+    if (!reportAvailable()) return;
     owner.withoutBusyWait(() => {
       const { reason, revision, day, days, pending, clock } = sharingSnapshot(
         owner,
@@ -253,7 +257,10 @@ export function observeSharing(
         (expectedRevision !== undefined && revision !== expectedRevision)
       )
         return;
-      if (kind === "friction" || redactReport(kind, host.labels) !== kind)
+      if (
+        kind === "friction" ||
+        requireReport().redactReport(kind, host.labels) !== kind
+      )
         return;
       const previous = days.at(-1);
       const closed = days.filter((entry) => eligibleClosedDay(entry.day, day));
@@ -346,6 +353,7 @@ export function observeOpUsage(
 ): void {
   if (sharingSuppressed(dnt)) return;
   try {
+    if (!reportAvailable()) return;
     owner.withoutBusyWait(() => {
       const snapshot = sharingSnapshot(owner, dnt, now);
       const { reason, revision, day, clock, usageDays, usageInvalid } =

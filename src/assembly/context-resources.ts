@@ -3,19 +3,14 @@ import {
   nodeProjectFileNoFollow,
   nodeProjectPathProbe,
 } from "../adapters/fs/project-files.ts";
-import { createFolderFiles } from "../blocks/project/index.ts";
 import {
-  buildOrientPacket,
-  formatContextUri,
-  formatOrientPacket,
-  parseContextFrontmatter,
-  parseContextUri,
-  scanContextDocs,
+  requireProject,
+  requireWorkReads,
   type ContextDocReader,
   type ContextFrontmatter,
   type ContextIndex,
   type OrientPacket,
-} from "../blocks/work/context-docs/index.ts";
+} from "../registration.ts";
 import type { ContextResourceProvider } from "../ports/context-resources.ts";
 import { spellingsOf } from "./issue-ids.ts";
 
@@ -44,7 +39,7 @@ export function createContextDocReader(
   projectRoot: string,
   options: { beforeOpen?: () => void } = {},
 ): ContextDocReader {
-  const files = createFolderFiles(projectRoot);
+  const files = requireProject().createFolderFiles(projectRoot);
   const probe = nodeProjectPathProbe(projectRoot);
   const realRoot = probe.realRoot();
   const insideProjectRoot = (path: string): boolean => {
@@ -89,7 +84,7 @@ export function liveContextDoc(
   if (new TextEncoder().encode(text).byteLength > MAX_CONTEXT_DOC_BYTES) {
     return undefined;
   }
-  const parsed = parseContextFrontmatter(text);
+  const parsed = requireWorkReads().context.parseContextFrontmatter(text);
   if (!parsed.ok || parsed.value.classification === "secret-denied") {
     return undefined;
   }
@@ -102,7 +97,7 @@ function liveOrientPacket(
   target: string,
   accepted: readonly string[] = [target],
 ): OrientPacket {
-  const index = scanContextDocs(reader, root, {
+  const index = requireWorkReads().context.scanContextDocs(reader, root, {
     maxFileBytes: MAX_CONTEXT_DOC_BYTES,
   });
   const liveLinked = new Map<string, (typeof index.docs)[number]>();
@@ -124,7 +119,7 @@ function liveOrientPacket(
     byLink: new Map([[target, [...liveLinked.values()]]]),
     diagnostics: index.diagnostics,
   };
-  return buildOrientPacket(liveIndex, target);
+  return requireWorkReads().context.buildOrientPacket(liveIndex, target);
 }
 
 export function buildProjectOrientPacket(
@@ -157,7 +152,9 @@ export function createContextResources(
   issueId?: IssueSpelling,
 ): ContextResourceProvider {
   const scan = () =>
-    scanContextDocs(reader, root, { maxFileBytes: MAX_CONTEXT_DOC_BYTES });
+    requireWorkReads().context.scanContextDocs(reader, root, {
+      maxFileBytes: MAX_CONTEXT_DOC_BYTES,
+    });
   const liveDoc = (path: string) => liveContextDoc(reader, path);
   return {
     list() {
@@ -169,7 +166,10 @@ export function createContextResources(
           continue;
         }
         entries.push({
-          uri: formatContextUri(live.parsed.kind, live.parsed.id),
+          uri: requireWorkReads().context.formatContextUri(
+            live.parsed.kind,
+            live.parsed.id,
+          ),
           name: live.parsed.title,
           mimeType: "text/markdown",
         });
@@ -187,10 +187,12 @@ export function createContextResources(
             ? Promise.resolve([target])
             : acceptedSpellings(target, scan().byLink.keys(), issueId);
         return accepted.then((spellings) =>
-          formatOrientPacket(liveOrientPacket(reader, root, target, spellings)),
+          requireWorkReads().context.formatOrientPacket(
+            liveOrientPacket(reader, root, target, spellings),
+          ),
         );
       }
-      const ref = parseContextUri(uri);
+      const ref = requireWorkReads().context.parseContextUri(uri);
       if (ref === undefined) return Promise.resolve(undefined);
       const doc = scan().byId.get(ref.id);
       if (doc === undefined || doc.kind !== ref.kind)

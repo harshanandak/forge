@@ -9,7 +9,7 @@ export interface BuildIdentity {
 }
 
 // Source runs from <root>/src, the built package from <root>/dist/src.
-function readPackage(): { version: string; root: URL } {
+function readPackage(): { version: string; root: URL; node: string } {
   for (const relative of ["../package.json", "../../package.json"]) {
     try {
       const parsed: unknown = JSON.parse(
@@ -21,10 +21,16 @@ function readPackage(): { version: string; root: URL } {
         "name" in parsed &&
         parsed.name === PACKAGE_NAME &&
         "version" in parsed &&
-        typeof parsed.version === "string"
+        typeof parsed.version === "string" &&
+        "engines" in parsed &&
+        parsed.engines !== null &&
+        typeof parsed.engines === "object" &&
+        "node" in parsed.engines &&
+        typeof parsed.engines.node === "string"
       ) {
         return {
           version: parsed.version,
+          node: parsed.engines.node,
           root: new URL(".", new URL(relative, import.meta.url)),
         };
       }
@@ -38,6 +44,23 @@ function readPackage(): { version: string; root: URL } {
 }
 
 const pkg = readPackage();
+const range = /^\^(\d+)\.(\d+)\.(\d+) \|\| >=(\d+)$/.exec(pkg.node);
+if (!range) throw new Error("Unexpected Node engine range");
+const [, line, minor, patch, next] = range.map(Number);
+export const nodeRemedy: string = `Install Node ${line}.${minor} or later in ${line}.x, or Node ${next} or newer.`;
+
+export function supportsNode(value: string): boolean {
+  const parts = /^(\d+)\.(\d+)\.(\d+)$/.exec(value);
+  if (!parts) return false;
+  const major = Number(parts[1]);
+  const feature = Number(parts[2]);
+  return (
+    major >= next! ||
+    (major === line &&
+      (feature > minor! || (feature === minor && Number(parts[3]) >= patch!)))
+  );
+}
+
 export const version: string = pkg.version;
 export const packageRoot: URL = pkg.root;
 

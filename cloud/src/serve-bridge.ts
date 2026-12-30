@@ -374,7 +374,7 @@ function savepointTransactions(db: SqlDatabase): SqlDatabase {
 const KV_TABLE = "forge_serve_kv";
 const SYNC_EPOCH_SALT_KEY = "sync_epoch_salt";
 
-function epochFor(state: HostState, image: V3Image): string {
+function epochFor(state: HostState, image: Pick<V3Image, "root">): string {
   const base = syncEpoch(image.root);
   const row = state.db.get(`SELECT value FROM ${KV_TABLE} WHERE key=?`, [
     SYNC_EPOCH_SALT_KEY,
@@ -1509,6 +1509,15 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           : undefined;
       return streamReply(db, route, body, token, owner, beforeWrite);
     }
+    if (route === "capabilities" && call.method === "GET") {
+      const token = await freshToken(call, db, seal, now);
+      await assertApproverCurrent(state, call.project, token.approver);
+      return okReply(200, {
+        epoch: epochFor(state, imageFor(db, seal, state)),
+        now,
+        expiresAt: token.expiresAt,
+      });
+    }
     if (route === "sync")
       throw fail("INPUT_INVALID", "Sync requires a WebSocket upgrade");
     if (route === "mcp") {
@@ -1611,6 +1620,7 @@ export function createV3Host(options: V3HostOptions = {}): V3Host {
           expiresAt: token.expiresAt,
           now,
           readOnly,
+          commandEpoch: (root: V3Image["root"]) => epochFor(state, { root }),
           approvalConfig: { FORGE_HOME_REOPEN: env.FORGE_HOME_REOPEN },
           evidence: {
             ...composeGithub(options.env ?? {}, undefined, call.project),

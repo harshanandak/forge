@@ -1,16 +1,9 @@
+import { hosted } from "./hosted-registration.ts";
 import { isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { fail, MAX_SHOW_RESPONSE_BYTES } from "./issue-read.ts";
 import { MAX_SCAN_ROWS } from "./issue-list.ts";
-import {
-  decisionNumber,
-  decisionRevision,
-  memorySlotValid,
-  SCOPE as MEMORY_SCOPE,
-  TAG as MEMORY_TAG,
-  type DecisionValue,
-  type NoteValue,
-} from "./v3-memory.ts";
+import type { DecisionValue, NoteValue } from "../../src/hosted/families.ts";
 import {
   canUseReadCache,
   createBoundedImageCache,
@@ -19,6 +12,9 @@ import {
   sameReadStamp,
 } from "./v3-read-cache.ts";
 import * as store from "./v3-store.ts";
+
+const decisionRecords = () =>
+  hosted.records("memory").actions["decision.propose"];
 
 const MEMORY_KEY_CACHE_BUDGET_BYTES = 2 * 1024 * 1024;
 const MEMORY_COLLECTIONS = ["memory"] as const;
@@ -150,7 +146,11 @@ export function readCheckedNote(
   key: string,
 ): NoteValue {
   const value = store.readV3Value(db, image, "memory", key);
-  if (value === undefined || !isObject(value) || !memorySlotValid(key, value))
+  if (
+    value === undefined ||
+    !isObject(value) ||
+    !hosted.records("memory").slotValid(key, value)
+  )
     throw store.unavailable();
   return value as unknown as NoteValue;
 }
@@ -163,7 +163,11 @@ function buildMemorySearchIndex(
   for (const key of image.entries.memory.keys()) {
     if (!key.startsWith("note-")) continue;
     const note = readCheckedNote(db, image, key);
-    raw.push({ key, note, number: noteNumber(note.id) ?? 0 });
+    raw.push({
+      key,
+      note,
+      number: noteNumber(note.id) ?? 0,
+    });
   }
   if (raw.length > MAX_SCAN_ROWS)
     throw fail("UNAVAILABLE", "Memory search is over its read budget");
@@ -333,7 +337,7 @@ export function showV3Note(
   const key = `note-${noteNumber(input.id)}`;
   const value = store.readV3Value(db, image, "memory", key);
   if (value === undefined) throw fail("NOT_FOUND", "Note was not found");
-  if (!isObject(value) || !memorySlotValid(key, value))
+  if (!isObject(value) || !hosted.records("memory").slotValid(key, value))
     throw store.unavailable();
   return value as unknown as NoteValue;
 }
@@ -373,12 +377,12 @@ export function listV3Notes(
       (typeof scope !== "string" ||
         [...scope].length < 1 ||
         [...scope].length > 64 ||
-        !MEMORY_SCOPE.test(scope))) ||
+        !hosted.records("memory").actions["memory.add"].scope.test(scope))) ||
     (tag !== undefined &&
       (typeof tag !== "string" ||
         [...tag].length < 1 ||
         [...tag].length > 40 ||
-        !MEMORY_TAG.test(tag))) ||
+        !hosted.records("memory").actions["memory.add"].tag.test(tag))) ||
     (after !== undefined &&
       (typeof after !== "string" || cursor === undefined)) ||
     typeof limit !== "number" ||
@@ -405,7 +409,7 @@ export function listV3Notes(
     if (
       value === undefined ||
       !isObject(value) ||
-      !memorySlotValid(row.key, value)
+      !hosted.records("memory").slotValid(row.key, value)
     )
       throw store.unavailable();
     const note = value as unknown as NoteValue;
@@ -488,13 +492,20 @@ export function listV3Decisions(
       break;
     }
     const value = store.readV3Value(db, image, "memory", key);
-    if (value === undefined || !isObject(value) || !memorySlotValid(key, value))
+    if (
+      value === undefined ||
+      !isObject(value) ||
+      !hosted.records("memory").slotValid(key, value)
+    )
       throw store.unavailable();
     const decision = value as unknown as DecisionValue;
     if (status !== undefined && decision.status !== status) continue;
     const size =
       new TextEncoder().encode(
-        JSON.stringify({ ...decision, revision: decisionRevision(decision) }),
+        JSON.stringify({
+          ...decision,
+          revision: decisionRecords().revision(decision),
+        }),
       ).length + 1;
     if (page.length > 0 && bytes + size > MAX_SHOW_RESPONSE_BYTES - 4096) {
       truncated = true;
@@ -508,7 +519,7 @@ export function listV3Decisions(
     ...(truncated && page.at(-1) ? { next: page.at(-1)!.number } : {}),
     decisions: page.map((decision) => ({
       ...decision,
-      revision: decisionRevision(decision),
+      revision: decisionRecords().revision(decision),
     })),
   };
   if (
@@ -525,7 +536,7 @@ export function showV3Decision(
   input: unknown,
 ) {
   const id = isObject(input) ? input.id : undefined;
-  const number = decisionNumber(id);
+  const number = decisionRecords().number(id);
   if (
     !isObject(input) ||
     Object.keys(input).length !== 1 ||
@@ -538,8 +549,11 @@ export function showV3Decision(
   const key = `decision-${number}`;
   const value = store.readV3Value(db, image, "memory", key);
   if (value === undefined) throw fail("NOT_FOUND", "Decision was not found");
-  if (!isObject(value) || !memorySlotValid(key, value))
+  if (!isObject(value) || !hosted.records("memory").slotValid(key, value))
     throw store.unavailable();
   const decision = value as unknown as DecisionValue;
-  return { ...decision, revision: decisionRevision(decision) };
+  return {
+    ...decision,
+    revision: decisionRecords().revision(decision),
+  };
 }
