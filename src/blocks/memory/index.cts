@@ -1557,6 +1557,14 @@ async function ftsQuerySources(
   return { records, scanned, matches, pinned, hasMore };
 }
 
+function waitingRule(value: Partial<NoteValue>) {
+  return (
+    (value.status === "proposed" && value.tags?.includes("rule")) ||
+    (value.proposal &&
+      (value.tags?.includes("rule") || value.proposal.tags.includes("rule")))
+  );
+}
+
 function addedNote(
   services: Services,
   source: Source,
@@ -2436,13 +2444,7 @@ module.exports = {
             freshness(source, note, nowMs, lookup).age === "archived"
           )
             continue;
-          if (
-            (value.status === "proposed" && value.tags?.includes("rule")) ||
-            (value.proposal &&
-              (value.tags?.includes("rule") ||
-                value.proposal.tags.includes("rule")))
-          )
-            waiting++;
+          if (waitingRule(value)) waiting++;
           if (value.status !== undefined) continue;
           if (replacers(replacements, note, config).length) continue;
           const noteScope =
@@ -2564,7 +2566,10 @@ module.exports = {
     }
     if (omittedCount)
       lines.push(`${omittedCount} more rule notes did not fit; search them.`);
-    const message = `${waiting} rule${waiting === 1 ? "" : "s"} pending. Owner: forge memory accept --input at a terminal.`;
+    const message =
+      waiting === 1
+        ? "1 rule awaits owner review."
+        : `${waiting} rules await owner review.`;
     if (waiting) lines.push(message);
     if (unstamped)
       lines.push(
@@ -4101,6 +4106,13 @@ module.exports = {
     )
       return {
         status: "found" as const,
+        ...(services.levels.caller === "human" &&
+        input.revision === undefined &&
+        waitingRule(value)
+          ? {
+              next: "Review the pending rule. Run forge memory accept --input at a terminal with the id, revision and pending text, then type the code.",
+            }
+          : {}),
         note: {
           ...present(
             services,

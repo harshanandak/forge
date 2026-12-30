@@ -155,9 +155,7 @@ module.exports["memory.rules"] = (args) => {
     if (large) {
       expect(result.receipt.omittedCount).toBe(0);
       expect(result.receipt.proposed?.count).toBe(1);
-      expect(result.text.text).toContain(
-        "1 rule pending. Owner: forge memory accept --input",
-      );
+      expect(result.text.text).toContain("1 rule awaits owner review.");
     }
   } finally {
     await assembly.close();

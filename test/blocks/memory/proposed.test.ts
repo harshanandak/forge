@@ -264,11 +264,11 @@ test("a new rule note waits for the owner and is not served as a rule", async ()
 
   const served = await rules();
   expect(served.text.text).not.toContain("never deploy on friday");
+  expect(served.text.text).not.toContain("--input");
   expect(served.receipt.selected).toEqual([]);
   expect(served.receipt.proposed).toEqual({
     count: 1,
-    message:
-      "1 rule pending. Owner: forge memory accept --input at a terminal.",
+    message: "1 rule awaits owner review.",
   });
   const attached = await call<{ receipt: { selected: unknown[] } }>(
     "memory.attach",
@@ -281,7 +281,9 @@ test("a new rule note waits for the owner and is not served as a rule", async ()
     { query: "friday" },
   );
   expect(found.hits).toMatchObject([{ id: added.id, status: "proposed" }]);
-  expect(await call("memory.show", { id: added.id })).toMatchObject({
+  const shown = await call<{ next?: string }>("memory.show", { id: added.id });
+  expect(shown.next).toContain("forge memory accept --input");
+  expect(shown).toMatchObject({
     status: "found",
     note: { status: "proposed" },
   });
