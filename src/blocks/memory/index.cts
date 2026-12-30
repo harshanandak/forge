@@ -97,12 +97,14 @@ interface Untrusted {
   text: string;
 }
 interface Version {
+  readonly importedSource?: string;
   readonly revision: number;
   readonly text: string;
   readonly at?: string | undefined;
   readonly approval?: Approval & { readonly at: string };
 }
 interface NoteValue {
+  readonly importedSource?: string;
   readonly text: string;
   readonly createdAt?: string;
   readonly createdAtApprox?: true;
@@ -657,6 +659,7 @@ function moveCopy(
   const stamps = shown(source.state, existing, value);
   return {
     text: value.text,
+    ...sourceFields(value),
     ...dates(source.state, existing, value),
     changedAt: contentTime(source.state, existing, value),
     textAt: stamps.at(-1)!.at,
@@ -674,6 +677,7 @@ function moveCopy(
     links: qualifiedLinks(value.links),
     previous: value.previous.map((version, i) => ({
       ...version,
+      ...sourceFields(value, version.revision),
       at: stamps[i]!.at,
     })),
     from: qualified(id),
@@ -1134,6 +1138,7 @@ function versionsOf(
   return [
     ...value.previous,
     {
+      ...sourceFields(value),
       revision: value.textRevision ?? record.revision,
       at:
         value.textAt ??
@@ -1172,10 +1177,29 @@ function evidence(value: NoteValue) {
     ? { evidence: "saved without the owner's confirmation" as const }
     : {};
 }
-function noteSourceId(value: NoteValue, id: string) {
-  return (
-    value.restored?.textSource ?? `memory:${value.restored?.sourceId ?? id}`
-  );
+function importedSource(value: NoteValue, revision?: number) {
+  const older = value.previous.find((entry) => entry.revision === revision);
+  const source = older ? older.importedSource : value.importedSource;
+  if (source || !value.restored) return source;
+  const first = value.previous[0];
+  if (first) {
+    if (first.revision !== 1) return undefined;
+    for (const version of value.previous) {
+      if (version.text !== first.text) return undefined;
+      if (version === older) break;
+    }
+    if (!older && value.text !== first.text) return undefined;
+  }
+  return value.restored.textSource ?? `memory:${value.restored.sourceId}`;
+}
+
+function sourceFields(value: NoteValue, revision?: number) {
+  const source = importedSource(value, revision);
+  return source ? { importedSource: source } : {};
+}
+
+function noteSourceId(value: NoteValue, id: string, revision?: number) {
+  return importedSource(value, revision) ?? `memory:${id}`;
 }
 function present(
   source: Source,
@@ -1217,7 +1241,11 @@ function present(
           ),
         }
       : {}),
-    text: fence(text, noteSourceId(value, id), record.updatedAt),
+    text: fence(
+      text,
+      noteSourceId(value, id, servedRevision),
+      record.updatedAt,
+    ),
     updatedAt: record.updatedAt,
     ...dates(source.state, record, value),
     versions,
@@ -1972,6 +2000,7 @@ async function decide(
     else {
       const stamps = shown(source.state, existing, old);
       const {
+        importedSource: _source,
         textRevision: _revision,
         scope: _scope,
         validTo: _validTo,
@@ -1984,6 +2013,7 @@ async function decide(
       value = {
         ...rest,
         text: proposal.text,
+        ...(proposal.text === old.text ? sourceFields(old) : {}),
         ...(proposal.scope === undefined ? {} : { scope: proposal.scope }),
         ...(nextValidTo === undefined ? {} : { validTo: nextValidTo }),
         ...(proposal.kind === undefined ? {} : { kind: proposal.kind }),
@@ -2890,6 +2920,7 @@ module.exports = {
         ...(kept?.restoredReplaces
           ? { restoredReplaces: kept.restoredReplaces }
           : {}),
+        ...(kept && text === kept.text ? sourceFields(kept) : {}),
         ...(kept?.restored ? { restored: kept.restored } : {}),
         previous,
         ...(kept?.approval === undefined ? {} : { approval: kept.approval }),

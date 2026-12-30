@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  decisionItems,
   done,
   loadEntry,
   memoryState,
@@ -231,5 +232,85 @@ test(
         note: { text: { source: "memory:" + page.notes[0]!.id } },
       });
     }
+  },
+);
+
+const id = `project/${targetId}/note-1`;
+const imported = `memory:project/${sourceId}/note-1`;
+
+async function restored(propose = false) {
+  const a = fixture(sourceId);
+  await a.add("orchard", "project");
+  const page = await a.exported();
+  const proposal = {
+    text: { kind: "untrusted", text: "meadow" },
+    tags: [],
+    links: [],
+    scope: "alpha",
+    at: "2026-01-01T00:00:00Z",
+  };
+  const notes = propose
+    ? page.notes.map((note) => ({ ...note, proposal }))
+    : page.notes;
+  const b = fixture(targetId);
+  await b.call("memory.restore", { ...page, notes, approval });
+  return b;
+}
+
+for (const path of ["add", "accept"]) {
+  test(
+    `${path} attributes replacement text to its author across reads and backups`,
+    { timeout },
+    async () => {
+      const b = await restored(path === "accept");
+      if (path === "accept")
+        await b.call("memory.accept", {
+          items: await decisionItems(b.call, [id]),
+          approval: ownerApproval,
+        });
+      else
+        await b.call("memory.add", { id, expectRevision: 1, text: "meadow" });
+      const source = "memory:" + id;
+      expect(await b.call("memory.show", { id, revision: 1 })).toMatchObject({
+        note: { text: { source: imported, text: "orchard" } },
+      });
+      expect(await b.show(1)).toMatchObject({
+        note: { text: { source, text: "meadow" } },
+      });
+      expect(await b.call("memory.search", { query: "meadow" })).toMatchObject({
+        hits: [{ snippet: { source } }],
+      });
+      expect(await b.call("memory.list", { level: "project" })).toMatchObject({
+        notes: [{ text: { source } }],
+      });
+      const page = await b.exported();
+      expect(page.notes).toMatchObject([{ text: { source } }]);
+      const c = fixture("aaaaaaaaaaaaaaaa");
+      await c.call("memory.restore", { ...page, approval });
+      expect(await c.show(1)).toMatchObject({ note: { text: { source } } });
+      await b.call("memory.add", { id, expectRevision: 2, text: "orchard" });
+      expect(await b.show(1)).toMatchObject({ note: { text: { source } } });
+    },
+  );
+}
+
+test(
+  "resubmitting unchanged text with tags preserves its source through a move",
+  { timeout },
+  async () => {
+    const b = await restored();
+    await b.call("memory.add", {
+      id,
+      expectRevision: 1,
+      text: "orchard",
+      tags: ["fruit"],
+    });
+    expect(await b.show(1)).toMatchObject({
+      note: { tags: ["fruit"], text: { source: imported } },
+    });
+    await b.call("memory.move", { id, to: "device", expectRevision: 2 });
+    expect(await b.call("memory.show", { id: origin })).toMatchObject({
+      note: { text: { source: imported } },
+    });
   },
 );
