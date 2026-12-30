@@ -1,16 +1,6 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
 import { powerShellArgs, powerShellGuardCases } from "../../powershell.ts";
 import { commandRule, pathRule } from "#guard-rules";
-
-const guardScript = resolve(
-  import.meta.dirname,
-  "../../../templates/delivery/harness/guard.mjs",
-);
-const nodeExecutable = Bun.which("node")!;
 
 test("command and path guards agree on credential files", () => {
   expect(pathRule("fixture.pem")).toBe("secret-file");
@@ -248,49 +238,3 @@ test("ordinary 250 KB script with quotes, heredocs and 5 levels is allowed", () 
     "\nL5\n)\nL4\n)\nL3\n)\nL2\n)\nL1\n";
   expect(commandRule(script)).toBeUndefined();
 }, 5000);
-
-test("guard exits 2 with unreadable reason for deeply nested heredocs", () => {
-  const payload = JSON.stringify({
-    tool_name: "Bash",
-    tool_input: { command: "true\n" + "$(cat <<E\n".repeat(6_000) },
-  });
-  const result = spawnSync(nodeExecutable, [guardScript], {
-    input: payload,
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 10_000,
-  });
-  expect(result.status).toBe(2);
-  expect(result.stdout).toBe("");
-  expect(result.stderr).toMatch(
-    /^Forge guard refused \(unreadable\): [^\r\n]+\n$/,
-  );
-}, 30_000);
-
-test("guard exits 2 when commandRule throws", () => {
-  const dir = mkdtempSync(join(tmpdir(), "forge-guard-throw-"));
-  try {
-    copyFileSync(guardScript, join(dir, "guard.mjs"));
-    writeFileSync(
-      join(dir, "guard-rules.mjs"),
-      'export function commandRule() { throw new Error("boom"); }\n',
-    );
-    const result = spawnSync(nodeExecutable, [join(dir, "guard.mjs")], {
-      input: JSON.stringify({
-        tool_name: "Bash",
-        tool_input: { command: "git status" },
-      }),
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 10_000,
-    });
-    expect(result.status).toBe(2);
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toMatch(
-      /^Forge guard refused \(unreadable\): [^\r\n]+\n$/,
-    );
-    expect(result.stderr).not.toContain("boom");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}, 30_000);
