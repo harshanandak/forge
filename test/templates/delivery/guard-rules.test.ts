@@ -112,3 +112,34 @@ test("local Bash hands only shell invocations to the Windows reader", () => {
   ])
     expect(commandRule(command)).toBe("secret-file");
 }, 5000);
+
+for (const [label, command] of [
+  ["repeated unquoted heredocs with newline", "<<E ".repeat(62_500) + "\n"],
+  [
+    "repeated tab-stripped heredocs with newline",
+    "<<-E ".repeat(50_000) + "\n",
+  ],
+  ["repeated closed heredocs", "<<E\nE\n".repeat(41_667)],
+  [
+    "cmd invoking repeated unquoted heredocs",
+    "cmd /c " + "<<E ".repeat(62_500) + "\n",
+  ],
+] as const) {
+  test(`checks ${label} within 1.5s`, () => {
+    const start = performance.now();
+    expect(commandRule(command)).toBeUndefined();
+    expect(performance.now() - start).toBeLessThan(1_500);
+  }, 30_000);
+}
+
+test("checks unquoted heredoc bodies even when the command ends with a Windows shell path", () => {
+  expect(commandRule("echo ok <<E\n$API_KEY\nE | /powershell")).toBe(
+    "secret-variable",
+  );
+  expect(commandRule("echo ok <<E\n$API_KEY\nE | /cmd")).toBe(
+    "secret-variable",
+  );
+  expect(
+    commandRule("cat .env.example << E\n\tE\nE \\pwsh.exe"),
+  ).toBeUndefined();
+}, 5000);

@@ -1,3 +1,4 @@
+const heredocPattern = /<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|([^\s;&|<>()]+))/y;
 export function segments(text, body = false) {
   const result = [];
   let words = body ? [{ text: "echo", expanded: "" }] : [],
@@ -109,16 +110,17 @@ export function segments(text, body = false) {
             if (tabs) line = line.replace(/^\t+/, "");
             if (line !== delimiter) lines.push(line);
           } while (line !== delimiter && i < text.length);
-          if (!quoted) result.push(...segments(lines.join("\n"), true));
+          if (!quoted)
+            for (const segment of segments(lines.join("\n"), true))
+              result.push(segment);
         }
         heredocs.length = 0;
       }
       continue;
     }
     if (!quote && c === "<" && next === "<") {
-      const doc = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|([^\s;&|<>()]+))/.exec(
-        text.slice(i),
-      );
+      heredocPattern.lastIndex = i;
+      const doc = heredocPattern.exec(text);
       if (doc) {
         flushWord();
         heredocs.push([
@@ -181,7 +183,18 @@ function secretPath(word) {
 }
 function normalized(path, platform) {
   path = path.replaceAll("\\", "/").replace(/^\/([a-z])(?=\/|$)/i, "$1:");
-  while (/\/(?:\*|\.)?$/.test(path)) path = path.replace(/\/(?:\*|\.)?$/, "");
+  let end = path.length;
+  while (end > 0) {
+    if (path[end - 1] === "/") end--;
+    else if (
+      end >= 2 &&
+      path[end - 2] === "/" &&
+      (path[end - 1] === "*" || path[end - 1] === ".")
+    )
+      end -= 2;
+    else break;
+  }
+  path = path.slice(0, end);
   return platform === "win32" ? path.toLowerCase() : path;
 }
 function rootOrHome(path, device) {
@@ -420,9 +433,10 @@ function check(tokens, depth, text, device) {
     args = words.slice(i);
   const token = tokens[i - 1];
   if (!token) return;
-  const rawName = name(
-    text.slice(token.start, token.end).replaceAll(/["']/g, ""),
-  );
+  const rawName =
+    token.start === undefined
+      ? ""
+      : name(text.slice(token.start, token.end).replaceAll(/["']/g, ""));
   const shell = windowsShell.test(cmd) ? cmd : rawName;
   if (windowsShell.test(shell)) {
     const rest = text.slice(token.end, tokens.at(-1).end);
