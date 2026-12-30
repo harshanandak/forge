@@ -1,3 +1,8 @@
+import { win32 } from "node:path";
+import {
+  rootedPaths,
+  redactDiagnosticPaths,
+} from "../../src/contract/rooted-paths.ts";
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { command } from "./ci-drain.ts";
@@ -40,6 +45,7 @@ type Finding = {
   sources: Source[];
   near: number[];
   outdated?: boolean;
+  originalLine?: number;
   test?: string;
 };
 
@@ -77,6 +83,29 @@ function threads(pr: number, head: string, gh: (args: string[]) => string) {
   return [...all.values()].filter((t) => !t.isResolved);
 }
 
+function repositoryPaths() {
+  let files: Set<string> | undefined;
+  function resolve(raw: string) {
+    const path = raw.replaceAll("\\", "/").replace(/^file:\/\//i, "/");
+    if (!/^(?:[a-z]:\/|\/|~\/)/i.test(path)) return path;
+    files ??= new Set(
+      command("git", ["ls-files", "-z", "--full-name", ":/"]).split("\0"),
+    );
+    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) {
+      const suffix = path.slice(i + 1);
+      if (suffix && files.has(suffix)) return suffix;
+    }
+    return null;
+  }
+  const patterns = rootedPaths(/[^\r\n]*?(?=:\d+\b|[\r\n]|$)/u);
+  function clean(text: string) {
+    let result = text.replace(/file:\/\//gi, "/");
+    for (const pattern of patterns)
+      result = result.replace(pattern, (raw) => resolve(raw) ?? "[redacted]");
+    return redactDiagnosticPaths(result);
+  }
+  return { resolve, clean };
+}
 export function collect(
   args: string[],
   read: (file: string) => string,
@@ -105,7 +134,23 @@ export function collect(
     throw Error("Expected <pr> --head <40 hex> --answer <name>=<file>");
   const findings: Finding[] = [],
     unparsed: Source[] = [];
+  const { resolve, clean } = repositoryPaths();
   function add(item: Finding) {
+    for (const source of item.sources) source.text = clean(source.text);
+    if (item.test) item.test = clean(item.test);
+    if (item.path) {
+      const path = resolve(item.path);
+      if (!path) {
+        unparsed.push(
+          ...item.sources.map((source) => ({
+            ...source,
+            text: "[redacted] " + source.text,
+          })),
+        );
+        return;
+      }
+      item.path = path;
+    }
     const match = findings.find((f) =>
       item.test !== undefined
         ? item.test === f.test
@@ -143,13 +188,16 @@ export function collect(
     const at = spec.indexOf("=");
     if (at < 1 || at === spec.length - 1)
       throw Error("Expected --answer <name>=<file>");
-    const name = spec.slice(0, at);
-    const lines = load(spec.slice(at + 1), "answer for " + name)
+    const name = win32.basename(spec.slice(0, at));
+    const lines = load(
+      spec.slice(at + 1),
+      "answer for " + name + " (" + win32.basename(spec.slice(at + 1)) + ")",
+    )
       .trim()
       .split(/\r?\n/);
     const first = lines[0]!;
     const verdict = /^(APPROVE|REJECT)\b/.exec(first)?.[1] ?? null;
-    const oid = first.match(/\b[a-f0-9]{40}\b/i)?.[0]?.toLowerCase();
+    const oid = verdict && first.match(/\b[a-f0-9]{40}\b/i)?.[0]?.toLowerCase();
     const stale = !!oid && oid !== head;
     if (verdict && oid && /^(APPROVE|REJECT)\s+[a-f0-9A-F]{40}$/.test(first))
       lines.shift();
@@ -168,7 +216,7 @@ export function collect(
           !Number.isSafeInteger(Number(loc[2])) ||
           Number(loc[3]) < Number(loc[2])
         ) {
-          unparsed.push({ name, text });
+          unparsed.push({ name, text: clean(text) });
           continue;
         }
         add({
@@ -182,10 +230,13 @@ export function collect(
       }
     return { name, verdict, stale };
   });
-  for (const name of values["ci-log"] ?? []) {
-    parseFailures(load(name, "CI log " + name), (test, text, path) =>
+  for (const file of values["ci-log"] ?? []) {
+    const name = win32.basename(file);
+    parseFailures(load(file, "CI log " + name), (test, text, path) =>
       add({
-        test,
+        test: path
+          ? (resolve(path) ?? "[redacted]") + test.slice(path.length)
+          : test,
         path,
         line: null,
         severity: "blocking",
@@ -197,7 +248,7 @@ export function collect(
   }
   for (const t of threads(pr, head, gh)) {
     const c = t.comments.nodes[0];
-    const line = t.line ?? t.originalLine;
+    const line = t.isOutdated ? t.line : (t.line ?? t.originalLine);
     if (
       !t.path ||
       typeof t.isOutdated !== "boolean" ||
@@ -208,6 +259,9 @@ export function collect(
       throw Error("Invalid GitHub thread");
     add({
       path: t.path,
+      ...(line === null && t.originalLine !== null
+        ? { originalLine: t.originalLine }
+        : {}),
       line,
       severity: "blocking",
       confirmed: "unknown",
@@ -262,7 +316,9 @@ if (import.meta.main) {
     );
   } catch (error) {
     console.error(
-      error instanceof Error ? error.message : "Cannot read review inputs",
+      error instanceof Error
+        ? redactDiagnosticPaths(error.message)
+        : "Cannot read review inputs",
     );
     process.exitCode = 2;
   }

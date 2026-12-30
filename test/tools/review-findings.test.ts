@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test, setDefaultTimeout } from "bun:test";
 import { collect } from "../../tools/workflows/review-findings.ts";
 
@@ -39,17 +40,18 @@ test("ranges, Windows paths, pipes, repeated sources and nearby lines", () => {
   const report = run(
     {
       a: `REJECT ${head}
-- [later] C:\\src\\a.ts:12-18 | a | b | read
-- [blocking] C:/src/a.ts:12 | second | ran
-- [later] C:/src/a.ts:14 | third | read`,
+- [later] C:\\Alice\\src\\contract\\rooted-paths.ts:12-18 | a | b | read
+- [blocking] C:/Alice/src/contract/rooted-paths.ts:12 | second | ran
+- [later] C:/Alice/src/contract/rooted-paths.ts:14 | third | read`,
       b: `APPROVE ${head}
-- [later] C:/src/a.ts:12 | fourth | read`,
+- [later] C:/Alice/src/contract/rooted-paths.ts:12 | fourth | read`,
     },
     undefined,
     ["--answer", "two=b"],
   );
   expect(report.findings).toHaveLength(2);
   expect(report.findings[0]).toMatchObject({
+    path: "src/contract/rooted-paths.ts",
     line: 12,
     severity: "blocking",
     confirmed: "ran",
@@ -120,8 +122,9 @@ test("all pages including outdated and file-level threads", () => {
     page(first, 102, true),
     page([thread, { ...thread, id: "file", originalLine: null }], 102),
   ]);
-  expect(r.findings.map((f) => f.line)).toEqual([7, null]);
+  expect(r.findings.map((f) => f.line)).toEqual([null, null]);
   expect(r.findings[0]).toMatchObject({
+    originalLine: 7,
     outdated: true,
     confirmed: "unknown",
     sources: [{ name: "github:git", text: "issue" }],
@@ -155,4 +158,47 @@ test("unreadable files, missing pages, GitHub errors and changed heads produce n
       () => "now",
     ),
   ).toThrow("head changed");
+});
+test("checkout paths resolve only to tracked files across sources", () => {
+  const log = "C:\\Alice\\ci.log";
+  const file = "test/tools/review-findings.test.ts";
+  const r = run(
+    {
+      a:
+        "- [later] file:///home/Alice/" +
+        file +
+        ":4 | see \\\\Alice\\share\\" +
+        file +
+        ":7 | read\n- [later] /home/Alice/private.ts:3 | unknown | ran",
+      [log]:
+        "/home/Alice/" +
+        file +
+        ":\n(fail) see C:\\Alice\\private.ts:2\n/home/Alice/unknown.test.ts:\n(fail) unknown",
+    },
+    undefined,
+    ["--ci-log", log],
+  );
+  expect(JSON.stringify(r)).not.toContain("Alice");
+  expect(r.findings[0]?.sources[0]?.text).toBe("see " + file + ":7");
+  expect(r.findings[1]).toMatchObject({
+    path: file,
+    sources: [{ name: "ci.log", text: "(fail) see [redacted]:2" }],
+  });
+  expect(r.unparsed).toHaveLength(2);
+  expect(() => run({ a: "" }, undefined, ["--ci-log", log])).toThrow(
+    /^Cannot read CI log ci\.log$/,
+  );
+});
+test("first finding can cite another commit", () => {
+  const r = run(
+    { a: "- [later] a.ts:7 | regression in " + "b".repeat(40) + " | read" },
+    [page([thread])],
+  );
+  expect(r.answers[0]?.stale).toBe(false);
+  expect(r.findings.map((f) => f.line)).toEqual([7, null]);
+});
+test("workflow table lists the findings command", () => {
+  expect(
+    readFileSync(new URL("../../AGENTS.md", import.meta.url), "utf8"),
+  ).toMatch(/^\|.*`bun tools\/workflows\/review-findings\.ts`.*\|$/m);
 });
