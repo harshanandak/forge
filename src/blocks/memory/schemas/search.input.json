@@ -26,7 +26,7 @@
     },
     "scope": {
       "$ref": "defs.json#/$defs/Scope",
-      "description": "Search exactly this scope. Left out, keep all matches in baseline relevance order, independent of scope or aliases. Each scoped hit names its stored scope."
+      "description": "Match this exact scope. Omit for all scopes. Each scoped hit names its stored scope."
     },
     "tag": {
       "$ref": "defs.json#/$defs/Tag"
@@ -34,6 +34,10 @@
     "trust": {
       "$ref": "defs.json#/$defs/Trust",
       "description": "Only hits whose served text has this review tier. Filtering happens before limit and paging."
+    },
+    "includeArchived": {
+      "type": "boolean",
+      "description": "Include notes unchecked for 180 days."
     },
     "includeExpired": {
       "type": "boolean",

@@ -444,6 +444,16 @@ test(
       items: [{ id: oldId, revision: 1, text: rule.text.text }],
       approval: ownerApproval,
     });
+    expect(state.get("note/000000001")?.value).toMatchObject({ tags: [] });
+    await call("memory.add", {
+      id: oldId,
+      text: rule.text.text,
+      tags: ["rule"],
+    });
+    await call("memory.accept", {
+      items: await decisionItems(call, [oldId]),
+      approval: ownerApproval,
+    });
     const replacer = { ...item(currentId, [oldId]), scope: "general" };
     await call("memory.restore", {
       ...bundle([replacer]),
@@ -595,7 +605,16 @@ for (const scenario of [
         ...item(`${sourcePrefix}/note-26`, [`${sourcePrefix}/note-1`]),
         scope: "alpha",
       };
-      const notes = scenario === "queued" ? [replacer, older] : [replacer];
+      if (scenario === "queued") {
+        await expect(
+          call("memory.restore", bundle([replacer, older])),
+        ).rejects.toMatchObject({ error: { code: "INPUT_INVALID" } });
+        expect(project.count("note/")).toBe(0);
+        expect(await call("memory.restore", bundle([older]))).toMatchObject({
+          added: 1,
+        });
+      }
+      const notes = [replacer];
       expect(await call("memory.restore", bundle(notes))).toMatchObject({
         added: notes.length,
         conflicts: [],
@@ -720,8 +739,8 @@ test(
     expect(await call("memory.restore", input)).toMatchObject({
       added: 1,
     });
+    expect(state.get("note/000000002")?.value).not.toHaveProperty("approval");
     expect(state.get("note/000000002")?.value).toMatchObject({
-      approval,
       replaces: [oldId],
     });
     expect(state.get("note/000000001")).toEqual(before);

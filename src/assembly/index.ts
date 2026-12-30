@@ -5545,6 +5545,17 @@ async function assemble(
                     retryInput: request.input,
                   };
                 if (projectLevels || projectWrite) {
+                  const deviceVerification =
+                    projectLevels &&
+                    target?.blockId === "forge/memory" &&
+                    current.blocks.get(instance)?.shipped &&
+                    operation.declaredOp === "memory.add" &&
+                    record(request.input)?.verify === true &&
+                    cloudNeeded &&
+                    (
+                      cloudBindingMod ?? (await loadCloudBinding())
+                    ).cloudBinding(root, location, undefined, stateRoot)
+                      .kind === "bound";
                   if (context.variant === "stateless")
                     refuse(
                       "CONTEXT_MISSING",
@@ -5565,8 +5576,8 @@ async function assemble(
                     warnings: call.warnings,
                     // The authenticated caller, never the actor kind a caller put in its context.
                     caller: request.caller,
-                    write,
-                    ...(scope.checking === true
+                    write: write && !deviceVerification,
+                    ...(scope.checking === true && !deviceVerification
                       ? { checking: beforeProjectWrite }
                       : {}),
                     requestId: request.requestId,
@@ -5598,6 +5609,7 @@ async function assemble(
                     )
                       Object.assign(opened.levels, {
                         memoryProblem,
+                        deviceVerification,
                         legacy: upgrade.legacy,
                         ...(converting &&
                           write &&

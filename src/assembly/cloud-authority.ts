@@ -203,8 +203,9 @@ export function cloudRoute(
   blockId: string,
   declared: string,
   input?: unknown,
+  binding?: () => import("./cloud-binding.ts").CloudBindingState,
 ): "local" | "cloud" | "coordinator" | ForgeFailure {
-  if (blockId === MEMORY_BLOCK) return memoryRoute(declared, input);
+  if (blockId === MEMORY_BLOCK) return memoryRoute(declared, input, binding);
   if (blockId === "forge/core")
     return declared === "store.reinit" ? notServed(declared) : "local";
   if (blockId !== "forge/work") return "local";
@@ -296,7 +297,9 @@ export function admitCloud(
   if (blockId === "forge/work") admitPrClose(deps, declared, input);
   if (isDispatch(blockId, declared) && projectBinding(deps).kind === "unbound")
     throw noDispatchBinding();
-  const route = cloudRoute(blockId, declared, input);
+  const route = cloudRoute(blockId, declared, input, () =>
+    projectBinding(deps),
+  );
   const dryRefused = dryRun === true && declared !== "lane.stop";
   const remote = route === "cloud" || route === "coordinator";
   const refusal = remote && !dryRefused ? unserved(declared, input) : undefined;
@@ -385,7 +388,7 @@ export async function selectCloud(
   }
   const { block, operation } = flight;
   const declared = operation.declaredOp;
-  const route = cloudRoute(block.manifest.id, declared, request.input);
+  const route = cloudRoute(block.manifest.id, declared, request.input, binding);
   if (route === "local") return undefined;
   const bound = binding();
   if (bound.kind === "unbound") {

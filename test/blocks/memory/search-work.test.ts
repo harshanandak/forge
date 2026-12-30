@@ -183,6 +183,11 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
     reason: "replace n10",
   });
 
+  const expires =
+    Date.parse(
+      (state.get("note/000000001")!.value as { changedAt: string }).changedAt,
+    ) +
+    90 * 86_400_000;
   const search = async (input: object) =>
     summarize((await call("memory.search", input)) as SearchResult);
 
@@ -214,7 +219,7 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
     matched: 8,
     scanned: 10,
     truncated: true,
-    next: deviceCursor("13:3", ["forge", "search"]),
+    next: deviceCursor("13:3", ["forge", "search"]) + "~" + expires,
   });
 
   const p1 = await search({
@@ -243,7 +248,7 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
     matched: 6,
     scanned: 8,
     truncated: true,
-    next: deviceCursor("13:2", ["forge", "search"], "forge"),
+    next: deviceCursor("13:2", ["forge", "search"], "forge") + "~" + expires,
   });
 
   const p2 = await search({
@@ -265,7 +270,7 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
     matched: 6,
     scanned: 8,
     truncated: true,
-    next: deviceCursor("13:4", ["forge", "search"], "forge"),
+    next: deviceCursor("13:4", ["forge", "search"], "forge") + "~" + expires,
   });
 
   const p3 = await search({
@@ -295,7 +300,7 @@ test("memory.search preserves exact hits, order, scores, counts, cursors and tru
     matched: 6,
     scanned: 8,
     truncated: true,
-    next: deviceCursor("13:6", ["forge", "search"], "forge"),
+    next: deviceCursor("13:6", ["forge", "search"], "forge") + "~" + expires,
   });
 
   expect(
