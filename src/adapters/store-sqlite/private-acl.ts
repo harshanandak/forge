@@ -141,7 +141,7 @@ function systemTool(
   )?.[1];
   return async (name, args) => {
     if (root === undefined || root === "")
-      throw new MissingSystemRoot("SystemRoot is not set");
+      throw failed("SystemRoot is not set", MissingSystemRoot);
     const executable = processPort.resolve(join(root, "System32", name), env);
     if (executable.kind !== "resolved") throw new Error(executable.reason);
     const result = await processPort.run(executable, args, {
@@ -156,8 +156,13 @@ function systemTool(
   };
 }
 
-function failed(cause: string): Error {
-  return new Error(`Private ACL application or verification failed (${cause})`);
+function failed(
+  cause: string,
+  Failure: new (message: string) => Error = Error,
+): Error {
+  return new Failure(
+    `Private ACL application or verification failed (${cause})`,
+  );
 }
 
 function failureReason(result: ProcessResult): string {
