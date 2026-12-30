@@ -62,7 +62,7 @@
     },
     "mesh.guard-set": {
       "title": "Replace extra guard rules",
-      "summary": "Confirm changes in a local terminal. Supply a JSON array or [] to clear extra rules.",
+      "summary": "Confirm changes in a local terminal. Supply a JSON array or [] to clear extra rules. Add --reset to back up and replace a damaged mesh-guard.json.",
       "examples": [{ "input": { "file": "rules.json" } }]
     },
     "mesh.guard-check": {

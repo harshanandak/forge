@@ -236,5 +236,7 @@ returns `{"decision":"refused","rule":"user-1"}` in `result`. It checks
 Desktop Commander's `start_process` without running or echoing the command.
 Shells are `bash`, `powershell` and `cmd`. An allowed command has a null rule.
 A `require_approval` match reports `needs approval`.
-If private `mesh-guard.json` is unreadable or damaged, checks fail until you
-repair it locally. This stops honest mistakes and is not a sandbox.
+If private `mesh-guard.json` is unreadable or damaged, checks fail and name the
+file and problem until you repair it locally or confirm
+`forge mesh guard set rules.json --reset` in a terminal to keep a backup copy
+beside the new file. This stops honest mistakes and is not a sandbox.

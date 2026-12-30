@@ -2,6 +2,7 @@ import { validateRules } from "./tool-guard.ts";
 import { isAbsolute, join } from "node:path";
 import { ensurePrivateDirectory } from "../adapters/store-sqlite/file-ops.ts";
 import {
+  copyPrivateExclusive,
   errorCode,
   inspect as pathInfo,
   readPrivateText,
@@ -260,16 +261,56 @@ function readSettings(root: string, file: string) {
   );
 }
 const guardFile = "mesh-guard.json";
-export function readGuard(root: string): ReturnType<typeof validateRules> {
+function guardProblem(error: unknown): string {
+  if (error instanceof SyntaxError) return "invalid JSON: " + error.message;
+  if (error instanceof TypeError) return "invalid UTF-8";
+  if (error instanceof ForgeFailure) return error.error.message;
+  if (error instanceof Error && !("code" in error)) return error.message;
+  const code = errorCode(error);
+  return code ? `cannot read file (${code})` : "cannot read or validate file";
+}
+export function inspectGuard(
+  root: string,
+):
+  | { ok: true; rules: ReturnType<typeof validateRules> }
+  | { ok: false; file: string; problem: string } {
   try {
     const value = readSettings(root, guardFile);
-    return validateRules(value === undefined ? [] : value);
-  } catch {
-    refuse(
-      "UNAVAILABLE",
-      "Cannot read or validate mesh-guard.json. All tool calls are refused.",
-    );
+    return { ok: true, rules: validateRules(value === undefined ? [] : value) };
+  } catch (error) {
+    return { ok: false, file: guardFile, problem: guardProblem(error) };
   }
+}
+export function readGuard(root: string): ReturnType<typeof validateRules> {
+  const state = inspectGuard(root);
+  if (state.ok) return state.rules;
+  refuse(
+    "UNAVAILABLE",
+    `Cannot read or validate ${state.file}: ${state.problem}. All tool calls are refused. Run forge mesh guard set <rules.json> --reset in a terminal to back it up and replace it.`,
+  );
+}
+export function backupGuard(root: string): string | undefined {
+  const src = join(root, guardFile);
+  const info = pathInfo(src);
+  if (!info) return undefined;
+  if (!info.isFile())
+    refuse(
+      "INPUT_CONFLICT",
+      `${guardFile} is not a regular file. Move or remove it before replacing.`,
+    );
+  const stamp = new Date().toISOString().replaceAll(":", "-");
+  for (let i = 0; i < 100; i++) {
+    const suffix = i === 0 ? "" : `-${i}`;
+    const name = `${guardFile}.damaged-${stamp}${suffix}`;
+    try {
+      copyPrivateExclusive(src, join(root, name));
+      return name;
+    } catch (error) {
+      if (errorCode(error) === "EEXIST") continue;
+      throw error;
+    }
+  }
+  refuse("UNAVAILABLE", `Could not choose a backup name for ${guardFile}.`);
 }
 export function importGuard(path: string): ReturnType<typeof validateRules> {
   try {

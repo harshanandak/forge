@@ -335,13 +335,15 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
   let until = d.clock() + ttl;
   let unansweredSince: number | undefined;
   let answerTimer: ReturnType<typeof setTimeout> | undefined;
+  let resetAnswer: (() => void) | undefined;
   const clearAnswer = () => {
     clearTimeout(answerTimer);
     answerTimer = undefined;
+    resetAnswer = undefined;
   };
   const { privateKey } = d.identity;
   async function exchange(raw: Duplex, signal: AbortSignal) {
-    let channel: { link: Link; n: Buffer } | undefined;
+    let channel: { link: Link; n: Buffer; detachData: () => void } | undefined;
     const base = await session(
       raw,
       signal,
@@ -350,7 +352,10 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
       (socket, bytes) => {
         const link = openLink(socket, raw, signal, limits);
         link.arm(false);
-        channel = { link, n: bytes.subarray(64) };
+        const onData = () => resetAnswer?.();
+        socket.on("data", onData);
+        const detachData = () => socket.off("data", onData);
+        channel = { link, n: bytes.subarray(64), detachData };
         return link.done;
       },
     ).ready.catch(dropped);
@@ -365,7 +370,7 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
       !crypto.verify(null, meshTranscript(key, b, challenge), publicKey, proof)
     )
       throw invalid;
-    const { link, n } = channel;
+    const { link, n, detachData } = channel;
     if (existing(d, peer) === "conflict") return refused("trusted");
     const t = first ?? joinTranscript(b, peer, n, d.own);
     const h = hash(t);
@@ -383,6 +388,7 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
     ]).catch(dropped);
     const reply = readJoinReply(response);
     if (reply.status !== "pending") return reply;
+    detachData();
     unansweredSince = undefined;
     clearAnswer();
     if (!first) {
@@ -395,12 +401,20 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
   while (!d.signal.aborted && d.clock() < until) {
     let raw: Duplex | undefined;
     const end = new AbortController();
+    let left = unansweredMs;
     if (first) {
       unansweredSince ??= d.clock();
-      const left = unansweredMs - (d.clock() - unansweredSince);
+      left = unansweredMs - (d.clock() - unansweredSince);
       if (left <= 0) throw invalid;
-      answerTimer = setTimeout(() => end.abort(transport), left);
     }
+    const armAnswer = (ms: number) => {
+      clearTimeout(answerTimer);
+      answerTimer = setTimeout(() => end.abort(transport), ms);
+    };
+    armAnswer(left);
+    resetAnswer = () => {
+      if (!end.signal.aborted) armAnswer(unansweredMs);
+    };
     const signal = AbortSignal.any([
       d.signal,
       end.signal,
