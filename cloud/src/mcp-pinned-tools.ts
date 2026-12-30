@@ -1,17 +1,13 @@
 import { hosted } from "./hosted-registration.ts";
 import { withIntentId } from "./mcp-idempotency.ts";
-import {
-  MCP_TOOLS,
-  PROJECT_PREFLIGHT_TOOL,
-  type McpTool,
-} from "./mcp-project.ts";
+import type { McpTool } from "./mcp-project.ts";
 
 export function pinnedTools(registration: typeof hosted): readonly McpTool[] {
   return [
-    ...MCP_TOOLS,
+    ...registration.workTools,
     ...registration.memoryTools,
     ...registration.blockTools,
-    PROJECT_PREFLIGHT_TOOL,
+    ...registration.preflightTools,
   ].map(withIntentId);
 }
 export const PINNED_MCP_TOOLS = pinnedTools(hosted);

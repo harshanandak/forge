@@ -139,3 +139,7 @@ export interface MemoryFamily extends HostedRecordFamily {
     };
   };
 }
+
+export interface WorkFamily extends HostedRecordFamily {
+  preflight: McpTool;
+}

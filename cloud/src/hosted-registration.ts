@@ -2,7 +2,15 @@ import type { HostedRecordFamily } from "../../src/contract/hosted-records.ts";
 import { hostedBlocks } from "../../src/blocks/cloud/hosted.ts";
 import { hostedMemory } from "../../src/blocks/memory/hosted.ts";
 import type { BlockFamily, MemoryFamily } from "../../src/hosted/families.ts";
-const families: { memory?: MemoryFamily; block?: BlockFamily } = {
+import { hostedWork } from "../../src/blocks/work/hosted.ts";
+import { requiringLeaseGeneration } from "./mcp-lease.ts";
+import type { WorkFamily } from "../../src/hosted/families.ts";
+const families: {
+  work?: WorkFamily;
+  memory?: MemoryFamily;
+  block?: BlockFamily;
+} = {
+  work: hostedWork,
   memory: hostedMemory,
   block: hostedBlocks,
 };
@@ -38,11 +46,13 @@ export const submitFeedback = (
 export const FEEDBACK_TOOL = report.FEEDBACK_TOOL;
 
 export function registerHosted(enabled: {
+  readonly work?: boolean;
   readonly memory?: boolean;
   readonly blocks?: boolean;
   readonly routing: boolean;
   readonly feedback: boolean;
 }) {
+  const work = enabled.work === false ? undefined : families.work;
   const feedback = enabled.feedback
     ? {
         tool: FEEDBACK_TOOL,
@@ -57,6 +67,9 @@ export function registerHosted(enabled: {
   );
   const cloudTools = families.block?.tools ?? [];
   return {
+    workTools: work?.tools.map(requiringLeaseGeneration) ?? [],
+    preflightTools: work ? [work.preflight] : [],
+    workCommands: work?.commands ?? [],
     records<K extends keyof typeof families>(
       key: K,
     ): NonNullable<(typeof families)[K]> {
@@ -69,7 +82,9 @@ export function registerHosted(enabled: {
     outcomeOperation: (result: unknown) =>
       actions.find(([, action]) => action.outcomeValid(result))?.[0],
     operation: (op: string) =>
-      families.memory?.operations[op] ?? families.block?.operations[op],
+      work?.operations[op] ??
+      families.memory?.operations[op] ??
+      families.block?.operations[op],
     memoryCommands: enabled.memory ? memoryCommands : [],
     memoryTools: enabled.memory ? (families.memory?.tools ?? []) : [],
     blocks: families.block !== undefined && enabled.blocks === true,
@@ -93,6 +108,8 @@ export function registerHosted(enabled: {
       FEEDBACK_TOOL,
       ...cloudTools,
       ...(families.memory?.tools ?? []),
+      ...(families.work?.tools ?? []),
+      ...(families.work ? [families.work.preflight] : []),
     ].flatMap((tool) => [tool.name, tool.op]),
     tools: feedback ? [feedback.tool] : [],
   };

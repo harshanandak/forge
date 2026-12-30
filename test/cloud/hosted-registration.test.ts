@@ -95,11 +95,18 @@ for (const surface of ["pinned", "unified"] as const) {
   );
 }
 
-for (const omitted of ["routing", "feedback", "blocks", "memory"] as const) {
+for (const omitted of [
+  "routing",
+  "feedback",
+  "blocks",
+  "memory",
+  "work",
+] as const) {
   test(
     "server without " + omitted + " rejects absent tools before dispatch",
     async () => {
       const registration = registerHosted({
+        work: omitted !== "work",
         memory: omitted !== "memory",
         blocks: omitted !== "blocks",
         routing: omitted !== "routing",
@@ -130,6 +137,23 @@ for (const omitted of ["routing", "feedback", "blocks", "memory"] as const) {
           )
         ).text();
       const unknown = await call("unknown");
+      if (omitted === "work") {
+        for (const tool of [...hosted.workTools, ...hosted.preflightTools]) {
+          expect(await call(tool.name)).toBe(unknown);
+          expectUnknown(tool.op, registration);
+        }
+        for (const op of [
+          "issue.links",
+          "issue.comments",
+          "issue.dep",
+          "issue.link",
+          "issue.renew",
+          "issue.ready",
+          "issue.blocked",
+          "issue.stale",
+        ])
+          expectUnknown(op, registration);
+      }
       if (omitted === "memory") {
         for (const name of [
           "memory_list",
@@ -313,4 +337,34 @@ test("omitted memory still reserves memory_list", () => {
     reserved,
   );
   expect([...custom.targets.keys()]).toEqual(["memory_other"]);
+}, 5000);
+
+test("omitted work still reserves project_preflight", () => {
+  const registration = registerHosted({
+    routing: true,
+    feedback: true,
+    blocks: true,
+    work: false,
+  });
+  const reserved = reservedToolNames(registration);
+  expect(registration.reserved).toContain("project_preflight");
+  const custom = registration.records("block").customTools(
+    [
+      {
+        id: "project",
+        version: "1.0.0",
+        digest: "test",
+        registeredAt: "",
+        updatedAt: "",
+        operations: ["preflight", "other"].map((name) => ({
+          name,
+          description: name,
+          inputSchema: { type: "object" },
+          readOnly: true,
+        })),
+      },
+    ],
+    reserved,
+  );
+  expect([...custom.targets.keys()]).toEqual(["project_other"]);
 }, 5000);

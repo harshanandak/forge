@@ -1,11 +1,9 @@
+import { hosted } from "../../cloud/src/hosted-registration.ts";
 import { expect, test } from "bun:test";
 import manifestSchema from "../../src/blocks/work/schemas/ListItemsInput.json" with { type: "json" };
 import { createClerkMcpPort } from "../../cloud/src/adapters/clerk-mcp/index.ts";
 import type { MemberRole } from "../../cloud/src/auth/directory.ts";
-import {
-  MCP_TOOLS,
-  PROJECT_PREFLIGHT_TOOL,
-} from "../../cloud/src/mcp-project.ts";
+import { MCP_TOOLS } from "../../cloud/src/mcp-project.ts";
 import { BLOCK_TOOLS } from "../../cloud/src/hosted-registration.ts";
 import { FEEDBACK_TOOL } from "../../cloud/src/hosted-registration.ts";
 import { MEMORY_TOOLS } from "../../cloud/src/hosted-registration.ts";
@@ -381,7 +379,7 @@ test("a viewer sees exactly the metadata-marked read-only tools", async () => {
     ...MCP_TOOLS,
     ...MEMORY_TOOLS,
     ...BLOCK_TOOLS,
-    PROJECT_PREFLIGHT_TOOL,
+    ...hosted.preflightTools,
     FEEDBACK_TOOL,
   ];
   const readOnly = catalog

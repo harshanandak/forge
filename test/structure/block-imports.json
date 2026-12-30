@@ -2,6 +2,7 @@
   "cloud/src/hosted-registration.ts": {
     "cloud": 1,
     "memory": 1,
+    "work": 1,
     "routing": 1,
     "report": 1
   },
@@ -15,13 +16,13 @@
     "work": 1
   },
   "cloud/src/issue-commands.ts": {
-    "work": 3
+    "work": 2
   },
   "cloud/src/issue-comment.ts": {
     "work": 3
   },
   "cloud/src/issue-comments.ts": {
-    "work": 3
+    "work": 2
   },
   "cloud/src/issue-create.ts": {
     "work": 3
@@ -34,12 +35,6 @@
   },
   "cloud/src/issue-link.ts": {
     "work": 3
-  },
-  "cloud/src/issue-links.ts": {
-    "work": 1
-  },
-  "cloud/src/issue-list.ts": {
-    "work": 1
   },
   "cloud/src/issue-read.ts": {
     "work": 6
@@ -61,9 +56,6 @@
   },
   "cloud/src/lane-dispatch.ts": {
     "work": 2
-  },
-  "cloud/src/mcp-project.ts": {
-    "work": 1
   },
   "cloud/src/v3-apply.ts": {
     "work": 1

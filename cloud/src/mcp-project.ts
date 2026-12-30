@@ -4,7 +4,7 @@ import {
 } from "../../src/contract/mcp-annotations.ts";
 import { hosted } from "./hosted-registration.ts";
 import { BLOCK_TOOLS } from "./hosted-registration.ts";
-import { requiringLeaseGeneration, splitLeaseGeneration } from "./mcp-lease.ts";
+import { splitLeaseGeneration } from "./mcp-lease.ts";
 import { MEMORY_TOOLS } from "./hosted-registration.ts";
 import { PROJECT_NAME } from "./project-name.ts";
 
@@ -22,12 +22,7 @@ export const feedbackBucketProject = (request: Request): string | undefined =>
 
 export type { McpTool } from "../../src/contract/mcp-annotations.ts";
 
-import {
-  MCP_TOOLS as workTools,
-  PROJECT_PREFLIGHT_TOOL,
-} from "../../src/blocks/work/hosted-tools.ts";
-export { PROJECT_PREFLIGHT_TOOL };
-export const MCP_TOOLS = workTools.map(requiringLeaseGeneration);
+export const MCP_TOOLS = hosted.workTools;
 
 export const LIST_PROJECTS_TOOL: McpTool = {
   op: "project.list",
@@ -67,7 +62,7 @@ export const isMcpOp = (op: unknown): boolean =>
   MCP_TOOLS.some((tool) => tool.op === op) ||
   MEMORY_TOOLS.some((tool) => tool.op === op) ||
   BLOCK_TOOLS.some((tool) => tool.op === op) ||
-  op === PROJECT_PREFLIGHT_TOOL.op ||
+  hosted.preflightTools.some((tool) => tool.op === op) ||
   (hosted.blocks && op === "cloud.block-invoke");
 
 export function mcpCommandBody(
