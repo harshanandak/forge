@@ -125,6 +125,7 @@ const windowsPaths = [
   "tools/workflows/ci-drain.ts",
   "tools/workflows/help-fingerprints.ts",
   "tools/workflows/pr-preflight.ts",
+  "tools/workflows/review-findings.ts",
 ];
 
 const platform =
