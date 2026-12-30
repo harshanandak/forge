@@ -1,3 +1,4 @@
+import * as recovery from "../../../src/assembly/agent-config/undo.ts";
 import { spawn } from "node:child_process";
 import { pipeline } from "node:stream/promises";
 import { generateKeyPairSync } from "node:crypto";
@@ -1251,3 +1252,46 @@ test("a concurrent file survives failed checkout recovery", async () => {
     w.cleanup();
   }
 });
+
+for (const mode of ["diverged", "git", "device"]) {
+  test(`refused ${mode} pull keeps ignored file matching incoming bytes`, async () => {
+    const w = await makeWorld();
+    using _home = spyOn(os, "homedir").mockReturnValue(w.laptopHome);
+    const stop = await w.startServer();
+    try {
+      expect((await w.runSetup("setup.init")).ok).toBe(true);
+      if (mode === "diverged")
+        git(w.laptopRepo, w.gitHome, [
+          "commit",
+          "--allow-empty",
+          "-m",
+          "local",
+        ]);
+      writeText(join(w.deskRepo, "notes.md"), "incoming");
+      w.commitDesk("Changed.\n", "add notes");
+      if (mode !== "device")
+        git(w.deskRepo, w.gitHome, ["push", "origin", "main"]);
+      writeText(join(w.laptopRepo, ".git/info/exclude"), "notes.md\n");
+      const file = join(w.laptopRepo, "notes.md");
+      const prepare = recovery.prepareUndo;
+      using _prepare = spyOn(recovery, "prepareUndo").mockImplementation(
+        (...args) => {
+          if (mode === "device") writeText(file, "incoming");
+          return prepare(...args);
+        },
+      );
+      if (mode !== "device") writeText(file, "incoming");
+      const before = w.stateOf();
+      const result = await w.runSetup("setup.pull", {
+        ...(mode === "device" ? { from: "desk", apply: true } : {}),
+      });
+      expect(_prepare).toHaveBeenCalledTimes(1);
+      expect(result.ok).toBe(false);
+      expect(readFileSync(file, "utf8")).toBe("incoming");
+      expect(w.stateOf().head).toBe(before.head);
+    } finally {
+      await stop();
+      w.cleanup();
+    }
+  }, 60_000);
+}

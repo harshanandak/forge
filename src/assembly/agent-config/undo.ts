@@ -38,7 +38,10 @@ export async function prepareUndo(
           break;
         }
       }
-      return { path, old: old!, next: next!, status, folder };
+      const prior = entryKind(top, folder || path);
+      const keep =
+        (status === "A" || status === "T") && !folder && prior !== "missing";
+      return { path, old: old!, next: next!, status, folder, keep, prior };
     });
   return async () => {
     const left = new Set<string>();
@@ -47,6 +50,25 @@ export async function prepareUndo(
     const paths = changes.map((c) => c.path);
     await sync.refuseFilteredPaths(git, paths, "pulling", before);
     await sync.refuseFilteredPaths(git, paths, "pulling");
+    const clean = async (...args: string[]) => {
+      const result = await git.run("diff", [
+        "diff",
+        "--quiet",
+        "--no-ext-diff",
+        "--no-textconv",
+        ...args,
+      ]);
+      return result.exitCode === 0 && !result.timedOut;
+    };
+    if (
+      (await clean("--cached", before)) &&
+      (await clean()) &&
+      changes.every(
+        ({ path, status, prior, folder }) =>
+          status !== "A" || entryKind(top, folder || path) === prior,
+      )
+    )
+      return "Nothing changed.";
     const display = (list: string[]) =>
       JSON.stringify(list.map((p) => (secretShape(p) ? "[redacted]" : p)));
     try {
@@ -54,7 +76,8 @@ export async function prepareUndo(
     } catch {
       return `Recovery failed. Inspect the Git index and ${display(paths)}.`;
     }
-    for (const { path, old, next, folder, status } of changes) {
+    for (const { path, old, next, folder, status, keep } of changes) {
+      if (keep) continue;
       try {
         if (status !== "D") discardCheckout(top, path, old, next);
         if (folder) removeEmptyParents(top, path, folder);
@@ -62,7 +85,8 @@ export async function prepareUndo(
         left.add(path);
       }
     }
-    for (const { path, status } of changes) {
+    for (const { path, status, keep } of changes) {
+      if (keep) continue;
       try {
         if (status !== "A" && entryKind(top, path) === "missing")
           await run("checkout-index", "--", path);
