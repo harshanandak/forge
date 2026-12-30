@@ -50,7 +50,11 @@ export function regressionGroups(
           !(match[2] && file.endsWith("/packed.integration.test.ts")),
       );
       if (!found.length) throw new Error(`${name}: missing test path ${path}`);
-      for (const file of found) members.add(file);
+      for (const file of found) {
+        if (!file.endsWith(".test.ts"))
+          throw new Error(`${name}: no test job runs ${file}`);
+        members.add(file);
+      }
     }
     groups.push([...members]);
   }
@@ -60,10 +64,19 @@ export function regressionGroups(
 export function expandRegressions(
   groups: string[][],
   selected: readonly string[],
+  packed = false,
 ) {
   const pending = new Set(selected);
   const covered = new Set<string>();
+  const packedMembers = groups
+    .flat()
+    .filter((file) => file.endsWith("packed.integration.test.ts"));
+  if (packed) for (const member of packedMembers) pending.add(member);
   for (const file of pending) {
+    if (!packed && file.endsWith("packed.integration.test.ts")) {
+      packed = true;
+      for (const member of packedMembers) pending.add(member);
+    }
     for (const group of groups) {
       if (!group.includes(file)) continue;
       for (const member of group) {

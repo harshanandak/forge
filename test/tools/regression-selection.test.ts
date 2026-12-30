@@ -83,3 +83,10 @@ test("agent-regression covers agent-config", () => {
     members.some((file) => file.startsWith("test/blocks/agent-config/")),
   ).toBe(true);
 }, 5000);
+
+test("regression rejects a spec no job runs", () => {
+  const spec = "test/group.spec.ts";
+  expect(() =>
+    expand(group("bun test test/group"), [], [spec, "test/group.test.ts"]),
+  ).toThrow("sample-regression: no test job runs test/group.spec.ts");
+}, 1000);
