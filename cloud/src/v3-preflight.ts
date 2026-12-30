@@ -1,24 +1,19 @@
 import { hosted } from "./hosted-registration.ts";
-import { packProjectPreflight } from "../../src/blocks/work/project-preflight.ts";
-import {
-  activeOrderedDecisions,
-  computeSnapshotRev,
-  type PreflightDecisionInput,
-} from "../../src/blocks/work/project-preflight-rev.ts";
-import { preflightRows } from "../../src/blocks/work/project-preflight-rows.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson, isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { MAX_SCAN_BYTES, MAX_SCAN_ROWS } from "./issue-list.ts";
 import { fail, invalid, shownId } from "./issue-read.ts";
-import type { DecisionValue } from "../../src/hosted/families.ts";
+import type {
+  DecisionValue,
+  PreflightDecisionInput,
+} from "../../src/hosted/families.ts";
 import { rowUpdatedAt, scanV3Records } from "./v3-reads.ts";
 import * as store from "./v3-store.ts";
 
 const decisionRecords = () =>
   hosted.records("memory").actions["decision.propose"];
 
-const VISIBILITY = "cloud";
 export const STALE_SNAPSHOT_MAX_DECISIONS = 20;
 const encoder = new TextEncoder();
 const overBudget = () =>
@@ -69,11 +64,7 @@ export function activeDecisionSnapshot(
     const row = decisionRowOf(key, value);
     if (row !== undefined) decisionRows.push(row);
   }
-  const active = activeOrderedDecisions(decisionRows);
-  return {
-    snapshotRev: computeSnapshotRev(incarnation, VISIBILITY, active),
-    activeDecisionIds: active.map((decision) => decision.id),
-  };
+  return hosted.records("work").snapshot(incarnation, decisionRows);
 }
 
 export function assertSnapshotRev(
@@ -182,21 +173,9 @@ export function preflightV3Project(
       updatedAt: rowUpdatedAt(db, image, row),
     });
   }
-  const { decisions, docDrift, notes, priorities } = preflightRows({
-    decisionRows,
-    noteRows,
-    issueRows,
-  });
-  const packed = packProjectPreflight({
-    project,
-    incarnation,
-    visibility: VISIBILITY,
-    decisions,
-    notes,
-    priorities,
-    doc_drift: docDrift,
-    mandatoryRules: [],
-  });
+  const packed = hosted
+    .records("work")
+    .pack(project, incarnation, { decisionRows, noteRows, issueRows });
   if (!packed.ok) throw fail(packed.refusal.code, packed.refusal.message);
   return packed.packet;
 }
