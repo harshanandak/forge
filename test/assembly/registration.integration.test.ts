@@ -241,3 +241,34 @@ test("missing work refuses claims and lane changes before device access", () => 
     `,
   ]);
 }, 15_000);
+
+test("missing work refuses preflight before collecting project data", () => {
+  withoutBlock("work", [
+    "--input-type=module",
+    "-e",
+    `
+    import assert from "node:assert/strict";
+    import { runProjectPreflight } from "./src/assembly/project-preflight.ts";
+    await assert.rejects(runProjectPreflight({decisionListOp:"decision.list", memoryListOp:"memory.list", invoke:assert.fail}),
+      error => error.error?.code === "UNAVAILABLE" && error.error.message.includes("forge/work"));
+    `,
+  ]);
+}, 15_000);
+
+test("missing work cannot open a writer without record admission", () => {
+  withoutBlock("work", [
+    "--input-type=module",
+    "-e",
+    `
+    import assert from "node:assert/strict";
+    import { LocalState } from "./src/assembly/state.ts";
+    const state = new LocalState(":memory:", { open: assert.fail });
+    try {
+      await assert.rejects(state.open(true),
+        error => error.error?.code === "UNAVAILABLE" && error.error.message.includes("forge/work"));
+    } finally {
+      await state.close();
+    }
+    `,
+  ]);
+}, 15_000);

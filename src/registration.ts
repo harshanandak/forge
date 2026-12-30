@@ -133,6 +133,7 @@ export type GeneratedFileRule = WorkReads.GeneratedFileRule;
 export type ContextDocReader = WorkReads.context.ContextDocReader;
 export type ContextFrontmatter = WorkReads.context.ContextFrontmatter;
 export type ContextIndex = WorkReads.context.ContextIndex;
+export type PreflightPacket = WorkReads.PreflightPacket;
 export type OrientPacket = WorkReads.context.OrientPacket;
 
 import type * as WorkHome from "./blocks/work/home-host.ts";

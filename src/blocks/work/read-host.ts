@@ -16,3 +16,25 @@ export function generatedFileRules(
     throw new Error("Invalid generated file policy");
   return generatedFiles as GeneratedFileRule[];
 }
+
+import { packProjectPreflight } from "./project-preflight.ts";
+import { preflightRows } from "./project-preflight-rows.ts";
+export type { PreflightPacket } from "./project-preflight.ts";
+
+export function localPreflight(
+  project: string,
+  incarnation: string,
+  rows: Parameters<typeof preflightRows>[0],
+): ReturnType<typeof packProjectPreflight> {
+  const { decisions, docDrift, notes, priorities } = preflightRows(rows);
+  return packProjectPreflight({
+    project,
+    incarnation,
+    visibility: "local",
+    decisions,
+    notes,
+    priorities,
+    doc_drift: docDrift,
+    mandatoryRules: [],
+  });
+}
