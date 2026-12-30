@@ -22,6 +22,7 @@ import {
 } from "../../cloud/src/serve-approvals.ts";
 import {
   createV3Host,
+  handleDeviceRequest,
   prepareServeToken,
 } from "../../cloud/src/serve-bridge.ts";
 import {
@@ -106,6 +107,27 @@ const proof = (
     by.privateKey,
   ).toString("base64url"),
 });
+const renewableProof = (
+  id: string,
+  by: { publicKey: string; privateKey: KeyObject } = key,
+  on = project,
+) => ({
+  id,
+  publicKey: by.publicKey,
+  signature: sign(
+    null,
+    Buffer.from(
+      JSON.stringify([
+        "forge/serve/device-login-renewable/v1",
+        on,
+        id,
+        by.publicKey,
+      ]),
+    ),
+    by.privateKey,
+  ).toString("base64url"),
+  renewable: true,
+});
 const ask = (db: Db, now = start, extra: object = {}) =>
   requestDevice(
     db,
@@ -129,6 +151,10 @@ const hasTable = (db: Db, name: string) =>
 const tokenCount = (db: Db) =>
   hasTable(db, V3_TOKENS)
     ? Number(db.get(`SELECT count(*) AS n FROM ${V3_TOKENS}`)?.n)
+    : 0;
+const renewalCount = (db: Db) =>
+  hasTable(db, "serve_renewals")
+    ? Number(db.get("SELECT count(*) AS n FROM serve_renewals")?.n)
     : 0;
 const history = (db: Db) =>
   JSON.parse(String(db.get("SELECT data FROM serve_approvals")?.data)) as [
@@ -686,6 +712,123 @@ for (const [kind, open] of Object.entries(databases)) {
     }
     expect(tokenCount(db)).toBe(0);
   });
+
+  check(
+    "a renewable redeem signed for the ordinary redeem is refused",
+    async (db) => {
+      const id = approved(db);
+      const attempt = () =>
+        handleDeviceRequest(
+          db,
+          seal,
+          project,
+          "redeem",
+          { ...proof(id), renewable: true },
+          start + 2,
+        );
+      expect(await failure(attempt)).toEqual(refused);
+      expect(tokenCount(db)).toBe(0);
+      expect(renewalCount(db)).toBe(0);
+      expect(entryOf(db, id)?.tokenHash).toBeNull();
+    },
+  );
+
+  check(
+    "an ordinary redeem signed for the renewable redeem is refused",
+    async (db) => {
+      const id = approved(db);
+      const { publicKey, signature } = renewableProof(id);
+      const attempt = () =>
+        handleDeviceRequest(
+          db,
+          seal,
+          project,
+          "redeem",
+          { id, publicKey, signature },
+          start + 2,
+        );
+      expect(await failure(attempt)).toEqual(refused);
+      expect(tokenCount(db)).toBe(0);
+      expect(renewalCount(db)).toBe(0);
+      expect(entryOf(db, id)?.tokenHash).toBeNull();
+    },
+  );
+
+  check("a renewable redeem signed by another key is refused", async (db) => {
+    const id = approved(db);
+    const stranger = newKey();
+    const attempt = () =>
+      handleDeviceRequest(
+        db,
+        seal,
+        project,
+        "redeem",
+        renewableProof(id, stranger),
+        start + 2,
+      );
+    expect(await failure(attempt)).toEqual(refused);
+    expect(tokenCount(db)).toBe(0);
+    expect(renewalCount(db)).toBe(0);
+    expect(entryOf(db, id)?.tokenHash).toBeNull();
+  });
+
+  check(
+    "a renewable redeem before approval or after denial is refused",
+    async (db) => {
+      const waiting = ask(db).id;
+      const denied = ask(db).id;
+      deny(db, seal, denied, start + 1);
+      for (const id of [waiting, denied]) {
+        const attempt = () =>
+          handleDeviceRequest(
+            db,
+            seal,
+            project,
+            "redeem",
+            renewableProof(id),
+            start + 2,
+          );
+        expect(await failure(attempt)).toEqual(refused);
+        expect(tokenCount(db)).toBe(0);
+        expect(renewalCount(db)).toBe(0);
+      }
+      expect(entryOf(db, waiting)?.status).toBe("pending");
+      expect(entryOf(db, denied)?.status).toBe("denied");
+    },
+  );
+
+  check(
+    "a second renewable redeem of a redeemed request is refused with one token and one renewal",
+    async (db) => {
+      const id = approved(db);
+      const input = renewableProof(id);
+      const first = await handleDeviceRequest(
+        db,
+        seal,
+        project,
+        "redeem",
+        input,
+        start + 2,
+      );
+      expect(Object.keys(first).sort()).toEqual(["expiresAt", "token"]);
+      if (!("token" in first)) throw Error("Expected a token");
+      expect(typeof first.token).toBe("string");
+      expect(tokenCount(db)).toBe(1);
+      expect(renewalCount(db)).toBe(1);
+      const renewalRows = () =>
+        db.all("SELECT id, body, mac FROM serve_renewals ORDER BY id");
+      const before = renewalRows();
+      const second = () =>
+        handleDeviceRequest(db, seal, project, "redeem", input, start + 3);
+      expect(await failure(second)).toEqual(refused);
+      expect(tokenCount(db)).toBe(1);
+      expect(renewalCount(db)).toBe(1);
+      expect(renewalRows()).toEqual(before);
+      expect(entryOf(db, id)?.tokenHash).toBe(
+        db.get(`SELECT hash FROM ${V3_TOKENS}`)?.hash,
+      );
+    },
+  );
 }
 
 test("weak and non-canonical keys are refused when filed", async () => {
