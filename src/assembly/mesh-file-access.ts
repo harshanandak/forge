@@ -1,3 +1,4 @@
+import { privateFileGuard } from "../adapters/store-sqlite/private-files.ts";
 import * as io from "../adapters/fs/durable-io.ts";
 import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
 import { homedir } from "node:os";
@@ -145,6 +146,10 @@ export function meshFiles(
         return deny();
       }
     }
+    const acl =
+      process.platform === "win32"
+        ? privateFileGuard(windowsPrivateFiles(), { requireOwner: true })
+        : undefined;
     return {
       read: (path, limit) =>
         access(path, "read_file", async (target, check) => {
@@ -194,7 +199,7 @@ export function meshFiles(
         }),
       create: (path, source, bytes, sha256) =>
         access(path, "write_file", (target, check) =>
-          io.writeVerified(target, source, bytes, sha256, check),
+          io.writeVerified(target, source, bytes, sha256, check, acl),
         ),
     };
   };

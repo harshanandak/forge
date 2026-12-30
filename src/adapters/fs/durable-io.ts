@@ -1048,6 +1048,11 @@ export async function writeVerified(
   bytes: number,
   sha256: string,
   check: () => void,
+  guard?: {
+    directory(path: string, created: boolean): void;
+    file(path: string): void;
+    holdDirectory?(path: string): () => void;
+  },
 ): Promise<void> {
   const parent = dirname(target);
   const info = statSync(parent);
@@ -1057,9 +1062,24 @@ export async function writeVerified(
     (info.uid !== process.getuid?.() || info.mode & 0o022)
   )
     throw refused;
-  const temp = join(parent, ".mesh-copy-" + randomUUID());
-  const fd = createPrivateFile(temp, false);
+  const stage = join(parent, ".mesh-copy-" + randomUUID());
+  const windows = process.platform === "win32";
+  const temp = windows ? join(stage, "data") : stage;
+  let folder: BigIntStats | undefined;
+  let release: (() => void) | undefined;
+  let fd: number | undefined;
   try {
+    if (windows) {
+      if (!guard?.holdDirectory) throw refused;
+      mkdirSync(stage, 0o700);
+      folder = lstatSync(stage, { bigint: true });
+      release = guard.holdDirectory(stage);
+      guard.directory(stage, true);
+      if (!sameEntry(inspect(stage), folder) || readdirSync(stage).length)
+        throw refused;
+    }
+    fd = createPrivateFile(temp, false);
+    if (windows) guard!.file(temp);
     const hash = createHash("sha256");
     let total = 0;
     for await (const chunk of source) {
@@ -1076,10 +1096,12 @@ export async function writeVerified(
     publishExclusive(temp, target);
   } finally {
     try {
-      if (removeSameEntry(temp, linuxDeviceFs.fstat(fd)))
+      if (fd !== undefined && removeSameEntry(temp, linuxDeviceFs.fstat(fd)))
         syncParentDirectory(target);
     } finally {
-      closeSync(fd);
+      if (fd !== undefined) closeSync(fd);
+      release?.();
+      if (folder && sameEntry(inspect(stage), folder)) rmdirSync(stage);
     }
   }
 }
