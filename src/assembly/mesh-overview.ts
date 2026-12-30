@@ -12,6 +12,7 @@ import { readMeshNodeConfig, readMeshTools } from "./mesh-config.ts";
 import { meshIdentity } from "./mesh-identity.ts";
 import { peerRoutes, type MeshNodeDeps } from "./mesh-node.ts";
 import { askMeshStatus } from "./mesh-status.ts";
+import { projectManifestRoot } from "./providers.ts";
 import { deviceStoreSecurity } from "./state.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 
@@ -43,7 +44,7 @@ async function waiting(deviceRoot: string, binding: CloudBinding) {
   }
 }
 async function projectHome(root: string, deviceRoot: string) {
-  const binding = inspect(() => readBinding(root));
+  const binding = inspect(() => readBinding(projectManifestRoot(root)));
   if (binding === undefined) return null;
   const expiresAt =
     binding &&
@@ -51,7 +52,7 @@ async function projectHome(root: string, deviceRoot: string) {
       () =>
         credentialStore(openCloudFiles({ deviceRoot }, undefined, {})).lookup(
           binding,
-          Date.now(),
+          -Infinity,
         )?.expiresAt ?? null,
     );
   return {

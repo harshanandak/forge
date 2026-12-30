@@ -5,7 +5,13 @@
   test,
   setDefaultTimeout,
 } from "bun:test";
-import { mkdtempSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  existsSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer, type Socket } from "node:net";
@@ -17,9 +23,13 @@ import {
   readMeshNodeConfig,
   writeMeshNodeConfig,
 } from "../../src/assembly/mesh-config.ts";
-import { writeBinding } from "../../src/assembly/cloud-profile.ts";
+import {
+  credentialStore,
+  openCloudFiles,
+  writeBinding,
+} from "../../src/assembly/cloud-profile.ts";
 import { openStreamOutbox } from "../../src/assembly/stream-outbox.ts";
-import { bindingFor } from "./cloud-fixture.ts";
+import { bindingFor, entry } from "./cloud-fixture.ts";
 import { runCli } from "../../src/surface/cli.ts";
 import { boardText } from "../../src/assembly/board-text.ts";
 import type { McpCandidate } from "../../src/contract/mcp.ts";
@@ -215,5 +225,31 @@ test("the foreground handler renders the overview only without a name", async ()
   expect(JSON.parse((await run("absent")).stdout)).toMatchObject({
     ok: false,
     error: { code: "INPUT_INVALID" },
+  });
+});
+
+test("a nested checkout directory shows the project home", async () => {
+  const checkout = join(root, "project");
+  const nested = join(checkout, "src", "nested");
+  mkdirSync(nested, { recursive: true });
+  mkdirSync(join(checkout, ".git"));
+  const binding = bindingFor();
+  writeBinding(checkout, binding);
+  const result = await commands.meshOverview(
+    { root: nested, deviceRoot },
+    new AbortController().signal,
+  );
+  expect(result.home?.project).toBe(binding.project);
+  expect(existsSync(deviceRoot)).toBe(false);
+});
+test("expired access retains the saved deadline and remote status hint", async () => {
+  writeBinding(root, bindingFor());
+  const saved = entry(Date.UTC(2020, 0, 1));
+  const store = credentialStore(openCloudFiles({ deviceRoot }));
+  await store.save(saved);
+  const result = await view();
+  expect({ expiresAt: result.home?.expiresAt, next: result.next }).toEqual({
+    expiresAt: saved.expiresAt,
+    next: ["forge mesh invite", "forge remote status"],
   });
 });
