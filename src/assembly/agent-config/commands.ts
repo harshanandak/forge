@@ -1707,7 +1707,7 @@ async function pullApply(
     )
       refuse("INPUT_CONFLICT", "Branch moved during pull. Retry.");
     if (before !== commit)
-      await fastForward(root, tree.git, before, commit, signal, true);
+      await fastForward(tree.git, probeGit(root), before, commit, signal, true);
     let step = "checking the pulled checkout";
     try {
       if ((await commitSha(tree.git)) !== commit)
@@ -1790,6 +1790,7 @@ async function pull(root: string, deviceRoot: string, signal?: AbortSignal) {
   const profile = local.profile.name;
   requireBoundProfile(profile, deviceRoot);
   const git = gitRunner(root, 55_000, signal);
+  const probe = probeGit(root);
   const before = await commitSha(git);
   const statusStep = "status --porcelain";
   const status = await git.run(statusStep, ["status", "--porcelain"]);
@@ -1828,7 +1829,7 @@ async function pull(root: string, deviceRoot: string, signal?: AbortSignal) {
     "pulling",
     target,
   );
-  const after = await fastForward(root, git, before, target, signal);
+  const after = await fastForward(git, probe, before, target, signal);
   return completeSync(
     "pull",
     { before, after, changed: before !== after },
@@ -1851,133 +1852,41 @@ function mergeBlockers(stderr: string, truncated: boolean) {
   return found.slice(0, 5).map((p) => (secretShape(p) ? "[redacted]" : p));
 }
 
-async function prepareMergeInspection(
-  root: string,
-  before: string,
-  target: string,
-) {
-  const options = [
-    "--no-replace-objects",
-    "-c",
-    "core.hooksPath=/dev/null",
-    "-c",
-    "advice.graftFileDeprecated=false",
-  ];
-  const reader = await readGit(root, 55_000, options, undefined, "device");
-  const read = async (...args: string[]) => {
-    const result = await reader.run(args[0]!, args);
-    mustSucceed(args[0]!, result);
-    if (
-      result.truncated ||
-      result.stdout.includes("\uFFFD") ||
-      (args[0] === "diff" && result.stderr.trim())
-    )
-      stepFailure(args[0]!, result);
-    return result.stdout;
-  };
-  const top = (await read("rev-parse", "--show-toplevel")).replace(
-    /\r?\n$/,
-    "",
-  );
-  options.push("-C", top);
-  const fields = (
-    await read(
-      "diff-tree",
-      "-r",
-      "-z",
-      "--no-renames",
-      "--name-status",
-      before,
-      target,
-    )
-  ).split("\0");
-  const paths = fields.filter((_, i) => i % 2 === 1);
-  const names = (files: string[]) =>
-    visible(
-      files
-        .slice(0, 5)
-        .map((path) => (secretShape(path) ? "[redacted]" : path)),
-    ) + (files.length > 5 ? ` and ${files.length - 5} more` : "");
-  if (process.platform === "win32") {
-    const long = paths.filter(
-      (path, i) => fields[i * 2] !== "D" && join(top, path).length >= 260,
-    );
-    if (
-      long.length &&
-      (
-        await read("config", "--bool", "--default=false", "core.longpaths")
-      ).trim() !== "true"
-    )
-      refuse(
-        "INPUT_CONFLICT",
-        `Paths too long for Git on Windows: ${names(long)}. Shorten them or enable core.longpaths before pulling.`,
-      );
-  }
-  const missing = (path: string) => {
-    try {
-      return entryKind(top, path) === "missing";
-    } catch (error) {
-      if (errorCode(error) === "ENOTDIR") return true;
-      throw error;
-    }
-  };
-  const added = new Set(
-    paths.filter((path, i) => fields[i * 2] === "A" && missing(path)),
-  );
-  const inspect = async () => {
-    const head = await commitSha(reader);
-    if (head === target && head !== before) return undefined;
-    if (head !== before) return "HEAD moved. Check git status before retrying.";
-    const dirty = new Set<string>();
-    for (const args of [["--cached", before], []]) {
-      const diff = await read(
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-renames",
-        "--name-only",
-        "-z",
-        ...args,
-      );
-      for (const path of diff.split("\0")) dirty.add(path);
-    }
-    const changed = paths.filter(
-      (path) => dirty.has(path) || (added.has(path) && !missing(path)),
-    );
-    if (!changed.length) return "Nothing changed.";
-    return `The pull stopped part way. HEAD did not move. Check ${names(changed)} with git status. git restore --source=HEAD --staged --worktree -- <path> puts back a changed tracked file and drops edits in it. Move away or remove any new file the pull wrote before the next pull.`;
-  };
-  return () =>
-    inspect().catch(
-      () => "The checkout state is unknown. Check git status before retrying.",
-    );
-}
-
 async function fastForward(
-  root: string,
   git: ReturnType<typeof gitRunner>,
+  probe: ReturnType<typeof probeGit>,
   before: string,
   target: string,
   signal?: AbortSignal,
-  noOverwriteIgnore = false,
+  reportBlockers = false,
 ) {
-  const probe = probeGit(root);
   const settle: Settle = {
     step: "merge --ff-only",
     before,
     moved: "changed",
     expected: { sha: target },
   };
-  const outcomeOf = await prepareMergeInspection(root, before, target);
   const merge = await runMutation(git, probe, {
     ...settle,
-    args: ["merge", "--ff-only", "--no-overwrite-ignore", target],
+    args: [
+      "merge",
+      "--ff-only",
+      "--no-overwrite-ignore",
+      "--no-autostash",
+      target,
+    ],
     signal,
     returnInterrupted: true,
   });
   if (merge.exitCode !== 0 || merge.timedOut) {
-    const outcome = await outcomeOf();
-    if (outcome === undefined) return target;
+    const head = await commitSha(probe).catch(() => undefined);
+    if (head === target) return target;
+    const outcome =
+      head === before
+        ? "HEAD did not move, but Git may already have written some files. In the top folder of this checkout run git status. git restore --source=HEAD --staged --worktree -- <path> puts a tracked file back and drops your edits in it. Move or remove new files from the pull before you pull again."
+        : head
+          ? "HEAD moved. Check git status before retrying."
+          : "Could not read HEAD. Check git status before retrying.";
     if (wasInterrupted(merge)) {
       const reason = merge.timedOut
         ? "timed out"
@@ -1986,13 +1895,13 @@ async function fastForward(
           : "was interrupted";
       refuse("INPUT_CONFLICT", `Fast-forward merge ${reason}. ${outcome}`);
     }
-    const files = noOverwriteIgnore
+    const files = reportBlockers
       ? mergeBlockers(merge.stderr, merge.truncated)
       : undefined;
     refuse(
       "INPUT_CONFLICT",
       files
-        ? `A local file is in the way${files.length ? `: ${visible(files)}` : " of the pull"}. Move or remove it before pulling. ${outcome}`
+        ? `A local file is in the way${files.length ? `: ${visible(files)}` : " of the pull"}. Move or remove it before pulling.${head === before ? " Then pull again." : ""}`
         : `Fast-forward merge failed. ${outcome}`,
     );
   }
