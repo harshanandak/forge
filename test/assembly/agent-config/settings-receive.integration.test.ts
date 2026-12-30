@@ -15,8 +15,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { GIT_LOCATION_VARIABLES } from "../../../src/adapters/vcs-git/index.ts";
+import { gitRunner } from "../../../src/assembly/agent-config/git-sync.ts";
 import { foreground as setupOps } from "../../../src/assembly/agent-config/commands.ts";
 import {
+  fetchFromDevice,
   answerSettingsBundle,
   SETTINGS_BUNDLE_BYTES,
   SETTINGS_PULL_DIR,
@@ -407,6 +409,74 @@ test("same commit by Git and by device gives same preview; apply from device the
   }
 });
 
+test("parallel device previews leave the shared pull directory ready for another pull", async () => {
+  const w = await makeWorld();
+  using _home = spyOn(os, "homedir").mockReturnValue(w.laptopHome);
+  const stop = await w.startServer();
+  try {
+    expect((await w.runSetup("setup.init")).ok).toBe(true);
+    w.commitDesk("Second.\n", "second");
+    const fetch = () =>
+      fetchFromDevice(
+        gitRunner(w.laptopRepo, 10_000, undefined, true),
+        w.laptopRepo,
+        w.laptopDevice,
+        w.seedSha,
+        "main",
+        "desk",
+      );
+    const first = await fetch();
+    try {
+      const second = await fetch();
+      try {
+        expect(first.ref).not.toBe(second.ref);
+        expect(first.target).toBe(second.target);
+      } finally {
+        await second.cleanup?.();
+      }
+      expect(readdirSync(join(w.laptopDevice, SETTINGS_PULL_DIR))).toHaveLength(
+        1,
+      );
+    } finally {
+      await first.cleanup?.();
+    }
+    expect(readdirSync(join(w.laptopDevice, SETTINGS_PULL_DIR))).toEqual([]);
+  } finally {
+    await stop();
+    w.cleanup();
+  }
+});
+
+for (const source of ["Git", "device"]) {
+  test(`device must include history accepted from ${source} even after local reset`, async () => {
+    const w = await makeWorld();
+    using _home = spyOn(os, "homedir").mockReturnValue(w.laptopHome);
+    const stop = await w.startServer();
+    try {
+      expect((await w.runSetup("setup.init")).ok).toBe(true);
+      w.commitDesk("Second.\n", "second");
+      if (source === "Git")
+        git(w.deskRepo, w.gitHome, ["push", "origin", "main"]);
+      expect(
+        await w.runSetup(
+          "setup.pull",
+          source === "Git" ? { apply: true } : { from: "desk", apply: true },
+        ),
+      ).toMatchObject({ ok: true });
+      for (const repo of [w.laptopRepo, w.deskRepo])
+        git(repo, w.gitHome, ["reset", "--hard", w.seedSha]);
+      const preview = () => w.runSetup("setup.pull", { from: "desk" });
+      const conflict = { ok: false, error: { code: "INPUT_CONFLICT" } };
+      expect(await preview()).toMatchObject(conflict);
+      w.commitDesk("Fork.\n", "fork");
+      expect(await preview()).toMatchObject(conflict);
+    } finally {
+      await stop();
+      w.cleanup();
+    }
+  });
+}
+
 for (const scenario of ["behind", "missing", "retry"]) {
   test(`repeat device apply with Git upstream ${scenario}`, async () => {
     const w = await makeWorld();
@@ -433,6 +503,15 @@ for (const scenario of ["behind", "missing", "retry"]) {
         ok: true,
         result: { before: commit, after: commit, changed: false },
       });
+      if (scenario === "behind") {
+        const unchanged = {
+          ok: true,
+          result: { before: commit, after: commit, changed: false },
+        };
+        expect(await w.runSetup("setup.pull")).toMatchObject(unchanged);
+        git(w.deskRepo, w.gitHome, ["push", "origin", "main"]);
+        expect(await w.runSetup("setup.pull")).toMatchObject(unchanged);
+      }
       expect(readFileSync(join(blocker, "AGENTS.md"), "utf8")).toContain(
         "Be concise.",
       );

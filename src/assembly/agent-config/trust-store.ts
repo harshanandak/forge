@@ -257,8 +257,10 @@ export async function withAgentConfigLock<T>(
 export function upstreamRecord(
   deviceRoot: string,
   key: string,
+  assertRelatedCurrent?: () => void,
 ): {
   previous: string | undefined;
+  assertCurrent: () => void;
   acceptLocked: (commit: string) => void;
   accept: (commit: string) => Promise<void>;
 } {
@@ -285,14 +287,19 @@ export function upstreamRecord(
   }
   const read = () => readPrivateRecord(deviceRoot, file, parse, label);
   const previous = read();
-  const acceptLocked = (commit: string, refresh = false) => {
+  const assertCurrent = () => {
     if (read() !== previous)
       refuse("INPUT_CONFLICT", "Upstream trust changed during sync. Retry.");
+  };
+  const acceptLocked = (commit: string, refresh = false) => {
+    assertRelatedCurrent?.();
+    assertCurrent();
     if (refresh || previous !== commit)
       writePrivateRecord(deviceRoot, file, { commit }, parse, label);
   };
   return {
     previous,
+    assertCurrent,
     acceptLocked,
     accept: (commit: string) =>
       withAgentConfigLock(deviceRoot, () => acceptLocked(commit, true)),

@@ -667,20 +667,12 @@ export const dead = (n: string, re: RegExp): boolean => {
     return io.errorCode(e) === "ESRCH";
   }
 };
-export const rmEmpty = (p: string): void => {
-  try {
-    ops.removeEmptyDirectory(p);
-  } catch {
-    return;
-  }
-};
-const cleanDeadDirs = (parent: string, re: RegExp, dropEmpty = false) => {
+const cleanDeadDirs = (parent: string, re: RegExp) => {
   if (!ops.pathIsDirectory(parent)) return;
   for (const n of ops.directoryEntries(parent)) {
     const t = join(parent, n);
     if (dead(n, re) && ops.pathIsDirectory(t)) io.removePrivateTreeNow(t);
   }
-  if (dropEmpty) rmEmpty(parent);
 };
 const F_OPTS = [
   ...HARDENED,
@@ -831,7 +823,7 @@ export async function fetchFromDevice(
   const run = (s: string, a: string[], o: string[] = []) =>
     git.run(s, [...o, ...a]);
   const parent = join(deviceRoot, SETTINGS_PULL_DIR);
-  cleanDeadDirs(parent, PULL_ENTRY, true);
+  cleanDeadDirs(parent, PULL_ENTRY);
   const refs = await run("for-each-ref", [
     "for-each-ref",
     "--format=%(refname)",
@@ -845,19 +837,27 @@ export async function fetchFromDevice(
   const remote =
     up.remote && up.branch?.startsWith("refs/heads/") ? up.remote : null;
   const branch = remote ? up.branch! : `refs/heads/${localBranch}`;
-  const { previous, accept, acceptLocked } = upstreamRecord(
+  const upstream = remote
+    ? upstreamRecord(deviceRoot, upstreamKey(root, remote, branch))
+    : undefined;
+  const device = upstreamRecord(
     deviceRoot,
-    upstreamKey(root, remote, branch),
+    upstreamKey(root, null, branch),
+    upstream?.assertCurrent,
   );
+  const { accept, acceptLocked } = device;
   const checkAnc = async (t: string) => {
-    if (
-      previous &&
-      !ok(await run("merge-base", ["merge-base", "--is-ancestor", previous, t]))
-    )
-      refuse(
-        "INPUT_CONFLICT",
-        `Device history no longer proves ancestry from ${previous}. Inspect the history with git log and verify it with the owner.`,
-      );
+    for (const previous of new Set([upstream?.previous, device.previous]))
+      if (
+        previous &&
+        !ok(
+          await run("merge-base", ["merge-base", "--is-ancestor", previous, t]),
+        )
+      )
+        refuse(
+          "INPUT_CONFLICT",
+          `Device history no longer proves ancestry from ${previous}. Inspect the history with git log and verify it with the owner.`,
+        );
   };
   const cancel = signal ?? new AbortController().signal;
   const { connectTrusted } = await import("../mesh-commands.ts");
@@ -887,7 +887,6 @@ export async function fetchFromDevice(
         .catch(() => undefined);
     }
     io.removePrivateTreeNow(runDir);
-    rmEmpty(parent);
   };
   try {
     ops.ensurePrivateDirectory(parent);
