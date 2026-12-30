@@ -27,17 +27,7 @@ import {
 } from "./v3-evidence.ts";
 import { checkedUpdateInput } from "./issue-update.ts";
 import { isNat, trackerValid } from "./v3-authority.ts";
-import {
-  decisionEffect,
-  decisionEvent,
-  forgetEffect,
-  forgetEvent,
-  memorySlotValid,
-  noteEffect,
-  noteEvent,
-  type MemoryWrite,
-  type NoteValue,
-} from "./v3-memory.ts";
+import type { MemoryWrite, NoteValue } from "../../src/hosted/families.ts";
 import type { BlockValue, BlockWrite } from "../../src/hosted/families.ts";
 import {
   headEffect,
@@ -887,10 +877,11 @@ export function verifyRecordFrame(
       throw refuse();
     const [written] = frame.events;
     if (!isObject(written)) throw refuse();
+    const { actions } = hosted.records("memory");
     const isNote = frame.operation === "memory.add";
     const parsed = isNote
-      ? noteEvent(written, frame.time)
-      : decisionEvent(written);
+      ? actions["memory.add"].event(written, frame.time)
+      : actions["decision.propose"].event(written, frame.time);
     if (parsed === undefined) throw refuse();
     const floorKey = isNote ? "notes" : "decisions";
     const storedFloor = load("memory", floorKey);
@@ -911,12 +902,12 @@ export function verifyRecordFrame(
       throw refuse();
     const effect =
       parsed.kind === "note"
-        ? noteEffect({
+        ? actions["memory.add"].effect({
             ...parsed.fields,
             number: parsed.number,
             time: frame.time,
           })
-        : decisionEffect({
+        : actions["decision.propose"].effect({
             ...parsed.fields,
             number: parsed.number,
             time: frame.time,
@@ -949,12 +940,16 @@ export function verifyRecordFrame(
       throw refuse();
     const [written] = frame.events;
     if (!isObject(written)) throw refuse();
-    const parsed = forgetEvent(written);
+    const forget = hosted.records("memory").actions["memory.propose-forget"];
+    const parsed = forget.event(written);
     if (parsed === undefined) throw refuse();
     const existing = load("memory", parsed.id);
-    if (existing !== undefined && !memorySlotValid(parsed.id, existing))
+    if (
+      existing !== undefined &&
+      !hosted.records("memory").slotValid(parsed.id, existing)
+    )
       throw refuse();
-    const effect = forgetEffect({
+    const effect = forget.effect({
       ...parsed,
       time: frame.time,
       existing: existing as NoteValue | undefined,

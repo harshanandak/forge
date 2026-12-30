@@ -11,12 +11,6 @@ import type { ForgeError, LeaseRecord } from "../../src/generated/types.ts";
 import * as validators from "../../src/generated/validators.ts";
 import { NAMESPACE, REFUSALS } from "./lease-command.ts";
 import { decodeEvidence, evidenceEligible } from "./v3-evidence.ts";
-import {
-  decisionOutcomeValid,
-  forgetOutcomeValid,
-  memorySlotValid,
-  noteOutcomeValid,
-} from "./v3-memory.ts";
 
 import { headOutcomeValid, headSlotValid } from "./v3-issue-head.ts";
 
@@ -267,12 +261,6 @@ function outcomeFault(
       return validators.validateStateRecord(result).ok
         ? undefined
         : "command result";
-    if (op === "memory.add")
-      return noteOutcomeValid(result) ? undefined : "command result";
-    if (op === "memory.propose-forget")
-      return forgetOutcomeValid(result) ? undefined : "command result";
-    if (op === "decision.propose")
-      return decisionOutcomeValid(result) ? undefined : "command result";
     const check = hosted.outcomeCheck(op);
     if (check) return check(result) ? undefined : "command result";
     if (op === "cloud.head-write")
@@ -514,7 +502,8 @@ export function sealedAuthorityValid(
   if (collection === "comment") return commentSlotValid(key, value);
   if (collection === "evidence") return evidenceSlotValid(key, value);
   if (collection === "link") return linkSlotValid(key, value);
-  if (collection === "memory") return memorySlotValid(key, value);
+  if (collection === "memory")
+    return hosted.records("memory").slotValid(key, value);
   if (collection === "block")
     return hosted.records("block").slotValid(key, value);
   if (collection === "issuehead") return headSlotValid(key, value);
@@ -546,18 +535,12 @@ export function sealedAuthorityValid(
         ? "issue.release"
         : outcome.status === "ok" && linkOutcomeValid(outcome.result)
           ? "issue.link"
-          : outcome.status === "ok" && noteOutcomeValid(outcome.result)
-            ? "memory.add"
-            : outcome.status === "ok" && forgetOutcomeValid(outcome.result)
-              ? "memory.propose-forget"
-              : outcome.status === "ok" && decisionOutcomeValid(outcome.result)
-                ? "decision.propose"
-                : outcome.status === "ok"
-                  ? (hosted.outcomeOperation(outcome.result) ??
-                    (headOutcomeValid(outcome.result)
-                      ? "cloud.head-write"
-                      : undefined))
-                  : undefined;
+          : outcome.status === "ok"
+            ? (hosted.outcomeOperation(outcome.result) ??
+              (headOutcomeValid(outcome.result)
+                ? "cloud.head-write"
+                : undefined))
+            : undefined;
   const grant =
     (lease !== undefined && !released) ||
     (typeof outcome.status === "string" &&

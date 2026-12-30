@@ -1,8 +1,9 @@
-import { MEMORY_TOOLS } from "../../src/blocks/memory/hosted.ts";
 import type { HostedRecordFamily } from "../../src/contract/hosted-records.ts";
 import { hostedBlocks } from "../../src/blocks/cloud/hosted.ts";
-import type { BlockFamily } from "../../src/hosted/families.ts";
-const families: { block?: BlockFamily } = {
+import { hostedMemory } from "../../src/blocks/memory/hosted.ts";
+import type { BlockFamily, MemoryFamily } from "../../src/hosted/families.ts";
+const families: { memory?: MemoryFamily; block?: BlockFamily } = {
+  memory: hostedMemory,
   block: hostedBlocks,
 };
 export const ORIENT_AND_CLAIM_OP = "cloud.orient-and-claim";
@@ -37,6 +38,7 @@ export const submitFeedback = (
 export const FEEDBACK_TOOL = report.FEEDBACK_TOOL;
 
 export function registerHosted(enabled: {
+  readonly memory?: boolean;
   readonly blocks?: boolean;
   readonly routing: boolean;
   readonly feedback: boolean;
@@ -48,7 +50,7 @@ export function registerHosted(enabled: {
           report.feedbackResponse(await submitFeedback(input, request)),
       }
     : undefined;
-
+  const memoryCommands = families.memory?.commands ?? [];
   const blockCommands = families.block?.commands ?? [];
   const actions = Object.values(families).flatMap(
     (family: HostedRecordFamily) => Object.entries(family.actions),
@@ -66,14 +68,16 @@ export function registerHosted(enabled: {
       actions.find(([name]) => name === op)?.[1].outcomeValid,
     outcomeOperation: (result: unknown) =>
       actions.find(([, action]) => action.outcomeValid(result))?.[0],
-    operation: (op: string) => families.block?.operations[op],
-
+    operation: (op: string) =>
+      families.memory?.operations[op] ?? families.block?.operations[op],
+    memoryCommands: enabled.memory ? memoryCommands : [],
+    memoryTools: enabled.memory ? (families.memory?.tools ?? []) : [],
     blocks: families.block !== undefined && enabled.blocks === true,
     blockCommands: enabled.blocks ? blockCommands : [],
     blockTools: cloudTools.filter(
       (tool) =>
         (enabled.blocks && blockCommands.includes(tool.op)) ||
-        !blockCommands.includes(tool.op) ||
+        (enabled.memory && memoryCommands.includes(tool.op)) ||
         families.block?.sharedCommands.includes(tool.op),
     ),
     routingRecords: createSqliteHostedRoutingStore,
@@ -85,10 +89,11 @@ export function registerHosted(enabled: {
       : undefined,
     submission: feedback,
     structuredError: (op: string) => op === feedback?.tool.op,
-    reserved: [FEEDBACK_TOOL, ...cloudTools].flatMap((tool) => [
-      tool.name,
-      tool.op,
-    ]),
+    reserved: [
+      FEEDBACK_TOOL,
+      ...cloudTools,
+      ...(families.memory?.tools ?? []),
+    ].flatMap((tool) => [tool.name, tool.op]),
     tools: feedback ? [feedback.tool] : [],
   };
 }
@@ -97,7 +102,7 @@ export const hosted = registerHosted({
   routing: true,
   feedback: true,
   blocks: true,
+  memory: true,
 });
 export const BLOCK_TOOLS = hosted.blockTools;
-
-export { MEMORY_TOOLS };
+export const MEMORY_TOOLS = hosted.memoryTools;

@@ -4,7 +4,7 @@ import {
   hostedMcpTools,
   reservedToolNames,
 } from "../../cloud/src/clerk-mcp.ts";
-import { registerHosted } from "../../cloud/src/hosted-registration.ts";
+import { registerHosted, hosted } from "../../cloud/src/hosted-registration.ts";
 import {
   LIST_PROJECTS_TOOL,
   withProjectParameter,
@@ -14,6 +14,16 @@ import { pinnedTools } from "../../cloud/src/mcp-pinned-tools.ts";
 import { mcpRpc } from "../../cloud/src/mcp-rpc.ts";
 
 test("shipped pinned and unified descriptors match the pre-registration bytes", () => {
+  expect(
+    createHash("sha256")
+      .update(
+        JSON.stringify([
+          hosted.records("block").operations,
+          hosted.records("memory").operations,
+        ]),
+      )
+      .digest("hex"),
+  ).toBe("d3cbd46340fb9041513034ba8c186e8075c966e3d7b2da1d1eeb4f78fa8d0cd3");
   const hash = (surface: "pinned" | "unified") =>
     createHash("sha256")
       .update(JSON.stringify(hostedMcpTools(surface)))
@@ -85,11 +95,12 @@ for (const surface of ["pinned", "unified"] as const) {
   );
 }
 
-for (const omitted of ["routing", "feedback", "blocks"] as const) {
+for (const omitted of ["routing", "feedback", "blocks", "memory"] as const) {
   test(
     "server without " + omitted + " rejects absent tools before dispatch",
     async () => {
       const registration = registerHosted({
+        memory: omitted !== "memory",
         blocks: omitted !== "blocks",
         routing: omitted !== "routing",
         feedback: omitted !== "feedback",
@@ -119,6 +130,65 @@ for (const omitted of ["routing", "feedback", "blocks"] as const) {
           )
         ).text();
       const unknown = await call("unknown");
+      if (omitted === "memory") {
+        for (const name of [
+          "memory_list",
+          "memory_add",
+          "memory_show",
+          "memory_search",
+          "memory_propose-forget",
+          "decision_propose",
+          "decision_list",
+          "decision_show",
+        ])
+          expect(await call(name)).toBe(unknown);
+        for (const op of [
+          "cloud.memory-list",
+          "cloud.decision-show",
+          "memory.add",
+          "memory.show",
+          "memory.search",
+          "memory.propose-forget",
+          "decision.list",
+          "decision.propose",
+        ])
+          expectUnknown(op, registration);
+        const note = hosted.records("memory").actions["memory.add"].effect({
+          kind: "note",
+          text: "stored",
+          tags: [],
+          links: [],
+          number: 1,
+          time: 1,
+        });
+        const decision = hosted
+          .records("memory")
+          .actions["decision.propose"].effect({
+            title: "Stored",
+            text: "A decision",
+            number: 1,
+            time: 1,
+          });
+        for (const record of [note, decision]) {
+          const operation = registration.outcomeOperation(record.result);
+          expect(operation).toBe(
+            record === note ? "memory.add" : "decision.propose",
+          );
+          expect(registration.outcomeCheck(operation)?.(record.result)).toBe(
+            true,
+          );
+          expect(registration.outcomeCheck(operation)?.({})).toBe(false);
+        }
+        for (const { key, value } of [...note.writes, ...decision.writes])
+          expect(
+            registration
+              .records("memory")
+              .slotValid(key, JSON.parse(JSON.stringify(value))),
+          ).toBe(true);
+        expect(registration.records("memory").slotValid("note-1", {})).toBe(
+          false,
+        );
+      }
       if (omitted === "blocks") {
         for (const name of ["block_list", "block_register", "block_show"])
           expect(await call(name)).toBe(unknown);
@@ -213,4 +283,34 @@ test("omitted blocks still reserves block_list", () => {
     reserved,
   );
   expect([...custom.targets.keys()]).toEqual(["block_other"]);
+}, 5000);
+
+test("omitted memory still reserves memory_list", () => {
+  const registration = registerHosted({
+    routing: true,
+    feedback: true,
+    blocks: true,
+    memory: false,
+  });
+  const reserved = reservedToolNames(registration);
+  expect(registration.reserved).toContain("memory_list");
+  const custom = registration.records("block").customTools(
+    [
+      {
+        id: "memory",
+        version: "1.0.0",
+        digest: "test",
+        registeredAt: "",
+        updatedAt: "",
+        operations: ["list", "other"].map((name) => ({
+          name,
+          description: name,
+          inputSchema: { type: "object" },
+          readOnly: true,
+        })),
+      },
+    ],
+    reserved,
+  );
+  expect([...custom.targets.keys()]).toEqual(["memory_other"]);
 }, 5000);

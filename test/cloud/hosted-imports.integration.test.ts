@@ -3,15 +3,18 @@ import { execFileSync } from "node:child_process";
 
 setDefaultTimeout(15_000);
 
-test.each(["mcp-read", "v3-store", "v3-authority", "hosted-registration"])(
-  "%s loads first in a fresh Node process",
-  (entry) => {
-    expect(() =>
-      execFileSync("node", [`cloud/src/${entry}.ts`], {
-        cwd: new URL("../../", import.meta.url),
-        timeout: 10_000,
-      }),
-    ).not.toThrow();
-  },
-  15_000,
-);
+test.each([
+  "mcp-read",
+  "v3-memory-reads",
+  "v3-commands",
+  "v3-store",
+  "v3-authority",
+  "hosted-registration",
+])("%s loads first in a fresh Node process", (entry) => {
+  expect(() =>
+    execFileSync("node", [`cloud/src/${entry}.ts`], {
+      cwd: new URL("../../", import.meta.url),
+      timeout: 10_000,
+    }),
+  ).not.toThrow();
+});

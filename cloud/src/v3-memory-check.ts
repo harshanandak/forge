@@ -1,3 +1,4 @@
+import { hosted } from "./hosted-registration.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   conflictingNotes,
@@ -12,7 +13,7 @@ import {
 import { isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { MAX_SCAN_ROWS } from "./issue-list.ts";
-import { cloudNoteId, type NoteInput } from "./v3-memory.ts";
+import type { NoteInput } from "../../src/hosted/families.ts";
 import {
   noteKeysDescOf,
   readCheckedNote,
@@ -60,7 +61,7 @@ export function splitNoteCheck(input: unknown): {
     return { note, requested };
   const ids = coexistsWith.map((id: unknown) =>
     typeof id === "string" && id.startsWith("note-")
-      ? cloudNoteId(id)
+      ? hosted.records("memory").actions["memory.add"].id(id)
       : undefined,
   );
   return ids.every((id) => id !== undefined)

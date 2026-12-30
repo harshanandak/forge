@@ -10,7 +10,7 @@ import {
   TAG as MEMORY_TAG,
   type DecisionValue,
   type NoteValue,
-} from "./v3-memory.ts";
+} from "../../src/blocks/memory/hosted-records.ts";
 import {
   canUseReadCache,
   createBoundedImageCache,

@@ -1,4 +1,4 @@
-import { isObject } from "../../src/core/config/pointer.ts";
+import { isObject } from "../../core/config/pointer.ts";
 
 export type MemoryKind = "note" | "brainstorm";
 

@@ -223,17 +223,13 @@ export const AGENT_MCP_TOOLS: ReadonlySet<string> = new Set([
   "issue_release",
   "issue_close",
   "issue_update",
-  "memory_add",
-  "memory_propose-forget",
-  "memory_search",
-  "memory_list",
-  "memory_show",
-  "decision_propose",
-  "decision_list",
-  "decision_show",
-  "block_register",
-  "block_list",
-  "block_show",
+  ...[...hosted.memoryTools, ...hosted.blockTools]
+    .filter(
+      (tool) =>
+        hosted.memoryCommands.includes(tool.op) ||
+        hosted.blockCommands.includes(tool.op),
+    )
+    .map((tool) => tool.name),
   "head_write",
   "project_preflight",
   ...hosted.tools.map((tool) => tool.name),
