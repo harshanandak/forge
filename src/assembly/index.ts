@@ -33,7 +33,8 @@ import {
   type RemoveBlockResult,
   type ShowResult,
 } from "../core/config/index.ts";
-import { nodeConfigFiles } from "../adapters/fs/index.ts";
+import { isDeepStrictEqual } from "node:util";
+import { pathRecord, nodeConfigFiles } from "../adapters/fs/index.ts";
 import { lockDirectory } from "../adapters/fs/clone-files.ts";
 import {
   inspect as inspectPolicy,
@@ -1237,6 +1238,7 @@ async function assemble(
     | {
         detected?: ReturnType<typeof detectProject>["observations"];
         detectedRecorder?: SetupFileRecorder;
+        readonly current: () => boolean;
         readonly shows: Map<string, ShowResult>;
       }
     | undefined;
@@ -1252,7 +1254,7 @@ async function assemble(
     deviceSnapshotWarnings: readonly SetupWarning[];
   };
   type WarmSetup = {
-    readonly pathRecord: ReadPathRecord;
+    pathRecord: ReadPathRecord;
     readonly paths: Map<
       string,
       { readonly generation: number; readonly capturedAtNs: bigint }
@@ -1452,6 +1454,7 @@ async function assemble(
         const run = () => catalog.invoke(request, signal, invoked);
         try {
           if (nested) return await run();
+          beforeExecution?.current();
           const result = await outermostCall
             .run(notices, run)
             .catch((error: unknown) => {
@@ -2757,10 +2760,27 @@ async function assemble(
       };
     }
   }
+  function settingsCheck() {
+    const file = join(root, ".forge", "config.yaml");
+    const first = pathRecord(file);
+    return () => {
+      if (first !== "refused" && isDeepStrictEqual(first, pathRecord(file)))
+        return true;
+      beforeExecution = undefined;
+      clearSetupCache();
+      const warm = warmSetup.getStore();
+      if (warm) {
+        warm.paths.clear();
+        warm.pathRecord = rememberedPathRecords();
+      }
+      return false;
+    };
+  }
   const createCatalog = (
     mcp: boolean,
     diagnostic?: { call: CallScope; current: ReturnType<typeof snapshot> },
   ): Assembly["catalog"] => ({
+    settingsCheck,
     admit(blockId, declaredOp, dryRun, input) {
       if (cloudAuthorityMod !== undefined) {
         cloudAuthorityMod.admitCloud(
@@ -2980,7 +3000,7 @@ async function assemble(
       : {}),
     list(requestedOp) {
       if (options.singleFlight && invoking === 0)
-        beforeExecution = { shows: new Map() };
+        beforeExecution = { current: settingsCheck(), shows: new Map() };
       const call = callScope();
       if (mcp) {
         const current = mcpSnapshot(call);

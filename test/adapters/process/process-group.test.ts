@@ -1,5 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
-import { runBunProcessTree } from "../../../src/adapters/process/bun-process-tree.ts";
+import {
+  processInput,
+  runBunProcessTree,
+} from "../../../src/adapters/process/bun-process-tree.ts";
 import { endProcessGroup } from "../../../src/adapters/process/process-tree.ts";
 
 const timing = { cleanupTimeoutMs: 400, pollIntervalMs: 10 };
@@ -190,4 +193,29 @@ test("an immediate kill refusal is confirmed only after the reaped group disappe
   );
   expect(stopped).toBe(true);
   expect(probes).toEqual([0]);
+}, 5000);
+
+test("partial input stops further writes before another request can follow", async () => {
+  const writes: string[] = [];
+  const input = processInput({
+    write(text: string) {
+      writes.push(text);
+      return text.length;
+    },
+    flush() {
+      return 0;
+    },
+    end() {
+      return 0;
+    },
+  });
+  const write = (text: string) =>
+    new Promise<Error | null | undefined>((resolve) =>
+      input.write(text, resolve),
+    );
+  const first = write("é\n");
+  const next = write("next\n");
+  expect((await first)?.message).toContain("partial");
+  expect(await next).toBeInstanceOf(Error);
+  expect(writes).toEqual(["é\n"]);
 }, 5000);

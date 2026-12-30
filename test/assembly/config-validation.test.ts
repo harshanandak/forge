@@ -1,5 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -135,6 +136,60 @@ test("show refuses invocation removes at op while sets and patch removes still w
       effective: { values: { retained: "keep" } },
     });
     expect(after.result).not.toHaveProperty("effective.values.greeting");
+  } finally {
+    await assembly.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a CLI call uses settings saved after lookup", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-lookup-"));
+  mkdirSync(join(root, ".forge"));
+  const file = join(root, ".forge/config.yaml");
+  cpSync(
+    join(import.meta.dirname, "../../examples/hello-block"),
+    join(root, "hello"),
+    { recursive: true },
+  );
+  const save = (enabled: boolean) =>
+    writeFileSync(
+      file,
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: { hello: { source: { path: "./hello" }, enabled } },
+      }),
+    );
+  save(true);
+  const assembly = await createAssembly({
+    root,
+    deviceRoot: join(root, "device"),
+    singleFlight: true,
+  });
+  try {
+    let lists = 0;
+    const catalog = {
+      ...assembly.catalog,
+      list(op?: string) {
+        const entries = assembly.catalog.list(op);
+        if (++lists === 1) {
+          expect(entries.some((entry) => entry.op === "hello.say")).toBe(true);
+          save(false);
+        }
+        return entries.map((entry) => ({ ...entry, admitted: true }));
+      },
+    };
+    const result = await assembly.warmCall(() =>
+      runCli(
+        catalog,
+        ["catalog", "describe", "hello.say"],
+        localCall(assembly),
+      ),
+    );
+    expect(lists).toBe(2);
+    expect(result.envelope).toMatchObject({
+      ok: false,
+      error: { code: "UNKNOWN_COMMAND" },
+    });
   } finally {
     await assembly.close();
     rmSync(root, { recursive: true, force: true });

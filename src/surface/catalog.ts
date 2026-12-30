@@ -16,6 +16,7 @@ export interface SurfaceCatalog {
     input: unknown,
     out: unknown,
   ): string[] | undefined;
+  settingsCheck?(): () => boolean;
   list(requestedOp?: string): readonly McpCandidate[];
   isForegroundOnly?(op: string): boolean;
   diagnose?(op: string): ForgeError | undefined;
@@ -95,6 +96,7 @@ export function listedCatalog(
   entries: readonly McpCandidate[],
 ): Required<SurfaceCatalog> {
   return {
+    settingsCheck: () => source.settingsCheck?.() ?? (() => true),
     list: () => entries,
     invoke: source.invoke.bind(source),
     admit: (...args) => source.admit?.(...args),
