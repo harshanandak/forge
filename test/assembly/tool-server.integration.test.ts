@@ -637,6 +637,7 @@ test("slow start returns still starting and the second call reuses the same proc
 
 test("a server that never gets ready is ended at the total startup limit", async () => {
   const pidFile = join(root, randomUUID() + ".pids");
+  const startup = holdStartup();
   const d = answering("silent", "fixture", undefined, {
     args: ["0", pidFile],
     callMs: 120,
@@ -650,14 +651,17 @@ test("a server that never gets ready is ended at the total startup limit", async
     expect(first.error).not.toContain("result unknown");
     const pids = await waitForPids(pidFile);
     expect(pids).toHaveLength(1);
+    await startup.fire();
     expect(await waitUntilGone(pids)).toBe(true);
   } finally {
+    startup.dispose();
     await d.close();
   }
 });
 
 test("a caller waiting through the total startup limit gets startup timed out", async () => {
   const pidFile = join(root, randomUUID() + ".pids");
+  const startup = holdStartup();
   const d = answering("silent", "fixture", undefined, {
     args: ["0", pidFile],
     callMs: 3000,
@@ -667,11 +671,13 @@ test("a caller waiting through the total startup limit gets startup timed out", 
     d.access(true);
     const pending = d.ask("count");
     const pids = await waitForPids(pidFile);
+    await startup.fire();
     const reply = await pending;
     expect(reply.code).toBe("INVOCATION_TIMEOUT");
     expect(reply.error).toContain("startup timed out");
     expect(await waitUntilGone(pids)).toBe(true);
   } finally {
+    startup.dispose();
     await d.close();
   }
 });
@@ -899,7 +905,61 @@ test("unwritable log before a call sends nothing and fails", async () => {
   }
 });
 
-function failingPort() {
+function holdStartup(adapter?: typeof port) {
+  let fire: (() => void) | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const started = Promise.withResolvers<void>();
+  const realOpen = toolServer.open;
+  const spy = spyOn(toolServer, "open").mockImplementation(
+    (prog, args, env, signal, p, clock, deviceRoot, startupMs) => {
+      const realSetTimeout = globalThis.setTimeout;
+      const timerSpy = spyOn(globalThis, "setTimeout").mockImplementation(((
+        fn: (...args: unknown[]) => void,
+        ms?: number,
+        ...rest: unknown[]
+      ) => {
+        if (ms === startupMs && typeof fn === "function") {
+          fire = () => {
+            fire = undefined;
+            fn();
+          };
+          started.resolve();
+          timer = realSetTimeout(() => {}, 60000);
+          timer.unref?.();
+          return timer;
+        }
+        return realSetTimeout(fn, ms, ...rest);
+      }) as typeof setTimeout);
+      try {
+        return realOpen(
+          prog,
+          args,
+          env,
+          signal,
+          adapter ?? p,
+          clock,
+          deviceRoot,
+          startupMs,
+        );
+      } finally {
+        timerSpy.mockRestore();
+      }
+    },
+  );
+  return {
+    async fire() {
+      await started.promise;
+      fire?.();
+    },
+    dispose() {
+      clearTimeout(timer);
+      fire?.();
+      spy.mockRestore();
+    },
+  };
+}
+
+function failingPort(hold = false) {
   const failure = new ProcessSpawnError("TREE_KILL_FAILED", "still running");
   const state = { starts: 0, failure };
   const fakePort: typeof port = {
@@ -910,6 +970,14 @@ function failingPort() {
       throw failure;
     },
   };
+  if (hold) {
+    const startup = holdStartup(fakePort);
+    return {
+      state,
+      spy: { mockRestore: () => startup.dispose() },
+      fire: () => startup.fire(),
+    };
+  }
   const realOpen = toolServer.open;
   const spy = spyOn(toolServer, "open").mockImplementation(
     (prog, args, env, signal, _p, clock, deviceRoot, startupMs) =>
@@ -981,7 +1049,7 @@ test("tree kill failure during startup rejects shutdown and refuses a restart", 
 
 test("tree kill failure on startup timeout warns the caller and refuses a restart", async () => {
   const pidFile = join(root, randomUUID() + ".pids");
-  const { state, spy } = failingPort();
+  const { state, spy, fire } = failingPort(true);
   const d = answering("silent", "fixture", undefined, {
     args: ["0", pidFile],
     callMs: 3000,
@@ -991,6 +1059,7 @@ test("tree kill failure on startup timeout warns the caller and refuses a restar
     d.access(true);
     const pending = d.ask("count");
     await waitForPids(pidFile);
+    await fire!();
     const reply = await pending;
     expect(reply.error).toMatch(/may still be running/i);
     expect((await d.ask("count")).error).toMatch(/may still be running/i);
