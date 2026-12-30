@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "running": { "type": "boolean" },
+    "message": { "type": "string" },
+    "address": { "type": "string" },
+    "projects": { "type": "array", "items": { "type": "string" } },
+    "since": { "type": "string" },
+    "build": { "type": "object" }
+  },
+  "required": ["running"],
+  "additionalProperties": false
+}

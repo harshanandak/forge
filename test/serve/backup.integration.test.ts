@@ -64,6 +64,8 @@ const schemas: Readonly<Record<string, unknown>> = {
   "serve.restore": restoreInput,
   "serve.up": upInput,
   "serve.start": startInput,
+  "serve.status": initInput,
+  "serve.stop": initInput,
 };
 
 const targetFor = (op: string): McpCandidate => {
@@ -683,7 +685,7 @@ test("a newer reader is refused before switching DELETE journaling to WAL", asyn
   });
 }, 30_000);
 
-test("every Serve entry point refuses a newer reader without changing rows or schema", async () => {
+test("a newer store refuses registry operations but allows status and stop without changes", async () => {
   await withTempDir(async (root) => {
     const dataDir = join(root, "data");
     const out = join(root, "backup");
@@ -726,7 +728,19 @@ test("every Serve entry point refuses a newer reader without changing rows or sc
       "serve.backup": { dataDir, out },
       "serve.restore": { dataDir: restored, from: dataDir },
     };
-    expect(Object.keys(cases).sort()).toEqual([...foreground.keys()].sort());
+    const controls = ["serve.status", "serve.stop"];
+    expect([...Object.keys(cases), ...controls].sort()).toEqual(
+      [...foreground.keys()].sort(),
+    );
+    const entries = readdirSync(dataDir).sort();
+    for (const op of controls) {
+      expect(await invoke(op, { dataDir })).toMatchObject({
+        ok: true,
+        result: { running: false },
+      });
+      expect(readdirSync(dataDir).sort()).toEqual(entries);
+      expect(registryContents(dataDir)).toEqual(snapshot);
+    }
     for (const [op, input] of Object.entries(cases)) {
       await expect(
         invoke(op, input, { signal: AbortSignal.abort() }),
