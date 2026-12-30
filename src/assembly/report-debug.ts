@@ -338,12 +338,13 @@ export function saveReportBundle(
   project: string | undefined,
   hasKind: boolean,
   observations: ReportObservations,
-): [string, number, number] | undefined {
+): [string, number, number] | "not-attempted" | "unknown" {
   const key = `bundle/${occurrence.key}`;
+  let attempted = false;
   try {
     const setting = reportSettingsRecord(owner);
     if (!setting || readReportSettings(setting.value).level !== "debug")
-      return undefined;
+      return "not-attempted";
     const bundle = {
       key,
       value: buildReportBundle(
@@ -363,12 +364,13 @@ export function saveReportBundle(
       ),
       expectRevision: owner.get(namespace, key)?.revision ?? 0,
     };
+    attempted = true;
     owner.putMany(namespace, [occurrence, bundle], REPORT_ACTOR, {
       admit: () => requireReportSettingsRevision(owner, setting.revision),
     });
     observations.persist(owner, setting.revision);
     return [occurrence.key, occurrence.expectRevision + 1, setting.revision];
   } catch {
-    return undefined;
+    return attempted ? "unknown" : "not-attempted";
   }
 }

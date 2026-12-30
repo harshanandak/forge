@@ -374,7 +374,7 @@ test("mismatched_previous_row_fingerprint_refuses_recordOccurrence_before_write"
   const putMany = mock<NonNullable<ReportServices["state"]["putMany"]>>();
   const saveDebug = mock<
     NonNullable<ReportServices["state"]["host"]["saveDebug"]>
-  >(() => false);
+  >(() => "not-attempted");
   const services: ReportServices = {
     crypto: {
       sha256: (text) => createHash("sha256").update(text).digest("hex"),
@@ -412,7 +412,7 @@ test("mismatched_previous_row_fingerprint_refuses_recordOccurrenceWith_before_wr
   const putMany = mock<NonNullable<ReportServices["state"]["putMany"]>>();
   const saveDebug = mock<
     NonNullable<ReportServices["state"]["host"]["saveDebug"]>
-  >(() => false);
+  >(() => "not-attempted");
   const extra: BatchEntry[] = [
     { key: "extra/1", value: { ok: true }, expectRevision: 0 },
   ];
@@ -489,4 +489,339 @@ test("matching_previous_row_fingerprint_still_increments", () => {
   expect(put.mock.calls[0]?.[0]).toBe(fingerprint);
   expect(put.mock.calls[0]?.[1]).toMatchObject({ fingerprint, count: 3 });
   expect(put.mock.calls[0]?.[2]).toEqual({ expectRevision: 3 });
+});
+
+function revisionConflict(message = "REVISION_CONFLICT: stale") {
+  return Object.assign(new Error(message), {
+    error: { code: "REVISION_CONFLICT", retry: "reconcile_first" },
+  });
+}
+
+test("forge-1964 recordOccurrence re-reads once when another writer advances the revision", () => {
+  const fingerprint = expectedFingerprint("Concurrent row");
+  let row = {
+    value: { fingerprint, count: 1, firstSeen: at, lastSeen: at },
+    revision: 1,
+  };
+  let gets = 0;
+  const put = mock<ReportServices["state"]["put"]>((key, value, options) => {
+    if (options.expectRevision !== row.revision) throw revisionConflict();
+    row = {
+      value: value as typeof row.value,
+      revision: row.revision + 1,
+    };
+    return { key, ...row, updatedAt: at } as never;
+  });
+  const result = recordOccurrence(
+    { message: "Concurrent row" },
+    {
+      crypto: {
+        sha256: (text) => createHash("sha256").update(text).digest("hex"),
+      },
+      state: {
+        host: { labels: [], context: {}, now: () => Date.parse(at) },
+        get: () => {
+          gets += 1;
+          if (gets === 1) return undefined;
+          return row as never;
+        },
+        put,
+      },
+    },
+  );
+  expect(result).toEqual({ fingerprint, count: 2, promotion: "unpromoted" });
+  expect(gets).toBe(2);
+  expect(put).toHaveBeenCalledTimes(2);
+  expect(put.mock.calls[0]?.[2]).toEqual({ expectRevision: 0 });
+  expect(put.mock.calls[1]?.[2]).toEqual({ expectRevision: 1 });
+  expect(row.value.count).toBe(2);
+});
+
+test("forge-1964 recordOccurrence does not blindly retry unchanged revision or second conflict", () => {
+  const fingerprint = expectedFingerprint("Conflict row");
+  const unchangedPut = mock<ReportServices["state"]["put"]>(() => {
+    throw revisionConflict();
+  });
+  let unchangedGets = 0;
+  expect(() =>
+    recordOccurrence(
+      { message: "Conflict row" },
+      {
+        crypto: {
+          sha256: (text) => createHash("sha256").update(text).digest("hex"),
+        },
+        state: {
+          host: { labels: [], context: {}, now: () => Date.parse(at) },
+          get: () => {
+            unchangedGets += 1;
+            return {
+              value: { fingerprint, count: 1, firstSeen: at, lastSeen: at },
+              revision: 1,
+            } as never;
+          },
+          put: unchangedPut,
+        },
+      },
+    ),
+  ).toThrow("REVISION_CONFLICT");
+  expect(unchangedPut).toHaveBeenCalledTimes(1);
+  expect(unchangedGets).toBe(2);
+
+  let advancingRevision = 1;
+  const loopingPut = mock<ReportServices["state"]["put"]>(() => {
+    advancingRevision += 1;
+    throw revisionConflict();
+  });
+  expect(() =>
+    recordOccurrence(
+      { message: "Conflict row" },
+      {
+        crypto: {
+          sha256: (text) => createHash("sha256").update(text).digest("hex"),
+        },
+        state: {
+          host: { labels: [], context: {}, now: () => Date.parse(at) },
+          get: () =>
+            ({
+              value: {
+                fingerprint,
+                count: advancingRevision,
+                firstSeen: at,
+                lastSeen: at,
+              },
+              revision: advancingRevision,
+            }) as never,
+          put: loopingPut,
+        },
+      },
+    ),
+  ).toThrow("REVISION_CONFLICT");
+  expect(loopingPut).toHaveBeenCalledTimes(2);
+});
+
+test("forge-1964 recordOccurrenceWith re-reads once on occurrence conflict and skips retry when capped", () => {
+  const fingerprint = expectedFingerprint("Batch concurrent row");
+  let row = {
+    value: { fingerprint, count: 1, firstSeen: at, lastSeen: at },
+    revision: 1,
+  };
+  let gets = 0;
+  const extra: BatchEntry[] = [
+    { key: "marker/1", value: { v: 1 }, expectRevision: 0 },
+  ];
+  const putMany = mock<NonNullable<ReportServices["state"]["putMany"]>>(
+    (entries) => {
+      const first = entries[0]!;
+      if (first.key === fingerprint && first.expectRevision !== row.revision)
+        throw revisionConflict();
+      if (first.key === fingerprint)
+        row = {
+          value: first.value as typeof row.value,
+          revision: row.revision + 1,
+        };
+      return [];
+    },
+  );
+  const result = recordOccurrenceWith(
+    { message: "Batch concurrent row" },
+    {
+      crypto: {
+        sha256: (text) => createHash("sha256").update(text).digest("hex"),
+      },
+      state: {
+        host: { labels: [], context: {}, now: () => Date.parse(at) },
+        get: () => {
+          gets += 1;
+          if (gets === 1) return undefined;
+          return row as never;
+        },
+        put: mock<ReportServices["state"]["put"]>(),
+        putMany,
+      },
+    },
+    extra,
+  );
+  expect(result).toEqual({ fingerprint, count: 2, promotion: "unpromoted" });
+  expect(putMany).toHaveBeenCalledTimes(2);
+  expect(row.value.count).toBe(2);
+
+  const autoPut = mock<ReportServices["state"]["put"]>(() => {
+    throw revisionConflict();
+  });
+  let autoGets = 0;
+  const autoResult = recordOccurrence(
+    { message: "Batch concurrent row", auto: true },
+    {
+      crypto: {
+        sha256: (text) => createHash("sha256").update(text).digest("hex"),
+      },
+      state: {
+        host: { labels: [], context: {}, now: () => Date.parse(at) },
+        get: () => {
+          autoGets += 1;
+          if (autoGets === 1) return undefined;
+          return row as never;
+        },
+        put: autoPut,
+      },
+    },
+  );
+  expect(autoResult).toEqual({
+    fingerprint,
+    count: 2,
+    promotion: "unpromoted",
+  });
+  expect(autoPut).toHaveBeenCalledTimes(1);
+
+  const cappedPutMany = mock<NonNullable<ReportServices["state"]["putMany"]>>(
+    () => {
+      throw revisionConflict();
+    },
+  );
+  let cappedGets = 0;
+  expect(() =>
+    recordOccurrenceWith(
+      { message: "Batch concurrent row", auto: true },
+      {
+        crypto: {
+          sha256: (text) => createHash("sha256").update(text).digest("hex"),
+        },
+        state: {
+          host: { labels: [], context: {}, now: () => Date.parse(at) },
+          get: () => {
+            cappedGets += 1;
+            return row as never;
+          },
+          put: mock<ReportServices["state"]["put"]>(),
+          putMany: cappedPutMany,
+        },
+      },
+      extra,
+    ),
+  ).toThrow("REVISION_CONFLICT");
+  expect(cappedGets).toBe(1);
+  expect(cappedPutMany).toHaveBeenCalledTimes(1);
+});
+
+test("forge-1964 recordOccurrence does not retry non-conflict errors", () => {
+  const put = mock<ReportServices["state"]["put"]>(() => {
+    throw new Error("DISK_FULL");
+  });
+  let gets = 0;
+  expect(() =>
+    recordOccurrence(
+      { message: "Non conflict row" },
+      {
+        crypto: {
+          sha256: (text) => createHash("sha256").update(text).digest("hex"),
+        },
+        state: {
+          host: { labels: [], context: {}, now: () => Date.parse(at) },
+          get: () => {
+            gets += 1;
+            return undefined;
+          },
+          put,
+        },
+      },
+    ),
+  ).toThrow("DISK_FULL");
+  expect(gets).toBe(1);
+  expect(put).toHaveBeenCalledTimes(1);
+});
+
+test("forge-1964 recordOccurrence does not retry after saveDebug when the write may have landed", () => {
+  const fingerprint = expectedFingerprint("Debug conflict row");
+  for (const scenario of ["lost-ack", "competing-rollback"] as const) {
+    let row = {
+      value: { fingerprint, count: 1, firstSeen: at, lastSeen: at },
+      revision: 1,
+    };
+    const saveDebug = mock<
+      NonNullable<ReportServices["state"]["host"]["saveDebug"]>
+    >((occurrence) => {
+      if (scenario === "lost-ack") {
+        row = {
+          value: occurrence.value,
+          revision: row.revision + 1,
+        };
+      } else {
+        row = {
+          value: { fingerprint, count: 2, firstSeen: at, lastSeen: at },
+          revision: 2,
+        };
+      }
+      return "unknown";
+    });
+    const put = mock<ReportServices["state"]["put"]>((_key, value, options) => {
+      if (options.expectRevision !== row.revision) throw revisionConflict();
+      row = {
+        value: value as typeof row.value,
+        revision: row.revision + 1,
+      };
+      return { key: fingerprint, ...row, updatedAt: at } as never;
+    });
+    let gets = 0;
+    expect(() =>
+      recordOccurrence(
+        { message: "Debug conflict row" },
+        {
+          crypto: {
+            sha256: (text) => createHash("sha256").update(text).digest("hex"),
+          },
+          state: {
+            host: {
+              labels: [],
+              context: {},
+              now: () => Date.parse(at),
+              saveDebug,
+            },
+            get: () => {
+              gets += 1;
+              return row as never;
+            },
+            put,
+          },
+        },
+      ),
+    ).toThrow("REVISION_CONFLICT");
+    expect(gets).toBe(1);
+    expect(saveDebug).toHaveBeenCalledTimes(1);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(row.revision).toBe(2);
+    expect(row.value.count).toBe(2);
+  }
+});
+
+test("forge-1963 keeps Support UTF-8 and Support UTF-16 as separate report rows", () => {
+  const rows = new Map<string, { value: unknown; revision: number }>();
+  const services: ReportServices = {
+    crypto: {
+      sha256: (text) => createHash("sha256").update(text).digest("hex"),
+    },
+    state: {
+      host: { labels: [], context: {}, now: () => Date.parse(at) },
+      get: (key) => rows.get(key) as never,
+      put: (key, value, options) => {
+        const current = rows.get(key)?.revision ?? 0;
+        if (options.expectRevision !== current) throw revisionConflict();
+        rows.set(key, { value, revision: current + 1 });
+        return { key, value, revision: current + 1, updatedAt: at } as never;
+      },
+    },
+  };
+  const first = recordOccurrence({ message: "Support UTF-8" }, services);
+  const second = recordOccurrence({ message: "Support UTF-16" }, services);
+  expect(second.fingerprint).not.toBe(first.fingerprint);
+  expect(first.count).toBe(1);
+  expect(second.count).toBe(1);
+  expect(rows.size).toBe(2);
+  expect(rows.get(first.fingerprint)?.value).toMatchObject({
+    summary: "Support UTF-8",
+    count: 1,
+  });
+  expect(rows.get(second.fingerprint)?.value).toMatchObject({
+    summary: "Support UTF-16",
+    count: 1,
+  });
 });

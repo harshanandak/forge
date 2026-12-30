@@ -63,7 +63,6 @@ import {
 import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
 import { createExternalProgramHost } from "../adapters/fs/external-program.ts";
 import { hostNodeExecutable } from "../adapters/process/resolve.ts";
-import type * as ReportDebug from "./report-debug.ts";
 import type { TrackerGuard } from "./report-tracker.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
 import { discardTerminalInput } from "../adapters/process/terminal.ts";
@@ -5214,7 +5213,7 @@ async function assemble(
                 processCleanupBudgetMs(options.providers?.supervision),
               )
             : undefined;
-        let debug: ReturnType<typeof ReportDebug.saveReportBundle>;
+        let debug: [string, number, number] | undefined;
         let observed: Awaited<ReturnType<typeof observations.start>>;
         let advisoryIssues:
           { op: string; leaseUnavailable: boolean } | undefined;
@@ -5774,7 +5773,7 @@ async function assemble(
                           saveDebug: (
                             occurrence: import("../blocks/report/store.ts").PreparedOccurrence,
                           ) => {
-                            debug = reportDebug!.saveReportBundle(
+                            const saved = reportDebug!.saveReportBundle(
                               owner,
                               namespace!,
                               occurrence,
@@ -5785,8 +5784,12 @@ async function assemble(
                               ),
                               obs!,
                             );
-                            if (debug !== undefined) call.didCommit = true;
-                            return debug !== undefined;
+                            if (Array.isArray(saved)) {
+                              debug = saved;
+                              call.didCommit = true;
+                              return "saved";
+                            }
+                            return saved;
                           },
                         }
                       : host,
