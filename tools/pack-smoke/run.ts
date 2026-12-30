@@ -14,6 +14,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -92,6 +93,7 @@ async function main(): Promise<void> {
   )
     fail("dist/ is missing; run `bun run build` first");
 
+  if (process.platform !== "win32") process.umask(process.umask() | 0o022);
   const work = mkdtempSync(join(tmpdir(), "forge-pack-smoke-"));
   try {
     const env = environmentWithoutBun(process.execPath);
@@ -104,6 +106,12 @@ async function main(): Promise<void> {
     ].find((candidate) => existsSync(candidate));
     if (npmCli === undefined)
       fail(`npm-cli.js not found next to ${process.execPath}`);
+    if (process.platform !== "win32") {
+      const bin = join(work, "bin");
+      mkdirSync(bin);
+      symlinkSync(npmCli, join(bin, "npm"));
+      env.PATH = `${bin}:${env.PATH}`;
+    }
     const npm = (args: string[], cwd: string): string =>
       ok(run(consumerNode, [npmCli, ...args], cwd, env));
     console.log(
