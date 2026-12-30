@@ -100,6 +100,7 @@ function enqueue(db: SqlDatabase, device: string, edit: Edit) {
   const sequence = Number(db.get("SELECT sequence FROM cursor")?.sequence) + 1;
   const item = validateStreamItem({ ...edit, device, sequence });
   item.body = screenedBody(item.body);
+  validateStreamItem(item);
   const text = JSON.stringify(item, screen);
   if (secretShape(text)) throw new Error("Refusing secret in offline edit");
   const usage = db.get(
@@ -235,7 +236,10 @@ async function drain(db: SqlDatabase, send: Sender, device: string) {
       tx = answer.txSeq;
     }
     const revision = first.kind === "record" ? answers[0]!.revision : undefined;
-    if (first.kind === "record" && revision !== first.base + 1)
+    if (
+      first.kind === "record" &&
+      (!Number.isSafeInteger(revision) || revision !== first.base + 1)
+    )
       throw new Error("Unexpected home revision");
     try {
       db.transaction(() => {

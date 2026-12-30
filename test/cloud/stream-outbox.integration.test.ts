@@ -439,6 +439,26 @@ function connected(f: ReturnType<typeof fixture>, fault = "", device = "me") {
   });
 }
 
+test("an unsafe home revision cannot invalidate a queued successor", async () => {
+  const { open, epoch, send } = fixture();
+  const box = await open();
+  const base = Number.MAX_SAFE_INTEGER;
+  box.enqueue("queue", { ...record, base });
+  box.enqueue("queue", record);
+  const before = box.waiting();
+  await expect(
+    box.drain({
+      ...send,
+      appendIfEpoch() {
+        return Promise.resolve([
+          { device: "me", sequence: 1, epoch, txSeq: 2, revision: base + 1 },
+        ]);
+      },
+    }),
+  ).rejects.toThrow("Unexpected home revision");
+  expect(box.waiting()).toEqual(before);
+});
+
 test("same-key successor uses the committed revision even after a lost answer and restart", async () => {
   const f = fixture();
   const box = await f.open();
@@ -496,6 +516,32 @@ for (const [fault, message] of [
     expect(f.changes()).toEqual([]);
     if (fault !== "restore") expect(await box.drain(connected(f))).toBe(2);
   });
+
+test("an oversized re-encoded body leaves the next edit free to drain", async () => {
+  const f = fixture();
+  const box = await f.open();
+  const body = `[${Array(6000).fill("1e-6").join(",")}]`;
+  expect(() => box.enqueue("queue", { ...log, body })).toThrow(
+    "Stream body byte limit",
+  );
+  expect(box.waiting()).toEqual([]);
+  expect(box.enqueue("queue", log)).toBe(1);
+  expect(await box.drain(connected(f))).toBe(2);
+  expect(f.changes().map((item) => item.body)).toEqual(["null"]);
+});
+
+test("a re-encoded body just below the byte limit reaches the home unchanged", async () => {
+  const f = fixture();
+  const box = await f.open();
+  const body = `[${"1e-6,".repeat(3640)}"abc"]`;
+  const saved = JSON.stringify(JSON.parse(body));
+  expect(Buffer.byteLength(saved)).toBe(BODY_BYTES - 1);
+  box.enqueue("queue", { ...log, body });
+  expect(box.waiting()[0]?.item.body).toBe(saved);
+  expect(await box.drain(connected(f))).toBe(2);
+  expect(f.changes()[0]?.body).toBe(saved);
+  expect(box.waiting()).toEqual([]);
+});
 
 test("large logs fit the route byte limit across multiple batches", async () => {
   const f = fixture();
