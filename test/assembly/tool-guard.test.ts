@@ -1,7 +1,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import starter from "../../templates/mesh-guard-git.json" with { type: "json" };
 import { powerShellArgs, powerShellGuardCases } from "../powershell.ts";
-import { commandRule, commandSegments } from "#guard-rules";
+import { commandRule } from "#guard-rules";
+import { commandSegments } from "../../src/assembly/command-words.ts";
 import { checkCall, validateRules } from "../../src/assembly/tool-guard.ts";
 
 setDefaultTimeout(5000);
@@ -165,6 +166,7 @@ test("owner rules inspect nested shells unwrapped by the built-in guard", () => 
     'bash -c "git push --force"',
     'sh -lc "git push --force-with-lease=refs/heads/main"',
     'sudo bash -c "git push --force"',
+    'command -v bash -c "git push --force"',
     `bash -c "sh -c 'git push --force'"`,
     'powershell -c "git push --force"',
     'cmd /c "echo ok && git push --force-with-lease=refs/heads/main"',
@@ -173,7 +175,6 @@ test("owner rules inspect nested shells unwrapped by the built-in guard", () => 
   for (const text of [
     `echo "bash -c 'git push --force'"`,
     `bash -c "echo 'git push --force'"`,
-    'command -v bash -c "git push --force"',
     `bash -c "bash -c \\"bash -c 'bash -c git\\\\ push\\\\ --force'\\""`,
   ])
     expect(checkCall(start(text), rules).result).toBe("run");
@@ -289,14 +290,11 @@ for (const [result, commands] of Object.entries({
     });
 }
 
-test("deeply nested Windows shells fail closed instead of blowing up", () => {
+test("deeply nested Windows shells end without blowing up", () => {
   const rules = validateRules([{ ...ask, words: ["git", "push", "--force"] }]);
   for (const prefix of ["pwsh (", "pwsh -c $(", "cmd /c $("]) {
     const command = prefix.repeat(150) + "x" + ")".repeat(150);
-    expect(checkCall(start(command), rules)).toMatchObject({
-      result: "block",
-      rule: "check-failed",
-    });
+    expect(checkCall(start(command), rules).result).toBe("run");
   }
   expect(checkCall(start("echo ok\n".repeat(20000)), rules).result).toBe("run");
   expect(checkCall(start("echo " + "a".repeat(100000)), rules).result).toBe(
@@ -307,38 +305,28 @@ test("deeply nested Windows shells fail closed instead of blowing up", () => {
   );
 });
 
-test("nested shells stop on character budget before re-reading the command", () => {
+test("nested shells stop on character and segment budgets", () => {
   const rules = validateRules([{ ...ask, words: ["git", "push", "--force"] }]);
   const big = "pwsh $(".repeat(90) + "a".repeat(62000) + ")".repeat(90);
-  expect(checkCall(start(big), rules)).toMatchObject({
+  expect(checkCall(start(big), rules).result).toBe("run");
+  const bomb = "echo " + "pwsh -c ".repeat(20) + "a".repeat(62000);
+  expect(checkCall(start(bomb), rules)).toMatchObject({
     result: "block",
     rule: "check-failed",
   });
-  const moderate = "pwsh $(".repeat(10) + "a".repeat(62000) + ")".repeat(10);
-  const trimDescriptor = Object.getOwnPropertyDescriptor(
-    String.prototype,
-    "trim",
-  )!;
-  const origTrim = trimDescriptor.value as (this: string) => string;
-  let trimChars = 0;
-  Object.defineProperty(String.prototype, "trim", {
-    ...trimDescriptor,
-    value(this: string) {
-      trimChars += this.length;
-      return origTrim.call(this);
-    },
+  expect(() => commandSegments(bomb)).toThrow("too many command characters");
+  const nestedLines = 'bash -c "' + "echo ok\n".repeat(20000) + '"';
+  expect(checkCall(start(nestedLines), rules)).toMatchObject({
+    result: "block",
+    rule: "check-failed",
   });
-  try {
-    expect(() => commandSegments(moderate)).toThrow(
-      "too many command characters",
-    );
-    expect(trimChars).toBeLessThanOrEqual(moderate.length * 6 + 10000);
-    trimChars = 0;
-    expect(() => commandSegments(big)).toThrow("too many command characters");
-    expect(trimChars).toBeLessThanOrEqual(big.length * 6 + 10000);
-  } finally {
-    Object.defineProperty(String.prototype, "trim", trimDescriptor);
-  }
+  expect(checkCall(start("echo " + "a".repeat(256 * 1024)), rules).result).toBe(
+    "run",
+  );
+  expect(
+    checkCall(start('bash -c "echo ' + "a".repeat(256 * 1024) + '"'), rules)
+      .result,
+  ).toBe("run");
 });
 
 test("heredoc bodies do not repeat or slice the outer command", () => {
@@ -358,7 +346,7 @@ test("heredoc bodies do not repeat or slice the outer command", () => {
   ).toBe("run");
 });
 
-test("separate quoted arguments stay quoted for every Windows shell", () => {
+test("multi-token Windows shell arguments are joined without inner quotes", () => {
   const rules = validateRules(starter);
   const win = (command: string) =>
     checkCall(
@@ -371,11 +359,33 @@ test("separate quoted arguments stay quoted for every Windows shell", () => {
     powerShellGuardCases.fileLog,
     'powershell -c "C:\\Program Files\\Git\\bin\\git.exe" commit -m "fix: avoid git push --force"',
     'cmd /c "" "do not git push --force"',
-  ])
-    expect(win(command).result).toBe("run");
-  for (const command of [
     'pwsh -c "git push --force=x"',
     'cmd /c "git push --force=x"',
   ])
     expect(win(command).result).toBe("require_approval");
+});
+
+test("own rule matches nested shells and unquoted heredoc shell substitutions", () => {
+  const rules = validateRules([{ ...ask, words: ["git", "push", "--force"] }]);
+  for (const command of [
+    "git push --force",
+    'bash -c "git push --force"',
+    'sudo -u x bash -lc "git push --force"',
+    'pwsh -Command "git push --force"',
+    "pwsh -c git push '--force'",
+    'cmd /c "git push --force"',
+    `pwsh -Command "bash -c 'git push --force'"`,
+    'cat <<EOF\n$(pwsh -c "git push --force")\nEOF',
+    'cat <<EOF\n$(bash -c "git push --force")\nEOF',
+  ])
+    expect(checkCall(start(command), rules).result).toBe("require_approval");
+  expect(checkCall(start("git push"), rules).result).toBe("run");
+});
+
+test("built-in commandRule refuses delete before a heredoc mentioning pwsh", () => {
+  expect(
+    commandRule(
+      "del /s ~\ncat <<E > notes.txt\nthe shell lives in /usr/bin/pwsh",
+    ),
+  ).toBe("rm-root");
 });

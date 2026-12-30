@@ -124,6 +124,12 @@ for (const [label, location] of [
   ["linux", { platform: "linux", homeDir: "/home/owner" }],
 ] as const) {
   test(`built-in rules keep separate quoted args and heredoc refusals on ${label}`, () => {
+    expect(
+      commandRule(
+        "del /s ~\ncat <<E > notes.txt\nthe shell lives in /usr/bin/pwsh",
+        location,
+      ),
+    ).toBe("rm-root");
     expect(commandRule('pwsh "rm -rf ~" "z"', location)).toBe("rm-root");
     expect(commandRule(powerShellGuardCases.removeWithExtraArg, location)).toBe(
       "rm-root",

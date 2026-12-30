@@ -1,7 +1,4 @@
-export function segments(text, body = false, budget, own = false) {
-  if (budget && (budget.chars -= text.length) < 0)
-    throw new Error("too many command characters");
-  const inBody = body;
+export function segments(text, body = false) {
   const result = [];
   let words = body ? [{ text: "echo", expanded: "" }] : [],
     word = "",
@@ -13,22 +10,13 @@ export function segments(text, body = false, budget, own = false) {
   const frames = [];
   const heredocs = [];
   const flushWord = () => {
-    if (started)
-      words.push(
-        own && inBody
-          ? { text: word, expanded }
-          : { text: word, expanded, start, end: i },
-      );
+    if (started) words.push({ text: word, expanded, start, end: i });
     word = expanded = "";
     started = false;
   };
   const flush = () => {
     flushWord();
-    if (words.length) {
-      if (budget && --budget.left < 0)
-        throw new Error("too many command segments");
-      result.push(words);
-    }
+    if (words.length) result.push(words);
     words = [];
   };
   const enter = (close) => {
@@ -121,8 +109,7 @@ export function segments(text, body = false, budget, own = false) {
             if (tabs) line = line.replace(/^\t+/, "");
             if (line !== delimiter) lines.push(line);
           } while (line !== delimiter && i < text.length);
-          if (!quoted)
-            result.push(...segments(lines.join("\n"), true, budget, own));
+          if (!quoted) result.push(...segments(lines.join("\n"), true));
         }
         heredocs.length = 0;
       }
@@ -265,9 +252,7 @@ function readerFiles(cmd, args, inputs) {
 }
 
 const windowsShell = /^(cmd|pwsh|powershell)$/;
-function nestedWindows(cmd, text, device, depth, visit, budget) {
-  if (visit && budget && (budget.chars -= text.length) < 0)
-    throw new Error("too many command characters");
+function nestedWindows(cmd, text, device, depth) {
   const args = text.trim();
   const prefix =
     cmd === "cmd"
@@ -276,28 +261,18 @@ function nestedWindows(cmd, text, device, depth, visit, budget) {
   const match = prefix.exec(args);
   if (!match) return;
   const rest = args.slice(match[0].length);
-  if (!visit) {
-    if (depth >= 3) return "unreadable";
-    if (
-      /^"[\s\S]*"$/.test(rest) &&
-      !(cmd === "cmd" && /^"[^"]+(?<!\\)"\s+/.test(rest))
-    )
-      return windowsRule(
-        rest.slice(1, -1).replaceAll('\\"', '"'),
-        device,
-        depth + 1,
-      );
-    const quoted = /^'[^']*'$/.test(rest);
-    return windowsRule(quoted ? rest.slice(1, -1) : rest, device, depth + 1);
-  }
-  if (depth >= 3) return;
-  const inner =
-    /^"[\s\S]*"$/.test(rest) && !/^"[^"]*(?<!\\)"\s+/.test(rest)
-      ? rest.slice(1, -1).replaceAll('\\"', '"')
-      : /^'[^']*'$/.test(rest)
-        ? rest.slice(1, -1)
-        : rest;
-  return inspect(inner, device, depth + 1, visit, budget);
+  if (depth >= 3) return "unreadable";
+  if (
+    /^"[\s\S]*"$/.test(rest) &&
+    !(cmd === "cmd" && /^"[^"]+(?<!\\)"\s+/.test(rest))
+  )
+    return windowsRule(
+      rest.slice(1, -1).replaceAll('\\"', '"'),
+      device,
+      depth + 1,
+    );
+  const quoted = /^'[^']*'$/.test(rest);
+  return windowsRule(quoted ? rest.slice(1, -1) : rest, device, depth + 1);
 }
 function windowsPaths(args, search) {
   const paths = [];
@@ -382,7 +357,7 @@ function windowsRule(text, device, depth = 0) {
   }
   return windowsCommand(words, text, device, depth);
 }
-function check(tokens, depth, text, device, visit, budget) {
+function check(tokens, depth, text, device) {
   const raw = tokens.map((token) => token.text);
   const inputs = raw.flatMap((word, index) =>
     word === "<" && raw[index + 1] !== undefined ? [raw[index + 1]] : [],
@@ -422,7 +397,7 @@ function check(tokens, depth, text, device, visit, budget) {
       i++;
       flags(["-u", "--unset"]);
       while (assignment(words[i])) i++;
-      if (i === words.length) return visit ? undefined : "env-dump";
+      if (i === words.length) return "env-dump";
       continue;
     }
     if (cmd === "command" && /^-[^-]*[vV]/.test(words[i + 1] ?? "")) return;
@@ -445,26 +420,19 @@ function check(tokens, depth, text, device, visit, budget) {
     args = words.slice(i);
   const token = tokens[i - 1];
   if (!token) return;
-  const rawName =
-    token.start !== undefined && token.end !== undefined
-      ? name(text.slice(token.start, token.end).replaceAll(/["']/g, ""))
-      : "";
+  const rawName = name(
+    text.slice(token.start, token.end).replaceAll(/["']/g, ""),
+  );
   const shell = windowsShell.test(cmd) ? cmd : rawName;
-  const last = tokens.at(-1);
-  if (
-    windowsShell.test(shell) &&
-    token.end !== undefined &&
-    last?.end !== undefined
-  ) {
-    const rest = text.slice(token.end, last.end);
-    return nestedWindows(shell, rest, device, depth, visit, budget);
+  if (windowsShell.test(shell)) {
+    const rest = text.slice(token.end, tokens.at(-1).end);
+    return nestedWindows(shell, rest, device, depth);
   }
   if (/^(sh|bash|zsh|dash)$/.test(cmd) && depth < 3) {
     const option = args.findIndex((arg) => /^-[^-]*c/.test(arg));
     if (option >= 0 && args[option + 1] !== undefined)
-      return inspect(args[option + 1], device, depth + 1, visit, budget);
+      return inspect(args[option + 1], device, depth + 1);
   }
-  if (visit) return;
   const operands = args.filter((arg) => !arg.startsWith("-"));
   if (
     (cmd === "printenv" && operands.length === 0) ||
@@ -518,34 +486,11 @@ function check(tokens, depth, text, device, visit, budget) {
       return "rm-root";
   }
 }
-function inspect(text, device, depth = 0, visit, budget) {
-  const list = segments(
-    text,
-    false,
-    budget && budget.left !== undefined ? budget : undefined,
-    Boolean(visit),
-  );
-  if (budget && budget.left === undefined) {
-    budget.left = 10000;
-    budget.chars = text.length * 6 + 10000;
-  }
-  for (const words of list) {
-    if (visit) visit(words);
-    const rule = check(words, depth, text, device, visit, budget);
+function inspect(text, device, depth = 0) {
+  for (const words of segments(text)) {
+    const rule = check(words, depth, text, device);
     if (rule) return rule;
   }
-}
-
-export function commandSegments(text) {
-  const out = [];
-  inspect(
-    text,
-    { platform: "", homes: [] },
-    0,
-    (tokens) => out.push(tokens),
-    {},
-  );
-  return out;
 }
 
 export function commandRule(command, location) {

@@ -1,4 +1,5 @@
 import * as guard from "#guard-rules";
+import { commandSegments } from "./command-words.ts";
 type Location = Record<"homeDir" | "forgeDir" | "platform", string>;
 export type ToolCall = Location &
   Record<"server" | "tool", string> & { arguments: Record<string, unknown> };
@@ -151,11 +152,11 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
     }
   }
   const any = desktop ? commands.concat(files) : commands;
-  const segmented = new Map<string, ReturnType<typeof guard.commandSegments>>();
+  const segmented = new Map<string, ReturnType<typeof commandSegments>>();
   const getSegments = (x: string) => {
     let segs = segmented.get(x);
     if (!segs) {
-      segs = guard.commandSegments(x);
+      segs = commandSegments(x);
       segmented.set(x, segs);
     }
     return segs;
