@@ -1,5 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -48,6 +49,13 @@ function invokeUp(dataDir: string, host: string) {
 
 for (const host of [
   "user@example",
+  "a b",
+  "a\tb",
+  "a\nb",
+  "a%20b",
+  "a\\b",
+  "a。b",
+  "１２７.０.０.１",
   "user@127.0.0.1",
   "http://127.0.0.1",
   "127.0.0.1:90",
@@ -96,8 +104,8 @@ for (const host of [
     }
   });
 
-for (const host of ["localhost.", "box.local."])
-  test(`serve up accepts trailing-dot hostname ${host}`, async () => {
+for (const host of ["localhost.", "box.local.", "my_pc", "münchen"])
+  test(`serve up accepts hostname ${host}`, async () => {
     const root = mkdtempSync(join(tmpdir(), "forge-serve-up-host-"));
     const data = join(root, "data");
     mkdirSync(data);
@@ -146,3 +154,48 @@ for (const name of [
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+test("a simultaneous start for the same home reports the pending start", async () => {
+  const root = mkdtempSync(join(tmpdir(), "up-"));
+  try {
+    writeFileSync(join(root, "notes"), "");
+    const failures = await Promise.all(
+      [root, join(root, ".")].map((path) =>
+        invokeUp(path, "localhost").catch(
+          (error: ForgeFailure) => error.error.message,
+        ),
+      ),
+    );
+    expect(failures[1]).toContain("already in progress");
+    await expect(invokeUp(root, "localhost")).rejects.toThrow("not empty");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);
+
+for (const kind of ["file", "shared"] as const)
+  test.skipIf(process.platform === "win32")(
+    "home refusal hides the path for " + kind,
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "home-"));
+      const data = join(root, "data");
+      try {
+        if (kind === "file") writeFileSync(data, "");
+        else {
+          mkdirSync(data);
+          chmodSync(data, 0o777);
+        }
+        const failure = await invokeUp(data, "localhost").catch(
+          (error: ForgeFailure) => error.error.message,
+        );
+        expect(failure).toContain(
+          kind === "file" ? "plain folder" : "other accounts",
+        );
+        expect(failure).not.toContain(root);
+        expect(existsSync(join(data, "serve.lock.sqlite"))).toBe(false);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    30000,
+  );

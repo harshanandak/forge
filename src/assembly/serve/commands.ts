@@ -7,6 +7,7 @@ import { createProcessPort } from "../../adapters/process/index.ts";
 import { windowsPrivateFiles } from "../../adapters/process/windows-acl.ts";
 import { hardenPrivatePaths } from "../../adapters/store-sqlite/private-acl.ts";
 import {
+  PrivateAccessFailure,
   privateFileGuard,
   requirePrivateEntry,
 } from "../../adapters/store-sqlite/private-files.ts";
@@ -19,7 +20,6 @@ import {
   directoryEntries,
   ensurePrivateDirectory,
   pathExists,
-  pathIsDirectory,
   reservePrivateFile,
 } from "../../adapters/store-sqlite/file-ops.ts";
 import {
@@ -414,8 +414,25 @@ const ACL_SUPERVISION = {
   maxConcurrent: 1,
 };
 
-const SERVE_HOME_ACL_FAILURE =
-  "The Serve home folder could not be made private. Make sure the owner is the current account and that you can change permissions on the folder and its database files, then retry.";
+export function homeFailure(kind: PrivateAccessFailure["kind"]): string {
+  return (
+    "The Serve home folder could not be made private. " +
+    {
+      owner: "The folder or a database file is not owned by you.",
+      shared:
+        "The permissions may allow other accounts to read or change the home. Restrict access to your account.",
+      link: "Expected a plain folder and regular files without links.",
+      disk: "The disk refused access. Check write access and permission changes.",
+    }[kind]
+  );
+}
+
+function accessKind(error: unknown): PrivateAccessFailure["kind"] {
+  if (error instanceof PrivateAccessFailure) return error.kind;
+  return error instanceof Error && error.cause
+    ? accessKind(error.cause)
+    : "disk";
+}
 
 const SERVE_HOME_DATABASES = [
   "serve-meta.sqlite",
@@ -455,12 +472,19 @@ function serveHomeFiles(dataDir: string): string[] {
     .map((name) => join(dataDir, name));
 }
 
-function isMissingEntry(error: unknown): boolean {
-  const entry = error as { code?: unknown; cause?: unknown } | null;
-  return (
-    entry?.code === "ENOENT" ||
-    (entry?.cause !== undefined && isMissingEntry(entry.cause))
-  );
+export function checkedEntry<T>(file: string, check: () => T): T | undefined {
+  try {
+    return check();
+  } catch (error) {
+    if (
+      SQLITE_SIDE_SUFFIXES.some((suffix) =>
+        serveHomeEntryName(file).endsWith(suffix),
+      ) &&
+      !inspect(file)
+    )
+      return undefined;
+    throw error;
+  }
 }
 
 function checkServeHomeFiles(
@@ -473,19 +497,15 @@ function checkServeHomeFiles(
   const toHarden: string[] = [];
   for (const file of serveHomeFiles(dataDir)) {
     const token = serveHomeEntryName(basename(file)) === "admin.token";
-    let entry: ReturnType<typeof requirePrivateEntry>;
-    try {
-      entry = requirePrivateEntry(native, file, false, true);
-    } catch (error) {
-      if (isMissingEntry(error)) continue;
-      throw error;
-    }
+    const entry = checkedEntry(file, () =>
+      requirePrivateEntry(native, file, false, true),
+    );
+    if (!entry) continue;
     if (token) hasToken = true;
     fileEntries?.set(file, entry);
     try {
-      verify.file(file);
+      checkedEntry(file, () => verify.file(file));
     } catch (error) {
-      if (isMissingEntry(error)) continue;
       if (!fileEntries || token) throw error;
       toHarden.push(file);
     }
@@ -519,13 +539,10 @@ async function secureServeUpHome(dataDir: string): Promise<void> {
       const remaining: string[] = [];
       for (const file of toHarden) {
         const before = fileEntries.get(file)!;
-        let after: ReturnType<typeof requirePrivateEntry>;
-        try {
-          after = requirePrivateEntry(native, file, false, true);
-        } catch (error) {
-          if (isMissingEntry(error)) continue;
-          throw error;
-        }
+        const after = checkedEntry(file, () =>
+          requirePrivateEntry(native, file, false, true),
+        );
+        if (!after) continue;
         if (after.dev !== before.dev || after.ino !== before.ino)
           throw new Error();
         remaining.push(file);
@@ -543,20 +560,70 @@ async function secureServeUpHome(dataDir: string): Promise<void> {
     }
     verify.directory(dataDir);
     checkServeHomeFiles(dataDir, native, verify);
-  } catch {
-    refuse("UNAVAILABLE", SERVE_HOME_ACL_FAILURE);
+  } catch (error) {
+    refuse("UNAVAILABLE", homeFailure(accessKind(error)));
   }
 }
 
 const SERVE_HOME_FILES = [...SERVE_HOME_DATABASES, "admin.token"] as const;
 
-function requireServeHomeFolder(dataDir: string): void {
-  if (inspect(dataDir)?.isSymbolicLink())
-    refuse("UNAVAILABLE", SERVE_HOME_ACL_FAILURE);
-  if (!pathIsDirectory(dataDir)) return;
-  const entries = directoryEntries(dataDir);
-  if (entries.length === 0) return;
+export function volumeHome(
+  entries: string[],
+  info: ReturnType<typeof inspect>,
+  platform: NodeJS.Platform,
+): boolean {
+  return (
+    platform === "linux" &&
+    entries.includes("lost+found") &&
+    entries.every((name) => name === "lost+found" || name === "forge") &&
+    !!info?.isDirectory() &&
+    !info.isSymbolicLink() &&
+    info.uid === 0n &&
+    !(info.mode & 0o022n)
+  );
+}
+
+function homePath(path: string) {
+  if (process.platform !== "linux") return path;
+  const folder = inspect(path);
   if (
+    !folder?.isDirectory() ||
+    folder.uid !== BigInt(process.geteuid!()) ||
+    folder.mode & 0o022n
+  )
+    return path;
+  const entries = directoryEntries(path);
+  if (
+    !entries.includes("lost+found") ||
+    !volumeHome(entries, inspect(join(path, "lost+found")), process.platform)
+  )
+    return path;
+  const child = join(path, "forge");
+  if (entries.includes("forge")) {
+    const info = inspect(child);
+    if (
+      !info?.isDirectory() ||
+      info.uid !== folder.uid ||
+      info.mode & 0o077n ||
+      !directoryEntries(child).some((name) =>
+        (SERVE_HOME_FILES as readonly string[]).includes(name),
+      )
+    )
+      return path;
+  }
+  return child;
+}
+
+function requireServeHomeFolder(dataDir: string): void {
+  const folder = inspect(dataDir);
+  if (!folder) return;
+  if (!folder.isDirectory() || folder.isSymbolicLink())
+    refuse("UNAVAILABLE", homeFailure("link"));
+  if (process.platform !== "win32" && folder.uid !== BigInt(process.geteuid!()))
+    refuse("UNAVAILABLE", homeFailure("owner"));
+  const entries = directoryEntries(dataDir);
+  if (
+    entries.length === 0 ||
     entries.some((name) => {
       const key = serveHomeEntryName(name);
       return (
@@ -564,8 +631,11 @@ function requireServeHomeFolder(dataDir: string): void {
         key.startsWith(".serve-restore-")
       );
     })
-  )
+  ) {
+    if (process.platform !== "win32" && folder.mode & 0o022n)
+      refuse("UNAVAILABLE", homeFailure("shared"));
     return;
+  }
   refuse(
     "INPUT_CONFLICT",
     "This folder is not empty and does not contain a Forge Serve home. Use a new or empty folder for --data-dir.",
@@ -896,8 +966,9 @@ function serverOperations({
   ];
 }
 
+const startingHomes = new Set<string>();
 const PLAIN_HOSTNAME =
-  /^(?=.{1,253}\.?$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$/;
+  /^(?=.{1,253}\.?$)[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?)*\.?$/;
 
 const addressHelp =
   "--host must be one address or plain host name of this device, such as 127.0.0.1 or its private network address. forge serve start still accepts all addresses.";
@@ -909,7 +980,11 @@ function exactAddress(host: string) {
   if (["0.0.0.0", "[::]", "[::ffff:0:0]"].includes(hostname)) return false;
   if (isIP(host) !== 0) return true;
   if (host.endsWith(".") && isIP(host.slice(0, -1)) !== 0) return false;
-  return PLAIN_HOSTNAME.test(host) && hostname === host.toLowerCase();
+  if (!/^[\p{L}\p{M}\p{N}_.-]+$/u.test(host) || isIP(hostname)) return false;
+  return (
+    PLAIN_HOSTNAME.test(hostname) &&
+    (host.toLowerCase() === hostname || /\P{ASCII}/u.test(host))
+  );
 }
 
 async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
@@ -925,7 +1000,7 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
   let step = "open home";
   let resumeProject: string | undefined;
   let done = "nothing";
-  let reason = "Check that the data directory is writable.";
+  let reason = homeFailure("disk");
   const run = handler(async (meta, input, signal) => {
     const { registry, dataDir } = meta;
     step = "init";
@@ -945,8 +1020,18 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
         !folder?.isDirectory() ||
         folder.uid !== BigInt(process.geteuid!()) ||
         (folder.mode & 0o7777n) !== 0o700n
-      )
+      ) {
+        reason = homeFailure(
+          !folder?.isDirectory()
+            ? "link"
+            : folder.uid !== BigInt(process.geteuid!())
+              ? "owner"
+              : folder.mode & 0o077n
+                ? "shared"
+                : "disk",
+        );
         throw new Error();
+      }
     }
     if (!registry.initialized)
       meta.transaction(() => {
@@ -983,7 +1068,13 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
     reason = "Check the host and port.";
     return start(
       meta,
-      { bind: input.host, port: input.port ?? 8787 },
+      {
+        bind:
+          typeof input.host === "string" && !isIP(input.host)
+            ? new URL("http://" + input.host).hostname
+            : input.host,
+        port: input.port ?? 8787,
+      },
       signal,
       async ({ host, port }) => {
         done += ", listening";
@@ -1022,7 +1113,22 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
     );
   });
   try {
-    return await run(...call);
+    if (call[0].dryRun) return await run(...call);
+    const dataDir = homePath(serveDataDir(args));
+    const key = serveHomeEntryName(dataDir);
+    if (startingHomes.has(key))
+      refuse("UNAVAILABLE", "A start is already in progress for this home.");
+    startingHomes.add(key);
+    try {
+      return await run(
+        { ...call[0], input: { ...args, dataDir } },
+        call[1],
+        call[2],
+        call[3],
+      );
+    } finally {
+      startingHomes.delete(key);
+    }
   } catch (error) {
     if (step === "open home" && error instanceof ForgeFailure) {
       if (error.error.code === "INPUT_INVALID" || call[0].dryRun) throw error;
