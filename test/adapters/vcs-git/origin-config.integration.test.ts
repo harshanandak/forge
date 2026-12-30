@@ -245,8 +245,10 @@ test("git is asked when include.path has trailing non-ASCII whitespace", async (
 test("long whitespace runs in comments and malformed settings finish quickly", async () => {
   const commentConfig = `# ${" ".repeat(65_536)}z\n${remote("/r/one")}`;
   const malformedConfig = `${remote("/r/one")}[user]\n\ta=${" ".repeat(65_536)}"x\n`;
+  const commentRoot = repository(commentConfig);
+  const malformedRoot = repository(malformedConfig);
   const started = performance.now();
-  expect(await nameOf(repository(commentConfig))).toBe("one");
-  expect(await nameOf(repository(malformedConfig))).toBe(ASKED);
+  expect(await nameOf(commentRoot)).toBe("one");
+  expect(await nameOf(malformedRoot)).toBe(ASKED);
   expect(performance.now() - started).toBeLessThan(2000);
 });
