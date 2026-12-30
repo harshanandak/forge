@@ -60,6 +60,8 @@ Never rerun CI for an old pull request head: the rerun joins the pull request's 
 
 `.github/workflows/ci.yml` picks jobs from the changed paths. Draft pull requests get the quick tier. The Windows test shards run only when `tools/ci/windows-risk.ts` says the change can affect Windows. The native client jobs (Linux, Windows) run only for native changes. macOS jobs run nightly from `ci-macos-nightly.yml`, and packages are built twice a day from `ci-packages.yml`. See [CI tiers](../reference/ci-tiers.md).
 
+On a pull request that changes code and is not a draft, CI Gate requires every configured regression covering the tested head to run in full, including after conflict resolution.
+
 ## Waking the Forge box
 
 From the owner's automation repository:
