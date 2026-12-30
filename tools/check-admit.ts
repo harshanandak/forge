@@ -24,8 +24,10 @@ import { parse } from "yaml";
 import { envValue } from "../src/adapters/process/env.ts";
 import { createProcessPort } from "../src/adapters/process/index.ts";
 import { createRunnerOutput } from "../src/adapters/runner-output/index.ts";
+import defaults from "../src/blocks/check/schemas/config.json" with { type: "json" };
 import { schemaDefaults } from "../src/core/config/short.ts";
-import { requireCheck, type CheckConfig } from "../src/registration.ts";
+import { commandArguments } from "../src/blocks/check/command.ts";
+import type { CheckConfig } from "../src/blocks/check/types.ts";
 import { escapeDisplayText } from "../src/contract/display-text.ts";
 import { redactDiagnosticPaths } from "../src/contract/rooted-paths.ts";
 import {
@@ -244,7 +246,6 @@ export async function admit(
   const document = parse(
     await readFile(join(root, ".forge/config.yaml"), "utf8"),
   ) as { blocks?: { check?: { config?: Partial<CheckConfig> } } };
-  const { defaults, commandArguments } = requireCheck();
   const baseConfig = Object.fromEntries(
     schemaDefaults(defaults).map(({ key, value }) => [key, value]),
   );

@@ -85,6 +85,9 @@
     "routing": 2,
     "work": 14
   },
+  "tools/check-admit.ts": {
+    "check": 3
+  },
   "tools/gen/router-entry.ts": {
     "routing": 1
   },
