@@ -1,0 +1,141 @@
+import type { HostedRecordFamily } from "../../src/contract/hosted-records.ts";
+import type { McpTool } from "../../src/contract/mcp-annotations.ts";
+export interface BlockOperation {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly readOnly: boolean;
+}
+
+export interface BlockManifest {
+  readonly id: string;
+  readonly version: string;
+  readonly operations: readonly BlockOperation[];
+  readonly digest: string;
+}
+
+export interface BlockValue extends BlockManifest {
+  readonly registeredAt: string;
+  readonly updatedAt: string;
+}
+
+export type BlockWrite = { readonly key: string; readonly value: BlockValue };
+
+export type BlockSlot = BlockValue;
+
+export interface CustomBlockTarget {
+  readonly id: string;
+  readonly version: string;
+  readonly operation: string;
+}
+
+type EventData = Record<string, unknown>;
+type Changes<W> = { events: EventData[]; writes: W[]; result: unknown };
+export interface BlockFamily extends HostedRecordFamily {
+  readonly sharedCommands: readonly string[];
+  actions: {
+    "cloud.block-register": {
+      validate(input: unknown): BlockManifest | undefined;
+      id(id: string, version: string): string;
+      effect(input: BlockManifest, time: number): Changes<BlockWrite>;
+      event(
+        event: EventData,
+      ): { manifest: BlockManifest; registeredAt: string } | undefined;
+      outcomeValid(value: unknown): boolean;
+    };
+  };
+  idValid(value: unknown): value is string;
+  versionValid(value: unknown): value is string;
+  compareVersions(a: string, b: string): number;
+  result(value: BlockValue, status: "exists"): unknown;
+  customTools(
+    blocks: readonly (BlockValue & { latest?: boolean })[],
+    reserved: ReadonlySet<string>,
+  ): { tools: McpTool[]; targets: ReadonlyMap<string, CustomBlockTarget> };
+}
+export type MemoryKind = "note" | "brainstorm";
+
+export interface RejectedAlternative {
+  readonly alternative: string;
+  readonly reason: string;
+}
+
+export interface NoteInput {
+  readonly kind: MemoryKind;
+  readonly text: string;
+  readonly date?: string;
+  readonly scope?: string;
+  readonly tags: readonly string[];
+  readonly links: readonly string[];
+  readonly rawTrail?: readonly string[];
+}
+
+export interface DecisionInput {
+  readonly title: string;
+  readonly text: string;
+  readonly consequences?: string;
+  readonly premises?: readonly string[];
+  readonly assumptions?: readonly string[];
+  readonly evidence?: readonly string[];
+  readonly rejectedAlternatives?: readonly RejectedAlternative[];
+  readonly revisitTrigger?: string;
+  readonly rawTrail?: readonly string[];
+}
+
+export interface NoteValue extends NoteInput {
+  readonly id: string;
+  readonly proposedForget?: true;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface DecisionValue extends DecisionInput {
+  readonly id: string;
+  readonly number: number;
+  readonly revision?: number;
+  readonly status: "proposed" | "adopted";
+  readonly proposedAt: string;
+  readonly updatedAt: string;
+}
+
+export type MemorySlot = NoteValue | DecisionValue | { readonly floor: number };
+
+export type MemoryWrite = {
+  readonly key: string;
+  readonly value: MemorySlot;
+};
+
+type Numbered = { number: number; time: number };
+type Entry<K, I> = { kind: K; number: number; slotKey: string; fields: I };
+type Proposal = { id: string; withdraw: boolean };
+type Creation<K, I> = {
+  effect(input: I & Numbered): Changes<MemoryWrite>;
+  event(data: EventData, time: number): Entry<K, I> | undefined;
+  outcomeValid(value: unknown): boolean;
+};
+export interface MemoryFamily extends HostedRecordFamily {
+  validRelayedApproval(value: unknown): boolean;
+  actions: {
+    "memory.add": Creation<"note", NoteInput> & {
+      validate(input: unknown, time: number): NoteInput | undefined;
+      id(value: unknown): string | undefined;
+      scope: RegExp;
+      tag: RegExp;
+    };
+    "decision.propose": Creation<"decision", DecisionInput> & {
+      validate(input: unknown): DecisionInput | undefined;
+      id(number: number): string;
+      number(id: unknown): number | undefined;
+      revision(value: { readonly revision?: number }): number;
+    };
+    "memory.propose-forget": {
+      validate(input: unknown): Proposal | undefined;
+      id(value: unknown): string | undefined;
+      effect(
+        input: Proposal & { time: number; existing: NoteValue | undefined },
+      ): Changes<MemoryWrite>;
+      event(data: EventData): Proposal | undefined;
+      outcomeValid(value: unknown): boolean;
+    };
+  };
+}

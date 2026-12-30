@@ -18,7 +18,7 @@ import {
   IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
   READ_ONLY_TOOL_ANNOTATIONS,
   type McpToolAnnotations,
-} from "./mcp-annotations.ts";
+} from "../../src/contract/mcp-annotations.ts";
 import type { McpTool } from "./mcp-read.ts";
 
 const INPUTS: Readonly<Record<string, SchemaObject>> = {

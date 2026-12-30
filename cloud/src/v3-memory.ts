@@ -83,8 +83,8 @@ function stringList(
 }
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
-export const SCOPE = /^[a-z0-9][a-z0-9._:/-]*$/;
-export const TAG = /^[a-z0-9][a-z0-9._:-]*$/;
+export const SCOPE: RegExp = /^[a-z0-9][a-z0-9._:/-]*$/;
+export const TAG: RegExp = /^[a-z0-9][a-z0-9._:-]*$/;
 const NOTE_LINK = /^note-[0-9]{1,9}$/;
 const NOTE_REF = /^(?:(?:device|project\/[0-9a-f]{16})\/)?note-([0-9]{1,9})$/;
 
@@ -239,9 +239,17 @@ export function validateDecisionInput(
   };
 }
 
+interface MemoryEffect<Event, Result> {
+  events: { [K in keyof Event]: Event[K] }[];
+  writes: MemoryWrite[];
+  result: Result;
+}
 export function noteEffect(
   input: NoteInput & { readonly number: number; readonly time: number },
-) {
+): MemoryEffect<
+  NoteInput & { key: string; id: string },
+  NoteValue & { revision: number }
+> {
   const { number, time, ...fields } = input;
   const at = new Date(time).toJSON();
   const id = `note-${number}`;
@@ -314,7 +322,15 @@ export function forgetEffect({
 }: ForgetInput & {
   readonly time: number;
   readonly existing: NoteValue | undefined;
-}) {
+}): MemoryEffect<
+  ForgetInput & { key: string },
+  | { id: string; status: "not_found" }
+  | {
+      id: string;
+      status: "not_proposed" | "already_proposed" | "withdrawn" | "proposed";
+      note: NoteValue;
+    }
+> {
   const number = Number(id.slice("note-".length));
   const events = [{ key: `forget:${number}`, id, withdraw }];
   if (existing === undefined)
@@ -375,7 +391,16 @@ const validDecisionRevision = (value: unknown): boolean =>
 
 export function decisionEffect(
   input: DecisionInput & { readonly number: number; readonly time: number },
-) {
+): MemoryEffect<
+  DecisionInput & {
+    key: string;
+    id: string;
+    number: number;
+    status: "proposed";
+    proposedAt: string;
+  },
+  DecisionValue & { revision: number; status: "proposed" }
+> {
   const { number, time, ...fields } = input;
   const at = new Date(time).toJSON();
   const id = decisionId(number);
