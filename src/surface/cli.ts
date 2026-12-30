@@ -343,17 +343,6 @@ export async function runCli(
             }),
       };
     }
-    let reused = false;
-    const dispatchCatalog: SurfaceCatalog = {
-      ...catalog,
-      list(requestedOp?: string) {
-        if (!reused && requestedOp !== undefined && requestedOp === listedOp) {
-          reused = true;
-          return entries;
-        }
-        return catalog.list(requestedOp);
-      },
-    };
     if (helpRequested || op === undefined) {
       const result = help({ ...catalog, list: () => commands }, options, op);
       const noun = op?.split(".")[0];
@@ -423,10 +412,11 @@ export async function runCli(
       const result = unknown
         ? failure("UNKNOWN_COMMAND", unknown.message)
         : await dispatch(
-            dispatchCatalog,
+            catalog,
             op,
             {},
             dryRun === undefined ? options : { ...options, dryRun },
+            listedOp === op ? entries : undefined,
           );
       if (unknown)
         notifyReportFailure(
@@ -456,12 +446,22 @@ export async function runCli(
       }
       input = mapArguments(tokens, entry);
     }
-    const dispatched = await dispatch(dispatchCatalog, target ?? op, input, {
-      ...options,
-      foreground: true,
-      cacheReplies: true,
-      ...(dryRun === undefined ? {} : { dryRun }),
-    });
+    const dispatchOp = target ?? op;
+    const dispatched = await dispatch(
+      catalog,
+      dispatchOp,
+      input,
+      {
+        ...options,
+        foreground: true,
+        cacheReplies: true,
+        ...(dryRun === undefined ? {} : { dryRun }),
+      },
+      listedOp === dispatchOp ||
+        entries.some((candidate) => candidate.op === dispatchOp)
+        ? entries
+        : undefined,
+    );
     const envelope = warnFormer(
       dispatched,
       former,
