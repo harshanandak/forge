@@ -1,3 +1,4 @@
+import { setImmediate as turn } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as io from "../../adapters/fs/durable-io.ts";
@@ -249,7 +250,7 @@ function createBatchParser(
 
 export async function settingsLocation(
   git: GitRunner,
-): Promise<"root" | "nested" | "unavailable"> {
+): Promise<"root" | "nested" | "unavailable" | "failed"> {
   const result = await git
     .run("settings location", [
       ...HARDENED,
@@ -258,8 +259,14 @@ export async function settingsLocation(
       "--show-prefix",
     ])
     .catch(() => undefined);
-  if (!result || result.timedOut || result.truncated || result.exitCode !== 0)
-    return "unavailable";
+  if (
+    !result ||
+    result.timedOut ||
+    result.truncated ||
+    result.exitCode === null
+  )
+    return "failed";
+  if (result.exitCode !== 0) return "unavailable";
   const output = result.stdout.replaceAll("\r\n", "\n");
   if (!output.startsWith("true\n")) return "unavailable";
   return output === "true\n\n" ? "root" : "nested";
@@ -300,7 +307,11 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     let active = pending.get(key);
     if (!active) {
       const work = new AbortController();
-      active = { work, result: prepare(dir, req, work.signal), readers: 0 };
+      active = {
+        work,
+        result: prepare(dir, req, work.signal).catch(() => err("failed")),
+        readers: 0,
+      };
       if (pending.size < 4) pending.set(key, active);
     }
     const job = active;
@@ -320,6 +331,7 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     } finally {
       signal.removeEventListener("abort", leave);
       if (!signal.aborted) leave();
+      else if (!job.readers) await job.result;
     }
   };
   async function prepare(
@@ -327,8 +339,11 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     req: NonNullable<ReturnType<typeof decodeRequest>>,
     signal: AbortSignal,
   ) {
+    await turn();
+    signal.throwIfAborted();
     const base = gitRunner(dir, 30_000, signal, true);
     const location = await settingsLocation(base);
+    if (location === "failed") return err("failed");
     if (location === "unavailable") return err("not-full");
     if (location === "nested") return (cached.clear(), err("not-full"));
     const f = await base
@@ -406,12 +421,15 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     }
     const pRe =
       "^(extensions\\.partialclone|remote\\..*\\.(promisor|partialclonefilter))$";
-    const full =
-      (await run(["rev-parse", "--is-shallow-repository"])).stdout.trim() ===
-        "false" &&
-      (await run(["config", "--name-only", "--get-regexp", pRe])).exitCode ===
-        1;
-    if (!full) return err("not-full");
+    const shallow = await run(["rev-parse", "--is-shallow-repository"]);
+    if (shallow.timedOut || shallow.truncated || shallow.exitCode !== 0)
+      return err("failed");
+    if (shallow.stdout.trim() === "true") return err("not-full");
+    if (shallow.stdout.trim() !== "false") return err("failed");
+    const partial = await run(["config", "--name-only", "--get-regexp", pRe]);
+    if (partial.timedOut || partial.truncated) return err("failed");
+    if (partial.exitCode === 0) return err("not-full");
+    if (partial.exitCode !== 1) return err("failed");
     const head = await headOf();
     if (!head) return err("detached");
     if (sec.secretShape(head.branch))

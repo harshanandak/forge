@@ -2103,7 +2103,7 @@ test("settings offer survives a temporarily unavailable folder", async () => {
       }),
     );
     try {
-      expect(await ask(resume)).toEqual({ error: "not-full" });
+      expect(await ask(resume)).toEqual({ error: "failed" });
     } finally {
       spy.mockRestore();
     }
@@ -2218,6 +2218,11 @@ for (const all of [false, true]) {
                 ++probes === 1 &&
                 settings?.signal
               ) {
+                settings.signal.addEventListener(
+                  "abort",
+                  () => gate.resolve(),
+                  { once: true },
+                );
                 started.resolve(settings.signal);
                 await gate.promise;
                 settings.signal.throwIfAborted();

@@ -456,6 +456,11 @@ const settings: Run = async ({ mode, path }, { paths, request, signal }) => {
     const location = await settingsLocation(
       gitRunner(dir, 30_000, signal, true),
     );
+    if (location === "failed")
+      refuse(
+        "UNAVAILABLE",
+        "Could not check the settings folder with Git. Try again.",
+      );
     if (location === "nested")
       refuse(
         "INPUT_INVALID",
