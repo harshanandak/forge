@@ -299,7 +299,7 @@ test("moved notes keep the tier of the moved text and forgotten notes serve none
   expect(after.hits).toEqual([]);
 });
 
-test("restored notes carry the restore approval tier and search input validates trust", async () => {
+test("restored notes are unreviewed regardless of import permission and search input validates trust", async () => {
   const { entry, services } = setup();
   await entry["memory.restore"]!({
     input: {
@@ -319,7 +319,7 @@ test("restored notes carry the restore approval tier and search input validates 
   });
   expect(
     (await show(entry, services, { id: "device/note-1" })).note?.trust,
-  ).toBe("agent");
+  ).toBe("unreviewed");
 
   const input = blockSchema("memory", "search.input.json");
   for (const trust of ["owner", "agent", "unreviewed"])

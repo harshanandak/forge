@@ -307,9 +307,13 @@ test("restore approval is checked against only added notes, atomically before co
       services,
     }),
   ).toMatchObject({ added: 2 });
-  expect(
-    await entry["memory.show"]!({ input: { id: "note-2" }, services }),
-  ).toMatchObject({ note: { approval: { by: "owner" } } });
+  const restored = await entry["memory.show"]!({
+    input: { id: "note-2" },
+    services,
+  });
+  expect(restored).toMatchObject({ note: { trust: "unreviewed" } });
+  expect(restored).not.toHaveProperty("note.approval");
+  expect(restored).not.toHaveProperty("note.versions.0.approval");
   // A restored owner-tagged note waits for the owner's accept instead of arriving accepted.
   expect(
     await entry["memory.show"]!({ input: { id: "note-3" }, services }),

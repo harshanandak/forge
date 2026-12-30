@@ -77,7 +77,11 @@ test(
       const { id } = notes[0]!;
       expect(id).not.toBe(to);
       expect(done(await target.call("memory.show", { id }))).toMatchObject({
-        note: { from: origin },
+        note: {
+          from: origin,
+          text: { source: `memory:${to}` },
+          trust: "unreviewed",
+        },
       });
     } finally {
       await Promise.all([source.close(), target.close()]);
