@@ -24,6 +24,7 @@ import {
   processCommandLine,
   processStartTime,
 } from "../adapters/process/index.ts";
+import { cloudCommandPolicy } from "./cloud-state-client.ts";
 import { createCloudHttp } from "../adapters/http/index.ts";
 import {
   isPrivateOriginHost,
@@ -1421,6 +1422,7 @@ export async function proveToken(
     credentials: { lookup: () => credential },
     now: deps.now ?? Date.now,
     http: createCloudHttp({
+      commandPolicy: cloudCommandPolicy,
       origin: key.origin,
       project: key.project,
       ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),

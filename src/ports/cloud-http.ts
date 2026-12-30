@@ -1,9 +1,5 @@
 import type {
-  CloudRefusalReasonId,
-  CommandRefusalCode,
-  CommandWire,
-} from "../blocks/work/cloud-refusal.ts";
-import type {
+  AmbientContext,
   LeaseConflict,
   LeaseHolder,
   LeaseRecord,
@@ -103,6 +99,14 @@ export type LeaseResult =
       readonly code: LeaseRefusalCode;
       readonly lease?: LeaseConflict;
     };
+export interface CommandPolicy {
+  readonly retry: "safe" | "reconcile_first";
+  readonly reason: (
+    id: unknown,
+    code: string,
+    intent: boolean,
+  ) => string | undefined;
+}
 export type CommandResult =
   | { readonly kind: "ok"; readonly result: Record<string, unknown> }
   | {
@@ -111,8 +115,8 @@ export type CommandResult =
     }
   | ({
       readonly kind: "refused";
-      readonly code: CommandRefusalCode;
-      readonly reasonId?: CloudRefusalReasonId;
+      readonly code: string;
+      readonly reasonId?: string;
       readonly retryAfter?: number;
     } & RefusalDetails);
 export interface CloudHttp {
@@ -145,7 +149,13 @@ export interface CloudHttp {
   ): Promise<LeaseResult>;
   command(
     token: string,
-    body: CommandWire,
+    body: {
+      readonly requestId: string;
+      readonly op: string;
+      readonly input: unknown;
+      readonly labelOrder?: readonly string[];
+      readonly context: AmbientContext;
+    },
     signal?: AbortSignal,
   ): Promise<CommandResult>;
   stateRead(

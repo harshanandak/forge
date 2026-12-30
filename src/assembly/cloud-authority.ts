@@ -624,14 +624,17 @@ export async function selectCloud(
       }
     }
     deps.signal?.throwIfAborted();
-    const [{ createCloudHttp, unknownCloudRetry }, { createCloudLeaseClient }] =
-      await Promise.all([loadHttp(), loadLeaseClient()]);
+    const [
+      { createCloudHttp },
+      { createCloudLeaseClient, cloudCommandPolicy },
+    ] = await Promise.all([loadHttp(), loadLeaseClient()]);
     const budget = runtime.deadline(operation);
     const deadline = AbortSignal.timeout(budget.remaining());
     const signal = deps.signal
       ? AbortSignal.any([deps.signal, deadline])
       : deadline;
     const http = createCloudHttp({
+      commandPolicy: cloudCommandPolicy,
       origin,
       project,
       ...(fetch ? { fetch } : {}),
@@ -850,7 +853,7 @@ export async function selectCloud(
         )
       )
         throw error;
-      const retry = sent ? unknownCloudRetry(declared) : "never";
+      const retry = sent ? cloudCommandPolicy(declared).retry : "never";
       const timeout = new ForgeFailure({
         code: "INVOCATION_TIMEOUT",
         retry,

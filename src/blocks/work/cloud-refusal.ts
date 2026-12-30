@@ -112,3 +112,24 @@ export function checkedCloudRefusalReason(
   const ops: readonly string[] = reasonOperations[id];
   return code === expected && ops.includes(op) ? id : undefined;
 }
+
+export const safeCloudCommands: readonly string[] = Object.freeze([
+  "issue.show",
+  "issue.orient",
+  "issue.comments",
+  "issue.links",
+  "issue.list",
+  "issue.preflight",
+  "issue.ready",
+  "issue.blocked",
+  "issue.stale",
+  "lane.control",
+  "memory.search",
+  "memory.show",
+  "decision.list",
+  "cloud.memory-list",
+  "cloud.decision-show",
+  "cloud.block-list",
+  "cloud.block-show",
+  "cloud.head-show",
+]);
