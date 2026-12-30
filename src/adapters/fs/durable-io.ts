@@ -1084,6 +1084,7 @@ async function* interruptible(
 }
 
 export class FileCleanupError extends Error {}
+export class PublishedFileError extends FileCleanupError {}
 
 async function* sourceChunks(
   source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
@@ -1133,6 +1134,7 @@ export async function writeVerified(
     if (info.mode & 0o022)
       throw Object.assign(refused, { code: "writableParent" });
   }
+  let published = false;
   const stage = join(parent, ".mesh-copy-" + randomUUID());
   const windows = process.platform === "win32";
   const temp = windows ? join(stage, "data") : stage;
@@ -1167,7 +1169,11 @@ export async function writeVerified(
     check();
     const held = linuxDeviceFs.fstat(fd);
     if (!sameEntry(inspect(temp), held) || held.nlink !== 1n) throw refused;
-    publishExclusive(temp, target);
+    publishExclusive(temp, target, () => {
+      published = true;
+      throw new PublishedFileError("Device file directory sync failed.");
+    });
+    published = true;
   } finally {
     cleanup();
   }
@@ -1183,7 +1189,8 @@ export async function writeVerified(
         if (folder && sameEntry(inspect(stage), folder)) rmdirSync(stage);
       }
     } catch {
-      throw new FileCleanupError("Device file cleanup failed.");
+      const Failure = published ? PublishedFileError : FileCleanupError;
+      throw new Failure("Device file cleanup failed.");
     }
   }
 }

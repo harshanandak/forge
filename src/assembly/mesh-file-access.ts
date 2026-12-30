@@ -113,6 +113,8 @@ export async function withFolder<T>(
 type Peer = Parameters<MeshAnswer["handle"]>[1];
 type Source = Parameters<typeof io.writeVerified>[1];
 interface Access {
+  probe(path: string, create: boolean): Promise<boolean>;
+  describe(path: string): Promise<number | string[]>;
   read(path: string, limit: number): Promise<Buffer>;
   create(path: string, data: Source, size: number, hash: string): Promise<void>;
 }
@@ -176,7 +178,7 @@ export function meshFiles(
         if (error instanceof io.FileCleanupError) {
           if (operations?.report) operations.report(error.message);
           else process.stderr.write(error.message + "\n");
-          deny("failed");
+          deny(error instanceof io.PublishedFileError ? "published" : "failed");
         }
         if (signal.aborted || lifetime?.aborted) deny("cancelled");
         const code =
@@ -191,6 +193,33 @@ export function meshFiles(
         ? privateFileGuard(windowsPrivateFiles(), { requireOwner: true })
         : undefined;
     return {
+      probe: (path, create) =>
+        access(
+          path,
+          create ? "create_directory" : "write_file",
+          (target, check) => {
+            if (io.inspect(target)) return Promise.resolve(false);
+            check();
+            if (create) io.createPrivateDirectory(target);
+            return Promise.resolve(true);
+          },
+        ),
+      describe: (path) =>
+        access(path, "list_directory", async (target, check) => {
+          const info = io.inspect(target);
+          if (info?.isFile() && info.nlink === 1n) {
+            filePolicy(root, "read_file")(path);
+            return Number(info.size);
+          }
+          if (!info) deny("missing");
+          if (!info.isDirectory()) deny("special");
+          return withFolder(path, async (at, verify) => {
+            const page = await io.folderPage(at, "", 257);
+            verify();
+            check();
+            return page.entries.map((e) => e.name);
+          });
+        }),
       read: (path, limit) =>
         access(path, "read_file", async (target, check) => {
           const before = io.inspect(target);

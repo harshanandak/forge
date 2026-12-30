@@ -836,3 +836,24 @@ supported(
   },
   3000,
 );
+supported(
+  "failed temporary removal after publication reports the written target",
+  async () => {
+    const { root, peer, path } = setup();
+    const reports: string[] = [];
+    const files = meshFiles(root, true, undefined, undefined, {
+      remove() {
+        throw new Error(path);
+      },
+      report(message) {
+        reports.push(message);
+      },
+    })(peer, new AbortController().signal);
+    await expect(files.create(path, [data], 5, hash)).rejects.toMatchObject({
+      code: "published",
+    });
+    expect(readFileSync(path)).toEqual(data);
+    expect(reports).toEqual(["Device file cleanup failed."]);
+  },
+  15000,
+);
