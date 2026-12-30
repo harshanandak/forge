@@ -583,3 +583,34 @@ test(
     expect((await b.exported()).notes).toHaveLength(1);
   },
 );
+
+for (const continued of [false, true])
+  test(
+    `waiting edits inherit expiry unless cleared (continued ${continued})`,
+    { timeout },
+    async () => {
+      const page = await waitingBackup();
+      const validTo = "2099-01-01T00:00:00Z";
+      const first = { ...page.notes[0]!, validTo };
+      const second = {
+        ...first,
+        id: first.id.replace("note-1", "note-2"),
+        proposal: { ...first.proposal, validTo: null },
+      };
+      const b = fixture(targetId);
+      const result = (await b.call("memory.restore", {
+        ...page,
+        notes: [first, second],
+        truncated: continued,
+      })) as { restoreId?: string };
+      if (continued)
+        await b.call("memory.restore", {
+          ...page,
+          restoreId: result.restoreId,
+          notes: [],
+        });
+      const { notes } = await b.exported();
+      expect(notes[2]).toMatchObject({ validTo });
+      expect(notes[3]).not.toHaveProperty("validTo");
+    },
+  );

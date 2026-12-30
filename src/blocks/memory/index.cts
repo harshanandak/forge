@@ -5235,7 +5235,15 @@ module.exports = {
                 "RESTORE_TEXT_TOO_LONG",
                 `The waiting edit for ${qualified(note.id)} exceeds the restore limit.`,
               );
-            edits.push({ number, proposal: note.proposal });
+            edits.push({
+              number,
+              proposal: {
+                ...(note.validTo === undefined
+                  ? {}
+                  : { validTo: note.validTo }),
+                ...note.proposal,
+              },
+            });
           }
         }
         const replaces: string[] = [];
