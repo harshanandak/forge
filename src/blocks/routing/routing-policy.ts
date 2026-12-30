@@ -108,39 +108,15 @@ const routingSchema = {
   },
 };
 
-type Provider =
-  "codex" | "claude" | "opencode" | "antigravity" | "acpRegistry_devin" | "pi";
-type Target = {
-  readonly provider: Provider;
-  readonly model: string;
-  readonly options?: Readonly<Record<string, string>>;
-  readonly fallbacks?: readonly string[];
-  readonly pool?: string;
-  readonly explicitOnly?: boolean;
-};
-type Route = {
-  readonly chain?: readonly string[];
-  readonly target: string;
-  readonly scope?: {
-    readonly user?: string;
-    readonly zoneOrOrg?: string;
-    readonly project?: string;
-  };
-};
-type Override = Route & {
-  readonly id: string;
-  readonly role: string;
-  readonly until: string;
-  readonly reason?: string;
-};
-type MatrixRow = { role: string } & (Route | (Target & { effort?: string }));
-type Routes = {
-  readonly targets: Readonly<Record<string, Target>>;
-  readonly roles: Readonly<Record<string, Route>>;
-  readonly temporary: readonly Override[];
-};
-export type RoutingPolicy =
-  { available: false } | ({ available: true } & Routes);
+import type {
+  Provider,
+  Target,
+  Override,
+  Routes,
+  MatrixRow,
+  RoutingPolicy,
+} from "../../contract/routing.ts";
+export type { RoutingPolicy } from "../../contract/routing.ts";
 type LegacyTarget = {
   providerInstanceId: Provider;
   model: string;
