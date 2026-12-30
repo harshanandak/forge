@@ -41,7 +41,7 @@
       "input": "schemas/remote-connect-input.json",
       "output": "schemas/remote-connect-output.json",
       "context": "device",
-      "timeoutMs": 120000,
+      "timeoutMs": 660000,
       "effects": ["files:write", "external:process", "external:network"],
       "idempotent": false,
       "callers": ["human"],

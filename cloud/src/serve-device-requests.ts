@@ -86,16 +86,31 @@ export function requestDevice(
 }
 
 function proven(project: string, input: unknown) {
-  if (!record(input) || Object.keys(input).length !== 3) refuse();
+  if (!record(input)) refuse();
+  const keyed = input.renewable === true;
+  if (Object.keys(input).length !== (keyed ? 4 : 3)) refuse();
   const { id, publicKey, signature } = input;
   if (!canonical(id, 32) || !strongKey(publicKey) || !canonical(signature, 64))
     refuse();
   verifyDevice(
     publicKey,
     signature,
-    deviceLoginMessage(project, id, publicKey),
+    keyed
+      ? Buffer.from(
+          JSON.stringify([
+            "forge/serve/device-login-renewable/v1",
+            project,
+            id,
+            publicKey,
+          ]),
+        )
+      : deviceLoginMessage(project, id, publicKey),
   );
-  return { id, fingerprint: fingerprintOf(publicKey) };
+  return {
+    id,
+    fingerprint: fingerprintOf(publicKey),
+    key: keyed ? publicKey : undefined,
+  };
 }
 export function verifyDevice(
   publicKey: string,
@@ -131,10 +146,10 @@ export async function redeemDevice<T extends { readonly token: string }>(
   project: string,
   input: unknown,
   now: number,
-  issue: () => Promise<(approved: Terms, now: number) => T>,
+  issue: (key?: string) => Promise<(approved: Terms, now: number) => T>,
 ): Promise<T> {
-  const { id, fingerprint } = proven(project, input);
-  const insert = await issue();
+  const { id, fingerprint, key } = proven(project, input);
+  const insert = await issue(key);
   return db.transaction(() => {
     const approved = readApproved(db, seal, id, now, { fingerprint, project });
     const { device, session, agent, harness, ttlMs } = approved;

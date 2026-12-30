@@ -145,7 +145,8 @@ export declare function handleDeviceRequest(
   input: unknown,
   now: number,
 ): Promise<
-  { id: string; expiresAt: number; fingerprint: string } | { token: string }
+  | { id: string; expiresAt: number; fingerprint: string }
+  | { token: string; expiresAt?: string | undefined }
 >;
 
 export declare function listDevices(
