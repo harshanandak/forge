@@ -5,11 +5,9 @@ import {
 } from "../../adapters/fs/durable-io.ts";
 import { createProcessPort } from "../../adapters/process/index.ts";
 import { windowsPrivateFiles } from "../../adapters/process/windows-acl.ts";
+import { hardenPrivatePaths } from "../../adapters/store-sqlite/private-acl.ts";
 import {
-  hardenPrivatePaths,
   MissingSystemRoot,
-} from "../../adapters/store-sqlite/private-acl.ts";
-import {
   PrivateAccessFailure,
   privateFileGuard,
   requirePrivateEntry,

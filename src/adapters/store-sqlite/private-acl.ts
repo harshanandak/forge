@@ -1,4 +1,5 @@
 import { storeRoot, storeTemp } from "./caller.ts";
+import { MissingSystemRoot } from "./private-files.ts";
 import {
   chmodSync,
   lstatSync,
@@ -129,8 +130,6 @@ function inspect(path: string): boolean {
   if (entry.isSymbolicLink()) throw failed("Reparse target refused");
   return entry.isDirectory();
 }
-
-export class MissingSystemRoot extends Error {}
 
 function systemTool(
   processPort: ProcessPort,

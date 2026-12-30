@@ -197,6 +197,8 @@ interface DeviceFolderGuard extends PrivateFileGuard {
   parent(path: string, childExists: boolean): string | undefined;
 }
 
+export class MissingSystemRoot extends Error {}
+
 export class PrivateAccessFailure extends Error {
   kind: "owner" | "link" | "shared" | "disk" = "shared";
 }
