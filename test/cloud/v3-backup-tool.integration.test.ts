@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import {
   mkdtempSync,
   readFileSync,
@@ -358,6 +359,78 @@ test(
       ).toBe(0);
       expect(sent(dir)).toEqual(requests);
     });
+  },
+  timeout,
+);
+
+test(
+  "streaming export refuses a socket cut mid-transfer and leaves no file behind",
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "v3-stream-cut-"));
+    const tokenFile = join(dir, "token");
+    writeFileSync(tokenFile, `${secret}\n`);
+    const server = createServer((_request, response) => {
+      response.writeHead(200, {
+        "content-type": "application/x-ndjson",
+        connection: "close",
+      });
+      response.write(
+        `${JSON.stringify(header)}\n${JSON.stringify(frames[0])}\n`,
+        () => {
+          response.destroy();
+        },
+      );
+    });
+    try {
+      await new Promise<void>((resolve) =>
+        server.listen(0, "127.0.0.1", resolve),
+      );
+      const address = server.address();
+      if (address === null || typeof address === "string")
+        throw new Error("missing server port");
+      const result = await new Promise<{
+        status: number | null;
+        stdout: string;
+        stderr: string;
+      }>((resolve, reject) => {
+        const child = spawn(
+          "node",
+          [
+            fileURLToPath(new URL(toolPath, import.meta.url)),
+            "export",
+            "project",
+            join(dir, "backup"),
+            "--stream",
+            "--url",
+            `http://127.0.0.1:${address.port}`,
+            "--token-file",
+            tokenFile,
+          ],
+          { windowsHide: true },
+        );
+        let stdout = "";
+        let stderr = "";
+        child.stdout.setEncoding("utf8");
+        child.stderr.setEncoding("utf8");
+        child.stdout.on("data", (chunk: string) => {
+          stdout += chunk;
+        });
+        child.stderr.on("data", (chunk: string) => {
+          stderr += chunk;
+        });
+        child.once("error", reject);
+        child.once("close", (status) => {
+          resolve({ status, stdout, stderr });
+        });
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("invalid backup stream");
+      expect(result.stdout + result.stderr).not.toContain(secret);
+      expect(readdirSync(dir).sort()).toEqual(["token"]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(dir, { recursive: true, force: true });
+    }
   },
   timeout,
 );
