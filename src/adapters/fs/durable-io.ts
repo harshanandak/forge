@@ -1088,11 +1088,16 @@ async function* sourceChunks(
   signal?: AbortSignal,
 ) {
   try {
-    const chunks =
-      signal && Symbol.asyncIterator in source
-        ? interruptible(source, signal)
-        : source;
-    for await (const chunk of chunks) yield chunk;
+    if (Symbol.asyncIterator in source) {
+      const chunks = signal ? interruptible(source, signal) : source;
+      for await (const chunk of chunks) yield chunk;
+    } else {
+      for (const chunk of source) {
+        if (!(chunk instanceof Uint8Array)) throw new TypeError();
+        yield chunk;
+        signal?.throwIfAborted();
+      }
+    }
   } catch {
     throw new Error("File source failed.");
   }

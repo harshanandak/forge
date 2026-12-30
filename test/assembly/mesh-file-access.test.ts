@@ -639,3 +639,57 @@ supported(
   },
   15000,
 );
+supported(
+  "dual sources prefer asynchronous bytes and synchronous next failures stay private",
+  async () => {
+    const { path, open } = setup();
+    const files = open(true);
+    const broken = {
+      [Symbol.iterator]() {
+        return {
+          next(): never {
+            throw new Error(path);
+          },
+        };
+      },
+    };
+    await expect(files.create(path, broken, 5, hash)).rejects.toMatchObject({
+      code: "failed",
+      message: "File access refused.",
+    });
+    const dual = {
+      ...broken,
+      async *[Symbol.asyncIterator]() {
+        yield await Promise.resolve(data);
+      },
+    };
+    await files.create(path, dual, 5, hash);
+    expect(readFileSync(path)).toEqual(data);
+  },
+  15000,
+);
+supported(
+  "cancellation between synchronous chunks stops before pulling the next chunk",
+  async () => {
+    const { root, peer, path } = setup();
+    const request = new AbortController();
+    let pulled = false;
+    function* chunks() {
+      yield data;
+      pulled = true;
+      yield data;
+    }
+    const files = meshFiles(root, true, undefined, undefined, {
+      write() {
+        request.abort();
+        return data.length;
+      },
+    })(peer, request.signal);
+    await expect(files.create(path, chunks(), 10, hash)).rejects.toMatchObject({
+      code: "cancelled",
+    });
+    expect(pulled).toBe(false);
+    expect(existsSync(path)).toBe(false);
+  },
+  15000,
+);

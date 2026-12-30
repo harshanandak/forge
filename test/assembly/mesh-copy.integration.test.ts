@@ -194,3 +194,44 @@ supported(
   },
   15000,
 );
+for (const stall of ["return", "value"]) {
+  supported(
+    "listener drains a synchronous source with a pending " + stall,
+    async () => {
+      const { other, signal, dir, b } = await setup();
+      const server = await answerDevices(other, 0, signal, undefined, true);
+      const peer = resolvePinnedPeer(readLiveMeshNodeConfig(other), "me")!;
+      const reached = Promise.withResolvers<void>();
+      const never = new Promise<never>(() => {});
+      const source = {
+        [Symbol.iterator]() {
+          return {
+            next() {
+              if (stall === "value") reached.resolve();
+              return {
+                done: false as const,
+                value: stall === "value" ? never : Buffer.from("extra"),
+              };
+            },
+            return() {
+              reached.resolve();
+              return { done: true as const, value: never };
+            },
+          };
+        },
+      };
+      const result = server
+        .files(peer, signal)
+        .create(b, source as Iterable<Uint8Array>, 0, "unused")
+        .catch((error: unknown) => error);
+      await reached.promise;
+      await server.close();
+      expect(await result).toBeInstanceOf(Error);
+      expect(existsSync(b)).toBe(false);
+      expect(
+        readdirSync(dir).filter((name) => name.startsWith(".mesh-copy-")),
+      ).toEqual([]);
+    },
+    15000,
+  );
+}
