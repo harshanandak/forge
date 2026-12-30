@@ -97,3 +97,35 @@ export function reportAvailable(): boolean {
     throw error;
   }
 }
+
+import type * as WorkCloud from "./blocks/work/cloud-host.ts";
+export const requireWorkCloud: () => typeof WorkCloud = registration(
+  "forge/work",
+  new URL("./blocks/work/cloud-host.ts", import.meta.url),
+);
+export type CommandRefusalCode = WorkCloud.CommandRefusalCode;
+export type CommandWire = WorkCloud.CommandWire;
+export type CloudRefusalReasonId = WorkCloud.CloudRefusalReasonId;
+export type DefaultLaneSnapshot = WorkCloud.DefaultLaneSnapshot;
+
+import type * as WorkLanes from "./blocks/work/bound-lane.ts";
+export const requireWorkLanes: () => typeof WorkLanes = registration(
+  "forge/work",
+  new URL("./blocks/work/bound-lane.ts", import.meta.url),
+);
+export type BoundCommand = WorkLanes.BoundCommand;
+export type BoundProgressInput = WorkLanes.BoundProgressInput;
+
+import type * as LaneState from "./blocks/work/bound-lane-state.ts";
+export const requireLaneState: () => typeof LaneState = registration(
+  "forge/work",
+  new URL("./blocks/work/bound-lane-state.ts", import.meta.url),
+);
+export type BoundProject = LaneState.BoundProject;
+export type BoundLaneRecord = LaneState.BoundLaneRecord;
+
+import type * as WorkState from "./blocks/work/state-host.ts";
+export const requireWorkState: () => typeof WorkState = registration(
+  "forge/work",
+  new URL("./blocks/work/state-host.ts", import.meta.url),
+);

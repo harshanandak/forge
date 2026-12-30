@@ -19,8 +19,8 @@ import {
   homeUnreachable,
   liveClaimUnavailable,
 } from "../contract/home-errors.ts";
-import { BOUND_LANES } from "../blocks/work/bound-lane-ops.ts";
-import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
+import { requireWorkCloud } from "../registration.ts";
+import type { BoundProject } from "../registration.ts";
 import { canonicalJson } from "../core/config/pointer.ts";
 import {
   DEFAULT_RUNTIME_LIMITS,
@@ -215,14 +215,14 @@ export function cloudRoute(
     return declared === "store.reinit" ? notServed(declared) : "local";
   if (blockId !== "forge/work") return "local";
   if (declared === "issue.orient" || declared === "issue.why") return "local";
-  if (BOUND_LANES.has(declared)) return "coordinator";
+  if (requireWorkCloud().isBoundLane(declared)) return "coordinator";
   return CLOUD_SERVED.has(declared) ? "cloud" : notServed(declared);
 }
 
 /** The input the cloud cannot serve for an operation it routes yet, refused in one shape before any request. */
 function unserved(declared: string, input: unknown): ForgeFailure | undefined {
   if (
-    BOUND_LANES.has(declared) &&
+    requireWorkCloud().isBoundLane(declared) &&
     (![
       "lane.show",
       "lane.status",

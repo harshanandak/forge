@@ -124,21 +124,6 @@
   "src/assembly/agent-config/trust-store.ts": {
     "agent-config": 2
   },
-  "src/assembly/cloud-authority.ts": {
-    "work": 2
-  },
-  "src/assembly/cloud-lane-coordinator.ts": {
-    "work": 4
-  },
-  "src/assembly/cloud-login.ts": {
-    "work": 1
-  },
-  "src/assembly/cloud-memory.ts": {
-    "work": 1
-  },
-  "src/assembly/cloud-state-client.ts": {
-    "work": 2
-  },
   "src/assembly/context-resources.ts": {
     "work": 1
   },
@@ -168,9 +153,6 @@
   "src/assembly/home-issues.ts": {
     "work": 1
   },
-  "src/assembly/index.ts": {
-    "work": 2
-  },
   "src/assembly/issue-orient.ts": {
     "work": 1
   },
@@ -192,9 +174,6 @@
   "src/assembly/recheck.ts": {
     "work": 1
   },
-  "src/assembly/state-client.ts": {
-    "work": 1
-  },
   "src/assembly/state.ts": {
     "work": 1
   },
@@ -213,6 +192,7 @@
     "memory": 2,
     "policy": 2,
     "project": 2,
-    "report": 2
+    "report": 2,
+    "work": 8
   }
 }

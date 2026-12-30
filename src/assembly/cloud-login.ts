@@ -35,7 +35,7 @@ import type { CloudFetch, LoginChallenge } from "../ports/cloud-http.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { isLoginSession } from "../contract/login-session.ts";
 import { storageRefusal } from "../adapters/http/storage-refusal.ts";
-import { requireLoginSchema } from "../registration.ts";
+import { requireLoginSchema, requireLaneState } from "../registration.ts";
 import { validateWithSchema } from "../contract/schema.ts";
 import type { DesktopLauncher, ProcessPort } from "../ports/process.ts";
 import type { ProcessHandoffPort } from "../ports/process-handoff.ts";
@@ -662,9 +662,8 @@ async function warnOfHeldLanes(
   try {
     if (!nodeConfigFiles(deps.deviceRoot).list(".").includes("records.sqlite"))
       return;
-    const [{ LocalState }, { boundLaneKey, readBoundLane }] = await Promise.all(
-      [import("./state.ts"), import("../blocks/work/bound-lane-state.ts")],
-    );
+    const { LocalState } = await import("./state.ts");
+    const { boundLaneKey, readBoundLane } = requireLaneState();
     const device = LocalState.deviceRecords(deps.deviceRoot);
     try {
       const prefix = boundLaneKey(binding);
