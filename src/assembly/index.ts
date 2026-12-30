@@ -4346,9 +4346,12 @@ async function assemble(
               )
                 refuse("INPUT_INVALID", "Grant contains an undeclared effect");
             }
-            const noteGrant = effects.includes("project-notes:write")
-              ? noteScope()
-              : undefined;
+            const note = "project-notes:write";
+            const special =
+              !declared.has(note) ||
+              record(reportTrust(current)(digest))?.notes !== undefined;
+            const noteGrant =
+              special && effects.includes(note) ? noteScope() : undefined;
             if (
               noteGrant &&
               (effects.length !== 1 ||
@@ -4700,7 +4703,6 @@ async function assemble(
         if (
           target?.builtin &&
           target.blockId === "forge/memory" &&
-          record(request.input)?.level === "project" &&
           (target.declaredOp === "memory.add" ||
             target.declaredOp === "memory.search")
         ) {
@@ -4717,6 +4719,8 @@ async function assemble(
               readTrust,
               noteScope,
               current.show.revision,
+              call,
+              (id) => deviceProjectNamespace(id, manifestRoot),
             );
             if (notes) new Runtime(current.catalog, trust).preflight(request);
           }

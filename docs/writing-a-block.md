@@ -117,7 +117,7 @@ operations named after the last part of the id. Allow human and agent callers.
 (a stable positive integer up to 999999999). `journal.search` has no effects,
 takes `{query}` and returns `{hits: [{id, text, updatedAt}]}` with up to 50
 matches and UTC timestamps. Forge marks hits as unreviewed and names the block.
-Only plain new notes and searches with explicit project level use this store,
+Only plain new notes and searches at project level (explicit or configured) use this store,
 even when connected to cloud. Use built-in memory for rules, edits and sharing.
 
 The explicit `forge.state@2` contract returns Promises for `get`, `put`,

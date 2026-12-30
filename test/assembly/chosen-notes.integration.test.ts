@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import {
+  copyFileSync,
   appendFileSync,
   unlinkSync,
   mkdirSync,
@@ -41,7 +42,12 @@ test("chosen project notes stay private across switches, transports, projects an
         blocks: {
           memory: {
             source: { builtin: "forge/memory" },
-            config: chosen ? { projectNotes: id } : {},
+            config: chosen
+              ? {
+                  projectNotes: id,
+                  levels: { human: "nearest", agent: "project" },
+                }
+              : {},
           },
           journal: { source: outside, enabled },
         },
@@ -181,6 +187,26 @@ test("chosen project notes stay private across switches, transports, projects an
       result: { matched: 2, truncated: true },
     });
     const both = await search();
+    for (const input of [{ text: "skip" }, { ...add, text: "skip" }])
+      expect(await call("memory.add", input)).toMatchObject({
+        ok: false,
+        error: {
+          message: expect.stringContaining("Nothing was saved") as string,
+        },
+      });
+    expect(
+      (await call("memory.search", { query: "orchard" }, true)).result,
+    ).toEqual(both.result);
+    for (const term of ["bad date", "bad duplicate"])
+      expect(
+        await call("memory.search", { ...query, query: term, limit: 1 }),
+      ).toMatchObject({
+        ok: false,
+        error: {
+          code: "OUTPUT_INVALID",
+          message: expect.stringContaining(id) as string,
+        },
+      });
     expect(network).toBe(0);
     unlinkSync(a.binding);
     expect(
@@ -208,6 +234,22 @@ test("chosen project notes stay private across switches, transports, projects an
     expect(await search()).toMatchObject({ ok: true, result: { hits: [] } });
     deviceRoot = a.deviceRoot;
     root = b.root;
+    copyFileSync(
+      join(a.root, ".forge/project.json"),
+      join(root, ".forge/project.json"),
+    );
+    journal(root);
+    configure();
+    expect((await search()).ok).toBe(false);
+    await approve();
+    expect((await search()).result).toEqual(both.result);
+    expect(await call("memory.add", { ...add, text: "broken" })).toMatchObject({
+      ok: false,
+      error: {
+        retry: "reconcile_first",
+        message: expect.stringContaining("Check before retrying") as string,
+      },
+    });
     writeFileSync(
       join(root, ".forge/project.json"),
       JSON.stringify({ schema: 1, id: crypto.randomUUID() }),
@@ -225,7 +267,16 @@ test("chosen project notes stay private across switches, transports, projects an
     expect((await search()).ok).toBe(false);
     journal(root, true);
     expect(await call("block.reconcile", {})).toMatchObject({
-      result: { blocks: [{ status: "invalid" }] },
+      result: {
+        blocks: [
+          {
+            status: "invalid",
+            reason: expect.stringContaining(
+              "forge.device-project-state",
+            ) as string,
+          },
+        ],
+      },
     });
     await approve();
     expect(await search()).toMatchObject({

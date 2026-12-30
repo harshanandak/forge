@@ -554,10 +554,11 @@ function captureDetailed(
     manifest.requires?.some((binding) =>
       interfaceSatisfies("forge.routing-source@1.0.0", binding.interface),
     )
-  )
-    for (const [op, declaration] of Object.entries(manifest.operations))
-      if (!declaration.effects.includes("files:read"))
-        refuse("INPUT_INVALID", `${op} must declare files:read for routing.`);
+  ) {
+    const ops = Object.values(manifest.operations);
+    if (!ops.some((op) => op.effects.includes("files:read")))
+      refuse("INPUT_INVALID", `${manifest.id} needs files:read for routing.`);
+  }
   const duplicate = (manifest.requires ?? []).findIndex(
     ({ slot }, index, slots) => slots.findIndex((s) => s.slot === slot) < index,
   );

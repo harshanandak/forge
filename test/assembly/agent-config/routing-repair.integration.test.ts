@@ -47,13 +47,16 @@ for (const shell of ["bash", "powershell", "pwsh"]) {
     async () => {
       const { states } = await report(["files:read"]);
       const [{ next }] = states as [{ next: string[] }];
-      const variants = next[0]!.split("\n");
-      const command = (
-        variants[shell === "powershell" ? 1 : 0] ?? variants[0]!
-      ).replace(
-        /^.*?npx forge /,
-        "node -p 'JSON.stringify(process.argv.slice(1))' -- ",
-      );
+      const command = next
+        .find((line) =>
+          line.startsWith(
+            shell === "powershell" ? "Windows PowerShell 5.1" : "Bash",
+          ),
+        )!
+        .replace(
+          /^.*?npx forge /,
+          "node -p 'JSON.stringify(process.argv.slice(1))' -- ",
+        );
       const bash =
         process.platform === "win32"
           ? "C:/Program Files/Git/bin/bash.exe"

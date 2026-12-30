@@ -11,6 +11,10 @@ test("a project notes approval grants no operation effect and survives routing w
   const owner = {} as OwnerApproval;
   const notes = ["project-notes:write"];
   const routing = ["files:read"];
+  trust.admit(owner, "ordinary");
+  trust.grant(owner, "ordinary", notes);
+  expect(records.get("ordinary")?.effects).toEqual(notes);
+  expect(records.get("ordinary")?.noteScopes).toBeUndefined();
   trust.admit(owner, "code");
   trust.grant(owner, "code", routing, "route");
   expect(records.get("code")?.noteScopes).toBeUndefined();

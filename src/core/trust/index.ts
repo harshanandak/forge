@@ -158,7 +158,7 @@ export class TrustStore {
         effects: [
           ...new Set([
             ...(previous?.effects ?? []),
-            ...effects.filter((effect) => effect !== "project-notes:write"),
+            ...effects.filter((e) => !noteScope || e !== "project-notes:write"),
           ]),
         ],
       },

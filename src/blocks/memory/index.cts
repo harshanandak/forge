@@ -49,7 +49,7 @@ const {
   computeSnapshotRev,
 } =
   require("../../contract/snapshot-rev.ts") as typeof import("../../contract/snapshot-rev.ts");
-const { VALID_TO_ERROR, isExpired, validUtcIso } =
+const { defaultLevel, VALID_TO_ERROR, isExpired, validUtcIso } =
   require("./validity.ts") as typeof import("./validity.ts");
 const {
   conflictingNotes,
@@ -910,10 +910,9 @@ function chooseLevel(
   services: Services,
 ): Level {
   if (requested !== undefined) return requested;
-  const policy = config.levels?.[services.levels.caller] ?? "required";
+  const { caller, inProject } = services.levels;
+  const policy = defaultLevel(config.levels?.[caller], inProject);
   if (policy === "device" || policy === "project") return policy;
-  if (policy === "nearest")
-    return services.levels.inProject ? "project" : "device";
   return fail(
     "LEVEL_REQUIRED",
     'Say which level this note belongs to: level "device" (this device, visible from every project) or level "project" (this project only).',

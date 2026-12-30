@@ -29,7 +29,7 @@ test("grant repairs fit the error schema for full operations and blocks", () => 
   expect(commands).toHaveLength(2);
   expect(commands[0]).not.toBe(commands[1]);
   for (const command of commands)
-    expect(command).toMatch(/^npx forge config grant [^\n]+$/);
+    expect(command).toMatch(/^.+: npx forge config grant [^\n]+$/);
   const effects = Array.from(
     { length: 128 * 16 },
     (_, i) => "external:" + String(i).padStart(55, "a"),
@@ -43,7 +43,7 @@ test("grant repairs fit the error schema for full operations and blocks", () => 
   }
 });
 
-test("routing requires files:read on each operation at check and startup", async () => {
+test("routing requires files:read on at least one operation at check and startup", async () => {
   const root = mkdtempSync(join(tmpdir(), "routing-check-"));
   try {
     mkdirSync(join(root, ".forge"));
@@ -61,7 +61,7 @@ test("routing requires files:read on each operation at check and startup", async
     );
     const opened = await openDevice(root, join(root, "device"));
     try {
-      const reason = expect.stringMatching(/router.run.*files:read/) as string;
+      const reason = expect.stringMatching(/router.*files:read/) as string;
       expect(
         await opened.call("block.check", { path: "./router" }),
       ).toMatchObject({ ok: false, error: { message: reason } });

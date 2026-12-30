@@ -35,7 +35,7 @@ export function journal(root: string, extra = false) {
       "journal.add": operation(
         extra ? ["journal:write", "files:read"] : ["journal:write"],
       ),
-      "journal.search": operation(extra ? ["files:read"] : []),
+      "journal.search": operation([]),
     },
   });
   json("schema.json", { type: "object" });
@@ -51,10 +51,11 @@ export function journal(root: string, extra = false) {
 "journal.add":({input,services})=>{
 if(Object.keys(services).join()!=="state"||Object.keys(input).join()!=="text")throw Error("unexpected capabilities");
 const id=services.state.list().length+1;
+if(input.text==="skip")return {id};
 services.state.put(String(id),input.text,{expectRevision:0});
-return {id};
+return {id:input.text==="broken"?0:id};
 },
-"journal.search":({input,services})=>({hits:services.state.list().filter(row=>row.value.includes(input.query)).slice(0,50).map(row=>({id:Number(row.key),text:row.value,updatedAt:"2026-01-01T00:00:00Z"}))})
+"journal.search":({input,services})=>({hits:services.state.list().filter(row=>row.value.includes(input.query)||input.query.startsWith("bad")).slice(0,50).map(row=>({id:input.query==="bad duplicate"?1:Number(row.key),text:row.value,updatedAt:input.query==="bad date"?"2026-02-30T00:00:00Z":"2026-01-01T00:00:00Z"}))})
 }`,
   );
 }

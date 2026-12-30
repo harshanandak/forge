@@ -1,3 +1,4 @@
+import { defaultLevel, validUtcIso } from "../blocks/memory/validity.ts";
 import type { Catalog } from "../core/catalog/index.ts";
 import { isObject } from "../core/config/pointer.ts";
 import {
@@ -15,15 +16,20 @@ function noteInput(
   catalog: Catalog,
   request: InvocationRequest,
   revision: string,
+  inProject: boolean,
 ) {
   const { input } = request;
-  if (!isObject(input) || input.level !== "project") return;
+  if (!isObject(input)) return;
   const { operation, block } = catalog.resolve(request.op);
   const add = operation.declaredOp === "memory.add";
   if (!add && operation.declaredOp !== "memory.search") return;
   const config = catalog.config.blocks[operation.instance]?.config;
   const id = isObject(config) ? config.projectNotes : undefined;
   if (typeof id !== "string") return;
+  const levels = isObject(config) ? config.levels : undefined;
+  const policy = isObject(levels) && levels[request.caller];
+  const level = input.level ?? defaultLevel(policy, inProject);
+  if (level !== "project") return;
   if (
     input.id !== undefined ||
     input.verify ||
@@ -115,6 +121,8 @@ export function chosenNotes(
   read: (key: string) => TrustRecord | undefined,
   scope: () => string,
   revision: string,
+  call: { inProject: boolean; didCommit: boolean },
+  namespace: (id: string) => string,
 ):
   | {
       trust: TrustStore;
@@ -122,7 +130,7 @@ export function chosenNotes(
       answer(reply: ResultEnvelope): ResultEnvelope;
     }
   | undefined {
-  const parsed = noteInput(catalog, request, revision);
+  const parsed = noteInput(catalog, request, revision, call.inProject);
   if (!parsed) return;
   const { input, operation, block, add, id, key, limit, repair } = parsed;
   const provider = notesProvider(catalog, id, add, repair);
@@ -157,12 +165,17 @@ export function chosenNotes(
     }
   }
   const project = {
-    id: digest(JSON.stringify([id, approvedScope])).slice(7, 23),
+    id: digest(namespace(id)).slice(7, 23),
     name: noun,
+  };
+  const invalid = (reason: string): never => {
+    const message = add ? reason + " Check before retrying." : reason;
+    const retry = add ? "reconcile_first" : "never";
+    return refuse("OUTPUT_INVALID", message, { retry });
   };
   const noteId = (n: unknown) => {
     if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 999999999)
-      refuse("OUTPUT_INVALID", `Invalid note id from ${id}`);
+      return invalid(`Invalid note id from ${id}`);
     return "project/" + project.id + "/note-" + n;
   };
   const notice = `Private project notes from ${id} stay on this device and are never sent to Forge cloud.`;
@@ -170,9 +183,14 @@ export function chosenNotes(
     trust: new NoteTrust(),
     request: { ...request, op: selected.op, input: { [key]: input[key] } },
     answer(reply: ResultEnvelope): ResultEnvelope {
+      if (add && call.didCommit && !reply.ok)
+        invalid(`Write committed by ${id}.`);
       if (!reply.ok) return { ...reply, op: request.op };
+      if (add && !call.didCommit)
+        refuse("OUTPUT_INVALID", `Nothing was saved by ${id}.`);
+      const seen = new Set<unknown>();
       const raw = reply.result;
-      if (!isObject(raw)) refuse("OUTPUT_INVALID", `Invalid answer from ${id}`);
+      if (!isObject(raw)) return invalid(`Invalid answer from ${id}`);
       const hits = raw.hits;
       if (!add && (!Array.isArray(hits) || hits.length > 50))
         refuse("OUTPUT_INVALID", `Invalid search hits from ${id}`);
@@ -180,13 +198,16 @@ export function chosenNotes(
         ? { status: "added", id: noteId(raw.id), notice }
         : {
             hits: Array.isArray(hits)
-              ? hits.slice(0, limit).map((hit) => {
+              ? hits.map((hit) => {
                   if (
                     !isObject(hit) ||
                     typeof hit.text !== "string" ||
-                    typeof hit.updatedAt !== "string"
+                    typeof hit.updatedAt !== "string" ||
+                    !validUtcIso(hit.updatedAt) ||
+                    seen.has(hit.id)
                   )
                     refuse("OUTPUT_INVALID", `Invalid search hit from ${id}`);
+                  seen.add(hit.id);
                   return {
                     id: noteId(hit.id),
                     level: "project",
@@ -210,12 +231,14 @@ export function chosenNotes(
             truncated: Array.isArray(hits) && hits.length > limit,
           };
       if (!block.validate(operation.declaration.output, result))
-        refuse("OUTPUT_INVALID", `Invalid notes result from ${id}`);
+        invalid(`Invalid notes result from ${id}`);
+      result.hits?.splice(limit);
+      const warning = { code: "MEMORY_THIS_DEVICE_ONLY", message: notice };
       return {
         ...reply,
         op: request.op,
         result,
-        warnings: [{ code: "MEMORY_THIS_DEVICE_ONLY", message: notice }],
+        warnings: reply.warnings.concat(warning),
       };
     },
   };
