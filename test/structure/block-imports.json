@@ -130,12 +130,6 @@
   "src/assembly/agent-config/trust-store.ts": {
     "agent-config": 2
   },
-  "src/assembly/check-budget.ts": {
-    "check": 2
-  },
-  "src/assembly/check-result.ts": {
-    "check": 1
-  },
   "src/assembly/cloud-authority.ts": {
     "work": 2
   },
@@ -187,7 +181,6 @@
     "work": 1
   },
   "src/assembly/index.ts": {
-    "check": 2,
     "project": 1,
     "report": 3,
     "work": 2
@@ -200,9 +193,6 @@
   },
   "src/assembly/memory-secrets.ts": {
     "memory": 1
-  },
-  "src/assembly/merge-outcome.ts": {
-    "check": 3
   },
   "src/assembly/mesh-config.ts": {
     "agent-config": 1
@@ -218,9 +208,6 @@
   },
   "src/assembly/project-preflight.ts": {
     "work": 2
-  },
-  "src/assembly/providers.ts": {
-    "check": 1
   },
   "src/assembly/recheck.ts": {
     "work": 1
@@ -266,5 +253,8 @@
   },
   "src/assembly/work-map.ts": {
     "work": 2
+  },
+  "src/registration.ts": {
+    "check": 2
   }
 }
