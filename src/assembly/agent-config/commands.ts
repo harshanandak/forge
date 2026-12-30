@@ -1,3 +1,4 @@
+import { prepareUndo } from "./undo.ts";
 import {
   sessionStart,
   preToolUse,
@@ -1706,7 +1707,7 @@ async function pullApply(
     )
       refuse("INPUT_CONFLICT", "Branch moved during pull. Retry.");
     if (before !== commit)
-      await fastForward(tree.git, probeGit(root), before, commit, signal, true);
+      await fastForward(root, tree.git, before, commit, signal, true);
     let step = "checking the pulled checkout";
     try {
       if ((await commitSha(tree.git)) !== commit)
@@ -1789,7 +1790,6 @@ async function pull(root: string, deviceRoot: string, signal?: AbortSignal) {
   const profile = local.profile.name;
   requireBoundProfile(profile, deviceRoot);
   const git = gitRunner(root, 55_000, signal);
-  const probe = probeGit(root);
   const before = await commitSha(git);
   const statusStep = "status --porcelain";
   const status = await git.run(statusStep, ["status", "--porcelain"]);
@@ -1828,7 +1828,7 @@ async function pull(root: string, deviceRoot: string, signal?: AbortSignal) {
     "pulling",
     target,
   );
-  const after = await fastForward(git, probe, before, target, signal);
+  const after = await fastForward(root, git, before, target, signal);
   return completeSync(
     "pull",
     { before, after, changed: before !== after },
@@ -1852,38 +1852,41 @@ function mergeBlockers(stderr: string, truncated: boolean) {
 }
 
 async function fastForward(
+  root: string,
   git: ReturnType<typeof gitRunner>,
-  probe: ReturnType<typeof probeGit>,
   before: string,
   target: string,
   signal?: AbortSignal,
   noOverwriteIgnore = false,
 ) {
+  const probe = probeGit(root);
   const settle: Settle = {
     step: "merge --ff-only",
     before,
     moved: "changed",
     expected: { sha: target },
   };
+  const undo = await prepareUndo(root, before, target);
+  const rollback = () =>
+    undo().catch(() => "Recovery failed. Inspect git status before retrying.");
   const merge = await runMutation(git, probe, {
     ...settle,
-    args: [
-      "merge",
-      "--ff-only",
-      ...(noOverwriteIgnore ? ["--no-overwrite-ignore"] : []),
-      target,
-    ],
+    args: ["merge", "--ff-only", "--no-overwrite-ignore", target],
     signal,
+  }).catch(async (error: unknown) => {
+    await rollback();
+    throw error;
   });
   if (merge.exitCode !== 0) {
+    const outcome = await rollback();
     const files = noOverwriteIgnore
       ? mergeBlockers(merge.stderr, merge.truncated)
       : undefined;
     refuse(
       "INPUT_CONFLICT",
       files
-        ? `A local file is in the way${files.length ? `: ${visible(files)}` : " of the pull"}. Move or remove it before pulling.`
-        : "Fast-forward merge failed. Inspect git status and git log before retrying.",
+        ? `A local file is in the way${files.length ? `: ${visible(files)}` : " of the pull"}. Move or remove it before pulling. ${outcome}`
+        : `Fast-forward merge failed. ${outcome}`,
     );
   }
   const after = await completedHead(probe, settle);

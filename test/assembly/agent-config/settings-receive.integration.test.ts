@@ -1186,3 +1186,68 @@ for (const kind of ["ignored", "untracked"]) {
     );
   }
 }
+for (const from of ["desk", undefined]) {
+  for (const long of [false, true]) {
+    test.skipIf(long && process.platform !== "win32")(
+      `failed checkout restores settings via ${from ?? "git"} (long path ${long})`,
+      async () => {
+        const w = await makeWorld();
+        using _home = spyOn(os, "homedir").mockReturnValue(w.laptopHome);
+        const stop = await w.startServer();
+        try {
+          expect((await w.runSetup("setup.init")).ok).toBe(true);
+          const options = { ...(from ? { from } : {}), apply: true };
+          const local = (...args: string[]) =>
+            git(w.laptopRepo, w.gitHome, args);
+          const desk = (...args: string[]) => git(w.deskRepo, w.gitHome, args);
+          const lock = join(w.laptopRepo, ".git", "refs", "heads", "main.lock");
+          const deep = join("notes", "a".repeat(120), "b".repeat(120), "x.md");
+          if (long) {
+            desk("config", "core.longpaths", "true");
+            local("config", "core.longpaths", "false");
+            writeText(join(w.deskRepo, deep), "deep");
+          }
+          writeText(join(w.deskRepo, "aaa.md"), "new");
+          w.commitDesk("Changed.\n", "change");
+          if (!from) desk("push", "origin", "main");
+          const before = w.stateOf();
+          if (!long) writeFileSync(lock, "");
+          const failed = await w.runSetup("setup.pull", options);
+          if (!long) rmSync(lock);
+          expect(failed.ok).toBe(false);
+          expect(local("status", "--porcelain")).toBe("");
+          expect(w.stateOf().head).toBe(before.head);
+          expect(w.stateOf().device).toEqual(before.device);
+          expect(existsSync(join(w.laptopRepo, "notes"))).toBe(false);
+          expect(JSON.stringify(failed)).toContain("Nothing changed");
+          if (long) local("config", "core.longpaths", "true");
+          expect(await w.runSetup("setup.pull", options)).toMatchObject({
+            ok: true,
+          });
+        } finally {
+          await stop();
+          w.cleanup();
+        }
+      },
+      180000,
+    );
+  }
+}
+
+test("a concurrent file survives failed checkout recovery", async () => {
+  const w = await makeWorld();
+  try {
+    writeText(join(w.deskRepo, "aaa.md"), "incoming");
+    const target = w.commitDesk("Changed.\n", "change");
+    git(w.laptopRepo, w.gitHome, ["fetch", w.deskRepo, "main"]);
+    const { prepareUndo } =
+      await import("../../../src/assembly/agent-config/undo.ts");
+    const undo = await prepareUndo(w.laptopRepo, w.seedSha, target);
+    const file = join(w.laptopRepo, "aaa.md");
+    writeText(file, "mine");
+    expect(await undo()).toContain("aaa.md");
+    expect(readFileSync(file, "utf8")).toBe("mine");
+  } finally {
+    w.cleanup();
+  }
+});
