@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { loadEntry, memoryState } from "./lib.ts";
+import { legacyStatus, loadEntry, memoryState } from "./lib.ts";
 
 setDefaultTimeout(30_000);
 
@@ -229,24 +229,8 @@ test.each([
         id: first.id,
         approval: { by: "agent", reason: "Retire old note" },
       });
-    if (kind === "rejected")
-      await call(
-        "memory.reject",
-        {
-          items: [{ id: first.id, revision: first.note.revision, text }],
-          approval: { by: "owner", reason: "Declined" },
-        },
-        "human",
-      );
-    if (kind === "withdrawn")
-      await call(
-        "memory.withdraw",
-        {
-          items: [{ id: first.id, revision: first.note.revision }],
-          reason: "Withdrawn",
-        },
-        "human",
-      );
+    if (kind === "rejected" || kind === "withdrawn")
+      legacyStatus(state, first.id, kind);
     const again = (await call("memory.add", {
       ...destination,
       text,
