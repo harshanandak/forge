@@ -25,6 +25,18 @@ function validWindowsPath(path: string) {
       )
   );
 }
+const reasons = new Map([
+  ["ENOENT", "missing"],
+  ["missing", "missing"],
+  ["EACCES", "permission"],
+  ["EPERM", "permission"],
+  ["policy", "policy"],
+  ["writableParent", "writable-parent"],
+  ["ENOSPC", "no-space"],
+  ["EEXIST", "exists"],
+  ["changed", "changed"],
+  ["special", "special"],
+]);
 function deny(code = "EACCES"): never {
   throw Object.assign(new Error("File access refused."), { code });
 }
@@ -158,8 +170,12 @@ export function meshFiles(
           }),
         );
       } catch (error) {
-        const code = io.errorCode(error) ?? "policy";
-        return deny(code === "ENOENT" ? "missing" : code);
+        if (signal.aborted || lifetime?.aborted) deny("cancelled");
+        const code =
+          error instanceof Error && "code" in error ? error.code : undefined;
+        return deny(
+          typeof code === "string" ? (reasons.get(code) ?? "failed") : "failed",
+        );
       }
     }
     const acl =

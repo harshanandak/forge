@@ -507,3 +507,57 @@ windows(
   },
   20000,
 );
+
+test.skipIf(!["win32", "linux"].includes(process.platform))(
+  "source errors stay private and only a refused piece closes the iterator",
+  async () => {
+    const { open, path, dir } = setup();
+    const files = open(true);
+    await expect(
+      files.create(join(path, "absent"), [], 0, hash),
+    ).rejects.toMatchObject({ code: "missing" });
+    for (const kind of ["failed", "ended", "refused"]) {
+      let calls = 0;
+      const source: AsyncIterable<Uint8Array> = {
+        [Symbol.asyncIterator]() {
+          return {
+            next(): Promise<IteratorResult<Uint8Array>> {
+              if (kind === "failed")
+                return Promise.reject(
+                  Object.assign(new Error(path), { code: path }),
+                );
+              if (kind === "ended")
+                return Promise.resolve({ done: true, value: undefined });
+              return Promise.resolve({ done: false, value: data });
+            },
+            return(): Promise<never> {
+              calls++;
+              return Promise.reject(new Error(path));
+            },
+          };
+        },
+      };
+      await expect(files.create(path, source, 1, hash)).rejects.toMatchObject({
+        code: kind === "failed" ? "failed" : "changed",
+        message: "File access refused.",
+      });
+      expect(calls).toBe(kind === "refused" ? 1 : 0);
+      expect(readdirSync(dir)).toEqual([]);
+    }
+    await expect(files.create(path, [data], 5, "bad")).rejects.toMatchObject({
+      code: "changed",
+    });
+  },
+  15000,
+);
+linux(
+  "a group writable destination has its own reason",
+  async () => {
+    const { open, path, dir } = setup();
+    chmodSync(dir, 0o720);
+    await expect(
+      open(true).create(path, [data], 5, hash),
+    ).rejects.toMatchObject({ code: "writable-parent" });
+  },
+  5000,
+);

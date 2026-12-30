@@ -1047,31 +1047,37 @@ async function* interruptible(
   signal: AbortSignal,
 ) {
   const iterator = source[Symbol.asyncIterator]();
-  let done = false;
+  const cancelled = Symbol();
+  async function wait<T>(
+    start: () => Promise<T>,
+  ): Promise<T | typeof cancelled> {
+    const stopped = Promise.withResolvers<typeof cancelled>();
+    const abort = () => stopped.resolve(cancelled);
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      return await Promise.race([start(), stopped.promise]);
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  }
+  let close = false;
   try {
     while (true) {
       signal.throwIfAborted();
-      const stopped = Promise.withResolvers<never>();
-      const abort = () => stopped.reject(signal.reason);
-      signal.addEventListener("abort", abort, { once: true });
-      let step;
-      try {
-        step = await Promise.race([iterator.next(), stopped.promise]);
-      } finally {
-        signal.removeEventListener("abort", abort);
-      }
-      if (step.done) {
-        done = true;
+      close = false;
+      const step = await wait(() => iterator.next());
+      if (step === cancelled) {
+        close = true;
+        signal.throwIfAborted();
         return;
       }
+      if (step.done) return;
+      close = true;
       yield step.value;
     }
   } finally {
-    if (!done) {
-      const closing = iterator.return?.();
-      if (signal.aborted) void closing?.catch(() => {});
-      else await closing;
-    }
+    if (close && signal.aborted) void iterator.return?.().catch(() => {});
+    else if (close && iterator.return) await wait(() => iterator.return!());
   }
 }
 
@@ -1090,7 +1096,12 @@ export async function writeVerified(
 ): Promise<void> {
   const parent = dirname(target);
   const info = statSync(parent);
-  const refused = new Error("File creation refused.");
+  const refused = Object.assign(new Error("File creation refused."), {
+    code: "policy",
+  });
+  const changed = Object.assign(new Error("File contents changed."), {
+    code: "changed",
+  });
   if (process.platform !== "win32") {
     if (info.uid !== process.getuid?.()) throw refused;
     if (info.mode & 0o022)
@@ -1123,10 +1134,12 @@ export async function writeVerified(
     for await (const chunk of chunks) {
       check();
       total += chunk.length;
-      if (total > bytes || writeSync(fd, chunk) !== chunk.length) throw refused;
+      if (total > bytes) throw changed;
+      if (writeSync(fd, chunk) !== chunk.length)
+        throw new Error("Incomplete write.");
       hash.update(chunk);
     }
-    if (total !== bytes || hash.digest("hex") !== sha256) throw refused;
+    if (total !== bytes || hash.digest("hex") !== sha256) throw changed;
     fsyncSync(fd);
     check();
     const held = linuxDeviceFs.fstat(fd);
