@@ -65,8 +65,8 @@ function fixture() {
   const epoch = write([
     { ...record, device: "other", sequence: 1, body: '"winner"' },
   ])[0]!.epoch;
-  const open = async () => {
-    const box = await openStreamOutbox(root, "me", epoch);
+  const open = async (known = epoch) => {
+    const box = await openStreamOutbox(root, "me", known);
     handles.push(box);
     return box;
   };
@@ -147,7 +147,7 @@ test("refusal, oversized UTF-8, malformed JSON and secrets consume no sequence",
 
 test("lost reply retries identical ordered batches once and resumes after empty restart", async () => {
   const { open, send, batches, changes } = fixture();
-  const box = await open();
+  const box = await open("");
   for (let n = 0; n < 65; n++)
     box.enqueue("queue", { ...log, body: String(n) });
   await expect(
@@ -160,7 +160,7 @@ test("lost reply retries identical ordered batches once and resumes after empty 
     }),
   ).rejects.toThrow("lost");
   await box.close();
-  const again = await open();
+  const again = await open("");
   expect(await again.drain(send)).toBe(66);
   expect(batches.map((b) => b.length)).toEqual([64, 64, 1]);
   expect(batches[0]).toEqual(batches[1]);
@@ -896,7 +896,7 @@ test("unbound queue reads without writing and binds atomically on first append t
   expect(f.changes()).toMatchObject([{ body: '"first"', sequence: 1 }]);
   expect(box.waiting()).toEqual([]);
   await box.close();
-  await expect(f.open("me", "")).rejects.toThrow("epoch");
+  await (await f.open("me", "")).close();
   await expect(f.open("me", "other")).rejects.toThrow("epoch");
   const rebound = await f.open("me", createdEpoch);
   rebound.enqueue("queue", { ...log, body: '"second"' });
@@ -999,7 +999,7 @@ test("restore between read and append refuses unbound first write and never rebi
     }),
   ).rejects.toThrow("epoch");
   await box.close();
-  await expect(f.open("me", "")).rejects.toThrow("epoch");
+  await (await f.open("me", "")).close();
   const bound = await f.open("me", restoredEpoch);
   expect(bound.waiting()).toEqual([]);
 });
@@ -1049,7 +1049,7 @@ test("killed program after server commit and before local save recovers idempote
     createdEpoch,
   );
   await reopened.close();
-  await expect(f.open("me", "")).rejects.toThrow("epoch");
+  await (await f.open("me", "")).close();
   expect((await f.open("me", createdEpoch)).waiting()).toEqual([]);
 });
 
@@ -1070,7 +1070,7 @@ test("unbound queue against held claim or disabled streams answers as before wit
   expect(box.waiting()).toHaveLength(1);
 });
 
-test("unbound queue bound to an existing epoch parks a conflict and binds on the first confirmed edit", async () => {
+test("unbound queue binds to an existing epoch before parking a conflict", async () => {
   const f = freshFixture();
   appendStreams(f.db, { FORGE_HOME_STREAMS: "1" }, [
     { ...record, device: "other", sequence: 1, body: '"winner"' },
@@ -1086,7 +1086,7 @@ test("unbound queue bound to an existing epoch parks a conflict and binds on the
     { revision: 1, body: '"winner"' },
   ]);
   await box.close();
-  await expect(f.open("me", "")).rejects.toThrow("epoch");
+  await (await f.open("me", "")).close();
   expect((await f.open("me", existingEpoch)).waiting()).toHaveLength(1);
 });
 
@@ -1285,4 +1285,41 @@ test("local write failure when recording a conflict reports OutboxRecordFailure 
   expect(box.waiting().map((w) => w.conflict)).toEqual([
     { revision: 1, body: '"winner"' },
   ]);
+});
+
+test("lost first reply leaves the offline queue bound across a home restore", async () => {
+  const { open, send, batches, changes } = fixture();
+  const box = await open("");
+  box.enqueue("queue", log);
+  await expect(
+    box.drain({
+      ...send,
+      async appendIfEpoch(...args) {
+        await send.appendIfEpoch(...args);
+        throw new Error("lost");
+      },
+    }),
+  ).rejects.toThrow("lost");
+  expect(changes()).toHaveLength(1);
+  await box.close();
+  const offline = await open("");
+  await expect(
+    offline.drain({ ...send, epoch: () => Promise.resolve("restored") }),
+  ).rejects.toThrow("Home epoch changed");
+  expect(batches).toEqual([[1]]);
+  expect(offline.waiting()).toHaveLength(1);
+});
+
+test("failed epoch persistence prevents the first append", async () => {
+  const { root, open, send, batches } = fixture();
+  const box = await open("");
+  box.enqueue("queue", log);
+  withOutboxDb(root, (local) =>
+    local.exec(
+      "CREATE TRIGGER fail_binding BEFORE UPDATE OF epoch ON cursor BEGIN SELECT RAISE(FAIL, 'disk full'); END",
+    ),
+  );
+  await expect(box.drain(send)).rejects.toThrow("disk full");
+  expect(batches).toEqual([]);
+  expect(box.waiting()).toHaveLength(1);
 });

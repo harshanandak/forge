@@ -64,7 +64,7 @@ function initialize(db: SqlDatabase, device: string, epoch: string) {
     "CREATE INDEX IF NOT EXISTS conflicts ON pending(target) WHERE winner IS NOT NULL",
   );
   const old = db.get("SELECT * FROM cursor");
-  if (old && (old.device !== device || old.epoch !== epoch))
+  if (old && (old.device !== device || (epoch !== "" && old.epoch !== epoch)))
     throw new Error("Outbox device or epoch changed");
   if (!old) db.run("INSERT INTO cursor VALUES(?,?,0,0)", [device, epoch]);
 }
@@ -153,7 +153,6 @@ async function drain(db: SqlDatabase, send: Sender, device: string) {
   for (;;) {
     const remote = await send.epoch();
     if (bound && remote !== bound) throw new Error(EPOCH_CHANGED);
-    const expected = bound || remote;
     const rows = db.all(
       "SELECT item FROM pending p WHERE seq<=? AND winner IS NULL AND NOT EXISTS (SELECT 1 FROM pending c WHERE c.winner IS NOT NULL AND c.target=p.target) ORDER BY seq LIMIT ?",
       [Number(cursor?.sequence), BATCH_SIZE],
@@ -161,6 +160,10 @@ async function drain(db: SqlDatabase, send: Sender, device: string) {
     const items = rows.map(decode);
     const first = items[0];
     if (!first) return tx;
+    if (!bound && remote) {
+      db.transaction(() => db.run("UPDATE cursor SET epoch=?", [remote]));
+      bound = remote;
+    }
     const record = items.findIndex((item) => item.kind === "record");
     const batch = record < 0 ? items : items.slice(0, record || 1);
     while (
@@ -171,7 +174,7 @@ async function drain(db: SqlDatabase, send: Sender, device: string) {
     const ids = batch.map((item) => item.sequence);
     let answers: readonly Receipt[];
     try {
-      answers = await send.appendIfEpoch(expected, batch);
+      answers = await send.appendIfEpoch(bound, batch);
     } catch (error) {
       if (!(error instanceof RevisionConflict) || first.kind !== "record")
         throw error;
@@ -196,7 +199,7 @@ async function drain(db: SqlDatabase, send: Sender, device: string) {
     }
     if (answers.length !== ids.length)
       throw new Error("Incomplete home response");
-    const nextEpoch = expected || answers[0]?.epoch;
+    const nextEpoch = bound || answers[0]?.epoch;
     if (typeof nextEpoch !== "string" || !nextEpoch)
       throw new Error("Unexpected home receipt");
     for (const [index, id] of ids.entries()) {
