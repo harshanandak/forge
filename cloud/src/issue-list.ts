@@ -1,4 +1,3 @@
-import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
 import type { TrackerItem } from "../../src/generated/types.ts";
 import type { SqlRow } from "../../src/ports/store.ts";
 import { issueCursor } from "./issue-cursor.ts";
@@ -50,18 +49,6 @@ export const registryAccepts = (slotCount: number, exists: boolean): boolean =>
   exists || slotCount < MAX_SCAN_ROWS;
 
 export const MAX_SCAN_BYTES = 8 * 1024 * 1024;
-for (const op of [
-  "issue.list",
-  "issue.ready",
-  "issue.blocked",
-  "issue.stale",
-] as const) {
-  if (manifest.operations[op].input !== "schemas/ListItemsInput.json")
-    throw new Error(`${op} no longer declares schemas/ListItemsInput.json`);
-  if (manifest.operations[op].output !== "schemas/ListItemsOutput.json")
-    throw new Error(`${op} no longer declares schemas/ListItemsOutput.json`);
-}
-
 /** The first `order` label a stored issue carries, as its rank; no match ranks last. */
 const rank = (order: readonly string[], issue: Stored): number => {
   const at = order.findIndex((label) => issue.labels.includes(label));

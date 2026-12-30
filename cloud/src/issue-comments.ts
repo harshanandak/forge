@@ -1,4 +1,3 @@
-import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
 import CommentsInput from "../../src/blocks/work/schemas/comments.input.json" with { type: "json" };
 import CommentsOutput from "../../src/blocks/work/schemas/comments.output.json" with { type: "json" };
 import { SchemaRegistry } from "../../src/contract/schema.ts";
@@ -24,13 +23,6 @@ const COMMENTS_ENVELOPE_HEADROOM = 4_096;
 export const COMMENTS_PAGE_BYTES =
   MAX_SHOW_RESPONSE_BYTES - COMMENTS_ENVELOPE_HEADROOM;
 const encoder = new TextEncoder();
-
-const comments = manifest.operations["issue.comments"];
-if (
-  comments.input !== "schemas/comments.input.json" ||
-  comments.output !== "schemas/comments.output.json"
-)
-  throw new Error("issue.comments no longer declares its input and output");
 
 let inputRegistry: SchemaRegistry | undefined;
 let outputRegistry: SchemaRegistry | undefined;

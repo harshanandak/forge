@@ -8,6 +8,8 @@ test.each([
   "v3-memory-reads",
   "v3-commands",
   "mcp-lease",
+  "issue-commands",
+  "mcp-pinned-tools",
   "v3-store",
   "v3-authority",
   "hosted-registration",

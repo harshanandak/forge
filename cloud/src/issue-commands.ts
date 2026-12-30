@@ -1,7 +1,6 @@
 // POST /p/<project>/command: typed project commands admitted by the exposure policy below.
 // The envelope and context are closed shapes, the device comes from the token and the
 // project from the server, and no caller value becomes an SQL identifier, a namespace or a key.
-import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
 import { hosted } from "./hosted-registration.ts";
 import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { isCloudRefusalReasonId } from "../../src/blocks/work/cloud-refusal.ts";
@@ -81,37 +80,14 @@ export const LIMITS = {
   maxNodes: 5000,
   maxStringLength: MAX_COMMAND_BODY,
 };
-// The cloud's exposure policy: names only. What each one needs comes from the work block's own
-// declaration, so there is no second catalog.
-const EXPOSED: readonly string[] = [
-  "issue.show",
-  "issue.orient",
-  "issue.comments",
-  "issue.links",
-  "issue.list",
-  "issue.preflight",
-  "issue.ready",
-  "issue.blocked",
-  "issue.stale",
-  "lane.control",
-  "lane.stop",
-  "lane.resume",
-  "lane.dispatch",
-  "cloud.head-write",
-  "cloud.head-show",
-];
-const operations = manifest.operations as unknown as Readonly<
-  Record<string, OperationDeclaration>
->;
 const exposed = (op: string, registration: typeof hosted) =>
-  EXPOSED.includes(op) ||
+  registration.workCommands.includes(op) ||
   registration.blockCommands.includes(op) ||
   registration.memoryCommands.includes(op);
 const declarationOf = (
   op: string,
   registration: typeof hosted,
-): OperationDeclaration | undefined =>
-  operations[op] ?? registration.operation(op);
+): OperationDeclaration | undefined => registration.operation(op);
 
 /** The project a command route names, or undefined when the path is not the command route. */
 export const commandProject = (request: Request): string | undefined =>
