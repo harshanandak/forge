@@ -4,6 +4,7 @@ import { folderPage } from "../../src/adapters/fs/durable-io.ts";
 import { join } from "node:path";
 import {
   mkdtempSync,
+  realpathSync,
   rmSync,
   existsSync,
   linkSync,
@@ -23,7 +24,7 @@ import {
 } from "../../src/assembly/mesh-config.ts";
 import { validateMeshNodeConfig } from "../../src/contract/mesh-config.ts";
 const linux = test.skipIf(process.platform !== "linux");
-const folder = mkdtempSync(join(tmpdir(), "mesh-access-"));
+const folder = realpathSync.native(mkdtempSync(join(tmpdir(), "mesh-access-")));
 afterEach(() => rmSync(folder, { recursive: true, force: true }));
 const data = Buffer.from("hello");
 const hash = createHash("sha256").update(data).digest("hex");

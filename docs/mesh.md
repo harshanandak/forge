@@ -217,7 +217,7 @@ size is one the desk could not read. Quote `~` to
 expand it on the desk. Absolute paths use the desk's path conventions.
 Confirm `forge mesh files off` on the desk to stop listing and file access immediately.
 
-On Linux, `forge mesh listen --copy` asks separately for permission to read
+On Linux and Windows, `forge mesh listen --copy` asks separately for permission to read
 and create files. Approval lasts only until that listener stops. The file
 transfer command is not available yet.
 
