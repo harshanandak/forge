@@ -881,3 +881,45 @@ test("disconnecting a bound checkout whose port is held by another tunnel keeps 
     w.sb.close();
   }
 }, 10_000);
+
+for (const same of [true, false])
+  test(`direct loopback clones on ${same ? "one server" : "different servers"} survive a repeated disconnect`, async () => {
+    const w = world();
+    try {
+      const clone = (name: string) =>
+        w.checkout(name, PROJECT_ID, {
+          readStdin: () => Promise.resolve(ONE_TOKEN),
+        });
+      const one = clone("one");
+      const two = clone("two");
+      await one.connect({ url: originOf(FIRST_PORT) });
+      await two.connect({ url: originOf(same ? FIRST_PORT : FIRST_PORT + 1) });
+      await one.service.remoteDisconnect({});
+      expect(await two.readIssue(ONE_TOKEN)).toEqual({ id: "forge-1" });
+      rmSync(checkoutsFile(w));
+      expect((await one.service.remoteDisconnect({})).status).toBe(
+        "not-connected",
+      );
+      expect(await two.readIssue(ONE_TOKEN)).toEqual({ id: "forge-1" });
+      expect(w.lines.join(" ")).toContain("forge auth logout");
+      await two.service.remoteDisconnect({});
+      expect(w.savedOrigins()).toEqual([]);
+    } finally {
+      w.sb.close();
+    }
+  }, 10_000);
+
+test("an origin without a matching tunnel names the project option", () => {
+  const saved = [FIRST_PORT, FIRST_PORT + 1].map((port) => ({
+    origin: originOf(port),
+    identity: PROJECT_ID,
+    project: PROJECT,
+  }));
+  const origin = originOf(FIRST_PORT + 2);
+  expect(() => resolveTarget({ origin }, PROJECT_ID, undefined, saved)).toThrow(
+    "--project",
+  );
+  expect(
+    resolveTarget({ origin, project: PROJECT }, PROJECT_ID, undefined, saved),
+  ).toEqual({ origin, project: PROJECT });
+});

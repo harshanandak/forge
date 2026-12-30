@@ -55,7 +55,7 @@
     },
     "cloud.remote-disconnect": {
       "title": "Disconnect from a remote forge serve",
-      "summary": "Stop any tunnel supervisor for this connection, remove this project's saved credential and its .forge/cloud.json binding, so the checkout uses the local store again. The device token is not revoked on the server. Never prints the token.",
+      "summary": "Stop this checkout's tunnel and remove its binding. Keep the login if another known checkout uses it or this checkout has no binding. Use forge auth logout to clear all project logins on this device. The server token is never printed or revoked.",
       "examples": [
         {
           "command": "forge remote disconnect"
