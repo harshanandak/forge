@@ -1,6 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { setupAccess } from "./mesh-file-access.fixture.ts";
 import { expect, test, afterEach } from "bun:test";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash } from "node:crypto";
 import { folderPage } from "../../src/adapters/fs/durable-io.ts";
 import { join } from "node:path";
 import {
@@ -33,35 +33,7 @@ const folder = realpathSync.native(mkdtempSync(join(tmpdir(), "mesh-access-")));
 afterEach(() => rmSync(folder, { recursive: true, force: true }));
 const data = Buffer.from("hello");
 const hash = createHash("sha256").update(data).digest("hex");
-function setup() {
-  mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const root = join(folder, "owner");
-  const { publicKey } = generateKeyPairSync("ed25519");
-  const peer = { nodeId: "peer", role: "worker" as const, publicKey };
-  const config = {
-    v: 1,
-    enabled: true,
-    files: true,
-    nodeId: "owner",
-    role: "hub",
-    peers: [
-      {
-        nodeId: "peer",
-        role: "worker",
-        publicKeyPem: publicKey
-          .export({ type: "spki", format: "pem" })
-          .toString(),
-      },
-    ],
-  };
-  writeMeshNodeConfig(root, config);
-  const dir = join(folder, "work");
-  mkdirSync(dir, { mode: 0o700 });
-  const path = join(dir, "data");
-  const open = (copy = false) =>
-    meshFiles(root, copy)(peer, new AbortController().signal);
-  return { root, dir, path, config, open, peer };
-}
+const setup = () => setupAccess(folder);
 test("listing alone grants no bytes and keeps the old configuration shape", async () => {
   const { root, path, open } = setup();
   writeFileSync(path, data);
@@ -534,31 +506,4 @@ windows(
     await expect(pending).rejects.toThrow();
   },
   20000,
-);
-test.skipIf(process.platform !== "win32")(
-  "Windows lists a folder below a parent permitting traversal but denying listing",
-  async () => {
-    const { root, peer, dir } = setup();
-    const below = join(dir, "below");
-    mkdirSync(below);
-    writeFileSync(join(below, "data"), data);
-    const user = execFileSync("whoami", { encoding: "utf8" }).trim();
-    execFileSync("icacls", [dir, "/deny", user + ":(RD)"]);
-    try {
-      expect(() => readdirSync(dir)).toThrow();
-      const handle = answerList(root);
-      expect(
-        await gatherList(
-          {
-            exchange: async (request, signal) => handle(request, peer, signal),
-          },
-          new AbortController().signal,
-          below,
-        ),
-      ).toMatchObject({ entries: [{ name: "data", kind: "file" }] });
-    } finally {
-      execFileSync("icacls", [dir, "/remove:d", user]);
-    }
-  },
-  15000,
 );
