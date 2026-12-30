@@ -102,6 +102,24 @@ records. Without a project id every call is refused until `forge project init`.
 A block whose operations write must not also require `forge.state@1`: those
 operations then count as project writes too, and a cloud-connected project refuses them.
 
+### Private project notes
+
+Set `blocks.memory.config.projectNotes` to the installed outside block id, for
+example `example.org/journal`. Admit its digest, then at a terminal run
+`forge config grant <digest> --effects '["project-notes:write"]'`.
+Approval trusts this code with your account rights for this project and device.
+Approve again after a code change. Clear the setting to switch back or **before
+downgrading**. Switching leaves both stores intact.
+
+Use trusted-action/v2 with only `forge.device-project-state@1` and two project
+operations named after the last part of the id. Allow human and agent callers.
+`journal.add` takes `{text}`, writes with `journal:write` and returns `{id}`
+(a stable positive integer up to 999999999). `journal.search` has no effects,
+takes `{query}` and returns `{hits: [{id, text, updatedAt}]}` with up to 50
+matches and UTC timestamps. Forge marks hits as unreviewed and names the block.
+Only plain new notes and searches with explicit project level use this store,
+even when connected to cloud. Use built-in memory for rules, edits and sharing.
+
 The explicit `forge.state@2` contract returns Promises for `get`, `put`,
 `putMany`, `range`, `history`, `count` and `max`. `range` and `max` correspond
 to v1's `listRange` and `maxNumber`; v2 has no unbounded `list` or `events`.
