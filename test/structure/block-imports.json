@@ -1,6 +1,7 @@
 {
-  "cloud/src/hosted-routing.ts": {
-    "routing": 3
+  "cloud/src/hosted-registration.ts": {
+    "report": 1,
+    "routing": 1
   },
   "cloud/src/issue-appended.ts": {
     "work": 2
@@ -64,9 +65,6 @@
   },
   "cloud/src/mcp-blocks.ts": {
     "cloud": 7
-  },
-  "cloud/src/mcp-feedback.ts": {
-    "report": 1
   },
   "cloud/src/mcp-memory.ts": {
     "memory": 8

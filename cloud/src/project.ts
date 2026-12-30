@@ -127,6 +127,7 @@ import {
   runCommand,
 } from "./issue-commands.ts";
 import { readIssue } from "./issue-read.ts";
+import { hosted } from "./hosted-registration.ts";
 import { feedbackBucketTake } from "./feedback-bucket.ts";
 import { feedbackBucketProject, isMcpOp, mcpProject } from "./mcp-read.ts";
 import { REPORT_ROUTE, REPORT_UNTIL, renderIssue } from "./report-app.ts";
@@ -918,7 +919,8 @@ const repliesTyped = (request: Request): boolean =>
   isStatePath(request) ||
   commandProject(request) !== undefined ||
   mcpProject(request) !== undefined ||
-  feedbackBucketProject(request) !== undefined;
+  (hosted.submission !== undefined &&
+    feedbackBucketProject(request) !== undefined);
 
 export interface ProjectOptions {
   readonly commandRateLimit?: CommandRateLimitOptions;
@@ -3449,7 +3451,10 @@ export class Project {
         return await this.#command(request);
       if (mcpProject(request) !== undefined)
         return await this.#mcpCommand(request);
-      if (feedbackBucketProject(request) !== undefined)
+      if (
+        hosted.submission !== undefined &&
+        feedbackBucketProject(request) !== undefined
+      )
         return await this.#feedbackBucket(request);
       // The Worker has already checked the admin token before it forwards these two routes.
       if (request.method === "POST" && route === "devices") {
