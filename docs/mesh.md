@@ -30,14 +30,29 @@ terminal outside an agent session. Check status with `forge mesh key`.
 Any agent can run `forge mesh tools off`. If settings are unreadable, off
 removes them. Add the server again before enabling it.
 
-**These commands only save settings for now.** Forge starts no program and
-sends no tool requests. Once remote use is available, enabling tools gives
-every paired device the full power of your OS account here. Forge is not a sandbox.
+**Enabling tools gives every paired device the power of your OS account.**
+The listener shares one server started in your home folder. Turning tools or
+mesh off, changing peers or breaking settings stops it and running calls.
+Access is checked every 100 ms and before dispatch. Unknown access means off.
 
-The device that runs a command will check it with Forge’s local guard, using
-its own home folder and operating system. Owners can add stricter rules.
-The guard catches ordinary mistakes and can miss hidden commands, encoded
-commands and commands built from variables.
+The answering device applies Forge’s local guard for Desktop Commander and
+any extra rules in `mesh-guard.json`. A block, approval request or failed
+check stops the call before input reaches the tool. The guard can miss
+disguised commands. Only pair devices you trust.
+
+## Ask another device to run a tool
+
+```sh
+forge mesh tools list desk --json
+forge mesh tools call desk list_sessions --arguments '{}' --json
+```
+
+List shows input schemas. Call accepts a JSON object. Check `answer.isError`
+and use the preview or saved file for large answers. Requests including
+headers are limited to 256 KiB. After 55 seconds a command may still run.
+Forge never retries. If the answer is lost, look up the call ID in the
+answering device’s `mesh-tools.jsonl`. It records caller, tool, rule and
+outcome without arguments or output. The server may keep its own history.
 
 ## Listen
 

@@ -7,6 +7,7 @@ import {
   createProcessPort,
   ProcessSpawnError,
 } from "../../src/adapters/process/index.ts";
+import * as toolServer from "../../src/assembly/tool-server.ts";
 import { open, type ToolServer } from "../../src/assembly/tool-server.ts";
 import { waitUntilGone } from "../node-fixtures/process/liveness.ts";
 
@@ -23,7 +24,12 @@ const program = Bun.which("node")!;
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), "tool-server-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 const env = { SystemRoot: process.env.SystemRoot ?? "" };
-const start = (adapter?: typeof port, mode = "", clock?: () => number) =>
+const start = (
+  adapter?: typeof port,
+  mode = "",
+  clock?: () => number,
+  startupMs?: number,
+) =>
   open(
     program,
     [join(import.meta.dirname, "tool-server.fixture.ts"), mode],
@@ -32,6 +38,7 @@ const start = (adapter?: typeof port, mode = "", clock?: () => number) =>
     adapter,
     clock,
     root,
+    startupMs,
   );
 async function usingServer(
   run: (
@@ -215,7 +222,9 @@ for (const [mode, message] of [
   ["silent", "startup timed out"],
 ] as const)
   test("startup rejects " + mode, async () => {
-    await expect(start(undefined, mode)).rejects.toThrow(message);
+    await expect(
+      start(undefined, mode, undefined, mode === "silent" ? 200 : undefined),
+    ).rejects.toThrow(message);
   });
 
 test("spaced pings receive empty results across multiple minutes", async () => {
@@ -288,3 +297,807 @@ test("an oversized result with only a nested id leaves both outcomes unknown", (
     for (const pending of calls)
       await expect(pending).rejects.toThrow("outcome unknown");
   }));
+
+test("owner close cancels pending calls and rejects writes to closed input", () =>
+  usingServer(async (call, server) => {
+    const held = call("hold").catch((e: unknown) => e);
+    await server.close();
+    expect(await held).toMatchObject({
+      error: { code: "INVOCATION_CANCELLED" },
+    });
+    expect(await call("count").catch((e: unknown) => e)).toMatchObject({
+      error: { code: "INVOCATION_CANCELLED" },
+    });
+  }));
+test("names and argument byte counts are checked before writing", () =>
+  usingServer(async (call, server) => {
+    for (const name of ["", "x".repeat(129), "no\n", "x\u0085"])
+      await expect(call(name)).rejects.toThrow("invalid tool");
+    await expect(
+      server.call(
+        "count",
+        { value: "\u00e9".repeat(131072) },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("256 KiB");
+    expect((await call("count")).count).toBe(1);
+  }));
+
+import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { homedir } from "node:os";
+import { agentSession } from "../../src/assembly/identity.ts";
+import { readFileSync, writeFileSync } from "node:fs";
+import * as io from "../../src/adapters/fs/durable-io.ts";
+import { answerTools } from "../../src/assembly/mesh-tools.ts";
+import { askTools, toolsPrefix } from "../../src/assembly/mesh-tool-request.ts";
+import {
+  writeMeshNodeConfig,
+  writeMeshTools,
+} from "../../src/assembly/mesh-config.ts";
+
+function answering(
+  mode = "fixture",
+  name = "fixture",
+  clock?: () => number,
+  options?: { args?: readonly string[]; callMs?: number; startupMs?: number },
+) {
+  const folder = join(root, randomUUID());
+  const { publicKey } = generateKeyPairSync("ed25519");
+  const peer = { nodeId: "caller", role: "worker" as const, publicKey };
+  const entry = {
+    nodeId: "caller",
+    role: "worker",
+    publicKeyPem: publicKey.export({ format: "pem", type: "spki" }),
+  };
+  const config = {
+    v: 1,
+    enabled: true,
+    nodeId: "desk",
+    role: "hub",
+    peers: [entry],
+  };
+  writeMeshNodeConfig(folder, config);
+  const settings = {
+    program,
+    name,
+    args: [
+      join(import.meta.dirname, "tool-server.fixture.ts"),
+      mode,
+      ...(options?.args ?? []),
+    ],
+  };
+  const server = answerTools(
+    folder,
+    clock,
+    options?.callMs,
+    options?.startupMs,
+  );
+  const access = (on: boolean) => writeMeshTools(folder, settings, on);
+  async function ask(tool?: string, args: object = {}, caller = peer) {
+    const id = randomUUID();
+    const bytes = Buffer.from(
+      toolsPrefix + JSON.stringify({ id, tool, arguments: args }),
+    );
+    const reply = JSON.parse(
+      Buffer.from(
+        await server.handle(bytes, caller, new AbortController().signal),
+      ).toString(),
+    ) as {
+      id: string;
+      result?: Record<string, unknown>;
+      error?: string;
+      code?: string;
+      warning?: string;
+    };
+    expect(reply.id).toBe(id);
+    return reply;
+  }
+  return {
+    folder,
+    ask,
+    access,
+    config,
+    peer,
+    handle: server.handle,
+    close: () => server.close(),
+  };
+}
+test("mesh calls require live pairing and opt-in, share state and record only metadata", async () => {
+  const d = answering();
+  try {
+    expect((await d.ask()).error).toContain("off");
+    d.access(true);
+    expect(
+      (await d.ask("count", {}, { ...d.peer, nodeId: "stranger" })).error,
+    ).toContain("unpaired");
+    expect((await d.ask()).result?.tools).toHaveLength(2);
+    expect((await d.ask("context")).result).toMatchObject({
+      agent: "1",
+      device: false,
+      ssh: false,
+      cwd: homedir(),
+    });
+    expect(
+      agentSession({
+        FORGE_AGENT: String((await d.ask("context")).result?.agent),
+      }),
+    ).toBe(true);
+    const first = await d.ask("count", { body: "private-input" });
+    expect(first.result?.count).toBe(1);
+    expect((await d.ask("count")).result?.count).toBe(2);
+    const log = readFileSync(join(d.folder, "mesh-tools.jsonl"), "utf8");
+    expect(log.trim().split("\n")).toHaveLength(8);
+    expect(log.split(first.id)).toHaveLength(3);
+    expect(log).not.toMatch(/private-input|pid|cancellations/);
+  } finally {
+    await d.close();
+  }
+});
+for (const mode of ["off", "revoke", "broken", "disabled"])
+  test(mode + " stops an active tool server", async () => {
+    const d = answering();
+    try {
+      d.access(true);
+      const pid = (await d.ask("count")).result?.pid as number;
+      const held = d.ask("hold");
+      await Bun.sleep(50);
+      if (mode === "off") d.access(false);
+      if (mode === "broken")
+        writeFileSync(join(d.folder, "mesh-tools.json"), "{");
+      if (mode === "revoke")
+        writeMeshNodeConfig(d.folder, { ...d.config, peers: [] });
+      if (mode === "disabled")
+        writeMeshNodeConfig(d.folder, { ...d.config, enabled: false });
+      expect((await held).code).toBe("INVOCATION_CANCELLED");
+      expect(await waitUntilGone([pid])).toBe(true);
+      expect((await d.ask()).error).toBeDefined();
+    } finally {
+      await d.close();
+    }
+  });
+for (const reported of [true, false])
+  test(
+    "desktop guard applies by " +
+      (reported ? "reported" : "configured") +
+      " name",
+    async () => {
+      const dc = "desktop-commander";
+      const d = answering(reported ? dc : "fixture", reported ? "alias" : dc);
+      try {
+        d.access(true);
+        for (const [tool, fields] of [
+          ["set_config_value", {}],
+          ["start_process", { command: 1 }],
+          ["read_file", { path: join(d.folder, "file") }],
+        ] as const)
+          expect((await d.ask(tool, fields)).error).toContain("block");
+      } finally {
+        await d.close();
+      }
+    },
+  );
+
+test("unflushed input stays bounded even when replies release pending slots", async () => {
+  const server = await start({
+    ...port,
+    run(program, args, options) {
+      const converse = options.converse!;
+      return port.run(program, args, {
+        ...options,
+        converse(input) {
+          converse({
+            write(text) {
+              input.write(text);
+            },
+            end() {
+              input.end();
+            },
+          });
+        },
+      });
+    },
+  });
+  try {
+    const send = () =>
+      server.call(
+        "count",
+        { text: "x".repeat(260000) },
+        new AbortController().signal,
+      );
+    for (let i = 0; i < 8; i++) expect((await send()).count).toBe(i + 1);
+    await expect(send()).rejects.toThrow("queue full");
+  } finally {
+    await server.close();
+  }
+});
+test("local rules refuse approval and malformed rules before a tool sees input", async () => {
+  const d = answering();
+  try {
+    d.access(true);
+    const path = join(d.folder, "mesh-guard.json");
+    writeFileSync(
+      path,
+      JSON.stringify([
+        {
+          field: "any",
+          words: ["hold"],
+          result: "require_approval",
+          message: "ask first",
+        },
+      ]),
+      { mode: 0o600 },
+    );
+    expect((await d.ask("count", { text: "hold" })).error).toContain(
+      "require_approval",
+    );
+    writeFileSync(path, "{");
+    expect((await d.ask("count")).error).toContain("mesh-guard.json");
+    writeFileSync(
+      path,
+      '[{"field":"any","words":["secretword"],"words":["other"],"result":"block","message":"blocked"}]',
+    );
+    expect((await d.ask("count", { text: "secretword" })).error).toContain(
+      "mesh-guard.json",
+    );
+    writeFileSync(path, "[]");
+    expect((await d.ask("count")).result?.count).toBe(1);
+  } finally {
+    await d.close();
+  }
+});
+
+test.if(process.platform === "linux")(
+  "Bun launcher ignores the working directory environment file",
+  async () => {
+    const cwd = join(root, randomUUID());
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(cwd);
+    writeFileSync(join(cwd, ".env"), "FORGE_TEST_PRIVATE_MARKER=present\n");
+    const server = await start({
+      ...port,
+      run(program, args, options) {
+        return port.run(program, args, { ...options, cwd });
+      },
+    });
+    try {
+      expect(
+        await server.call("environment", {}, new AbortController().signal),
+      ).toEqual({ inherited: false });
+    } finally {
+      await server.close();
+    }
+  },
+);
+
+test("a timed out start_process call names list_sessions", async () => {
+  let ticks = 0;
+  let armed = false;
+  const d = answering("fixture", "fixture", () =>
+    armed ? (ticks++ < 3 ? 0 : 55000) : 0,
+  );
+  try {
+    d.access(true);
+    await d.ask();
+    armed = true;
+    expect(
+      await d.ask("start_process", { command: "echo hello" }),
+    ).toMatchObject({
+      code: "INVOCATION_TIMEOUT",
+      error: expect.stringContaining("list_sessions") as string,
+    });
+  } finally {
+    await d.close();
+  }
+});
+
+async function waitForPids(file: string) {
+  for (let i = 0; i < 100; i++) {
+    try {
+      const pids = readFileSync(file, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map(Number);
+      if (pids.length) return pids;
+    } catch {
+      await Bun.sleep(20);
+    }
+  }
+  throw new Error("fixture did not record a pid");
+}
+
+test("slow start returns still starting and the second call reuses the same process", async () => {
+  const pidFile = join(root, randomUUID() + ".pids");
+  const d = answering("fixture", "fixture", undefined, {
+    args: ["350", pidFile],
+    callMs: 100,
+    startupMs: 3000,
+  });
+  try {
+    d.access(true);
+    const first = await d.ask("count");
+    expect(first.error).toContain("still starting");
+    expect(first.error).toContain("Nothing was sent");
+    expect(first.error).toContain("safe to ask again");
+    expect(first.error).not.toContain("result unknown");
+    const pids = await waitForPids(pidFile);
+    expect(pids).toHaveLength(1);
+    let second = await d.ask("count");
+    for (let i = 0; i < 40 && second.error?.includes("still starting"); i++)
+      second = await d.ask("count");
+    expect(second.result?.count).toBe(1);
+    expect(second.result?.pid).toBe(pids[0]);
+    expect(await waitForPids(pidFile)).toEqual(pids);
+    await d.close();
+    expect(await waitUntilGone(pids)).toBe(true);
+  } finally {
+    await d.close();
+  }
+});
+
+test("a server that never gets ready is ended at the total startup limit", async () => {
+  const pidFile = join(root, randomUUID() + ".pids");
+  const d = answering("silent", "fixture", undefined, {
+    args: ["0", pidFile],
+    callMs: 120,
+    startupMs: 1200,
+  });
+  try {
+    d.access(true);
+    const first = await d.ask("count");
+    expect(first.error).toContain("still starting");
+    expect(first.error).toContain("Nothing was sent");
+    expect(first.error).not.toContain("result unknown");
+    const pids = await waitForPids(pidFile);
+    expect(pids).toHaveLength(1);
+    expect(await waitUntilGone(pids)).toBe(true);
+  } finally {
+    await d.close();
+  }
+});
+
+test("a caller waiting through the total startup limit gets startup timed out", async () => {
+  const pidFile = join(root, randomUUID() + ".pids");
+  const d = answering("silent", "fixture", undefined, {
+    args: ["0", pidFile],
+    callMs: 3000,
+    startupMs: 800,
+  });
+  try {
+    d.access(true);
+    const pending = d.ask("count");
+    const pids = await waitForPids(pidFile);
+    const reply = await pending;
+    expect(reply.code).toBe("INVOCATION_TIMEOUT");
+    expect(reply.error).toContain("startup timed out");
+    expect(await waitUntilGone(pids)).toBe(true);
+  } finally {
+    await d.close();
+  }
+});
+
+for (const mode of [
+  "off",
+  "revoke",
+  "disabled",
+  "changed",
+  "broken",
+  "close",
+] as const)
+  test(mode + " stops a tool server during startup", async () => {
+    const pidFile = join(root, randomUUID() + ".pids");
+    const d = answering("fixture", "fixture", undefined, {
+      args: ["3000", pidFile],
+      callMs: 4000,
+      startupMs: 5000,
+    });
+    try {
+      d.access(true);
+      const pending = d.ask("count");
+      const pids = await waitForPids(pidFile);
+      if (mode === "off") d.access(false);
+      if (mode === "revoke")
+        writeMeshNodeConfig(d.folder, { ...d.config, peers: [] });
+      if (mode === "disabled")
+        writeMeshNodeConfig(d.folder, { ...d.config, enabled: false });
+      if (mode === "changed")
+        writeMeshTools(
+          d.folder,
+          {
+            program,
+            name: "other",
+            args: [join(import.meta.dirname, "tool-server.fixture.ts")],
+          },
+          true,
+        );
+      if (mode === "broken")
+        writeFileSync(join(d.folder, "mesh-tools.json"), "{");
+      if (mode === "close") await d.close();
+      expect((await pending).code).toBe("INVOCATION_CANCELLED");
+      expect(await waitUntilGone(pids)).toBe(true);
+    } finally {
+      await d.close();
+    }
+  });
+
+test("two callers during one start share a single process", async () => {
+  const pidFile = join(root, randomUUID() + ".pids");
+  const d = answering("fixture", "fixture", undefined, {
+    args: ["250", pidFile],
+    callMs: 3000,
+    startupMs: 5000,
+  });
+  try {
+    d.access(true);
+    const [a, b] = await Promise.all([d.ask("count"), d.ask("count")]);
+    expect([a.result?.count, b.result?.count].sort()).toEqual([1, 2]);
+    const pids = await waitForPids(pidFile);
+    expect(pids).toHaveLength(1);
+    await d.close();
+    expect(await waitUntilGone(pids)).toBe(true);
+  } finally {
+    await d.close();
+  }
+});
+
+for (const outcome of ["ok", "error", "timeout"] as const)
+  test(
+    "outcome log failure keeps " +
+      outcome +
+      " result with one write attempt and a short warning",
+    async () => {
+      let ticks = 0;
+      let armed = false;
+      const d = answering("fixture", "fixture", () =>
+        armed ? (ticks++ < 3 ? 0 : 55000) : 0,
+      );
+      const write = io.writePrivateTextAtomic;
+      let writes = 0;
+      const spy = spyOn(io, "writePrivateTextAtomic").mockImplementation(
+        (...args) => {
+          if (args[0].endsWith("mesh-tools.jsonl") && ++writes >= 2)
+            throw new Error("ENOSPC: " + d.folder);
+          return write(...args);
+        },
+      );
+      try {
+        d.access(true);
+        await d.ask();
+        if (outcome === "timeout") armed = true;
+        const tool =
+          outcome === "error"
+            ? "tool-error"
+            : outcome === "timeout"
+              ? "start_process"
+              : "count";
+        const reply = await d.ask(tool, {});
+        expect(writes).toBe(2);
+        expect(reply.warning).toMatch(/could not record/i);
+        expect(reply.warning).not.toContain(d.folder);
+        if (outcome === "ok") {
+          expect(reply.error).toBeUndefined();
+          expect(reply.result?.count).toBe(1);
+        } else if (outcome === "error") {
+          expect(reply.error).toBeUndefined();
+          expect(reply.result?.isError).toBe(true);
+        } else {
+          expect(reply.code).toBe("INVOCATION_TIMEOUT");
+          expect(reply.error).toContain("list_sessions");
+        }
+        const warnings: { code: string; message: string }[] = [];
+        const connect = async (
+          _device: string,
+          _signal: AbortSignal,
+          use: (channel: {
+            exchange: (request: Uint8Array) => Promise<Uint8Array>;
+          }) => Promise<Uint8Array>,
+        ) =>
+          use({
+            exchange: (request) => {
+              const { id } = JSON.parse(
+                Buffer.from(request).subarray(toolsPrefix.length).toString(),
+              ) as { id: string };
+              return Promise.resolve(
+                Buffer.from(JSON.stringify({ ...reply, id })),
+              );
+            },
+          });
+        if (outcome === "timeout") {
+          const failure = await askTools(
+            connect as Parameters<typeof askTools>[0],
+            "desk",
+            tool,
+            {},
+            new AbortController().signal,
+          ).catch((cause: unknown) => cause);
+          expect(failure).toMatchObject({
+            error: {
+              code: "INVOCATION_TIMEOUT",
+              message: expect.stringMatching(/could not record/i) as string,
+            },
+          });
+        } else {
+          const answer = await askTools(
+            connect as Parameters<typeof askTools>[0],
+            "desk",
+            tool,
+            {},
+            new AbortController().signal,
+            (warning) => warnings.push(warning),
+          );
+          expect(answer).toMatchObject({ answer: reply.result });
+          expect(warnings).toHaveLength(1);
+          expect(warnings[0]?.message).toMatch(/could not record/i);
+          expect(warnings[0]?.message).not.toContain(d.folder);
+        }
+      } finally {
+        spy.mockRestore();
+        await d.close();
+      }
+    },
+  );
+
+test("unwritable log before a call sends nothing and fails", async () => {
+  const d = answering();
+  const write = io.writePrivateTextAtomic;
+  let block = true;
+  let writes = 0;
+  const spy = spyOn(io, "writePrivateTextAtomic").mockImplementation(
+    (...args) => {
+      if (block && args[0].endsWith("mesh-tools.jsonl")) {
+        writes++;
+        throw new Error("ENOSPC");
+      }
+      return write(...args);
+    },
+  );
+  try {
+    d.access(true);
+    const failed = await d.ask("count");
+    expect(failed.code).toBe("UNAVAILABLE");
+    expect(failed.error).toContain("Nothing was sent");
+    expect(failed.error).not.toMatch(/result unknown/i);
+    expect(writes).toBe(1);
+    const connect = async (
+      _device: string,
+      _signal: AbortSignal,
+      use: (channel: {
+        exchange: (request: Uint8Array) => Promise<Uint8Array>;
+      }) => Promise<Uint8Array>,
+    ) =>
+      use({
+        exchange: (request) => {
+          const { id } = JSON.parse(
+            Buffer.from(request).subarray(toolsPrefix.length).toString(),
+          ) as { id: string };
+          return Promise.resolve(
+            Buffer.from(JSON.stringify({ ...failed, id })),
+          );
+        },
+      });
+    const refused = await askTools(
+      connect as Parameters<typeof askTools>[0],
+      "desk",
+      "count",
+      {},
+      new AbortController().signal,
+    ).catch((cause: unknown) => cause);
+    expect(refused).toMatchObject({
+      error: {
+        code: "UNAVAILABLE",
+        message: expect.stringContaining("Nothing was sent") as string,
+      },
+    });
+    expect(
+      String((refused as { error?: { message?: string } }).error?.message),
+    ).not.toMatch(/result unknown/i);
+    block = false;
+    expect((await d.ask("count")).result?.count).toBe(1);
+  } finally {
+    spy.mockRestore();
+    await d.close();
+  }
+});
+
+function failingPort() {
+  const failure = new ProcessSpawnError("TREE_KILL_FAILED", "still running");
+  const state = { starts: 0, failure };
+  const fakePort: typeof port = {
+    ...port,
+    async run(...args) {
+      state.starts++;
+      await port.run(...args);
+      throw failure;
+    },
+  };
+  const realOpen = toolServer.open;
+  const spy = spyOn(toolServer, "open").mockImplementation(
+    (prog, args, env, signal, _p, clock, deviceRoot, startupMs) =>
+      realOpen(prog, args, env, signal, fakePort, clock, deviceRoot, startupMs),
+  );
+  return { state, spy };
+}
+
+test("tree kill failure rejects shutdown and refuses to start a new program", async () => {
+  const { state, spy } = failingPort();
+  const d = answering();
+  try {
+    d.access(true);
+    expect((await d.ask("count")).result?.count).toBe(1);
+    await expect(d.close()).rejects.toBe(state.failure);
+    expect((await d.ask("count")).error).toMatch(/may still be running/i);
+    expect(state.starts).toBe(1);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("tree kill failure during tools off warns the caller and refuses a restart", async () => {
+  const { state, spy } = failingPort();
+  const d = answering();
+  try {
+    d.access(true);
+    await d.ask("count");
+    const held = d.ask("hold");
+    await Bun.sleep(50);
+    d.access(false);
+    const reply = await held;
+    expect(reply.code).toBe("INVOCATION_CANCELLED");
+    expect(reply.error).toMatch(/may still be running/i);
+    expect(reply.error).not.toMatch(/have ended/i);
+    d.access(true);
+    expect((await d.ask("count")).error).toMatch(/may still be running/i);
+    expect(state.starts).toBe(1);
+    await expect(d.close()).rejects.toBe(state.failure);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("tree kill failure during startup rejects shutdown and refuses a restart", async () => {
+  const pidFile = join(root, randomUUID() + ".pids");
+  const { state, spy } = failingPort();
+  const d = answering("fixture", "fixture", undefined, {
+    args: ["3000", pidFile],
+    callMs: 4000,
+    startupMs: 5000,
+  });
+  try {
+    d.access(true);
+    const pending = d.ask("count");
+    await waitForPids(pidFile);
+    d.access(false);
+    const reply = await pending;
+    expect(reply.error).toMatch(/may still be running/i);
+    expect(reply.error).not.toMatch(/have ended/i);
+    d.access(true);
+    expect((await d.ask("count")).error).toMatch(/may still be running/i);
+    expect(state.starts).toBe(1);
+    await expect(d.close()).rejects.toBe(state.failure);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("tree kill failure on startup timeout warns the caller and refuses a restart", async () => {
+  const pidFile = join(root, randomUUID() + ".pids");
+  const { state, spy } = failingPort();
+  const d = answering("silent", "fixture", undefined, {
+    args: ["0", pidFile],
+    callMs: 3000,
+    startupMs: 300,
+  });
+  try {
+    d.access(true);
+    const pending = d.ask("count");
+    await waitForPids(pidFile);
+    const reply = await pending;
+    expect(reply.error).toMatch(/may still be running/i);
+    expect((await d.ask("count")).error).toMatch(/may still be running/i);
+    expect(state.starts).toBe(1);
+    await expect(d.close()).rejects.toBe(state.failure);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("a 110000-value result arrives whole through askTools", async () => {
+  const d = answering();
+  try {
+    d.access(true);
+    const reply = await d.ask("wide");
+    expect((reply.result?.data as unknown[]).length).toBe(110000);
+    const connect = async (
+      _device: string,
+      _signal: AbortSignal,
+      use: (channel: {
+        exchange: (request: Uint8Array) => Promise<Uint8Array>;
+      }) => Promise<Uint8Array>,
+    ) =>
+      use({
+        exchange: (request) => {
+          const { id } = JSON.parse(
+            Buffer.from(request).subarray(toolsPrefix.length).toString(),
+          ) as { id: string };
+          return Promise.resolve(Buffer.from(JSON.stringify({ ...reply, id })));
+        },
+      });
+    const received = (await askTools(
+      connect as Parameters<typeof askTools>[0],
+      "desk",
+      "wide",
+      {},
+      new AbortController().signal,
+    )) as { answer: { data: number[] } };
+    expect(received.answer.data).toHaveLength(110000);
+    expect(received.answer.data[109999]).toBe(0);
+  } finally {
+    await d.close();
+  }
+});
+
+test("one node over the result budget is refused on the answering side", () =>
+  usingServer(async (call) => {
+    const result = call("nodes-over");
+    await result.catch(() => undefined);
+    await expect(result).rejects.toThrow(
+      /tool did run but its answer exceeds.*maxNodes/,
+    );
+  }));
+
+test("own exit with failed tree end tells the pending call it may still run", async () => {
+  const { state, spy } = failingPort();
+  const d = answering();
+  try {
+    d.access(true);
+    await d.ask("count");
+    const held = d.ask("hold");
+    await Bun.sleep(50);
+    const crashed = d.ask("crash");
+    const [first, second] = await Promise.all([held, crashed]);
+    expect(first.error).toMatch(/may still be running/i);
+    expect(first.error).not.toMatch(/commands are gone/i);
+    expect(second.error).toMatch(/may still be running/i);
+    expect((await d.ask("count")).error).toMatch(/may still be running/i);
+    expect(state.starts).toBe(1);
+    await expect(d.close()).rejects.toBe(state.failure);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("clean own exit still tells the pending call commands are gone", async () => {
+  const d = answering();
+  try {
+    d.access(true);
+    await d.ask("count");
+    const held = d.ask("hold");
+    await Bun.sleep(50);
+    const crashed = d.ask("crash");
+    const [first] = await Promise.all([held, crashed]);
+    expect(first.error).toContain("Running commands are gone.");
+    expect(first.error).not.toMatch(/may still be running/i);
+  } finally {
+    await d.close();
+  }
+});
+
+test("connection lost before launch or call while access is on reports lost", async () => {
+  const d = answering();
+  try {
+    d.access(true);
+    const dropped = new AbortController();
+    dropped.abort();
+    const id = randomUUID();
+    const bytes = Buffer.from(
+      toolsPrefix + JSON.stringify({ id, tool: "count", arguments: {} }),
+    );
+    const reply = JSON.parse(
+      Buffer.from(await d.handle(bytes, d.peer, dropped.signal)).toString(),
+    ) as { error?: string };
+    expect(reply.error).toContain("Connection lost before sending.");
+    expect(reply.error).not.toContain("Tool access stopped");
+  } finally {
+    await d.close();
+  }
+});

@@ -185,6 +185,32 @@
       "callers": ["human"],
       "stability": "experimental",
       "cli": "join"
+    },
+    "mesh.tools-list": {
+      "args": ["name"],
+      "input": "schemas/status-input.json",
+      "output": "schemas/tools-list-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 90000,
+      "effects": ["external:network", "external:process"],
+      "idempotent": false,
+      "callers": ["human", "agent"],
+      "stability": "experimental",
+      "cli": "mesh.tools.list"
+    },
+    "mesh.tools-call": {
+      "args": ["name", "tool"],
+      "input": "schemas/tools-call.json",
+      "output": "schemas/tools-call-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 90000,
+      "effects": ["external:network", "external:process"],
+      "idempotent": false,
+      "callers": ["human", "agent"],
+      "stability": "experimental",
+      "cli": "mesh.tools.call"
     }
   },
   "docs": "docs.json"
