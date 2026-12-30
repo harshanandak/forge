@@ -30,7 +30,7 @@ import {
   watch,
   writeFileSync,
 } from "node:fs";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   basename,
   dirname,
@@ -867,40 +867,3 @@ export const folderGone = (path: string): boolean =>
 
 export const readFileChunks = (path: string): AsyncIterable<Buffer> =>
   createReadStream(path);
-
-export function discardCheckout(
-  root: string,
-  path: string,
-  old: string,
-  next: string,
-): void {
-  const file = join(
-    resolveIn(root, dirname(path).split(sep).join("/"), "refuse-all"),
-    basename(path),
-  );
-  const stat = lstatSync(file, { throwIfNoEntry: false });
-  if (!stat || stat.isDirectory()) return;
-  const hash = (name: string) => {
-    const data = stat.isSymbolicLink()
-      ? readlinkSync(name, { encoding: "buffer" })
-      : readFileSync(name);
-    return createHash(next.length === 40 ? "sha1" : "sha256")
-      .update(`blob ${data.length}\0`)
-      .update(data)
-      .digest("hex");
-  };
-  if (!stat.isFile() && !stat.isSymbolicLink()) throw new Error(path);
-  const id = hash(file);
-  if (id === old && id !== next) return;
-  if (id !== next) throw new Error(path);
-  const held = join(dirname(file), randomUUID());
-  renameSync(file, held);
-  try {
-    if (hash(held) !== next) throw new Error(path);
-    unlinkSync(held);
-  } catch (error) {
-    linkSync(held, file);
-    unlinkSync(held);
-    throw error;
-  }
-}

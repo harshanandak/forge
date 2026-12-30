@@ -257,6 +257,7 @@ export interface Settle {
 }
 
 export interface Mutation extends Settle {
+  readonly returnInterrupted?: boolean;
   readonly args: readonly string[];
   readonly signal?: AbortSignal | undefined;
   readonly delivery?: { readonly unstarted: Extra; readonly started: Extra };
@@ -384,7 +385,8 @@ export async function runMutation(
   const result = await git
     .run(mutation.step, mutation.args)
     .catch(() => undefined);
-  if (result !== undefined && !wasInterrupted(result)) return result;
+  if (result && (mutation.returnInterrupted || !wasInterrupted(result)))
+    return result;
   throw await interruptedHead(probe, mutation, mutation.delivery?.started);
 }
 

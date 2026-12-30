@@ -1,4 +1,4 @@
-import * as recovery from "../../../src/assembly/agent-config/undo.ts";
+import * as sync from "../../../src/assembly/agent-config/git-sync.ts";
 import { spawn } from "node:child_process";
 import { pipeline } from "node:stream/promises";
 import { generateKeyPairSync } from "node:crypto";
@@ -11,7 +11,6 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
-  symlinkSync,
   truncateSync,
   writeFileSync,
 } from "node:fs";
@@ -243,6 +242,7 @@ async function makeWorld(folder = "", tracked?: string) {
     op: "setup.init" | "setup.pull",
     input: Record<string, unknown> = {},
     caller: "human" | "agent" = "human",
+    signal?: AbortSignal,
   ) => {
     try {
       return await setupOps.get(op)!(
@@ -266,7 +266,7 @@ async function makeWorld(folder = "", tracked?: string) {
           deviceRoot: laptopDevice,
           attendedApproval: approve,
         },
-        undefined,
+        signal,
       );
     } catch (error) {
       if (error instanceof ForgeFailure)
@@ -1191,7 +1191,7 @@ for (const kind of ["ignored", "untracked"]) {
 for (const from of ["desk", undefined]) {
   for (const long of [false, true]) {
     test.skipIf(long && process.platform !== "win32")(
-      `failed checkout restores settings via ${from ?? "git"} (long path ${long})`,
+      `failed checkout reports state via ${from ?? "git"} (long path ${long})`,
       async () => {
         const w = await makeWorld();
         using _home = spyOn(os, "homedir").mockReturnValue(w.laptopHome);
@@ -1213,16 +1213,57 @@ for (const from of ["desk", undefined]) {
           w.commitDesk("Changed.\n", "change");
           if (!from) desk("push", "origin", "main");
           const before = w.stateOf();
-          if (!long) writeFileSync(lock, "");
+          const file = (name: string) => readFileSync(join(w.laptopRepo, name));
+          const snapshot = () => [
+            file(".git/index"),
+            file("aaa.md"),
+            file(BEHAVIOR),
+            file("mine.md"),
+            file("ignored.md"),
+          ];
+          let stopped: ReturnType<typeof snapshot> = [];
+          const run = sync.runMutation;
+          using _merge = spyOn(sync, "runMutation").mockImplementation(
+            async (...args) => {
+              writeText(join(w.laptopRepo, "mine.md"), "staged");
+              local("add", "mine.md");
+              writeText(
+                join(w.laptopRepo, ".git/info/exclude"),
+                "ignored.md\n",
+              );
+              writeText(join(w.laptopRepo, "ignored.md"), "local");
+              writeFileSync(lock, "");
+              const result = await run(...args);
+              rmSync(lock);
+              stopped = snapshot();
+              return result;
+            },
+          );
           const failed = await w.runSetup("setup.pull", options);
-          if (!long) rmSync(lock);
-          expect(failed.ok).toBe(false);
-          expect(local("status", "--porcelain")).toBe("");
+          expect(failed).toMatchObject({
+            ok: false,
+            error: { code: "INPUT_CONFLICT" },
+          });
+          const message = !failed.ok ? failed.error.message : "";
+          expect(message).toContain(long ? "too long" : "stopped part way");
+          expect(message).not.toContain("Nothing changed.");
+          if (!long) {
+            expect(message).toContain("aaa.md");
+            expect(message).toContain(BEHAVIOR);
+            expect(message).not.toContain("mine.md");
+            expect(message).toContain("git restore");
+            expect(snapshot()).toEqual(stopped);
+          } else {
+            expect(_merge).not.toHaveBeenCalled();
+            expect(message).toContain("b".repeat(120));
+            expect(local("status", "--porcelain")).toBe("");
+            expect(existsSync(join(w.laptopRepo, "notes"))).toBe(false);
+          }
           expect(w.stateOf().head).toBe(before.head);
           expect(w.stateOf().device).toEqual(before.device);
-          expect(existsSync(join(w.laptopRepo, "notes"))).toBe(false);
-          expect(JSON.stringify(failed)).toContain("Nothing changed");
-          if (long) local("config", "core.longpaths", "true");
+          if (!long) return;
+          _merge.mockRestore();
+          local("config", "core.longpaths", "true");
           expect(await w.runSetup("setup.pull", options)).toMatchObject({
             ok: true,
           });
@@ -1231,112 +1272,60 @@ for (const from of ["desk", undefined]) {
           w.cleanup();
         }
       },
-      180000,
+      30_000,
     );
   }
 }
 
-for (const wasLink of [false, true]) {
-  test.skipIf(process.platform !== "linux")(
-    `failed merge restores a ${wasLink ? "link" : "file"} after a type change`,
-    async () => {
-      const w = await makeWorld();
-      try {
-        const local = (...args: string[]) => git(w.laptopRepo, w.gitHome, args);
-        const path = join(w.laptopRepo, "aaa");
-        const replace = (link: boolean) => {
-          rmSync(path, { force: true });
-          if (link) symlinkSync(BEHAVIOR, path);
-          else writeFileSync(path, "regular");
-          local("add", "aaa");
-        };
-        replace(wasLink);
-        local("commit", "-m", "original");
-        const before = local("rev-parse", "HEAD").trim();
-        replace(!wasLink);
-        const blob = local("rev-parse", "HEAD:agent-config.yaml").trim();
-        local(
-          "update-index",
-          "--add",
-          "--cacheinfo",
-          "100644",
-          blob,
-          "zzz/" + "z".repeat(256),
-        );
-        local("commit", "-m", "type change and oversized name");
-        const target = local("rev-parse", "HEAD").trim();
-        local("reset", "--hard", before);
-        const undo = await recovery.prepareUndo(w.laptopRepo, before, target);
-        expect(() => local("merge", "--ff-only", target)).toThrow();
-        expect(lstatSync(path).isSymbolicLink()).toBe(!wasLink);
-        await undo();
-        expect(lstatSync(path).isSymbolicLink()).toBe(wasLink);
-        expect(local("status", "--porcelain")).toBe("");
-      } finally {
-        w.cleanup();
-      }
-    },
-    60_000,
-  );
-}
-
-test("a concurrent file survives failed checkout recovery", async () => {
-  const w = await makeWorld();
-  try {
-    writeText(join(w.deskRepo, "aaa.md"), "incoming");
-    const target = w.commitDesk("Changed.\n", "change");
-    git(w.laptopRepo, w.gitHome, ["fetch", w.deskRepo, "main"]);
-    const { prepareUndo } =
-      await import("../../../src/assembly/agent-config/undo.ts");
-    const undo = await prepareUndo(w.laptopRepo, w.seedSha, target);
-    const file = join(w.laptopRepo, "aaa.md");
-    writeText(file, "mine");
-    expect(await undo()).toContain("aaa.md");
-    expect(readFileSync(file, "utf8")).toBe("mine");
-  } finally {
-    w.cleanup();
-  }
-});
-
-for (const mode of ["diverged", "git", "device"]) {
-  test(`refused ${mode} pull keeps ignored file matching incoming bytes`, async () => {
+for (const reason of ["failed", "timed out", "was cancelled", "unknown"]) {
+  test(`failed merge reports checkout state (${reason})`, async () => {
     const w = await makeWorld();
     using _home = spyOn(os, "homedir").mockReturnValue(w.laptopHome);
-    const stop = await w.startServer();
     try {
       expect((await w.runSetup("setup.init")).ok).toBe(true);
-      if (mode === "diverged")
-        git(w.laptopRepo, w.gitHome, [
-          "commit",
-          "--allow-empty",
-          "-m",
-          "local",
-        ]);
-      writeText(join(w.deskRepo, "notes.md"), "incoming");
-      w.commitDesk("Changed.\n", "add notes");
-      if (mode !== "device")
-        git(w.deskRepo, w.gitHome, ["push", "origin", "main"]);
-      writeText(join(w.laptopRepo, ".git/info/exclude"), "notes.md\n");
-      const file = join(w.laptopRepo, "notes.md");
-      const prepare = recovery.prepareUndo;
-      using _prepare = spyOn(recovery, "prepareUndo").mockImplementation(
-        (...args) => {
-          if (mode === "device") writeText(file, "incoming");
-          return prepare(...args);
+      w.commitDesk("Changed.\n", "change");
+      git(w.deskRepo, w.gitHome, ["push", "origin", "main"]);
+      const controller = new AbortController();
+      const run = sync.runMutation;
+      using head = spyOn(sync, "commitSha");
+      using _merge = spyOn(sync, "runMutation").mockImplementation(
+        (runner, probe, mutation) => {
+          writeFileSync(join(w.laptopRepo, ".git/index.lock"), "");
+          return run(
+            {
+              run: async (...args) => {
+                const result = await runner.run(...args);
+                if (reason === "unknown")
+                  head.mockRejectedValueOnce(new Error("unreadable"));
+                if (reason === "was cancelled") {
+                  controller.abort();
+                  return { ...result, exitCode: null };
+                }
+                return { ...result, timedOut: reason === "timed out" };
+              },
+            },
+            probe,
+            mutation,
+          );
         },
       );
-      if (mode !== "device") writeText(file, "incoming");
-      const before = w.stateOf();
-      const result = await w.runSetup("setup.pull", {
-        ...(mode === "device" ? { from: "desk", apply: true } : {}),
+      const failed = await w.runSetup(
+        "setup.pull",
+        {},
+        "human",
+        controller.signal,
+      );
+      expect(failed).toMatchObject({
+        ok: false,
+        error: { code: "INPUT_CONFLICT" },
       });
-      expect(_prepare).toHaveBeenCalledTimes(1);
-      expect(result.ok).toBe(false);
-      expect(readFileSync(file, "utf8")).toBe("incoming");
-      expect(w.stateOf().head).toBe(before.head);
+      expect(!failed.ok && failed.error.message).toBe(
+        reason === "unknown"
+          ? "Fast-forward merge failed. The checkout state is unknown. Check git status before retrying."
+          : `Fast-forward merge ${reason}. Nothing changed.`,
+      );
     } finally {
-      await stop();
       w.cleanup();
     }
-  }, 60_000);
+  }, 30_000);
 }

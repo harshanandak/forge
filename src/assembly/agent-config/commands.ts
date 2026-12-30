@@ -1,4 +1,3 @@
-import { prepareUndo } from "./undo.ts";
 import {
   sessionStart,
   preToolUse,
@@ -105,6 +104,7 @@ import {
   stepFailure,
   treeOf,
   unstagePaths,
+  wasInterrupted,
   worktreeMatchesIndex,
   type Expected,
   type Settle,
@@ -1851,6 +1851,108 @@ function mergeBlockers(stderr: string, truncated: boolean) {
   return found.slice(0, 5).map((p) => (secretShape(p) ? "[redacted]" : p));
 }
 
+async function prepareMergeInspection(
+  root: string,
+  before: string,
+  target: string,
+) {
+  const options = [
+    "--no-replace-objects",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "advice.graftFileDeprecated=false",
+  ];
+  const reader = await readGit(root, 55_000, options, undefined, "device");
+  const read = async (...args: string[]) => {
+    const result = await reader.run(args[0]!, args);
+    mustSucceed(args[0]!, result);
+    if (
+      result.truncated ||
+      result.stdout.includes("\uFFFD") ||
+      (args[0] === "diff" && result.stderr.trim())
+    )
+      stepFailure(args[0]!, result);
+    return result.stdout;
+  };
+  const top = (await read("rev-parse", "--show-toplevel")).replace(
+    /\r?\n$/,
+    "",
+  );
+  options.push("-C", top);
+  const fields = (
+    await read(
+      "diff-tree",
+      "-r",
+      "-z",
+      "--no-renames",
+      "--name-status",
+      before,
+      target,
+    )
+  ).split("\0");
+  const paths = fields.filter((_, i) => i % 2 === 1);
+  const names = (files: string[]) =>
+    visible(
+      files
+        .slice(0, 5)
+        .map((path) => (secretShape(path) ? "[redacted]" : path)),
+    ) + (files.length > 5 ? ` and ${files.length - 5} more` : "");
+  if (process.platform === "win32") {
+    const long = paths.filter(
+      (path, i) => fields[i * 2] !== "D" && join(top, path).length >= 260,
+    );
+    if (
+      long.length &&
+      (
+        await read("config", "--bool", "--default=false", "core.longpaths")
+      ).trim() !== "true"
+    )
+      refuse(
+        "INPUT_CONFLICT",
+        `Paths too long for Git on Windows: ${names(long)}. Shorten them or enable core.longpaths before pulling.`,
+      );
+  }
+  const missing = (path: string) => {
+    try {
+      return entryKind(top, path) === "missing";
+    } catch (error) {
+      if (errorCode(error) === "ENOTDIR") return true;
+      throw error;
+    }
+  };
+  const added = new Set(
+    paths.filter((path, i) => fields[i * 2] === "A" && missing(path)),
+  );
+  const inspect = async () => {
+    const head = await commitSha(reader);
+    if (head === target && head !== before) return undefined;
+    if (head !== before) return "HEAD moved. Check git status before retrying.";
+    const dirty = new Set<string>();
+    for (const args of [["--cached", before], []]) {
+      const diff = await read(
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        ...args,
+      );
+      for (const path of diff.split("\0")) dirty.add(path);
+    }
+    const changed = paths.filter(
+      (path) => dirty.has(path) || (added.has(path) && !missing(path)),
+    );
+    if (!changed.length) return "Nothing changed.";
+    return `The pull stopped part way. HEAD did not move. Check ${names(changed)} with git status. git restore --source=HEAD --staged --worktree -- <path> puts back a changed tracked file and drops edits in it. Move away or remove any new file the pull wrote before the next pull.`;
+  };
+  return () =>
+    inspect().catch(
+      () => "The checkout state is unknown. Check git status before retrying.",
+    );
+}
+
 async function fastForward(
   root: string,
   git: ReturnType<typeof gitRunner>,
@@ -1866,19 +1968,24 @@ async function fastForward(
     moved: "changed",
     expected: { sha: target },
   };
-  const undo = await prepareUndo(root, before, target);
-  const rollback = () =>
-    undo().catch(() => "Recovery failed. Inspect git status before retrying.");
+  const outcomeOf = await prepareMergeInspection(root, before, target);
   const merge = await runMutation(git, probe, {
     ...settle,
     args: ["merge", "--ff-only", "--no-overwrite-ignore", target],
     signal,
-  }).catch(async (error: unknown) => {
-    await rollback();
-    throw error;
+    returnInterrupted: true,
   });
-  if (merge.exitCode !== 0) {
-    const outcome = await rollback();
+  if (merge.exitCode !== 0 || merge.timedOut) {
+    const outcome = await outcomeOf();
+    if (outcome === undefined) return target;
+    if (wasInterrupted(merge)) {
+      const reason = merge.timedOut
+        ? "timed out"
+        : signal?.aborted
+          ? "was cancelled"
+          : "was interrupted";
+      refuse("INPUT_CONFLICT", `Fast-forward merge ${reason}. ${outcome}`);
+    }
     const files = noOverwriteIgnore
       ? mergeBlockers(merge.stderr, merge.truncated)
       : undefined;
