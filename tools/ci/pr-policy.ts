@@ -19,6 +19,46 @@ const lock =
   /(?:\.lockb?|(?:package-lock|npm-shrinkwrap)\.json|pnpm-lock\.yaml)$/;
 const platform =
   /\b(?:win32|windows|linux|darwin|macos|PATHEXT|child_process|spawnSync|spawn|execFileSync|execFile)\b|process\.platform|adapters\/(?:process|windows)|forge\.process@|external:process/i;
+const rootFiles = new Set([
+  ".editorconfig",
+  ".gitattributes",
+  ".gitignore",
+  "AGENTS.md",
+  "CODE_OF_CONDUCT.md",
+  "CODING_STANDARDS.md",
+  "CONTRIBUTING.md",
+  "CREDITS",
+  "LICENSE",
+  "README.md",
+  "SECURITY.md",
+  "bun.lock",
+  "bunfig.toml",
+  "package.json",
+  "tsconfig.build.json",
+  "tsconfig.json",
+  "tsconfig.serve-bridge.json",
+  "tsconfig.team.json",
+]);
+const srcFiles = new Set([
+  "index.ts",
+  "mirror-digest.ts",
+  "registration.ts",
+  "version.ts",
+]);
+const areas = new Set([
+  "bin",
+  "blocks",
+  "cloud",
+  "examples",
+  "field-reports",
+  "migrations",
+  "native",
+  "sandbox",
+  "schemas",
+  "team",
+  "templates",
+  "tools",
+]);
 
 function decreases(before: unknown, after: unknown): boolean {
   if (typeof before === "number")
@@ -144,11 +184,10 @@ export function prPolicy(base: string, head: string, cwd = process.cwd()) {
     if (!docs && privileged.test(path)) owner("privileged", path);
     if (binary) flag("binary", path);
     if (packedScope([path])) note("packed", path);
-    if (
+    const dependencies =
       lock.test(path) ||
-      /(^|\/)(package\.json|Cargo\.toml|pyproject\.toml|go\.mod)$/.test(path)
-    )
-      flag("dependencies", path);
+      /(^|\/)(package\.json|Cargo\.toml|pyproject\.toml|go\.mod)$/.test(path);
+    if (dependencies) flag("dependencies", path);
     if (docs) continue;
     if (security.some((glob) => glob.match(path)) || sensitive.test(path))
       flag("security", path);
@@ -161,6 +200,10 @@ export function prPolicy(base: string, head: string, cwd = process.cwd()) {
       !/(^|\/)generated\/|\.generated\./.test(path)
     )
       nonTestLines += Number(match[1]) + Number(match[2]);
+    if (!path.includes("/")) {
+      if (!rootFiles.has(path) && !dependencies) flag("unknown", path);
+      continue;
+    }
     const [root, layer, name] = path.split("/");
     if (root === "src" && layer && name) {
       const grouped = layer === "blocks" || layer === "adapters";
@@ -173,16 +216,10 @@ export function prPolicy(base: string, head: string, cwd = process.cwd()) {
             )
       )
         flag("unknown", path);
-    } else if (root && /^(cloud|tools|native|schemas)$/.test(root))
-      systems.add(root);
-    else if (
-      root &&
-      path.includes("/") &&
-      !/^(src|blocks|bin|templates|examples|migrations|sandbox|field-reports|team|\..+)$/.test(
-        root,
-      )
-    )
-      flag("unknown", path);
+    } else if (root === "src" && layer) {
+      if (!srcFiles.has(layer)) flag("unknown", path);
+    } else if (root && areas.has(root)) systems.add(root);
+    else if (root && !/^\..+$/.test(root)) flag("unknown", path);
   }
   if (blobs.size || records.at(-1) !== "") throw new Error("Incomplete diff");
   if (nonTestLines > 300) flags.add("lines");

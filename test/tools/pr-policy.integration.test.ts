@@ -214,3 +214,97 @@ test("PR policy keeps platform and packed as notes without deciding the class", 
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+test("PR policy flags unknown root and src files and counts every area", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "pr-policy-areas-"));
+  const git = (...args: string[]) =>
+    execFileSync(gitExecutable(), args, { cwd, encoding: "utf8" }).trim();
+  const write = (path: string, data: string) => {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), data);
+  };
+  const commit = () => {
+    git("add", "-A");
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-qm",
+      "fixture",
+    );
+    return git("rev-parse", "HEAD");
+  };
+  try {
+    git("init", "-q");
+    write("docs/keep.md", "keep");
+    const base = commit();
+    let previous = base;
+    const next = () => {
+      const head = commit();
+      const result = prPolicy(previous, head, cwd);
+      previous = head;
+      return result;
+    };
+    write("custom-runtime.ts", "a");
+    expect(next()).toMatchObject({
+      class: "flagged",
+      reasons: ["unknown"],
+      files: { unknown: ["custom-runtime.ts"] },
+    });
+    write("src/custom.ts", "a");
+    expect(next()).toMatchObject({
+      class: "flagged",
+      reasons: ["unknown"],
+      files: { unknown: ["src/custom.ts"] },
+    });
+    write("package.json", '{"name":"fixture"}');
+    expect(next()).toMatchObject({
+      class: "flagged",
+      reasons: ["dependencies", "security"],
+      notes: ["packed"],
+      files: {
+        dependencies: ["package.json"],
+        security: ["package.json"],
+      },
+    });
+    write("src/version.ts", "export const version = '1';");
+    expect(next()).toMatchObject({
+      class: "clean",
+      reasons: [],
+      subsystems: [],
+    });
+    write("tsconfig.json", "{}");
+    expect(next()).toMatchObject({
+      class: "clean",
+      reasons: [],
+      subsystems: [],
+    });
+    write("bin/forge.ts", "a");
+    write("templates/a.txt", "a");
+    write("tools/a.ts", "a");
+    expect(next()).toMatchObject({
+      class: "flagged",
+      reasons: ["breadth"],
+      files: {},
+      subsystems: ["bin", "templates", "tools"],
+    });
+    write("bin/forge.ts", "b");
+    write("templates/a.txt", "b");
+    expect(next()).toMatchObject({
+      class: "clean",
+      reasons: [],
+      subsystems: ["bin", "templates"],
+    });
+    write("bin/a.test.ts", "a");
+    write("templates/README.md", "readme");
+    expect(next()).toMatchObject({
+      class: "clean",
+      reasons: [],
+      subsystems: [],
+    });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
