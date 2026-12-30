@@ -7,7 +7,7 @@ import {
   resolveHostedRoute,
   routingInputKey,
   type HostedRoutingInput,
-} from "../../cloud/src/hosted-routing.ts";
+} from "../../src/blocks/routing/hosted.ts";
 import {
   QUOTA_SNAPSHOT_SCHEMA_VERSION,
   type QuotaSnapshot,

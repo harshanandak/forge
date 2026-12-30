@@ -1,3 +1,5 @@
+import { spawnCapture } from "../spawn-capture.ts";
+import { forge } from "./mesh-devices.ts";
 import {
   afterEach,
   beforeEach,
@@ -467,3 +469,20 @@ test("tool commands keep a paired server alive without changing the status proto
     await listener.stop();
   }
 });
+
+test("the CLI prints lines by default and the same overview as JSON", async () => {
+  const { env } = fleet.device("empty");
+  const run = (...args: string[]) =>
+    spawnCapture(node, [forge, "mesh", "status", ...args], {
+      env,
+      cwd: fleet.folder,
+      timeout: 15000,
+    });
+  const text = await run();
+  expect(text.stdout).toContain("Next  forge mesh invite");
+  const json = await run("--json");
+  expect(JSON.parse(json.stdout)).toMatchObject({
+    ok: true,
+    result: { peers: [], home: null, next: ["forge mesh invite"] },
+  });
+}, 35000);

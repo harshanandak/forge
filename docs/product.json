@@ -1459,7 +1459,7 @@
     {
       "id": "forge.mesh",
       "title": "Direct device commands",
-      "summary": "Name and trust your own devices, listen, ask one for its status and copy the files it offers, with no cloud.",
+      "summary": "Check all trusted devices and sharing with forge mesh status, or name one device to see its load. Listen and copy offered files directly.",
       "status": "beta",
       "docs": ["docs/mesh.md"],
       "operations": [

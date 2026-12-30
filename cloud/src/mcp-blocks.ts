@@ -11,7 +11,7 @@ import {
   IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
   READ_ONLY_TOOL_ANNOTATIONS,
   UNKNOWN_WRITE_TOOL_ANNOTATIONS,
-} from "./mcp-annotations.ts";
+} from "../../src/contract/mcp-annotations.ts";
 import type { McpTool } from "./mcp-read.ts";
 
 export const ORIENT_AND_CLAIM_OP = "cloud.orient-and-claim";

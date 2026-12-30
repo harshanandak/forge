@@ -6,6 +6,15 @@ One of your devices can ask another whether it is up, which Forge build it
 runs and how loaded it is, and can copy the files you offer it. They talk
 directly, with no cloud. The commands work in any folder.
 
+## Check all devices
+
+Run `forge mesh status` for a short overview or add `--json` for structured output.
+Sharing shows what this device offers trusted devices. An unreachable device
+may be asleep or have no working route. Forge checks peers together for up to
+five seconds. It does not contact the project home or renew access. It shows
+unknown when it cannot confirm reachability or an active listener.
+Use `forge mesh status desk` for one device's build and load.
+
 ## Name this device
 
 `forge mesh key --name desk --role hub` makes the key the first time and shows

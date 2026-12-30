@@ -21,7 +21,7 @@ import {
   ADDITIVE_WRITE_TOOL_ANNOTATIONS,
   IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
   type McpToolAnnotations,
-} from "./mcp-annotations.ts";
+} from "../../src/contract/mcp-annotations.ts";
 import { BLOCK_TOOLS } from "./mcp-blocks.ts";
 import { splitLeaseGeneration, requiringLeaseGeneration } from "./mcp-lease.ts";
 import { MEMORY_TOOLS } from "./mcp-memory.ts";

@@ -1,3 +1,4 @@
+import type { Overview } from "./mesh-overview.ts";
 import { askTools, toolsPrefix, toolBytes } from "./mesh-tool-request.ts";
 import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
 import { lookup } from "node:dns/promises";
@@ -674,9 +675,20 @@ const remoteTools: Run = async (args, { paths, signal, warnings }) => {
     ),
   );
 };
+export async function meshOverview(
+  paths: Pick<Call[2], "deviceRoot" | "root">,
+  signal: AbortSignal,
+): Promise<Overview> {
+  const { overview } = await import("./mesh-overview.ts");
+  return overview(paths, signal, async () =>
+    meshDeps(paths.deviceRoot, await pickFreePort()),
+  );
+}
 const status: Run = async (args, { paths, signal: parent, warnings }) => {
   const { deviceRoot } = paths;
-  const name = String(args.name);
+  if (args.name === undefined)
+    return untilStopped(parent, (signal) => meshOverview(paths, signal));
+  const name = args.name as string;
   const { config, privateKey } = trustedDevice(deviceRoot, name);
   const deps = {
     ...meshDeps(deviceRoot, await pickFreePort()),

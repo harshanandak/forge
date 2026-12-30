@@ -1,12 +1,6 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson, isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
-import {
-  canonicalHostedRoutingJson,
-  HOSTED_ROUTING_BODY_BYTES,
-  type HostedRoutingInput,
-  type HostedRoutingStore,
-} from "./hosted-routing.ts";
 import { HOSTED_ROUTING_KIND } from "./v3-reseal.ts";
 import { openBody, sealBody } from "./v3-rows.ts";
 import { HOSTED_ROUTING_TABLE } from "./v3-store.ts";
@@ -60,10 +54,12 @@ function revisionFromRow(value: unknown): number {
   return value;
 }
 
-export function createSqliteHostedRoutingStore(
+export function routingStorage<Stored extends { readonly revision: number }>(
   db: SqlDatabase,
   restoreEpoch: string,
-): HostedRoutingStore {
+  canonicalHostedRoutingJson: (value: Stored) => string,
+  maxBytes: number,
+) {
   if (!isText(restoreEpoch))
     throw new Error("Invalid hosted routing restore epoch");
 
@@ -77,7 +73,7 @@ export function createSqliteHostedRoutingStore(
   };
 
   return {
-    get(key: string): HostedRoutingInput | undefined {
+    get(key: string): Stored | undefined {
       const id = rowIdForKey(restoreEpoch, key);
       const row = readRow(
         `SELECT revision, body FROM ${HOSTED_ROUTING_TABLE} WHERE id=?`,
@@ -89,8 +85,7 @@ export function createSqliteHostedRoutingStore(
       if (!(typeof stored === "string" || stored instanceof Uint8Array))
         throw integrity();
       const text = openBody(db, HOSTED_ROUTING_KIND, id, stored);
-      if (Buffer.byteLength(text) > HOSTED_ROUTING_BODY_BYTES)
-        throw integrity();
+      if (Buffer.byteLength(text) > maxBytes) throw integrity();
       let parsed: unknown;
       try {
         parsed = JSON.parse(text);
@@ -98,7 +93,7 @@ export function createSqliteHostedRoutingStore(
         throw integrity();
       }
       if (!isObject(parsed) || parsed.revision !== revision) throw integrity();
-      return parsed as unknown as HostedRoutingInput;
+      return parsed as unknown as Stored;
     },
 
     revisionOf(key: string): number | undefined {
@@ -111,10 +106,10 @@ export function createSqliteHostedRoutingStore(
       return revisionFromRow(row.revision);
     },
 
-    set(key: string, value: HostedRoutingInput): void {
+    set(key: string, value: Stored): void {
       const id = rowIdForKey(restoreEpoch, key);
       const text = canonicalHostedRoutingJson(value);
-      if (Buffer.byteLength(text) > HOSTED_ROUTING_BODY_BYTES)
+      if (Buffer.byteLength(text) > maxBytes)
         throw new ForgeFailure({
           code: "INVALID_INPUT",
           message: "Hosted routing input exceeds the 64 KiB limit.",
