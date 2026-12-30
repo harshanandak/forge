@@ -44,7 +44,10 @@ function fixture(nested = false, folder = "data") {
     const registry = "${registry}";
     const { Registry } = await import(registry);
     const step = process.env.INTERRUPT;
-    if (step === "parallel") {
+    if (step === "foreign") {
+      const uid = process.geteuid();
+      process.geteuid = () => uid + 1;
+    } else if (step === "parallel") {
       process.umask(0);
       const { foreground } = await import(new URL("../assembly/serve/commands.js", registry));
       const up = foreground.get("serve.up");
@@ -538,6 +541,32 @@ for (const mode of [0o755, 0o750])
         );
         expect(readdirSync(f.data)).toEqual([]);
       } finally {
+        await f.cleanup();
+      }
+    },
+    30000,
+  );
+
+for (const [mode, foreign, reason] of [
+  [0o100, true, "not owned by you"],
+  [0o700, true, "not owned by you"],
+  [0o770, false, "not empty"],
+] as const)
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    `up explains ${reason} for unrelated files in mode ${mode.toString(8)}`,
+    async () => {
+      const f = fixture();
+      try {
+        mkdirSync(f.data);
+        writeFileSync(join(f.data, "notes"), "original");
+        chmodSync(f.data, mode);
+        const result = await f.run(0, "proj", foreign ? "foreign" : "").closed;
+        expect(result.code).toBe(1);
+        expect(result.output).toContain(reason);
+        chmodSync(f.data, 0o700);
+        expect(readdirSync(f.data)).toEqual(["notes"]);
+      } finally {
+        chmodSync(f.data, 0o700);
         await f.cleanup();
       }
     },
