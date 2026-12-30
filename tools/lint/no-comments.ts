@@ -1,3 +1,4 @@
+import { comparisonBase } from "../checks/comparison-base.ts";
 import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 import { requireLintRuntime } from "../bun-builtin.ts";
@@ -140,7 +141,10 @@ const plugin: {
                   loaded = {
                     snapshot: commentDiff(
                       context.cwd,
-                      options.base ?? "origin/main",
+                      comparisonBase({
+                        cwd: context.cwd,
+                        explicit: options.base,
+                      }),
                       options.roots,
                     ),
                     checkHeadPerFile: true,

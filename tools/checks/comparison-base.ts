@@ -1,0 +1,68 @@
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { gitExecutable } from "../git-executable.ts";
+
+type Options = {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  explicit?: string | undefined;
+  apiBranch?: () => unknown;
+};
+
+function eventBranch(
+  env: NodeJS.ProcessEnv,
+  apiBranch?: () => unknown,
+): unknown {
+  if (env.GITHUB_BASE_REF) return env.GITHUB_BASE_REF;
+  const pullRequest =
+    env.GITHUB_EVENT_NAME?.startsWith("pull_request") ||
+    env.GITHUB_REF?.startsWith("refs/pull/") ||
+    env.GITHUB_HEAD_REF;
+  if (!pullRequest && !env.GITHUB_EVENT_PATH)
+    return !env.GITHUB_EVENT_NAME && apiBranch ? apiBranch() : "main";
+  try {
+    const event = JSON.parse(
+      readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8"),
+    ) as { pull_request?: { base?: { ref?: unknown } } };
+    if (!pullRequest && !("pull_request" in event)) return "main";
+    return event.pull_request?.base?.ref;
+  } catch {
+    throw new Error("Cannot read pull request base from GitHub event");
+  }
+}
+
+export function comparisonBase({
+  cwd = process.cwd(),
+  env = process.env,
+  explicit,
+  apiBranch,
+}: Options = {}): string {
+  const git = (...args: string[]) =>
+    spawnSync(gitExecutable(), args, {
+      cwd,
+      timeout: 10000,
+      windowsHide: true,
+      stdio: "ignore",
+    }).status === 0;
+  if (explicit !== undefined) {
+    if (
+      !explicit ||
+      explicit.includes("\0") ||
+      !git("rev-parse", "--verify", "--end-of-options", explicit + "^{commit}")
+    )
+      throw new Error("Cannot resolve explicit comparison base");
+    return explicit;
+  }
+  const branch = eventBranch(env, apiBranch);
+  if (
+    typeof branch !== "string" ||
+    !branch ||
+    branch.includes("\0") ||
+    !git("check-ref-format", "refs/heads/" + branch)
+  )
+    throw new Error("Missing or invalid pull request base branch");
+  const ref = "refs/remotes/origin/" + branch;
+  if (!git("show-ref", "--verify", "--quiet", ref))
+    throw new Error(`Fetch origin/${branch} before comparing changes`);
+  return ref;
+}

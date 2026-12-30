@@ -1,3 +1,4 @@
+import { comparisonBase } from "./checks/comparison-base.ts";
 import { privateLocation } from "../src/adapters/fs/private-location.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { gitExecutable } from "./git-executable.ts";
@@ -406,7 +407,11 @@ function roleBrief(
 ) {
   if (role !== "tester" && role !== "reviewer" && !report)
     return readFileSync(join(import.meta.dirname, "lane-brief.md"), "utf8");
-  const base = git(worktree, ["merge-base", "origin/main", "HEAD"]);
+  const base = git(worktree, [
+    "merge-base",
+    comparisonBase({ cwd: worktree }),
+    "HEAD",
+  ]);
   let roundText = "";
   if (role === "tester") {
     const previous = records

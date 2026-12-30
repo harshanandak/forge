@@ -1,3 +1,4 @@
+import { comparisonBase } from "./checks/comparison-base.ts";
 import {
   readFile,
   readdir,
@@ -415,7 +416,7 @@ export async function admit(
           await remove(path);
       }
     }
-    const base = await git("rev-parse", ["origin/main"]);
+    const base = await git("rev-parse", [comparisonBase({ cwd: root })]);
     await git("worktree", ["add", "--detach", worktree, base]);
     const guardTouchesModules = guards.some((path) =>
       /^node_modules(?:[\\/]|$)/i.test(path),
