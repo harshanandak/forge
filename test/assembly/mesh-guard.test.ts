@@ -118,10 +118,21 @@ function approve(op: string, input: Record<string, unknown>, root: string) {
 test("readGuard names mesh-guard.json, the problem, and the reset command", () => {
   const { root } = setup();
   const saved = join(root, "mesh-guard.json");
+  const message = (): string => {
+    try {
+      readGuard(root);
+      return "";
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  };
   writeFileSync(saved, "{broken", { mode: 0o600 });
   expect(() => readGuard(root)).toThrow(/mesh-guard\.json/);
   expect(() => readGuard(root)).toThrow(/not valid JSON/i);
-  expect(() => readGuard(root)).toThrow(/--reset/);
+  expect(() => readGuard(root)).toThrow(
+    /forge mesh guard set rules\.json --reset/,
+  );
+  expect(message()).not.toContain(root);
 
   writeFileSync(saved, "[{}]", { mode: 0o600 });
   expect(() => readGuard(root)).toThrow(/rules not valid/);
@@ -136,7 +147,13 @@ test("readGuard names mesh-guard.json, the problem, and the reset command", () =
     writeFileSync(saved, "[]");
     chmodSync(saved, 0o644);
     expect(() => readGuard(root)).toThrow(/not private.*chmod 600/);
+    expect(message()).not.toContain(root);
   }
+
+  rmSync(saved);
+  mkdirSync(saved);
+  expect(() => readGuard(root)).toThrow(/not a regular file/);
+  expect(message()).not.toContain(root);
 });
 
 test("inspectGuard reports missing, valid, and damaged states cleanly", () => {
@@ -354,6 +371,8 @@ test("reset refuses a junction and directory", async () => {
   await expect(d.reset()).rejects.toThrow(/not a regular file/);
   rmSync(d.saved);
   mkdirSync(d.saved);
-  expect(() => readGuard(d.root)).toThrow(/not a regular file.*move.*away/i);
+  expect(() => readGuard(d.root)).toThrow(
+    /not a regular file.*move.*away.*forge mesh guard set rules\.json/i,
+  );
   await expect(d.reset()).rejects.toThrow(/not a regular file/);
 });

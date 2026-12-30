@@ -1059,7 +1059,11 @@ test.each(["file", "empty directory", "unknown marker"])(
     }
     expect(() =>
       files.lock(["unknown.lock"], { recoverDeadOwner: true }),
-    ).toThrow(/INPUT_CONFLICT/);
+    ).toThrow(
+      kind === "empty directory"
+        ? /stop Forge processes on every host.*remove.*\.\.\/common\/unknown\.lock.*only if.*still empty/i
+        : /INPUT_CONFLICT/,
+    );
     lease.close();
     if (kind === "file") expect(readFileSync(path, "utf8")).toBe("held");
     else

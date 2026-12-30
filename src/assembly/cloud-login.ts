@@ -579,6 +579,14 @@ async function logout(
   const manifest = readProjectManifest(deps.root);
   const home = privateLocation(deps.env, deps.home);
   if (snapshot === undefined) {
+    if (manifest === undefined) {
+      const progress =
+        deps.progress ??
+        ((line: string) => void process.stderr.write(`${line}\n`));
+      progress(
+        "No .forge/project.json here. No saved login was removed. Run forge auth logout in a checkout with that file to remove all saved logins for that project on this device. Repeat for each project you want to sign out of.",
+      );
+    }
     const tokenId =
       manifest === undefined || !home
         ? undefined
