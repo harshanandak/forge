@@ -8749,3 +8749,39 @@ for (const path of [
     ),
   );
 }
+
+for (const offlineEdits of ["off", "on"]) {
+  test(
+    "explicit intent with unreadable outbox and offline saving " + offlineEdits,
+    () =>
+      using(
+        { steps: [() => answer(COMMENTED, "issue.comment")] },
+        async (r) => {
+          openCloudFiles(r.s.home).write(
+            "settings.json",
+            JSON.stringify({ offlineEdits }),
+          );
+          mkdirSync(r.s.deviceRoot, { recursive: true });
+          writeFileSync(
+            join(r.s.deviceRoot, "command-outbox.sqlite"),
+            "broken",
+          );
+          const request = r.request("issue.comment", COMMENT);
+          expect(
+            await r.assembly.catalog.invoke({
+              ...request,
+              requestId: "intent-" + "a".repeat(64),
+              context: {
+                ...request.context,
+                session: { id: "s1", device: "dev-1" },
+              },
+            }),
+          ).toMatchObject({ ok: true, result: COMMENTED });
+          expect(
+            r.net.calls.filter((c) => c.url.endsWith("/command")),
+          ).toHaveLength(1);
+        },
+      ),
+    5000,
+  );
+}

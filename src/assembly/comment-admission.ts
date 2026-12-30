@@ -96,13 +96,13 @@ export async function unresolved(
   reuse?: { tokenId: string; epoch: string; device: string },
   locked?: Awaited<ReturnType<typeof openCommandOutbox>>,
 ): Promise<Awaited<ReturnType<typeof inspectCommands>>[number] | undefined> {
+  if (isIntentRequest(request.requestId)) return;
   let entries;
   try {
     entries = locked ? locked.list(http) : await inspectCommands(root);
   } catch {
     throw new Reconcile();
   }
-  if (isIntentRequest(request.requestId)) return;
   const { actor, session } = request.context;
   const key = digestValue([request.input, actor]);
   const old = entries.find(
