@@ -12,7 +12,7 @@ import {
   appendStreams,
   BATCH_SIZE,
   readStreams,
-  pruneStreams,
+  STREAM_LIMITS,
 } from "../../cloud/src/stream-store.ts";
 import { checkStoredFormat } from "../../cloud/src/format-guard.ts";
 import { Project } from "../../cloud/src/project.ts";
@@ -435,21 +435,24 @@ test(
       entry,
       { ...entry, base: 1, sequence: 2, deleted: true },
     ]);
-    pruneStreams(db, streamsOn);
-    appendStreams(
-      db,
-      streamsOn,
-      Array.from({ length: 12 }, (_, i) => ({
-        scope: "user" as const,
-        block: entry.block,
-        name: "events",
-        device: entry.device,
-        author: entry.author,
-        kind: "log" as const,
-        sequence: i + 3,
-        body: JSON.stringify("x".repeat(30000)),
-      })),
+    const logs = Array.from({ length: 12 }, (_, i) => ({
+      scope: "user" as const,
+      block: entry.block,
+      name: "events",
+      device: entry.device,
+      author: entry.author,
+      kind: "log" as const,
+      sequence: i + 3,
+      body: JSON.stringify("x".repeat(30000)),
+    }));
+    const logBytes = logs.reduce(
+      (sum, item) => sum + Buffer.byteLength(JSON.stringify(item)),
+      0,
     );
+    appendStreams(db, streamsOn, logs, {
+      ...STREAM_LIMITS,
+      changeBytes: logBytes,
+    });
     expect((await typed(source, create)).status).toBe(200);
     const home = db.get("SELECT * FROM stream_home");
     const totalBytes = db

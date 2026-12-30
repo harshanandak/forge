@@ -9,6 +9,7 @@ export const BATCH_SIZE = 64;
 export const PAGE_BYTES = 256 * 1024;
 export const LIVE_KEYS = 1024;
 const DEVICE_REQUESTS = 1024;
+const RECLAIM_BATCHES = 512;
 export const STREAM_LIMITS = {
   streams: 256,
   heads: 16_384,
@@ -63,7 +64,11 @@ export function initializeStreams(db: SqlDatabase) {
 }
 
 const label = (s: string) =>
-  typeof s === "string" && s.length > 0 && s.length <= 256;
+  typeof s === "string" && s.length > 0 && s.length <= 256 && s.isWellFormed();
+
+export class StreamInputError extends Error {}
+export class StreamBehind extends Error {}
+export class StreamLimitError extends Error {}
 
 const logKeys = new Set(
   "scope block name device sequence author body kind".split(" "),
@@ -72,10 +77,10 @@ const recordKeys = new Set([...logKeys, "key", "base", "deleted"]);
 
 function validate(item: StreamItem): StreamItem {
   if (!item || typeof item !== "object" || Array.isArray(item))
-    throw new Error("Invalid stream item");
+    throw new StreamInputError("Invalid stream item");
   const allowed = item.kind === "record" ? recordKeys : logKeys;
   for (const key of Object.keys(item))
-    if (!allowed.has(key)) throw new Error("Invalid stream item");
+    if (!allowed.has(key)) throw new StreamInputError("Invalid stream item");
   if (
     !["user", "project"].includes(item.scope) ||
     !validateBlockId(item.block).ok ||
@@ -92,16 +97,18 @@ function validate(item: StreamItem): StreamItem {
         item.base < 0 ||
         (item.deleted !== undefined && typeof item.deleted !== "boolean")))
   )
-    throw new Error("Invalid stream item");
+    throw new StreamInputError("Invalid stream item");
   if (
     typeof item.body !== "string" ||
     Buffer.byteLength(item.body) > BODY_BYTES
   )
-    throw new Error("Stream body byte limit");
+    throw new StreamInputError("Stream body byte limit");
+  if (item.kind === "record" && item.deleted && item.body !== "null")
+    throw new StreamInputError("Deleted stream item cannot carry a body");
   try {
     JSON.parse(item.body);
   } catch {
-    throw new Error("Invalid stream JSON");
+    throw new StreamInputError("Invalid stream JSON");
   }
   const out = { ...item };
   if (out.kind === "record" && out.deleted === undefined) delete out.deleted;
@@ -132,16 +139,22 @@ function recordRevision(
     const current = head?.item
       ? (JSON.parse(String(head.item)) as StreamItem)
       : null;
-    throw new RevisionConflict(revision, current?.body ?? null);
+    throw new RevisionConflict(
+      revision,
+      item.scope === "user" && current?.author !== item.author
+        ? null
+        : (current?.body ?? null),
+    );
   }
   if (!item.deleted && (!head || head.deleted)) {
     const live = db.get(
       "SELECT count(*) AS n FROM stream_heads WHERE stream=? AND deleted=0",
       [stream],
     );
-    if (Number(live?.n) >= LIVE_KEYS) throw new Error("Stream live key limit");
+    if (Number(live?.n) >= LIVE_KEYS)
+      throw new StreamInputError("Stream live key limit");
   }
-  return revision + 1;
+  return { revision: revision + 1, live: !!head && !head.deleted };
 }
 
 const count = (db: SqlDatabase, table: string) =>
@@ -149,11 +162,10 @@ const count = (db: SqlDatabase, table: string) =>
 
 function append(
   db: SqlDatabase,
-  raw: StreamItem,
+  item: StreamItem,
   epoch: string,
   limits: typeof STREAM_LIMITS,
 ) {
-  const item = validate(raw);
   if (item.scope === "user") {
     const owner = db.get("SELECT owner FROM stream_home")?.owner;
     if (owner == null) db.run("UPDATE stream_home SET owner=?", [item.author]);
@@ -167,7 +179,8 @@ function append(
     id,
   );
   if (prior) {
-    if (prior.digest !== digest) throw new Error("Stream request id reused");
+    if (prior.digest !== digest)
+      throw new StreamInputError("Stream request id reused");
     return {
       epoch: String(prior.epoch ?? epoch),
       txSeq: Number(prior.txSeq),
@@ -175,27 +188,31 @@ function append(
     };
   }
   if (db.get("SELECT 1 FROM stream_requests WHERE device=? AND sequence>?", id))
-    throw new Error("Stream sequence must increase");
+    throw new StreamInputError("Stream sequence must increase");
   const stream = JSON.stringify([item.scope, item.block, item.name]);
   const kind = db.get("SELECT kind FROM stream_kinds WHERE stream=?", [stream]);
-  if (kind && kind.kind !== item.kind) throw new Error("Stream kind mismatch");
-  const revision =
-    item.kind === "record" ? recordRevision(db, stream, item) : 0;
+  if (kind && kind.kind !== item.kind)
+    throw new StreamInputError("Stream kind mismatch");
+  const { revision, live } =
+    item.kind === "record"
+      ? recordRevision(db, stream, item)
+      : { revision: 0, live: false };
   const encoded = JSON.stringify(item);
   const size = Buffer.byteLength(encoded);
   const bytes = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
-  if (bytes + size > limits.changeBytes)
-    throw new Error("Home stream change byte limit");
+  if (
+    !(item.kind === "record" && item.deleted && live) &&
+    bytes + size > limits.changeBytes
+  )
+    throw new StreamLimitError("Home stream change byte limit");
   if (!kind && count(db, "stream_kinds") >= limits.streams)
-    throw new Error("Home streams limit");
+    throw new StreamLimitError("Home streams limit");
   if (
     item.kind === "record" &&
     revision === 1 &&
     count(db, "stream_heads") >= limits.heads
   )
-    throw new Error("Home stream heads limit");
-  if (count(db, "stream_requests") >= limits.requests)
-    throw new Error("Home stream requests limit");
+    throw new StreamLimitError("Home stream heads limit");
   if (!kind)
     db.run("INSERT INTO stream_kinds VALUES (?,?)", [stream, item.kind]);
   db.run("UPDATE stream_home SET txSeq=txSeq+1, bytes=bytes+?", [size]);
@@ -224,7 +241,43 @@ function append(
     "DELETE FROM stream_requests WHERE device=? AND sequence<(SELECT sequence FROM stream_requests WHERE device=? ORDER BY sequence DESC LIMIT 1 OFFSET ?)",
     [item.device, item.device, DEVICE_REQUESTS - 1],
   );
+  if (count(db, "stream_requests") > limits.requests)
+    throw new StreamLimitError("Home stream requests limit");
   return { epoch, txSeq, revision };
+}
+
+function dropBatch(db: SqlDatabase, after: number) {
+  const drop = db.all(
+    "SELECT c.txSeq, c.item FROM stream_changes c LEFT JOIN stream_heads h USING(txSeq) WHERE c.txSeq>? AND (c.deleted=1 OR (c.revision>0 AND h.txSeq IS NULL)) ORDER BY c.txSeq LIMIT ?",
+    [after, BATCH_SIZE],
+  );
+  if (!drop.length) return { count: 0, after, removed: 0 };
+  const floor = Number(drop.at(-1)!.txSeq);
+  let removed = 0;
+  for (const r of drop) removed += Buffer.byteLength(String(r.item));
+  db.run(
+    `DELETE FROM stream_changes WHERE txSeq IN (${drop.map(() => "?").join()})`,
+    drop.map((r) => Number(r.txSeq)),
+  );
+  db.run("UPDATE stream_home SET floor=max(floor,?), bytes=bytes-?", [
+    floor,
+    removed,
+  ]);
+  return { count: drop.length, after: floor, removed };
+}
+
+function reclaim(db: SqlDatabase, limit: number, needed: number) {
+  let bytes = Number(db.get("SELECT bytes FROM stream_home")?.bytes);
+  if (bytes + needed <= limit) return;
+  const target = Math.floor((limit * 3) / 4);
+  let after = 0;
+  for (let i = 0; i < RECLAIM_BATCHES && bytes + needed > target; i++) {
+    const dropped = dropBatch(db, after);
+    if (!dropped.count) break;
+    after = dropped.after;
+    bytes -= dropped.removed;
+    if (dropped.count < BATCH_SIZE) break;
+  }
 }
 
 export function appendStreams(
@@ -232,38 +285,22 @@ export function appendStreams(
   env: Switch,
   items: readonly StreamItem[],
   limits = STREAM_LIMITS,
+  beforeWrite?: () => void,
 ) {
   enabled(env);
   if (!items.length || items.length > BATCH_SIZE)
-    throw new Error("Stream batch size limit");
+    throw new StreamInputError("Stream batch size limit");
   return db.transaction(() => {
+    beforeWrite?.();
     initializeStreams(db);
+    const valid = items.map(validate);
+    const needed = valid.reduce(
+      (sum, item) => sum + Buffer.byteLength(JSON.stringify(item)),
+      0,
+    );
+    reclaim(db, limits.changeBytes, needed);
     const epoch = String(db.get("SELECT epoch FROM stream_home")?.epoch);
-    return items.map((item) => append(db, item, epoch, limits));
-  });
-}
-
-export function pruneStreams(db: SqlDatabase, env: Switch) {
-  enabled(env);
-  return db.transaction(() => {
-    if (!present(db)) return 0;
-    const drop = db.all(
-      "SELECT c.txSeq, c.item FROM stream_changes c LEFT JOIN stream_heads h USING(txSeq) WHERE c.deleted=1 OR (c.revision>0 AND h.txSeq IS NULL) ORDER BY c.txSeq LIMIT ?",
-      [BATCH_SIZE],
-    );
-    if (!drop.length) return 0;
-    const floor = Number(drop.at(-1)!.txSeq);
-    let removed = 0;
-    for (const r of drop) removed += Buffer.byteLength(String(r.item));
-    db.run(
-      `DELETE FROM stream_changes WHERE txSeq IN (${drop.map(() => "?").join()})`,
-      drop.map((r) => Number(r.txSeq)),
-    );
-    db.run("UPDATE stream_home SET floor=max(floor,?), bytes=bytes-?", [
-      floor,
-      removed,
-    ]);
-    return drop.length;
+    return valid.map((item) => append(db, item, epoch, limits));
   });
 }
 
@@ -271,6 +308,7 @@ export function readStreams(
   db: SqlDatabase,
   since?: Position & { rebuildingFrom?: number },
   bytes = PAGE_BYTES,
+  requiredTxSeq = 0,
 ) {
   if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > PAGE_BYTES)
     throw new Error("Stream page byte limit");
@@ -279,6 +317,7 @@ export function readStreams(
     const epoch = String(home?.epoch ?? "");
     const floor = Number(home?.floor ?? 0);
     const end = Number(home?.txSeq ?? 0);
+    if (end < requiredTxSeq) throw new StreamBehind();
     let txSeq = since?.txSeq ?? 0;
     const changes: { txSeq: number; revision: number; item: StreamItem }[] = [];
     if (
