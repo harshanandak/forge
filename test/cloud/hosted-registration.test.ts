@@ -194,25 +194,23 @@ test("omitted blocks still reserves block_list", () => {
   });
   const reserved = reservedToolNames(registration);
   expect(registration.reserved).toContain("block_list");
-  const custom = registration
-    .records("block")
-    .customTools(
-      [
-        {
-          id: "block",
-          version: "1.0.0",
-          digest: "test",
-          registeredAt: "",
-          updatedAt: "",
-          operations: ["list", "other"].map((name) => ({
-            name,
-            description: name,
-            inputSchema: { type: "object" },
-            readOnly: true,
-          })),
-        },
-      ],
-      reserved,
-    );
+  const custom = registration.records("block").customTools(
+    [
+      {
+        id: "block",
+        version: "1.0.0",
+        digest: "test",
+        registeredAt: "",
+        updatedAt: "",
+        operations: ["list", "other"].map((name) => ({
+          name,
+          description: name,
+          inputSchema: { type: "object" },
+          readOnly: true,
+        })),
+      },
+    ],
+    reserved,
+  );
   expect([...custom.targets.keys()]).toEqual(["block_other"]);
 }, 5000);
