@@ -359,3 +359,32 @@ test(
     });
   },
 );
+
+for (const legacy of [false, true]) {
+  test(
+    `copied imported source cannot label replacement text (legacy ${legacy})`,
+    { timeout },
+    async () => {
+      const b = await restored();
+      await b.call("memory.add", {
+        id,
+        text: "orchard",
+        expectRevision: 1,
+        tags: ["fruit"],
+      });
+      const key = "note/000000001";
+      const value = b.project.get(key)!.value as Record<string, unknown>;
+      expect(value.importedSource).toBe(imported);
+      const copy = {
+        ...value,
+        text: "replacement",
+        previous: legacy ? [{ revision: 1, text: "orchard" }] : [],
+      };
+      if (legacy) Reflect.deleteProperty(copy, "importedSourceDigest");
+      b.project.put(key, copy, { expectRevision: 2 });
+      expect(await b.show(1)).toMatchObject({
+        note: { text: { source: "memory:" + id } },
+      });
+    },
+  );
+}

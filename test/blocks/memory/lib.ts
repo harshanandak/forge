@@ -269,7 +269,7 @@ export function loadEntry(
     },
   ) as (module: unknown, exports: unknown) => void;
   wrapped(module, module.exports);
-  for (const operation of ["memory.search", "memory.restore"]) {
+  for (const operation of Object.keys(module.exports)) {
     const handler = module.exports[operation];
     if (handler)
       module.exports[operation] = (args) =>

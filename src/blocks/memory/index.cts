@@ -99,6 +99,7 @@ interface Untrusted {
 }
 interface Version {
   readonly importedSource?: string;
+  readonly importedSourceDigest?: string;
   readonly revision: number;
   readonly text: string;
   readonly at?: string | undefined;
@@ -106,6 +107,7 @@ interface Version {
 }
 interface NoteValue {
   readonly importedSource?: string;
+  readonly importedSourceDigest?: string;
   readonly text: string;
   readonly createdAt?: string;
   readonly createdAtApprox?: true;
@@ -649,6 +651,7 @@ function attemptedOnce<T>(code: string, message: string, attempt: () => T): T {
 }
 
 function moveCopy(
+  services: Services,
   source: Source,
   existing: StateRecord,
   value: NoteValue,
@@ -657,7 +660,7 @@ function moveCopy(
   const stamps = shown(source.state, existing, value);
   return {
     text: value.text,
-    ...sourceFields(value),
+    ...sourceFields(services, value),
     ...dates(source.state, existing, value),
     changedAt: contentTime(source.state, existing, value),
     textAt: stamps.at(-1)!.at,
@@ -675,7 +678,7 @@ function moveCopy(
     links: qualifiedLinks(value.links),
     previous: value.previous.map((version, i) => ({
       ...version,
-      ...sourceFields(value, version.revision),
+      ...sourceFields(services, value, version.revision),
       at: stamps[i]!.at,
     })),
     from: qualified(id),
@@ -1137,11 +1140,12 @@ function label(source: Source) {
 function versionsOf(
   record: StateRecord,
   value: NoteValue,
+  services?: Services,
 ): Omit<Version, "text">[] {
   return [
     ...value.previous,
     {
-      ...sourceFields(value),
+      ...(services ? sourceFields(services, value) : {}),
       revision: value.textRevision ?? record.revision,
       at:
         value.textAt ??
@@ -1170,6 +1174,7 @@ function proposalText(proposal: Proposal, id: string) {
   return { text: proposal.text, source: `memory:${id}:proposal` };
 }
 function searchText(
+  services: Services,
   { id, record, value }: Note,
   wanted: readonly string[],
   match?: "accepted" | "pending",
@@ -1181,7 +1186,7 @@ function searchText(
     ? { ...proposalText(value.proposal, id), trust: "unreviewed" }
     : {
         text: value.text,
-        source: noteSourceId(value, id),
+        source: noteSourceId(services, value, id),
         trust: trustOf(record, value),
       };
 }
@@ -1190,10 +1195,20 @@ function evidence(value: NoteValue) {
     ? { evidence: "saved without the owner's confirmation" as const }
     : {};
 }
-function importedSource(value: NoteValue, revision?: number) {
+function importedSource(
+  services: Services,
+  value: NoteValue,
+  revision?: number,
+) {
   const older = value.previous.find((entry) => entry.revision === revision);
-  const source = older ? older.importedSource : value.importedSource;
-  if (source || !value.restored) return source;
+  const selected = older ?? value;
+  const source = selected.importedSource;
+  if (source && selected.importedSourceDigest !== undefined)
+    return selected.importedSourceDigest ===
+      services.crypto.sha256(selected.text)
+      ? source
+      : undefined;
+  if (!source && !value.restored) return undefined;
   const first = value.previous[0];
   if (first) {
     if (first.revision !== 1) return undefined;
@@ -1203,18 +1218,33 @@ function importedSource(value: NoteValue, revision?: number) {
     }
     if (!older && value.text !== first.text) return undefined;
   }
-  return value.restored.textSource ?? `memory:${value.restored.sourceId}`;
+  return (
+    source ?? value.restored?.textSource ?? `memory:${value.restored!.sourceId}`
+  );
 }
 
-function sourceFields(value: NoteValue, revision?: number) {
-  const source = importedSource(value, revision);
-  return source ? { importedSource: source } : {};
+function sourceFields(services: Services, value: NoteValue, revision?: number) {
+  const source = importedSource(services, value, revision);
+  if (!source) return {};
+  const text =
+    value.previous.find((entry) => entry.revision === revision)?.text ??
+    value.text;
+  return {
+    importedSource: source,
+    importedSourceDigest: services.crypto.sha256(text),
+  };
 }
 
-function noteSourceId(value: NoteValue, id: string, revision?: number) {
-  return importedSource(value, revision) ?? `memory:${id}`;
+function noteSourceId(
+  services: Services,
+  value: NoteValue,
+  id: string,
+  revision?: number,
+) {
+  return importedSource(services, value, revision) ?? `memory:${id}`;
 }
 function present(
+  services: Services,
   source: Source,
   id: string,
   record: StateRecord,
@@ -1256,7 +1286,7 @@ function present(
       : {}),
     text: fence(
       text,
-      noteSourceId(value, id, servedRevision),
+      noteSourceId(services, value, id, servedRevision),
       record.updatedAt,
     ),
     updatedAt: record.updatedAt,
@@ -1320,10 +1350,18 @@ function shown(
   includeApproval = true,
 ) {
   return versionsOf(record, value).map(({ revision, at, approval }) => {
-    const event =
-      at === undefined
-        ? state.history({ key: record.key, before: revision + 1, limit: 1 })[0]
-        : undefined;
+    let event;
+    if (at === undefined) {
+      try {
+        event = state.history({
+          key: record.key,
+          before: revision + 1,
+          limit: 1,
+        })[0];
+      } catch (error) {
+        if (!checkpointRequired(error)) throw error;
+      }
+    }
     return {
       revision,
       at: at ?? (event?.revision === revision ? event.at : record.updatedAt),
@@ -1348,27 +1386,81 @@ function dates(
       : {}),
   };
 }
+function checkpointRequired(error: unknown) {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "message" in error &&
+    typeof error.message === "string" &&
+    /^(INPUT_INVALID: )?CHECKPOINT_REQUIRED:/.test(error.message)
+  );
+}
+
+function ruleHistory(state: ExtendedStateClient) {
+  type Event = ReturnType<ExtendedStateClient["events"]>[number];
+  let events: Map<string, Map<number, Event>> | undefined;
+  let checkpoint: Error | undefined;
+  return (key: string, revision: number) => {
+    if (checkpoint) throw checkpoint;
+    if (!events) {
+      events = new Map();
+      try {
+        for (const event of state.events()) {
+          let versions = events.get(event.key);
+          if (!versions) {
+            versions = new Map<number, Event>();
+            events.set(event.key, versions);
+          }
+          versions.set(event.revision, event);
+        }
+      } catch (error) {
+        if (checkpointRequired(error))
+          checkpoint = new Error("CHECKPOINT_REQUIRED: history unavailable");
+        throw error;
+      }
+    }
+    return events.get(key)?.get(revision);
+  };
+}
+
 function contentTime(
   state: ExtendedStateClient,
   record: StateRecord,
   value: NoteValue,
+  lookup?: ReturnType<typeof ruleHistory>,
 ) {
   if (value.changedAt !== undefined) return value.changedAt;
-  let changed = dates(state, record, value).createdAt;
-  let previous: string | undefined;
-  for (const { revision } of versionsOf(record, value)) {
-    const event = state.history({
-      key: record.key,
-      before: revision + 1,
-      limit: 1,
-    })[0];
-    const snapshot = event?.data as NoteValue | undefined;
-    if (event?.revision !== revision || !snapshot) continue;
-    const content = canonical([snapshot.text, snapshot.tags, snapshot.scope]);
-    if (previous !== undefined && content !== previous) changed = event.at;
-    previous = content;
+  try {
+    const versions = versionsOf(record, value);
+    const first = versions[0]!;
+    let changed = value.createdAt ?? first.at ?? record.updatedAt;
+    let previous: string | undefined;
+    for (const { revision } of versions) {
+      const event = lookup
+        ? lookup(record.key, revision)
+        : state.history({
+            key: record.key,
+            before: revision + 1,
+            limit: 1,
+          })[0];
+      if (
+        revision === first.revision &&
+        value.createdAt === undefined &&
+        event?.revision === revision &&
+        first.at === undefined
+      )
+        changed = event.at;
+      const snapshot = event?.data as NoteValue | undefined;
+      if (event?.revision !== revision || !snapshot) continue;
+      const content = canonical([snapshot.text, snapshot.tags, snapshot.scope]);
+      if (previous !== undefined && content !== previous) changed = event.at;
+      previous = content;
+    }
+    return changed;
+  } catch (error) {
+    if (checkpointRequired(error)) return record.updatedAt;
+    throw error;
   }
-  return changed;
 }
 async function ftsQuerySources(
   searchIndex: MemorySearchIndex,
@@ -1468,14 +1560,19 @@ async function ftsQuerySources(
   return { records, scanned, matches, pinned, hasMore };
 }
 
-function addedNote(source: Source, record: StateRecord, config: MemoryConfig) {
+function addedNote(
+  services: Services,
+  source: Source,
+  record: StateRecord,
+  config: MemoryConfig,
+) {
   const { id, value } = noteOf(source, record);
   const tag =
     value.status === "proposed" ? ownerTag(value.tags, config) : undefined;
   return {
     status: "added" as const,
     id,
-    note: present(source, id, record, value, value.text),
+    note: present(services, source, id, record, value, value.text),
     ...(tag === undefined
       ? {}
       : {
@@ -1532,9 +1629,10 @@ function freshness(
   source: Source,
   { record, value, number }: Note,
   now: number,
+  lookup?: ReturnType<typeof ruleHistory>,
 ) {
   if (value.tags?.includes("rule")) return {};
-  const changed = Date.parse(contentTime(source.state, record, value));
+  const changed = Date.parse(contentTime(source.state, record, value, lookup));
   if (now < changed + 90 * dayMs) return { next: changed + 90 * dayMs };
   if (!Number.isFinite(changed)) return {};
   const verified = verifiedAt(source, number, record);
@@ -2014,6 +2112,7 @@ async function decide(
       const stamps = shown(source.state, existing, old);
       const {
         importedSource: _source,
+        importedSourceDigest: _digest,
         textRevision: _revision,
         scope: _scope,
         validTo: _validTo,
@@ -2026,7 +2125,7 @@ async function decide(
       value = {
         ...rest,
         text: proposal.text,
-        ...(proposal.text === old.text ? sourceFields(old) : {}),
+        ...(proposal.text === old.text ? sourceFields(services, old) : {}),
         ...(proposal.scope === undefined ? {} : { scope: proposal.scope }),
         ...(nextValidTo === undefined ? {} : { validTo: nextValidTo }),
         ...(proposal.kind === undefined ? {} : { kind: proposal.kind }),
@@ -2038,7 +2137,7 @@ async function decide(
         links: proposal.links,
         changedAt: at,
         textAt: at,
-        previous: versionsOf(existing, old)
+        previous: versionsOf(existing, old, services)
           .map((version, i) => ({
             ...version,
             text: old.previous[i]?.text ?? old.text,
@@ -2311,6 +2410,7 @@ module.exports = {
       groupKey: string;
     }[] = [];
     for (const [sourceIndex, source] of sources.entries()) {
+      const lookup = ruleHistory(source.state);
       const replacements: Replacements = new Map();
       let before: number | undefined;
       for (;;) {
@@ -2327,7 +2427,7 @@ module.exports = {
             typeof value.text !== "string" ||
             value.deleted === true ||
             isExpired(value, nowMs) ||
-            freshness(source, note, nowMs).age === "archived"
+            freshness(source, note, nowMs, lookup).age === "archived"
           )
             continue;
           if (
@@ -2936,7 +3036,7 @@ module.exports = {
         ...(kept?.restoredReplaces
           ? { restoredReplaces: kept.restoredReplaces }
           : {}),
-        ...(kept && text === kept.text ? sourceFields(kept) : {}),
+        ...(kept && text === kept.text ? sourceFields(services, kept) : {}),
         ...(kept?.restored ? { restored: kept.restored } : {}),
         previous,
         ...(kept?.approval === undefined ? {} : { approval: kept.approval }),
@@ -3087,7 +3187,16 @@ module.exports = {
           id: editing,
           ...(services.levels.memoryProblem?.(waiting)
             ? {}
-            : { note: present(source, editing, record, waiting, old.text) }),
+            : {
+                note: present(
+                  services,
+                  source,
+                  editing,
+                  record,
+                  waiting,
+                  old.text,
+                ),
+              }),
           notice: `${removed === undefined ? "This change" : `This change removes the owner tag ${dropped.join(", ")}. It`} waits for the owner. The accepted text, scope and tags stay served until the owner accepts it with memory.accept: copy id, revision and the proposed text from memory.show ${editing} into items${extra.length === 0 ? "" : `, and add ${extra.join(" and ")} to the item`}, then run forge memory accept --input at a terminal and type the code.${hint.notice === undefined ? "" : ` ${hint.notice}`}`,
           ...(hint.similarTo === undefined
             ? {}
@@ -3099,7 +3208,7 @@ module.exports = {
       const value = fields(
         input.text === undefined
           ? old.previous
-          : versionsOf(existing, old)
+          : versionsOf(existing, old, services)
               .map((version, i) => ({
                 ...version,
                 text: old.previous[i]?.text ?? old.text,
@@ -3181,6 +3290,7 @@ module.exports = {
           ? {}
           : {
               note: present(
+                services,
                 source,
                 editing,
                 record,
@@ -3219,7 +3329,10 @@ module.exports = {
     return committed(() => {
       const prior = retrying(target.state).prior?.(NOTE_PREFIX);
       if (prior)
-        return { ...addedNote(target, prior, config), ...evidenceNotice };
+        return {
+          ...addedNote(services, target, prior, config),
+          ...evidenceNotice,
+        };
       const counter = readCounter(target.state, NOTE_COUNTER);
       const number = counter.last + 1;
       const value = fields(
@@ -3242,7 +3355,7 @@ module.exports = {
         const concurrent = retrying(target.state).prior?.(NOTE_PREFIX);
         if (concurrent)
           return {
-            ...addedNote(target, concurrent, config),
+            ...addedNote(services, target, concurrent, config),
             ...evidenceNotice,
           };
         throw error;
@@ -3296,7 +3409,10 @@ module.exports = {
       if (exact && !keyed) {
         const replay = retrying(target.state).prior?.(NOTE_PREFIX);
         return replay
-          ? { ...addedNote(target, replay, config), ...evidenceNotice }
+          ? {
+              ...addedNote(services, target, replay, config),
+              ...evidenceNotice,
+            }
           : { status: "exists" as const, id: exact };
       }
       const targets = new Map<number, number>();
@@ -3373,7 +3489,7 @@ module.exports = {
           "memory.add write did not match its readback; reconcile with memory.show before retrying",
         );
       return {
-        ...addedNote(target, record, config),
+        ...addedNote(services, target, record, config),
         ...hints,
         ...evidenceNotice,
       };
@@ -3596,14 +3712,14 @@ module.exports = {
         let served: ReturnType<typeof searchText> | undefined;
         if (live && proposal !== undefined) {
           if (hit && eligible(proposal))
-            served = searchText(original, wanted, "accepted");
+            served = searchText(services, original, wanted, "accepted");
           else if (!pending || hit) {
             note = { ...original, value: accepted };
             pendingNotices.add(note);
           }
         }
         if (!live && proposal) {
-          served = searchText(original, wanted, "pending");
+          served = searchText(services, original, wanted, "pending");
           const { scope: _scope, validTo: _expiry, ...base } = accepted;
           note = {
             ...original,
@@ -3620,7 +3736,7 @@ module.exports = {
           };
         }
         if (input.trust !== undefined) {
-          served ??= searchText(note, wanted);
+          served ??= searchText(services, note, wanted);
           if (served.trust !== input.trust) continue;
           candidates.push({
             note,
@@ -3771,7 +3887,7 @@ module.exports = {
     const result = {
       hits: hits.map(({ document, score }) => {
         const { note, source } = document;
-        const served = document.served ?? searchText(note, wanted);
+        const served = document.served ?? searchText(services, note, wanted);
         return {
           ...row(source, note),
           ...(ages.has(note.record) ? { age: ages.get(note.record) } : {}),
@@ -3863,7 +3979,7 @@ module.exports = {
           ...(value.kind === undefined ? {} : { kind: value.kind }),
           text: fence(
             value.text,
-            noteSourceId(value, note.id),
+            noteSourceId(services, value, note.id),
             note.record.updatedAt,
           ),
         };
@@ -3935,6 +4051,7 @@ module.exports = {
         status: "found" as const,
         note: {
           ...present(
+            services,
             source,
             id,
             record,
@@ -3955,6 +4072,7 @@ module.exports = {
     return {
       status: "found" as const,
       note: present(
+        services,
         source,
         id,
         record,
@@ -4040,7 +4158,14 @@ module.exports = {
       return {
         status: "restored" as const,
         id: qualified(input.id),
-        note: present(source, qualified(input.id), record, value, value.text),
+        note: present(
+          services,
+          source,
+          qualified(input.id),
+          record,
+          value,
+          value.text,
+        ),
       };
     }
     if (old.deleted === true)
@@ -4245,6 +4370,7 @@ module.exports = {
                       {
                         key: noteKey(at),
                         value: moveCopy(
+                          services,
                           source,
                           note.record,
                           note.value,
@@ -4448,7 +4574,7 @@ module.exports = {
         `${qualified(input.id)} is at revision ${existing.revision}; read it again and move that revision`,
       );
     const notice = factNotice(!!factFields(source, existing));
-    const copy = moveCopy(source, existing, value, input.id);
+    const copy = moveCopy(services, source, existing, value, input.id);
     const problem = services.levels.memoryProblem?.(copy);
     if (problem) fail("INPUT_INVALID", qualified(input.id) + ": " + problem);
     if (value.tags.includes("rule"))
@@ -4728,7 +4854,7 @@ module.exports = {
         ...(note.value.from === undefined ? {} : { from: note.value.from }),
         text: {
           kind: "untrusted" as const,
-          source: noteSourceId(note.value, note.id),
+          source: noteSourceId(services, note.value, note.id),
           text: note.value.text,
         },
         ...(note.value.status === undefined
@@ -5086,6 +5212,8 @@ module.exports = {
           key,
           value: {
             text: note.text.text,
+            importedSource: textSource ?? `memory:${sourceId}`,
+            importedSourceDigest: services.crypto.sha256(note.text.text),
             createdAt: note.history?.createdAt ?? approval.at,
             ...(!note.history || note.history.createdAtApprox
               ? { createdAtApprox: true }

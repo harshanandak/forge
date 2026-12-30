@@ -339,3 +339,47 @@ test("decision list keeps original proposed time and adopted time with approval"
     ],
   });
 });
+
+test("legacy age falls back to updatedAt when history needs a checkpoint", async () => {
+  const { state, call, setTime } = setup();
+  setTime("2020-01-01T00:00:00Z");
+  state.put(
+    key,
+    {
+      text: "legacy",
+      tags: [],
+      links: [],
+      previous: [{ revision: 1, text: "earlier" }],
+    },
+    { expectRevision: 0 },
+  );
+  state.history = () => {
+    throw new Error("CHECKPOINT_REQUIRED: load the checkpoint");
+  };
+  expect(await call("memory.show", { id: "device/note-1" })).toMatchObject({
+    note: { age: "archived" },
+  });
+});
+
+test("rules reads legacy history once across pages and excludes archived notes", async () => {
+  const { state, call, setTime } = setup();
+  setTime("2020-01-01T00:00:00Z");
+  for (let i = 1; i <= 2500; i++)
+    state.put(
+      "note/" + String(i).padStart(9, "0"),
+      { text: "legacy", tags: [], links: [], previous: [] },
+      { expectRevision: 0 },
+    );
+  let reads = 0;
+  state.history = () => {
+    reads++;
+    return [];
+  };
+  state.events = () => {
+    reads++;
+    return [];
+  };
+  const result = (await call("memory.rules", {})) as { text: { text: string } };
+  expect(reads).toBe(1);
+  expect(result.text.text).toContain("general 0");
+});
