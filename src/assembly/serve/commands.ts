@@ -521,6 +521,28 @@ export function checkedEntry<T>(file: string, check: () => T): T | undefined {
   }
 }
 
+function aclReason(message: string, code?: string): string | undefined {
+  switch (code) {
+    case "PROCESS_LIMIT_EXCEEDED":
+      return "process limit reached";
+    case "SPAWN_FAILED":
+      return "tool could not start";
+    case "TREE_KILL_FAILED":
+      return "tool cleanup failed";
+    case "CONTAINMENT_UNAVAILABLE":
+      return "tool containment unavailable";
+  }
+  const prefix = "Private ACL application or verification failed (";
+  if (!message.startsWith(prefix)) return;
+  const detail = message.slice(prefix.length);
+  if (detail === "access list incomplete)") return "access list incomplete";
+  if (detail.startsWith("unexpected ACL "))
+    return "access list not as expected";
+  return /^(current user SID not found|SystemRoot is not set|Reparse target refused|(?:whoami|icacls)\.exe (?:timed out|output did not drain|output exceeded its bound|did not finish))\)$/.exec(
+    detail,
+  )?.[1];
+}
+
 export function homeDetail(
   error: unknown,
   root: string,
@@ -539,12 +561,17 @@ export function homeDetail(
     const system = code?.match(/^E[A-Z0-9]+$/)?.[0];
     const reason = api
       ? "Windows " + api[1]
-      : (system ?? tool.exec(error.message)?.[1]);
+      : (system ??
+        tool.exec(error.message)?.[1] ??
+        aclReason(error.message, code));
     if (reason)
       return " (" + [step, name, reason].filter(Boolean).join(" ") + ")";
     error = error.cause;
   }
-  return name ? " (" + [step, name].filter(Boolean).join(" ") + ")" : "";
+  const fallback = step === "apply ACL" ? "tool failed" : undefined;
+  return name
+    ? " (" + [step, name, fallback].filter(Boolean).join(" ") + ")"
+    : "";
 }
 
 function checkServeHomeFiles(

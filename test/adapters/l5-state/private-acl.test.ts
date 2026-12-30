@@ -276,3 +276,69 @@ for (const gone of [true, false])
       );
     }),
   );
+
+const incomplete = {
+  head: "",
+  tail: "",
+  encoding: "base64",
+  totalBytes: 0,
+  digest: "",
+  complete: false,
+} as const;
+
+for (const [reason, fault] of [
+  [
+    "icacls.exe output did not drain",
+    {
+      truncated: true,
+      outputEvidence: { stdout: incomplete, stderr: incomplete },
+    },
+  ],
+  ["icacls.exe output exceeded its bound", { truncated: true }],
+  ["icacls.exe timed out", { timedOut: true, exitCode: null }],
+  ["icacls.exe did not finish", { exitCode: null }],
+  ["process limit reached", "PROCESS_LIMIT_EXCEEDED"],
+  ["tool could not start", "SPAWN_FAILED"],
+  ["tool failed", "UNKNOWN"],
+  ["current user SID not found", "partial user"],
+  ["access list incomplete", "store\r\n"],
+  ["access list not as expected", "store\r\nD:PAR(A;;FA;;;" + sid + ")\r\n"],
+] as const)
+  test(
+    "Home ACL reports only " + reason,
+    () =>
+      withFile(async (file) => {
+        const { homeDetail } =
+          await import("../../../src/assembly/serve/commands.ts");
+        const root = join(file, "..");
+        const path = join(root, "serve-meta.sqlite");
+        writeFileSync(path, "");
+        const { port } = fakePort(
+          (args) => {
+            if (typeof fault !== "string")
+              return { ...fault, stderr: path + sid };
+            if (!fault.startsWith("store"))
+              throw Object.assign(new Error(path + sid), { code: fault });
+            if (args[1] === "/save") writeFileSync(args[2]!, fault, "utf16le");
+            return {};
+          },
+          fault === "partial user" ? "partial" : sid,
+        );
+        const result = await hardenPrivatePaths(
+          [path],
+          port,
+          env,
+          "win32",
+        ).then(
+          () => "resolved",
+          (cause: unknown) =>
+            homeDetail(
+              Object.assign(new Error("", { cause }), { path }),
+              root,
+              "apply ACL",
+            ),
+        );
+        expect(result).toBe(" (apply ACL serve-meta.sqlite " + reason + ")");
+      }),
+    5000,
+  );
