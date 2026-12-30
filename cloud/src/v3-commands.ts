@@ -212,6 +212,7 @@ type Effect = Pick<
   "changes" | "events" | "evidence" | "lease" | "witness"
 > & {
   result: unknown;
+  response?: unknown;
   inbound?: LeaseRecord;
 };
 interface Command {
@@ -374,7 +375,11 @@ const commands: Readonly<Record<string, Command>> = {
         number: memoryFloor(state, "notes") + 1,
         time: state.now,
       });
-      return { events: effect.events, result: { ...effect.result, ...hints } };
+      return {
+        events: effect.events,
+        result: effect.result,
+        response: { ...effect.result, ...hints },
+      };
     },
   },
   "decision.propose": {
@@ -1390,9 +1395,9 @@ export function commandV3(
   }
   if (call.dryRun) {
     if (refusal) throw replyFailure(refusal.error);
-    return respond(effect.result);
+    return respond(effect.response ?? effect.result);
   }
-  const { result, inbound, ...changes } = effect;
+  const { result, response, inbound, ...changes } = effect;
   if (inbound !== undefined) return respond(result);
   const scope = { family: "command", ...receiptScope(principal) };
   const outcome = {
@@ -1424,7 +1429,7 @@ export function commandV3(
   );
   store.publishV3(image);
   if (refusal) throw replyFailure(settled(refusal.error));
-  return respond(result);
+  return respond(response ?? result);
 }
 
 function checkCloseCancellation(host: Host) {

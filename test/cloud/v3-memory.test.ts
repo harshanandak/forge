@@ -323,99 +323,121 @@ test("a tampered memory frame is refused after restart", async () => {
   ]).toEqual([503, "UNAVAILABLE"]);
 }, 30_000);
 
-test("portable memory survives legacy receipts", async () => {
-  const source = await open();
-  using _source = source.f.db;
-  const older =
-    "Owner 2026-10-24: always use the fast service tier for Sol, Terra and Codex delegates; speed matters more than usage right now.";
-  const first = await source.run(addNote("add-portable", { text: older }));
-  expect(first.status).toBe(200);
-  const call = addNote("second-portable", { text: "Frame placeholder" });
-  const second = await source.run(call);
-  expect(second.status).toBe(200);
-  const row = source.f.db
-    .query<{ body: string }, []>(
-      "SELECT body FROM cloud_v3_commits ORDER BY sequence DESC LIMIT 1",
-    )
-    .get()!;
-  const frame = JSON.parse(row.body);
-  {
-    const { revision: _revision, ...note } = result(first);
-    frame.operation = "memory.propose-forget";
-    frame.events = [{ key: "forget:1", id: "note-1", withdraw: false }];
-    frame.outcome.result = {
-      status: "proposed",
-      id: "note-1",
-      note: { ...note, proposedForget: true },
+for (const scenario of ["legacy", "similar"])
+  test(`portable memory survives ${scenario} receipts`, async () => {
+    const source = await open();
+    using _source = source.f.db;
+    const older =
+      "Owner 2026-10-24: always use the fast service tier for Sol, Terra and Codex delegates; speed matters more than usage right now.";
+    const later =
+      "Owner 2026-11-13: use the default service tier for every model and delegate; do not use fast or priority tiers.";
+    const first = await source.run(addNote("add-portable", { text: older }));
+    expect(first.status).toBe(200);
+    const call = addNote("second-portable", { text: later });
+    const second = await source.run(call);
+    expect(second.status).toBe(200);
+    const row = source.f.db
+      .query<{ body: string }, []>(
+        "SELECT body FROM cloud_v3_commits ORDER BY sequence DESC LIMIT 1",
+      )
+      .get()!;
+    const frame = JSON.parse(row.body) as {
+      sequence: number;
+      operation: string;
+      events: Json[];
+      outcome: { result: Json };
     };
-    const body = canonicalJson(frame);
-    source.f.db.run(
-      "UPDATE cloud_v3_commits SET body=?, mac=? WHERE sequence=?",
-      [body, source.f.sign(frame.sequence, body), frame.sequence],
+    if (scenario === "legacy") {
+      const { revision: _revision, ...note } = result(first);
+      frame.operation = "memory.propose-forget";
+      frame.events = [{ key: "forget:1", id: "note-1", withdraw: false }];
+      frame.outcome.result = {
+        status: "proposed",
+        id: "note-1",
+        note: { ...note, proposedForget: true },
+      };
+      const body = canonicalJson(frame);
+      source.f.db.run(
+        "UPDATE cloud_v3_commits SET body=?, mac=? WHERE sequence=?",
+        [body, source.f.sign(frame.sequence, body), frame.sequence],
+      );
+    } else {
+      expect(result(second).similar).toMatchObject([{ id: "note-1" }]);
+      const stored = {
+        id: "note-2",
+        revision: 1,
+        kind: "note",
+        text: later,
+        tags: [],
+        links: [],
+        createdAt: new Date(time).toJSON(),
+        updatedAt: new Date(time).toJSON(),
+      };
+      expect(canonicalJson(frame.outcome.result)).toBe(canonicalJson(stored));
+      expect(result(await source.run(call))).toEqual(stored);
+    }
+    source.f.restart(true);
+    expect((await source.run(showNote("read-old", "note-1"))).status).toBe(200);
+    let more = true;
+    while (more) {
+      const reply = await source.f.send(`${probe}/checkpoint`, {});
+      expect(reply.status).toBe(200);
+      more = (reply.body as { value: { more: boolean } }).value.more;
+    }
+    const exported = exportV3(
+      writableStore(source.f.storage),
+      source.f.seal(),
+      String(source.f.context.id),
+      Project.admitLeaseRequest,
+      undefined,
+      undefined,
+      undefined,
+      "3f1c2b9e-8d4a-4c6b-9e1f-0a2b3c4d5e6f",
     );
-  }
-  source.f.restart(true);
-  expect((await source.run(showNote("read-old", "note-1"))).status).toBe(200);
-  let more = true;
-  while (more) {
-    const reply = await source.f.send(`${probe}/checkpoint`, {});
-    expect(reply.status).toBe(200);
-    more = (reply.body as { value: { more: boolean } }).value.more;
-  }
-  const exported = exportV3(
-    writableStore(source.f.storage),
-    source.f.seal(),
-    String(source.f.context.id),
-    Project.admitLeaseRequest,
-    undefined,
-    undefined,
-    undefined,
-    "3f1c2b9e-8d4a-4c6b-9e1f-0a2b3c4d5e6f",
-  );
-  expect(exported.manifest.format).toBe("forge-portable/6");
-  const target = guardFixture(env);
-  using _target = target.db;
-  for (const [page, member] of exported.pages.entries()) {
-    const reply = await target.send(
-      "restore",
+    expect(exported.manifest.format).toBe("forge-portable/6");
+    const target = guardFixture(env);
+    using _target = target.db;
+    for (const [page, member] of exported.pages.entries()) {
+      const reply = await target.send(
+        "restore",
+        {
+          page,
+          ...member,
+          ...(page === 0 ? { manifest: exported.manifest } : {}),
+        },
+        page === 0 ? { "X-Forge-Manifest-Digest": exported.pin } : {},
+      );
+      expect(reply.status).toBe(200);
+    }
+    const shown = await target.send(
+      `${probe}/command`,
+      showNote("show-restored-note", "note-1"),
       {
-        page,
-        ...member,
-        ...(page === 0 ? { manifest: exported.manifest } : {}),
+        "X-Forge-Owner": "laptop",
+        "X-Forge-Owner-Expires": String(time + 3_600_000),
       },
-      page === 0 ? { "X-Forge-Manifest-Digest": exported.pin } : {},
     );
-    expect(reply.status).toBe(200);
-  }
-  const shown = await target.send(
-    `${probe}/command`,
-    showNote("show-restored-note", "note-1"),
-    {
-      "X-Forge-Owner": "laptop",
-      "X-Forge-Owner-Expires": String(time + 3_600_000),
-    },
-  );
-  expect(shown.status).toBe(200);
-  expect((shown.body as Json).result).toMatchObject({
-    id: "note-1",
-    text: older,
-    proposedForget: true,
-  });
-  expect(
-    (await source.run(addNote("after-checkpoint", { text: "New write" })))
-      .status,
-  ).toBe(200);
-  expect(
-    (
-      await source.run({
-        ...call,
-        requestId: "new-forget",
-        op: "memory.propose-forget",
-        input: { id: "note-1" },
-      })
-    ).status,
-  ).not.toBe(200);
-}, 30_000);
+    expect(shown.status).toBe(200);
+    expect((shown.body as Json).result).toMatchObject({
+      id: "note-1",
+      text: older,
+      ...(scenario === "legacy" ? { proposedForget: true } : {}),
+    });
+    expect(
+      (await source.run(addNote("after-checkpoint", { text: "New write" })))
+        .status,
+    ).toBe(200);
+    expect(
+      (
+        await source.run({
+          ...call,
+          requestId: "new-forget",
+          op: "memory.propose-forget",
+          input: { id: "note-1" },
+        })
+      ).status,
+    ).not.toBe(200);
+  }, 30_000);
 
 test("decision.list pages by response bytes and continues with next", () => {
   const entries = new Map<string, { readonly value: unknown }>();

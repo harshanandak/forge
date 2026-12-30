@@ -680,32 +680,6 @@ export function memorySlotValid(key: string, value: unknown): boolean {
   return false;
 }
 
-function similarNoteValid(value: unknown): boolean {
-  if (!isObject(value)) return false;
-  if (
-    !keysWithin(value, ["id", "firstLine", "scope"]) ||
-    typeof value.id !== "string" ||
-    !/^note-[1-9]\d*$/.test(value.id) ||
-    !isObject(value.firstLine)
-  )
-    return false;
-  const { firstLine } = value;
-  if (
-    !keysWithin(firstLine, ["kind", "source", "receivedAt", "text"]) ||
-    firstLine.kind !== "untrusted" ||
-    firstLine.source !== `memory:${value.id}` ||
-    typeof firstLine.text !== "string" ||
-    !stamp(firstLine.receivedAt)
-  )
-    return false;
-  return (
-    value.scope === null ||
-    (typeof value.scope === "string" &&
-      text(value.scope, 1, 64) &&
-      SCOPE.test(value.scope))
-  );
-}
-
 export function noteOutcomeValid(result: unknown): boolean {
   if (!isObject(result)) return false;
   if (result.revision !== 1) return false;
@@ -724,15 +698,10 @@ export function noteOutcomeValid(result: unknown): boolean {
       "rawTrail",
       "createdAt",
       "updatedAt",
-      "similar",
     ]) &&
     noteFieldsValid(result) &&
     stamp(result.createdAt) &&
-    stamp(result.updatedAt) &&
-    (result.similar === undefined ||
-      (Array.isArray(result.similar) &&
-        result.similar.length <= 3 &&
-        result.similar.every(similarNoteValid)))
+    stamp(result.updatedAt)
   );
 }
 
