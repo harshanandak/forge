@@ -72,26 +72,39 @@ function git(...args: string[]) {
   });
 }
 
-test("single-block names can only decline in each host folder", () => {
-  const current = readRepoFiles(files.filter(source));
-  const base = git("merge-base", "HEAD", "origin/main").trim();
-  const previous = new Set(
-    git("ls-tree", "-r", "--name-only", base).split("\n").filter(source),
-  );
-  const changed = new Set(
-    git("diff", "--name-only", "--no-renames", base).split("\n").filter(source),
-  );
-  const before = counts([
-    ...current.filter(({ path }) => previous.has(path) && !changed.has(path)),
-    ...[...changed]
-      .filter((path) => previous.has(path))
-      .map((path) => ({ path, text: git("show", base + ":" + path) })),
-  ]);
-  const now = counts(current);
+const current = readRepoFiles(files.filter(source));
+const now = counts(current);
+
+test("single-block names match the host folder inventory", () => {
   expect(now).toEqual({ core: 1, surface: 0, ports: 0, adapters: 13 });
-  for (const [folder, count] of Object.entries(now))
-    expect(count).toBeLessThanOrEqual(before[folder]!);
-}, 30_000);
+}, 5000);
+
+test.skipIf(
+  process.env.GITHUB_JOB !== "structure" &&
+    git("rev-parse", "--is-shallow-repository").trim() === "true",
+)(
+  "single-block names can only decline in each host folder",
+  () => {
+    const base = git("merge-base", "HEAD", "origin/main").trim();
+    const previous = new Set(
+      git("ls-tree", "-r", "--name-only", base).split("\n").filter(source),
+    );
+    const changed = new Set(
+      git("diff", "--name-only", "--no-renames", base)
+        .split("\n")
+        .filter(source),
+    );
+    const before = counts([
+      ...current.filter(({ path }) => previous.has(path) && !changed.has(path)),
+      ...[...changed]
+        .filter((path) => previous.has(path))
+        .map((path) => ({ path, text: git("show", base + ":" + path) })),
+    ]);
+    for (const [folder, count] of Object.entries(now))
+      expect(count).toBeLessThanOrEqual(before[folder]!);
+  },
+  30_000,
+);
 
 test("the inventory recognizes ids, operations, config keys, CLI examples and escaped file names", () => {
   expect(
