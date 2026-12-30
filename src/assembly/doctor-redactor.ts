@@ -1,8 +1,8 @@
+import { requireReport } from "../registration.ts";
 import {
   isCredentialName,
   secretShape,
 } from "../blocks/agent-config/secrets.ts";
-import { normalizeReportText, redactReport } from "../blocks/report/redact.ts";
 
 interface LocalFacts {
   readonly hosts: readonly string[];
@@ -19,7 +19,10 @@ const domain = /[\p{L}\p{M}\p{N}_-]\.\p{L}/u;
 const forgeNames = new Set(["doctor.run", "check.runtime.version"]);
 
 function normalize(text: string) {
-  return normalizeReportText(text).replace(/\\+/g, "/").toLowerCase();
+  return requireReport()
+    .normalizeReportText(text)
+    .replace(/\\+/g, "/")
+    .toLowerCase();
 }
 
 export function redactDoctorReport(
@@ -43,7 +46,7 @@ export function redactDoctorReport(
       if (text.length > 8192) throw Error();
       const normalized = normalize(text);
       return (
-        [text, normalizeReportText(text), normalized].some(
+        [text, requireReport().normalizeReportText(text), normalized].some(
           (form) =>
             secretShape(form) !== undefined ||
             ipv4.test(form) ||
@@ -51,7 +54,8 @@ export function redactDoctorReport(
             (domain.test(form) && !allowedNames.has(text)),
         ) ||
         labels.some((label) => normalized.includes(label)) ||
-        (redactReport(text, []).includes("[redacted]") && text.trim() !== "")
+        (requireReport().redactReport(text, []).includes("[redacted]") &&
+          text.trim() !== "")
       );
     }
     function clean(text: string, confidential = false) {
@@ -111,9 +115,11 @@ export function redactDoctorReport(
     const text = JSON.stringify(masks.size ? visit(report) : initial);
     if (text.length > limit) throw Error();
     const normalized = normalize(text);
-    let residual = [text, normalizeReportText(text), normalized].some(
-      (form) => secretShape(form) !== undefined,
-    );
+    let residual = [
+      text,
+      requireReport().normalizeReportText(text),
+      normalized,
+    ].some((form) => secretShape(form) !== undefined);
     for (const credential of credentials) {
       if (normalized.includes(credential))
         return { ok: false, reason: "residual" };

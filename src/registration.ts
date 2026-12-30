@@ -4,6 +4,7 @@ import { ForgeFailure } from "./contract/failure.ts";
 import type * as Check from "./blocks/check/host.ts";
 
 const load = createRequire(import.meta.url);
+class MissingRegistration extends ForgeFailure {}
 
 function registration<T>(id: string, entry: URL): () => T {
   let registered: T | undefined;
@@ -23,7 +24,7 @@ function registration<T>(id: string, entry: URL): () => T {
           error.code !== "ERR_MODULE_NOT_FOUND")
       )
         throw error;
-      throw new ForgeFailure({
+      throw new MissingRegistration({
         code: "UNAVAILABLE",
         message: `The ${id} block is unavailable.`,
         retry: "never",
@@ -73,4 +74,26 @@ const cloud = registration<{ loginSchema: JsonSchema }>(
 
 export function requireLoginSchema(): JsonSchema {
   return cloud().loginSchema;
+}
+
+import type * as Report from "./blocks/report/host.ts";
+
+export type ReportKind = Report.ReportKind;
+export type ReportHost = Report.ReportHost;
+export type PreparedOccurrence = Report.PreparedOccurrence;
+export type Observations = Report.Observations;
+export type ObservationValidation = Report.ObservationValidation;
+export const requireReport: () => typeof Report = registration(
+  "forge/report",
+  new URL("./blocks/report/host.ts", import.meta.url),
+);
+
+export function reportAvailable(): boolean {
+  try {
+    requireReport();
+    return true;
+  } catch (error) {
+    if (error instanceof MissingRegistration) return false;
+    throw error;
+  }
 }

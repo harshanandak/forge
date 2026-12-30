@@ -1,4 +1,4 @@
-import { reportFields } from "../blocks/report/show.ts";
+import { requireReport } from "../registration.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { digest, refuse } from "../core/trust/index.ts";
@@ -27,7 +27,7 @@ export async function promoteReport(
     refuse("INPUT_INVALID", "Promote requires a configured debug tracker.");
   const saved = owner.get(REPORTS, fingerprint);
   if (!saved) refuse("NOT_FOUND", "Device report was not found.");
-  const report = reportFields(saved.value, fingerprint);
+  const report = requireReport().reportFields(saved.value, fingerprint);
   if (!report) refuse("UNAVAILABLE", "Stored report is invalid.");
   if (report.kind === "friction")
     refuse("INPUT_INVALID", "Friction reports stay on the device.");

@@ -1,15 +1,13 @@
+import {
+  requireReport,
+  type Observations,
+  type ObservationValidation,
+  type PreparedOccurrence,
+} from "../registration.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import errorSchema from "../../schemas/error.json" with { type: "json" };
 import { hostRuntimeVersions } from "../adapters/process/index.ts";
-import {
-  buildReportBundle,
-  emptyObservations,
-  UNAVAILABLE,
-  type Observations,
-  type ObservationValidation,
-} from "../blocks/report/bundle.ts";
-import type { PreparedOccurrence } from "../blocks/report/store.ts";
 import { parseOperationName } from "../contract/naming.ts";
 import type { StateOwner } from "../core/state/index.ts";
 import { digest } from "../core/trust/index.ts";
@@ -85,7 +83,12 @@ function captureFrames(error: unknown, observed: Observations, op: string) {
     const { line: row, column } = from;
     if (!module || !positive(row) || !positive(column)) continue;
     if (frames.length < FRAME_LIMIT)
-      frames.push({ module, symbol: UNAVAILABLE, line: row, column });
+      frames.push({
+        module,
+        symbol: requireReport().UNAVAILABLE,
+        line: row,
+        column,
+      });
     else observed.omitted.stack += 1;
   }
   if (frames.length) observed.stack = { op, frames };
@@ -117,7 +120,7 @@ function validateObservations(value: unknown): Observations | undefined {
     )
       return;
   }
-  if (stack !== UNAVAILABLE) {
+  if (stack !== requireReport().UNAVAILABLE) {
     const group = record(stack);
     if (
       !group ||
@@ -136,7 +139,7 @@ function validateObservations(value: unknown): Observations | undefined {
         Object.keys(frame).length !== 4 ||
         typeof frame.module !== "string" ||
         !MODULES.includes(frame.module) ||
-        frame.symbol !== UNAVAILABLE ||
+        frame.symbol !== requireReport().UNAVAILABLE ||
         !positive(frame.line) ||
         !positive(frame.column)
       )
@@ -179,7 +182,8 @@ export function reportObservations(
     const observed = validateObservations(value);
     if (!observed) return;
     const used = observed.recent.map(({ op }) => op);
-    if (observed.stack !== UNAVAILABLE) used.push(observed.stack.op);
+    if (observed.stack !== requireReport().UNAVAILABLE)
+      used.push(observed.stack.op);
     if (!used.length) return { observed, manifestUnavailable: false };
     const declared = ops ?? loadOperations();
     const unknownOp = used.some((op) => !declared.has(op));
@@ -188,7 +192,7 @@ export function reportObservations(
   };
   let revision: number | undefined;
   let snapshotRevision: number | undefined;
-  let ring = emptyObservations();
+  let ring = requireReport().emptyObservations();
   let rememberedOff: RecordedSetup | undefined;
   function seed(owner: StateOwner | undefined, next: number | undefined) {
     if (revision === next) return true;
@@ -205,7 +209,7 @@ export function reportObservations(
         ? validate(saved.observed)
         : undefined;
     if (restored?.manifestUnavailable) return false;
-    ring = restored?.observed ?? emptyObservations();
+    ring = restored?.observed ?? requireReport().emptyObservations();
     snapshotRevision =
       snapshot === null ? undefined : (snapshot?.revision ?? 0);
     revision = next;
@@ -244,7 +248,7 @@ export function reportObservations(
           return;
         }
         if (!seeded || !op) return;
-        const capture = emptyObservations();
+        const capture = requireReport().emptyObservations();
         const started = performance.now();
         return {
           capture: (error: unknown) => captureFrames(error, capture, op),
@@ -301,15 +305,17 @@ export function reportObservations(
     },
     forReport(owner, summary, setting) {
       try {
-        if (!seed(owner, setting)) return emptyObservations();
+        if (!seed(owner, setting)) return requireReport().emptyObservations();
         const observed = structuredClone(ring);
         const stackOp =
-          observed.stack === UNAVAILABLE ? undefined : observed.stack.op;
+          observed.stack === requireReport().UNAVAILABLE
+            ? undefined
+            : observed.stack.op;
         const failure = observed.recent.findLast(
           (entry) => entry.op === stackOp && entry.status !== "OK",
         );
         const clearStack = () => {
-          observed.stack = UNAVAILABLE;
+          observed.stack = requireReport().UNAVAILABLE;
           observed.omitted.stack = 0;
         };
         if (
@@ -325,7 +331,7 @@ export function reportObservations(
         }
         return observed;
       } catch {
-        return emptyObservations();
+        return requireReport().emptyObservations();
       }
     },
   };
@@ -347,7 +353,7 @@ export function saveReportBundle(
       return "not-attempted";
     const bundle = {
       key,
-      value: buildReportBundle(
+      value: requireReport().buildReportBundle(
         occurrence,
         observations.forReport(
           owner,

@@ -1,10 +1,10 @@
+import { type ReportKind } from "../registration.ts";
 import { join } from "node:path";
 import {
   attempt,
   nodeFallbackFiles,
   type FallbackFiles,
 } from "../adapters/fs/durable-io.ts";
-import type { ReportKind } from "../blocks/report/fingerprint.ts";
 export const REPORT_FALLBACK_NAME = "report-fallback.jsonl";
 export const INGESTING_PREFIX: string = `${REPORT_FALLBACK_NAME}.ingesting-`;
 const MAX_BYTES = 256 * 1024;

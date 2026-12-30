@@ -149,8 +149,7 @@
     "work": 1
   },
   "src/assembly/doctor-redactor.ts": {
-    "agent-config": 1,
-    "report": 1
+    "agent-config": 1
   },
   "src/assembly/first-party.ts": {
     "accounts": 1,
@@ -176,7 +175,6 @@
     "work": 1
   },
   "src/assembly/index.ts": {
-    "report": 3,
     "work": 2
   },
   "src/assembly/issue-orient.ts": {
@@ -200,33 +198,6 @@
   "src/assembly/recheck.ts": {
     "work": 1
   },
-  "src/assembly/report-batch.ts": {
-    "report": 1
-  },
-  "src/assembly/report-capture.ts": {
-    "report": 3
-  },
-  "src/assembly/report-debug.ts": {
-    "report": 2
-  },
-  "src/assembly/report-jsonl.ts": {
-    "report": 1
-  },
-  "src/assembly/report-promote.ts": {
-    "report": 1
-  },
-  "src/assembly/report-sharing-observations.ts": {
-    "report": 3
-  },
-  "src/assembly/report-sharing-preview.ts": {
-    "report": 1
-  },
-  "src/assembly/report-tracker.ts": {
-    "report": 1
-  },
-  "src/assembly/reports.ts": {
-    "report": 2
-  },
   "src/assembly/state-client.ts": {
     "work": 1
   },
@@ -247,6 +218,7 @@
     "cloud": 1,
     "memory": 2,
     "policy": 2,
-    "project": 2
+    "project": 2,
+    "report": 2
   }
 }

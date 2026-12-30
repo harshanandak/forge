@@ -23,7 +23,14 @@ function withoutBlock(block: string, args: string[]) {
   );
 }
 
-for (const block of ["check", "policy", "memory", "project", "cloud"]) {
+for (const block of [
+  "check",
+  "policy",
+  "memory",
+  "project",
+  "cloud",
+  "report",
+]) {
   test(`catalog commands work without ${block}`, () => {
     expect(
       JSON.parse(
@@ -63,6 +70,36 @@ test("a missing dependency inside check retains its own error", () => {
       return next(name, context);
     } });
     assert.throws(requireCheck, (error) => error === defect);
+    `,
+  ]);
+}, 15_000);
+
+test("without report, capture and frozen dispatch stop before state or transport", () => {
+  withoutBlock("report", [
+    "--input-type=module",
+    "-e",
+    `
+    import assert from "node:assert/strict";
+    import { createReportCapture } from "./src/assembly/report-capture.ts";
+    import { dispatchFrozenReport } from "./src/assembly/report-dispatch.ts";
+    import { LocalState } from "./src/assembly/state.ts";
+    let accesses = 0;
+    LocalState.deviceRecords = () => ({
+      open() { accesses++; },
+      async close() {},
+    });
+    const capture = createReportCapture({});
+    capture.capture({kind:"bug", code:"INTERNAL", op:"demo.run", message:"secret"}, "cli");
+    await capture.close();
+    let released = false;
+    const outcome = await dispatchFrozenReport(
+      { withoutBusyWait() { accesses++; } },
+      { release() { released = true; } },
+      { post() { accesses++; } },
+    );
+    assert.equal(outcome.kind, "stale");
+    assert.equal(released, true);
+    assert.equal(accesses, 0);
     `,
   ]);
 }, 15_000);

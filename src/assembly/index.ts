@@ -107,6 +107,9 @@ import {
 import { checkBlockDocs } from "./block-docs.ts";
 import {
   requireCheck,
+  requireReport,
+  reportAvailable,
+  type PreparedOccurrence,
   type CheckConfig,
   requireProject,
   type ProjectFiles,
@@ -949,6 +952,7 @@ async function assemble(
         !existsSync(join(deviceRoot, "records.sqlite"))
       )
         return undefined;
+      if (!reportAvailable()) return undefined;
       return (await getObservations()).start(op, signal);
     },
   };
@@ -5815,10 +5819,8 @@ async function assemble(
                   upgrade.capture(false, owner, write && !converting);
                 if (showing || topping || promoting) {
                   if (showing) {
-                    const [{ showReport }, obs] = await Promise.all([
-                      import("../blocks/report/show.ts"),
-                      getObservations(),
-                    ]);
+                    const { showReport } = requireReport();
+                    const obs = await getObservations();
                     const input = request.input as Parameters<
                       typeof showReport
                     >[2];
@@ -5827,8 +5829,7 @@ async function assemble(
                       showReport(owner, namespace!, input, keys, obs.validate);
                     clients[binding.slot] = { host: { show } };
                   } else if (topping) {
-                    const { topReport } =
-                      await import("../blocks/report/top.ts");
+                    const { topReport } = requireReport();
                     const input = request.input as Parameters<
                       typeof topReport
                     >[2];
@@ -5901,9 +5902,7 @@ async function assemble(
                             suppressors,
                             host,
                           ),
-                          saveDebug: (
-                            occurrence: import("../blocks/report/store.ts").PreparedOccurrence,
-                          ) => {
+                          saveDebug: (occurrence: PreparedOccurrence) => {
                             const saved = reportDebug!.saveReportBundle(
                               owner,
                               namespace!,
