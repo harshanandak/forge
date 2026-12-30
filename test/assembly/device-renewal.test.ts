@@ -127,19 +127,19 @@ async function fixture(
       value: { id: initial.id, expiresAt: state.time + 7 * DAY },
     });
   };
-  const store = (mayWrite = true) =>
+  const store = (mayWrite = true, backend = secrets) =>
     credentialStore(files, {
-      ...(secrets
+      ...(backend
         ? {
             handles: {
               backend: "memory" as const,
-              get: (name: string) => Promise.resolve(secrets.get(name)),
+              get: (name: string) => Promise.resolve(backend.get(name)),
               set: (name: string, value: string) => {
-                secrets.set(name, value);
+                backend.set(name, value);
                 return Promise.resolve(true as const);
               },
               delete: (name: string) => {
-                secrets.delete(name);
+                backend.delete(name);
                 return Promise.resolve(true as const);
               },
             },
@@ -2174,43 +2174,59 @@ test("snapshot omits pending and sent renewal fields", async () => {
   }
 });
 
-test("a moved login recovers the waiting renewal at the credential write boundary", async () => {
-  const f = await fixture({ origin: "http://127.0.0.1:4201" });
-  try {
-    f.state.fault = "lost";
-    await f.resolve();
-    const next = { ...f.initial, origin: "http://127.0.0.1:4202" };
-    const store = f.store();
-    const snapshot = await store.snapshot!(next, next.device, next.id);
-    let atCommit: string | undefined;
-    const write = f.files.write.bind(f.files);
-    f.files.write = (name, text) => {
-      write(name, text);
-      if (name === CREDENTIAL_FILE) atCommit = f.files.read("renewals.json");
-    };
-    await store.save(
-      next,
-      () => "created",
-      undefined,
-      () => true,
-      undefined,
-      false,
-      undefined,
-      false,
-      snapshot,
-    );
-    f.files.write = write;
-    write("renewals.json", atCommit!);
-    f.state.fault = "";
-    expect(Boolean(f.store().pending!(next))).toBe(true);
-    expect(
-      hash((await resolveCredential(f.store(), next, half)).token) ===
-        f.state.live,
-    ).toBe(true);
-  } finally {
-    f.close();
-  }
-}, 10000);
+for (const migrate of [false, true])
+  test(
+    "login recovery at the moved credential write boundary with migration " +
+      migrate,
+    async () => {
+      const f = await fixture({ origin: "http://127.0.0.1:4201" });
+      try {
+        f.state.fault = "lost";
+        await f.resolve();
+        const next = { ...f.initial, origin: "http://127.0.0.1:4202" };
+        const store = f.store();
+        const snapshot = await store.snapshot!(next, next.device, next.id);
+        let atCommit: string | undefined;
+        const write = f.files.write.bind(f.files);
+        f.files.write = (name, text) => {
+          write(name, text);
+          if (name === CREDENTIAL_FILE)
+            atCommit = f.files.read("renewals.json");
+        };
+        await store.save(
+          next,
+          () => "created",
+          undefined,
+          () => true,
+          undefined,
+          false,
+          undefined,
+          false,
+          snapshot,
+        );
+        f.files.write = write;
+        write("renewals.json", atCommit!);
+        const recovered = migrate
+          ? f.store(true, new Map<string, string>())
+          : f.store();
+        if (migrate) {
+          const { id, device, token, expiresAt } = f.initial;
+          await recovered.saveProjects(next.origin, [
+            { project: "beta", id, device, token, expiresAt },
+          ]);
+        }
+        f.state.fault = "";
+        expect(Boolean(recovered.pending!(next))).toBe(true);
+        expect(
+          hash((await resolveCredential(recovered, next, half)).token) ===
+            f.state.live,
+        ).toBe(true);
+      } finally {
+        f.close();
+      }
+    },
+    10000,
+  );
 
 async function connectCheckout(
   f: Awaited<ReturnType<typeof fixture>>,
@@ -2453,13 +2469,11 @@ test("login recovery removes the last login despite damaged renewal data", async
   const f = await fixture({}, secrets);
   try {
     f.files.write("renewals.json", "{");
-    await f
-      .store()
-      .remove(f.initial, {
-        checkActive: () => {},
-        checkBinding: () => {},
-        removeBinding: () => {},
-      });
+    await f.store().remove(f.initial, {
+      checkActive: () => {},
+      checkBinding: () => {},
+      removeBinding: () => {},
+    });
     expect(secrets.size).toBe(0);
   } finally {
     f.close();
