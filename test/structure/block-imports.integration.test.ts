@@ -136,20 +136,7 @@ test.skipIf(git("rev-parse", "--is-shallow-repository").trim() === "true")(
       const edges = await importEdges(originals);
       for (const [path, refs] of edges(originals)) baseEdges.set(path, refs);
     }
-    const baseline = blockImports(baseEdges);
-    const registration = "cloud/src/hosted-registration.ts";
-    if (!baseline[registration]) {
-      baseline[registration] = {
-        routing: Math.min(
-          1,
-          baseline["cloud/src/hosted-routing.ts"]?.routing ?? 0,
-        ),
-        report: baseline["cloud/src/mcp-feedback.ts"]?.report ?? 0,
-      };
-      delete baseline["cloud/src/hosted-routing.ts"];
-      delete baseline["cloud/src/mcp-feedback.ts"];
-    }
-    expect(growth(observed, baseline)).toEqual([]);
+    expect(growth(observed, blockImports(baseEdges))).toEqual([]);
   },
   30_000,
 );
