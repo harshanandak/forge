@@ -150,7 +150,7 @@ export function meshFiles(
           filePolicy(root, tool)(path);
         }
         check();
-        if (windows && !io.inspect(dirname(path))) deny("ENOENT");
+        if (windows && !io.inspect(dirname(path))) deny("missing");
         return await withFolder(dirname(path), (at, verify) =>
           use(join(at, basename(path)), () => {
             verify();
@@ -158,7 +158,8 @@ export function meshFiles(
           }),
         );
       } catch (error) {
-        return deny(io.errorCode(error) ?? "policy");
+        const code = io.errorCode(error) ?? "policy";
+        return deny(code === "ENOENT" ? "missing" : code);
       }
     }
     const acl =
