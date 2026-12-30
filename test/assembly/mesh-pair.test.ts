@@ -1,9 +1,10 @@
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { once } from "node:events";
 import { PassThrough } from "node:stream";
+import timers from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join as pathJoin } from "node:path";
 import { TLSSocket } from "node:tls";
@@ -555,7 +556,7 @@ test("stopping the inviting side ends the joining side in under 2 seconds with n
   }
 });
 
-test("closed connection without a final message fails in under 2 seconds", async () => {
+test("inviting device that is gone ends the joining side after about 10 s", async () => {
   const inviter = makeDevice("device-a", "hub");
   const joiner = makeDevice("device-b", "worker");
   const server = createServer();
@@ -563,13 +564,15 @@ test("closed connection without a final message fails in under 2 seconds", async
   await once(server, "listening");
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : 0;
+  let now = 0;
+  const clock = () => now;
   const live = openInvite({
     own: { ...inviter.own, lan: { host, port } },
     identity: inviter.identity,
     addresses: [host],
     port,
     acceptedRole: "worker",
-    clock: Date.now,
+    clock,
     lookup: () => undefined,
     signal: AbortSignal.timeout(10000),
   });
@@ -578,36 +581,248 @@ test("closed connection without a final message fails in under 2 seconds", async
     firstSocket ??= socket;
     void live.answer(socket);
   });
-  let droppedAt = 0;
+  const waitSpy = spyOn(timers, "setTimeout").mockImplementation((ms = 0) => {
+    now += ms;
+    return Promise.resolve(undefined);
+  });
+  let droppedAt = -1;
   const safety = AbortSignal.timeout(3000);
   try {
     const err = await join({
       ...joiner,
       own: { ...joiner.own, lan: { host, port: 5432 } },
       line: live.line,
-      clock: Date.now,
+      clock,
       signal: safety,
       lookup: () => undefined,
       async connect(_hosts, p, cancel) {
+        if (droppedAt >= 0) throw new Error("gone");
         const socket = connect({ host, port: p, signal: cancel });
         await once(socket, "connect", { signal: cancel });
         return socket;
       },
       showCode() {
-        droppedAt = performance.now();
+        droppedAt = now;
         firstSocket?.destroy();
         server.close();
       },
     }).catch((error: unknown) => error);
-    const elapsed = performance.now() - droppedAt;
-    expect(droppedAt).toBeGreaterThan(0);
+    expect(droppedAt).toBe(0);
     expect(safety.aborted).toBe(false);
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).toBe("invalid");
-    expect(elapsed).toBeLessThan(2000);
+    expect(now - droppedAt).toBeGreaterThanOrEqual(10000);
+    expect(now - droppedAt).toBeLessThan(11000);
   } finally {
+    waitSpy.mockRestore();
     live.close();
     firstSocket?.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("pairing succeeds after several exchanges end by their time limit", async () => {
+  const inviter = makeDevice("device-a", "hub");
+  const joiner = makeDevice("device-b", "worker");
+  const server = createServer();
+  server.listen(0, host);
+  await once(server, "listening");
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  let now = 0;
+  const clock = () => now;
+  const inviterOwn = { ...inviter.own, lan: { host, port } };
+  const live = openInvite({
+    own: inviterOwn,
+    identity: inviter.identity,
+    addresses: [host],
+    port,
+    acceptedRole: "worker",
+    clock,
+    lookup: () => undefined,
+    signal: AbortSignal.timeout(10000),
+  });
+  server.on("connection", (socket) => void live.answer(socket));
+  const waitSpy = spyOn(timers, "setTimeout").mockImplementation((ms = 0) => {
+    now += ms;
+    return Promise.resolve(undefined);
+  });
+  let lastTimeout: AbortController | undefined;
+  const origTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const timeoutSpy = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    if (ms !== 60000) return origTimeout(ms);
+    lastTimeout = new AbortController();
+    return lastTimeout.signal;
+  });
+  const origEmit = Reflect.get(TLSSocket.prototype, "emit") as (
+    this: TLSSocket,
+    ...args: unknown[]
+  ) => boolean;
+  let attempts = 0;
+  let handled = false;
+  let currentTimeout: AbortController | undefined;
+  let shownCode = "";
+  let codeCount = 0;
+  const emitSpy = spyOn(TLSSocket.prototype, "emit").mockImplementation(
+    function (this: TLSSocket, ...args: unknown[]) {
+      const result = Reflect.apply<TLSSocket, unknown[], boolean>(
+        origEmit,
+        this,
+        args,
+      );
+      const chunk = args[1];
+      if (
+        !handled &&
+        args[0] === "data" &&
+        Buffer.isBuffer(chunk) &&
+        chunk.subarray(4).toString() === '{"status":"pending"}'
+      ) {
+        handled = true;
+        const target = currentTimeout;
+        setImmediate(() => {
+          if (attempts < 6) {
+            now += 45000;
+            target?.abort();
+          } else {
+            live.confirm(shownCode);
+          }
+        });
+      }
+      return result;
+    },
+  );
+  try {
+    const joined = await join({
+      ...joiner,
+      own: { ...joiner.own, lan: { host, port: 5432 } },
+      line: live.line,
+      clock,
+      signal: AbortSignal.timeout(5000),
+      lookup: () => undefined,
+      async connect(_hosts, p, cancel) {
+        attempts++;
+        handled = false;
+        currentTimeout = lastTimeout;
+        const socket = connect({ host, port: p, signal: cancel });
+        await once(socket, "connect", { signal: cancel });
+        return socket;
+      },
+      showCode(code) {
+        codeCount++;
+        shownCode = code;
+      },
+    });
+    expect(joined.peer).toEqual(inviterOwn);
+    expect(attempts).toBe(6);
+    expect(codeCount).toBe(1);
+    expect(now).toBeGreaterThan(200000);
+    expect(now).toBeLessThan(300000);
+  } finally {
+    emitSpy.mockRestore();
+    timeoutSpy.mockRestore();
+    waitSpy.mockRestore();
+    live.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("two short drops far apart do not add up", async () => {
+  const inviter = makeDevice("device-a", "hub");
+  const joiner = makeDevice("device-b", "worker");
+  const server = createServer();
+  server.listen(0, host);
+  await once(server, "listening");
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  let now = 0;
+  const clock = () => now;
+  const inviterOwn = { ...inviter.own, lan: { host, port } };
+  const live = openInvite({
+    own: inviterOwn,
+    identity: inviter.identity,
+    addresses: [host],
+    port,
+    acceptedRole: "worker",
+    clock,
+    lookup: () => undefined,
+    signal: AbortSignal.timeout(10000),
+  });
+  const sockets: import("node:net").Socket[] = [];
+  server.on("connection", (socket) => {
+    sockets.push(socket);
+    void live.answer(socket);
+  });
+  const waitSpy = spyOn(timers, "setTimeout").mockImplementation((ms = 0) => {
+    now += ms;
+    return Promise.resolve(undefined);
+  });
+  const origEmit = Reflect.get(TLSSocket.prototype, "emit") as (
+    this: TLSSocket,
+    ...args: unknown[]
+  ) => boolean;
+  let attempts = 0;
+  let handled = false;
+  let shownCode = "";
+  const emitSpy = spyOn(TLSSocket.prototype, "emit").mockImplementation(
+    function (this: TLSSocket, ...args: unknown[]) {
+      const result = Reflect.apply<TLSSocket, unknown[], boolean>(
+        origEmit,
+        this,
+        args,
+      );
+      const chunk = args[1];
+      if (
+        !handled &&
+        args[0] === "data" &&
+        Buffer.isBuffer(chunk) &&
+        chunk.subarray(4).toString() === '{"status":"pending"}'
+      ) {
+        handled = true;
+        setImmediate(() => {
+          if (attempts === 1 || attempts === 5) {
+            if (attempts === 5) now += 60000;
+            sockets.at(-1)?.destroy();
+          } else {
+            live.confirm(shownCode);
+          }
+        });
+      }
+      return result;
+    },
+  );
+  try {
+    const joined = await join({
+      ...joiner,
+      own: { ...joiner.own, lan: { host, port: 5432 } },
+      line: live.line,
+      clock,
+      signal: AbortSignal.timeout(5000),
+      lookup: () => undefined,
+      async connect(_hosts, p, cancel) {
+        attempts++;
+        handled = false;
+        if (
+          (attempts >= 2 && attempts <= 4) ||
+          (attempts >= 6 && attempts <= 8)
+        ) {
+          now += 2000;
+          throw new Error("drop");
+        }
+        const socket = connect({ host, port: p, signal: cancel });
+        await once(socket, "connect", { signal: cancel });
+        return socket;
+      },
+      showCode(code) {
+        shownCode = code;
+      },
+    });
+    expect(joined.peer).toEqual(inviterOwn);
+    expect(attempts).toBe(9);
+  } finally {
+    emitSpy.mockRestore();
+    waitSpy.mockRestore();
+    for (const socket of sockets) socket.destroy();
+    live.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

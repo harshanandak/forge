@@ -40,6 +40,7 @@ const base64 = (bytes: Buffer) => bytes.toString("base64url");
 const retryBytes = (b: string, n: Buffer, h: Buffer) =>
   encode(["forge-join-retry/1", b, base64(n), base64(h)]);
 const ttl = 300000;
+const unansweredMs = 10000;
 const limits = checkedLimits({ exchangeMs: 60000 }, 5000);
 const limit = 8192;
 function code(t: Buffer) {
@@ -310,6 +311,8 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
   const peer = invite.inviter;
   let first: Buffer | undefined;
   let until = d.clock() + ttl;
+  let unansweredSince: number | undefined;
+  let answered: boolean;
   const { privateKey } = d.identity;
   async function exchange(raw: Duplex, signal: AbortSignal) {
     let channel: { link: Link; n: Buffer } | undefined;
@@ -354,6 +357,8 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
     ]).catch(dropped);
     const reply = readJoinReply(response);
     if (reply.status !== "pending") return reply;
+    answered = true;
+    unansweredSince = undefined;
     if (!first) {
       first = t;
       until = d.clock() + ttl;
@@ -361,9 +366,9 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
     }
     return readJoinReply(await link.read(limit).catch(dropped));
   }
-  let retries = 0;
   while (!d.signal.aborted && d.clock() < until) {
     let raw: Duplex | undefined;
+    answered = false;
     const end = new AbortController();
     const signal = AbortSignal.any([
       d.signal,
@@ -375,8 +380,12 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
       raw = await d.connect(invite.addresses, invite.port, signal);
       reply = await exchange(raw, signal);
     } catch (error) {
-      if (!first || (raw && error !== transport) || ++retries >= 5)
-        throw invalid;
+      if (!first || (raw && error !== transport)) throw invalid;
+      if (!answered) {
+        const now = d.clock();
+        unansweredSince ??= now;
+        if (now - unansweredSince >= unansweredMs) throw invalid;
+      }
       reply = { status: "pending" };
     } finally {
       end.abort();
