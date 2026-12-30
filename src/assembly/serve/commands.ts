@@ -631,6 +631,8 @@ export async function secureServeUpHome(
 ): Promise<void> {
   const fileEntries = new Map<string, ReturnType<typeof requirePrivateEntry>>();
   const retries = new Map<string, number>();
+  const seen = new Set<string>();
+  class HomeLimit extends Error {}
   const lateEntryLimit = 128;
   const temporaryKey = "token temporary";
   let limit: number | undefined;
@@ -669,16 +671,14 @@ export async function secureServeUpHome(
     step("list");
     const paths = serveHomeFiles(dataDir);
     for (const file of paths) {
-      const key = keyOf(file);
-      if (!retries.has(key)) {
-        if (limit !== undefined && retries.size >= limit) {
-          current = file;
-          throw new Error();
-        }
-        retries.set(key, 0);
+      if (seen.has(file)) continue;
+      if (limit !== undefined && seen.size >= limit) {
+        current = file;
+        throw new HomeLimit();
       }
+      seen.add(file);
     }
-    limit ??= retries.size + lateEntryLimit;
+    limit ??= seen.size + lateEntryLimit;
     return paths;
   }
   async function pass() {
@@ -782,7 +782,7 @@ export async function secureServeUpHome(
         (temporary && ++temporaryRounds > 3)
       ) {
         current = temporary ?? pending[0]!;
-        throw new Error();
+        throw new HomeLimit();
       }
       checkServeHomeFiles(pending, native, verify, step);
       for (const file of pending) if (fileEntries.has(file)) checked.add(file);
@@ -795,6 +795,12 @@ export async function secureServeUpHome(
     try {
       return await pass();
     } catch (cause) {
+      if (cause instanceof HomeLimit)
+        refuse(
+          "UNAVAILABLE",
+          "The Home folder keeps changing. Run the command again." +
+            homeDetail(Object.assign(cause, { path: current }), dataDir, label),
+        );
       let error = cause;
       if (fileEntries.has(dataDir)) {
         try {

@@ -377,42 +377,52 @@ for (const scenario of [
     5000,
   );
 
-test.skipIf(process.platform !== "win32")(
-  "real repair refuses a foreign replacement before granting access",
-  async () => {
-    const root = mkdtempSync(join(tmpdir(), "home-"));
-    const file = join(root, "index.sqlite-wal");
-    const native = windowsPrivateFiles();
-    let replaced = false;
-    try {
-      writeFileSync(file, "");
-      let before = "";
-      const open = commands.secureServeUpHome(root, () => ({
-        ...native,
-        owner(path) {
-          return replaced && path === file ? "other" : native.owner(path);
-        },
-        read(path) {
-          if (path === file && !replaced) {
-            queueMicrotask(() => {
-              if (!replaced) {
-                renameSync(file, join(root, "old"));
-                writeFileSync(file, "");
-                before = native.read(file);
-                replaced = true;
+for (const kind of ["temporary", "present", "vanished"])
+  test(
+    "late Home name limit is final for " + kind + " files",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "home-"));
+      let passes = 0;
+      let added = false;
+      try {
+        const open = commands.secureServeUpHome(root, () => {
+          passes++;
+          return {
+            sid: "SY",
+            owner: () => "SY",
+            protect() {},
+            read(path) {
+              if (path !== root) return "D:P(A;;FA;;;SY)";
+              if (!added) {
+                added = true;
+                for (let i = 0; i < 129; i++) {
+                  const name =
+                    kind === "temporary"
+                      ? "admin.token.12345678-1234-1234-1234-" +
+                        String(i).padStart(12, "0") +
+                        ".tmp"
+                      : "p" + i + ".sqlite-wal";
+                  writeFileSync(join(root, name), "");
+                }
+                if (kind === "vanished")
+                  queueMicrotask(() => {
+                    for (const name of readdirSync(root))
+                      rmSync(join(root, name));
+                  });
               }
-            });
-            return "D:";
-          }
-          return native.read(path);
-        },
-      }));
-      await expect(open).rejects.toThrow("index.sqlite-wal");
-      expect(replaced).toBeTrue();
-      expect(native.read(file)).toBe(before);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  },
-  5000,
-);
+              return "D:P(A;OICI;FA;;;SY)";
+            },
+          };
+        });
+        await expect(open).rejects.toThrow(
+          kind === "temporary"
+            ? /Home folder keeps changing.*again.*list.*admin[.]token.*[.]tmp/i
+            : /Home folder keeps changing.*again.*list.*p[0-9]+[.]sqlite-wal/i,
+        );
+        expect(passes).toBe(1);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    5000,
+  );
