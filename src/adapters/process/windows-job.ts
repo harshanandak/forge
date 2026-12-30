@@ -334,8 +334,7 @@ export function currentJobLimits(): {
   const inherited = (flags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK) === 0;
   return {
     breakaway: inherited && (flags & JOB_OBJECT_LIMIT_BREAKAWAY_OK) !== 0,
-    killOnClose:
-      inherited && (flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) !== 0,
+    killOnClose: !queried || (flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) !== 0,
   };
 }
 

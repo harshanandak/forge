@@ -17,7 +17,10 @@ import {
   type SpawnPlan,
 } from "../../../src/adapters/process/plan.ts";
 import type { Warning } from "../../../src/generated/types.ts";
-import { openWindowsJob } from "../../../src/adapters/process/windows-job.ts";
+import {
+  currentJobLimits,
+  openWindowsJob,
+} from "../../../src/adapters/process/windows-job.ts";
 import {
   closeLaunchedProcess,
   launchInJob,
@@ -335,11 +338,22 @@ if (isEntry) {
     const { pid } = JSON.parse(
       readFileSync(join(dir, "serve.log"), "utf8"),
     ) as { pid: number };
-    writeFileSync(first + ".tmp", JSON.stringify({ pid, warnings }));
+    writeFileSync(
+      first + ".tmp",
+      JSON.stringify({
+        pid,
+        warnings,
+        killOnClose: readFileSync(join(dir, "limits"), "utf8") === "true",
+      }),
+    );
     renameSync(first + ".tmp", first);
   } else if (mode === "serve" && first !== undefined) {
     const { serveUntilStopped } =
       await import("../../../src/assembly/serve/background.ts");
+    writeFileSync(
+      join(first, "limits"),
+      String(currentJobLimits().killOnClose),
+    );
     await serveUntilStopped(
       first,
       "localhost",

@@ -97,42 +97,19 @@ function expectRefused(report: ReturnType<typeof relativeScenario>): void {
   expect(report.refused.every((entry) => entry.started === 0)).toBe(true);
 }
 
-function inAnyJob(pid: number): boolean {
-  const { kernel32, closeHandle } = windowsNativeFoundation();
-  const open = asNativeFunction<[number, number, number], bigint>(
-    kernel32.func("__stdcall", "OpenProcess", "void *", [
-      "uint32_t",
-      "int",
-      "uint32_t",
-    ]),
-  );
-  const query = asNativeFunction<[bigint, null, Buffer], number>(
-    kernel32.func("__stdcall", "IsProcessInJob", "int", [
-      "void *",
-      "void *",
-      "void *",
-    ]),
-  );
-  const handle = open(0x1000, 0, pid);
-  const result = Buffer.alloc(4);
-  try {
-    expect(query(handle, null, result)).toBe(1);
-    return result.readInt32LE() !== 0;
-  } finally {
-    closeHandle(handle);
-  }
-}
-
 describe.skipIf(!windows)("windows launcher", () => {
-  for (const scenario of ["breakaway", "contained", "nested"]) {
+  for (const scenario of ["breakaway", "contained", "nested", "persistent"]) {
     const breakaway = scenario !== "contained";
-    const nested = scenario === "nested";
+    const persistent = scenario === "persistent";
+    const nested = scenario === "nested" || persistent;
     test(
-      nested
-        ? "a detached handoff warns and dies with the outer job after leaving the inner job"
-        : breakaway
-          ? "a detached handoff survives a breakaway job closing"
-          : "a detached handoff reports containment and dies with the Forge job",
+      persistent
+        ? "a detached Home survives both jobs closing without warning when the outer job allows survival"
+        : nested
+          ? "a detached handoff warns and dies with the outer job after leaving the inner job"
+          : breakaway
+            ? "a detached handoff survives a breakaway job closing"
+            : "a detached handoff reports containment and dies with the Forge job",
       async () => {
         const job = openWindowsJob({
           cleanupTimeoutMs: 5000,
@@ -161,6 +138,10 @@ describe.skipIf(!windows)("windows launcher", () => {
             const limits = Buffer.alloc(
               koffi.sizeof("void *") === 8 ? 144 : 112,
             );
+            if (outer && persistent)
+              expect(
+                setLimits(windowsJobHandle(outer), 9, limits, limits.length),
+              ).toBe(1);
             limits.writeUInt32LE(0x2800, 16);
             expect(
               setLimits(windowsJobHandle(job), 9, limits, limits.length),
@@ -185,6 +166,7 @@ describe.skipIf(!windows)("windows launcher", () => {
           }
           const report = await waitForJson<{
             pid: number;
+            killOnClose: boolean;
             warnings: { code: string; message: string }[];
           }>(file);
           pid = report.pid;
@@ -194,9 +176,9 @@ describe.skipIf(!windows)("windows launcher", () => {
           if (outer) {
             expect(outer.members()).toContain(pid);
             outer.close();
-            expect(await waitUntilGone([pid])).toBe(true);
+            expect(await waitUntilGone([pid])).toBe(!persistent);
           }
-          if (breakaway && !nested && !inAnyJob(pid))
+          if (persistent || (!nested && breakaway && !report.killOnClose))
             expect(report.warnings).toEqual([]);
           else {
             expect(report.warnings).toHaveLength(1);

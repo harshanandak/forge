@@ -12,6 +12,7 @@ import {
 } from "../../adapters/fs/durable-io.ts";
 import {
   createProcessHandoff,
+  currentJobLimits,
   processIsGone,
   processStartTime,
 } from "../../adapters/process/index.ts";
@@ -19,6 +20,7 @@ import { refuse } from "../../core/trust/index.ts";
 import type { Warning } from "../../generated/types.ts";
 import { buildIdentity } from "../../version.ts";
 
+const killOnCloseReady = "ready:killOnClose";
 const log = "serve.log";
 const launch = process.env.FORGE_SERVE_LAUNCH;
 export const child: boolean = !!launch && /^run-[a-zA-Z0-9]{6}$/.test(launch);
@@ -78,7 +80,13 @@ export async function serveUntilStopped(
   }, 250);
   try {
     if (child) {
-      writePrivateTextAtomic(channel(), "ready");
+      const killOnClose =
+        process.platform === "win32" &&
+        attempt(currentJobLimits)?.killOnClose !== false;
+      writePrivateTextAtomic(
+        channel(),
+        killOnClose ? killOnCloseReady : "ready",
+      );
       for (
         let i = 0;
         read(join(tmpdir(), launch!), "reply") !== "accepted";
@@ -178,13 +186,7 @@ export async function background(
           ...process.env,
           FORGE_SERVE_LAUNCH: folder.slice(-10),
         },
-        onStarted: (value, sessionBound) => {
-          if (sessionBound)
-            warnings.push({
-              code: "UNAVAILABLE",
-              message:
-                "This Home may stop when this session ends. Start it from a local Windows terminal to keep it running after SSH logout.",
-            });
+        onStarted: (value) => {
           pid = value;
         },
       },
@@ -192,7 +194,7 @@ export async function background(
     const started = processStartTime(pid);
     for (let i = 0; i < 450; i++) {
       const reply = read(folder, "reply");
-      if (reply === "ready") {
+      if (reply === "ready" || reply === killOnCloseReady) {
         const info = current(dir);
         if (info?.pid === pid && info.started === started) {
           writePrivateTextAtomic(join(folder, "reply"), "accepted");
@@ -204,6 +206,12 @@ export async function background(
               );
             await delay(50);
           }
+          if (reply === killOnCloseReady)
+            warnings.push({
+              code: "UNAVAILABLE",
+              message:
+                "This Home may stop when this session ends. Start it from a local Windows terminal to keep it running after SSH logout.",
+            });
           return {
             address: info.address,
             log,

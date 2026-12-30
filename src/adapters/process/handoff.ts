@@ -18,11 +18,11 @@ const windowsHandoff: ProcessHandoffPort = {
   async start(executable, argv, options) {
     const { launchDetached } = await import("./windows-launch.ts");
     if (options.signal?.aborted) throw new Error("Cancelled");
-    const { pid, sessionBound } = launchDetached(
+    const pid = launchDetached(
       { file: executable.path, args: argv, windowsVerbatimArguments: false },
       { cwd: options.cwd, env: { ...options.env } },
     );
-    options.onStarted?.(pid, sessionBound);
+    options.onStarted?.(pid);
   },
 };
 

@@ -20,6 +20,7 @@ import { createProcessHandoff } from "./handoff.ts";
 
 export { type ProcessErrorCode, ProcessSpawnError } from "./errors.ts";
 export { envValue } from "./env.ts";
+export { currentJobLimits } from "./windows-job.ts";
 export { createProcessHandoff } from "./handoff.ts";
 export {
   prepareReportSenderCommand,

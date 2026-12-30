@@ -155,11 +155,6 @@ interface LaunchApi {
     mask: number,
     flags: number,
   ) => number;
-  readonly isProcessInJob: (
-    process: bigint,
-    job: null,
-    result: Buffer,
-  ) => number;
   readonly closeHandle: (handle: bigint) => number;
   readonly lastError: () => number;
 }
@@ -293,13 +288,6 @@ function loadLaunchApi(): LaunchApi {
         "void *",
         "uint32_t",
         "uint32_t",
-      ]),
-    ),
-    isProcessInJob: asNativeFunction(
-      kernel32.func("__stdcall", "IsProcessInJob", "int", [
-        "void *",
-        "void *",
-        "void *",
       ]),
     ),
     closeHandle,
@@ -592,17 +580,17 @@ export function launchInJob(
 export function launchDetached(
   plan: SpawnPlan,
   options: LaunchOptions,
-): { pid: number; sessionBound: boolean } {
+): number {
   const launched = launch(plan, options);
   closeLaunchedProcess(launched);
-  return { pid: launched.pid, sessionBound: launched.sessionBound };
+  return launched.pid;
 }
 
 function launch(
   plan: SpawnPlan,
   options: LaunchOptions,
   job?: WindowsJob,
-): LaunchedProcess & { sessionBound: boolean } {
+): LaunchedProcess {
   if (process.platform !== "win32")
     throw new ProcessSpawnError(
       "CONTAINMENT_UNAVAILABLE",
@@ -637,7 +625,7 @@ function launch(
   const stdioHandles: bigint[] = [];
   const pinnedAllocations: bigint[] = [];
   let attributeList: bigint | undefined;
-  let launched: (LaunchedProcess & { sessionBound: boolean }) | undefined;
+  let launched: LaunchedProcess | undefined;
   let failure: Error | undefined;
   try {
     const pipes = options.pipes;
@@ -737,27 +725,17 @@ function launch(
         startup,
         information,
       );
-    let breakaway = limits?.breakaway ?? false;
+    const breakaway = limits?.breakaway ?? false;
     if (create(breakaway ? CREATE_BREAKAWAY_FROM_JOB : 0) === 0) {
       const error = api.lastError();
       if (!breakaway || error !== ERROR_ACCESS_DENIED)
         throw startFailure(error);
-      breakaway = false;
       if (create(0) === 0) throw startFailure(api.lastError());
     }
     const { hProcess, hThread, dwProcessId } = information;
     if (isHandle(hThread, size)) api.closeHandle(hThread);
     if (isHandle(hProcess, size) && typeof dwProcessId === "number") {
-      const membership = breakaway ? Buffer.alloc(4) : undefined;
-      launched = {
-        pid: dwProcessId,
-        processHandle: hProcess,
-        sessionBound:
-          membership === undefined
-            ? limits?.killOnClose === true
-            : api.isProcessInJob(hProcess, null, membership) === 0 ||
-              membership.readInt32LE() !== 0,
-      };
+      launched = { pid: dwProcessId, processHandle: hProcess };
     } else {
       if (isHandle(hProcess, size)) api.closeHandle(hProcess);
       terminateUnreturnedJob(job);

@@ -5,7 +5,7 @@ export interface ProcessHandoffPort {
     executable: ResolvedExecutable,
     argv: readonly string[],
     options: Pick<SpawnOptions, "cwd" | "env" | "signal"> & {
-      readonly onStarted?: (pid: number, sessionBound?: boolean) => void;
+      readonly onStarted?: (pid: number) => void;
     },
   ): Promise<void>;
 }
