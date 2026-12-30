@@ -198,10 +198,21 @@ interface DeviceFolderGuard extends PrivateFileGuard {
   parent(path: string, childExists: boolean): string | undefined;
 }
 
-function refusePrivateAcl(path: string): never {
-  throw new Error(
+export class MissingSystemRoot extends Error {}
+
+export class PrivateAccessFailure extends Error {
+  kind: "owner" | "link" | "shared" | "disk" = "shared";
+}
+
+function refusePrivateAcl(
+  path: string,
+  kind: PrivateAccessFailure["kind"] = "shared",
+): never {
+  const failure = new PrivateAccessFailure(
     `Private ACL refused: ${path}; remove unexpected ACL entries and grant only the current user full control before retrying`,
   );
+  failure.kind = kind;
+  throw failure;
 }
 
 export function requirePrivateEntry(
@@ -216,7 +227,7 @@ export function requirePrivateEntry(
     (directory ? !info.isDirectory() : !info.isFile()) ||
     (!directory && info.nlink !== 1n)
   )
-    refusePrivateAcl(path);
+    refusePrivateAcl(path, "link");
   if (requireOwner) {
     let owner: string | undefined;
     try {
@@ -227,7 +238,7 @@ export function requirePrivateEntry(
     const group =
       requireOwner === "device" ? native.defaultOwnerGroup : ADMINISTRATORS;
     if (owner === undefined || (owner !== native.sid && owner !== group))
-      refusePrivateAcl(path);
+      refusePrivateAcl(path, owner === undefined ? "disk" : "owner");
   }
   return info;
 }

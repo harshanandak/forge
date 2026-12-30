@@ -229,7 +229,7 @@ test.skipIf(process.platform !== "win32")(
       expect(message).toContain(
         "The Serve home folder could not be made private.",
       );
-      expect(message).toContain("current account");
+      expect(message).toContain("SystemRoot is not set");
       expect(message).not.toContain(data);
       expect(message).not.toContain(metaPath);
     } finally {
@@ -620,7 +620,7 @@ test.skipIf(process.platform !== "win32")(
         const message = failure.error.message;
         assert.equal(failure.error.code, "UNAVAILABLE");
         assert.match(message, /The Serve home folder could not be made private\\./);
-        assert.match(message, /current account/);
+        assert.match(message, /not owned by you/);
         assert.equal(message.includes(data), false, message);
         assert.equal(message.includes(root), false, message);
       `;
