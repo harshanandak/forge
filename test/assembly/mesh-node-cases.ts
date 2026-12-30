@@ -6,7 +6,8 @@ import {
   type KeyObject,
 } from "node:crypto";
 import { once } from "node:events";
-import { connect as dial, createServer, type Socket } from "node:net";
+import { connect as dial, createServer, Server, type Socket } from "node:net";
+import { mock } from "node:test";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -450,20 +451,42 @@ check(
     await noListener(port);
   },
 );
+const secondary = "192.0.2.1";
+function withSecondaryAddress(run: (servers: Server[]) => Promise<void>) {
+  return async () => {
+    const servers: Server[] = [];
+    const listen = Object.getOwnPropertyDescriptor(Server.prototype, "listen")
+      ?.value as Server["listen"];
+    const binding = mock.method(
+      Server.prototype,
+      "listen",
+      function (this: Server, ...args: unknown[]) {
+        servers.push(this);
+        if (args[1] === secondary) args[1] = "::1";
+        Reflect.apply(listen, this, args);
+        return this;
+      },
+    );
+    try {
+      await run(servers);
+    } finally {
+      binding.mock.restore();
+    }
+  };
+}
 check(
   "a stranger at its limit leaves room for verified SSH clients",
-  async () => {
+  withSecondaryAddress(async () => {
     const listener = await listenMesh(
       deskSettings(),
       { privateKey: desk.privateKey, handle: (request) => request },
-      { port: 0, addresses: () => Promise.resolve(["127.0.0.3"]) },
+      { port: 0, addresses: () => Promise.resolve([secondary]) },
       signal,
     );
     const hold = async () => {
       const socket = dial({
         port: listener.port,
-        host: "127.0.0.3",
-        localAddress: "127.0.0.2",
+        host: "::1",
       });
       socket.on("error", () => undefined);
       await once(socket, "connect");
@@ -486,7 +509,7 @@ check(
     );
     await listener.close();
     await Promise.all(held.map(gone));
-  },
+  }),
 );
 check(
   "only a selected private LAN address and this device's Tailscale IP qualify",
@@ -566,16 +589,15 @@ check(
 );
 check(
   "one port follows a returning address without closing loopback",
-  async () => {
+  withSecondaryAddress(async () => {
     let refresh = async () => {};
     let up = true;
-    const ip = "127.0.0.2";
     const listener = await listenMesh(
       deskSettings(),
       { privateKey: desk.privateKey, handle: unused },
       {
         port: 0,
-        addresses: () => Promise.resolve(up ? [ip] : []),
+        addresses: () => Promise.resolve(up ? [secondary] : []),
         schedule(tick) {
           refresh = tick;
           return () => {};
@@ -584,16 +606,16 @@ check(
       signal,
     );
     const verify = async () => {
-      const socket = dial(listener.port, ip);
+      const socket = dial(listener.port, "::1");
       await once(socket, "connect");
       socket.destroy();
     };
     try {
-      assert.deepEqual(listener.hosts, ["127.0.0.1", ip]);
+      assert.deepEqual(listener.hosts, ["127.0.0.1", secondary]);
       await verify();
       up = false;
       await refresh();
-      await noListener(listener.port, ip);
+      await noListener(listener.port, "::1");
       (await silent(listener.port)).destroy();
       up = true;
       await refresh();
@@ -601,7 +623,7 @@ check(
     } finally {
       await listener.close();
     }
-  },
+  }),
 );
 check(
   "no trusted device refuses listening before network selection",
@@ -612,11 +634,22 @@ check(
     );
   },
 );
-check("the listener answers on loopback only", async () => {
-  const listener = await listening();
-  await noListener(listener.port, "127.0.0.2");
-  await listener.close();
-});
+check(
+  "the listener answers on loopback only",
+  withSecondaryAddress(async (servers) => {
+    const listener = await listening();
+    try {
+      assert.deepEqual(
+        servers.map((server) => server.address()),
+        [{ address: "127.0.0.1", family: "IPv4", port: listener.port }],
+      );
+      (await silent(listener.port)).destroy();
+      await noListener(listener.port, "::1");
+    } finally {
+      await listener.close();
+    }
+  }),
+);
 check("a taken port is reported and leaves nothing behind", async () => {
   const listener = await listening();
   const answer = { privateKey: desk.privateKey, handle: unused };
