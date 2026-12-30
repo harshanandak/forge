@@ -157,10 +157,21 @@ export const requireWorkConfig: () => typeof WorkConfig = registration(
 );
 
 import type * as Routing from "./contract/routing.ts";
-export const requireRouting: () => Routing.RoutingHost = registration(
-  "forge/routing",
-  new URL("./blocks/routing/host.ts", import.meta.url),
-);
+const optional: { routing?: () => Routing.RoutingHost } = {
+  routing: registration(
+    "forge/routing",
+    new URL("./blocks/routing/host.ts", import.meta.url),
+  ),
+};
+export function requireRouting(): Routing.RoutingHost {
+  if (!optional.routing)
+    throw new MissingRegistration({
+      code: "UNAVAILABLE",
+      message: "The forge/routing block is unavailable.",
+      retry: "never",
+    });
+  return optional.routing();
+}
 export type CheckedRouting = Routing.CheckedRouting;
 export type SnapshotParse = Routing.SnapshotParse;
 

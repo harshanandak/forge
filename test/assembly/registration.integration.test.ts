@@ -345,3 +345,22 @@ test("a dispatch requiring routing cannot obtain a restricted policy without rou
     `,
   ]);
 }, 15_000);
+
+test("route.get refuses before dispatching to an external catalog without routing", () => {
+  try {
+    withoutBlock("routing", [
+      "dist/bin/forge.js",
+      "route",
+      "get",
+      "build",
+      "--project",
+      "forge",
+      "--json",
+    ]);
+  } catch (error) {
+    if (!(error instanceof Error) || !("stdout" in error)) throw error;
+    expect(error.stdout).toContain("The forge/routing block is unavailable.");
+    return;
+  }
+  throw new Error("Route dispatch succeeded without routing");
+}, 15_000);

@@ -107,6 +107,7 @@ import { checkBlockDocs } from "./block-docs.ts";
 import {
   requireCheck,
   requireReport,
+  requireRouting,
   reportAvailable,
   type PreparedOccurrence,
   type CheckConfig,
@@ -4655,6 +4656,11 @@ async function assemble(
                 current.unavailable[0]?.error.code ?? "INPUT_INVALID",
               ),
           );
+        if (
+          target?.blockId === "forge/agent" &&
+          target.declaredOp === "route.get"
+        )
+          requireRouting();
         if (target?.blockId === "forge/memory")
           checkMemoryInput(target.declaredOp ?? "", request.input);
         const filing = isReportFiling(target);
