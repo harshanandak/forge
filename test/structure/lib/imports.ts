@@ -1,3 +1,4 @@
+import { registrationPath } from "../../../tools/ci/registration.ts";
 import { builtinModules, isBuiltin } from "node:module";
 import { posix } from "node:path";
 import { FILESYSTEM_OWNERS } from "./filesystem-owners.ts";
@@ -89,9 +90,10 @@ export function parsedSource(file: SourceFile): string {
 export function importsOf(
   file: SourceFile,
   onNonliteral?: (loader?: "getBuiltinModule") => void,
+  entries?: readonly string[],
 ): string[] {
   if (!CODE_FILE.test(file.path)) return [];
-  const found = new Set<string>();
+  const found = new Set<string>(entries);
   // Keep type-only dependencies visible in JavaScript-named inputs too.
   const loader = /\.[jt]sx$/.test(file.path) ? "tsx" : "ts";
   const source = file.text.replace(/^\uFEFF/, "").replace(/^#![^\r\n]*/, "");
@@ -260,6 +262,7 @@ export function findDependencyViolations(
   files: readonly SourceFile[],
   pkg: PackageJson,
   adapters: readonly AdapterManifest[],
+  registered?: readonly string[],
 ): Violation[] {
   const violations: Violation[] = [];
   const knownPackages = declared(pkg);
@@ -363,8 +366,17 @@ export function findDependencyViolations(
           reportTeam(`manifest path "${target}" reaches removable team/`);
       }
     }
+    const entries = file.path === registrationPath ? registered : undefined;
     if (publicCode) {
-      if (
+      if (file.path === registrationPath) {
+        if (!entries)
+          reportTeam("Uninventoried registration loader or block entry");
+        for (const entry of entries ?? []) {
+          const target = posix.join(posix.dirname(file.path), entry);
+          if (!files.some((candidate) => candidate.path === target))
+            reportTeam("Missing registration target " + target);
+        }
+      } else if (
         !(file.path in TEAM_LOADING_SITES) &&
         /\bcreateRequire\b/.test(maskSource(file.text, true))
       )
@@ -377,17 +389,21 @@ export function findDependencyViolations(
         if (inTeam(posix.join(posix.dirname(file.path), slashPath(match[1]!))))
           reportTeam("triple-slash reference reaches removable team/");
     }
-    for (const specifier of importsOf(file, (loader) => {
-      if (!publicCode) return;
-      if (loader === "getBuiltinModule")
-        reportTeam(
-          "getBuiltinModule with a computed name can hide a dependency; use a string literal",
-        );
-      else if (!(file.path in TEAM_LOADING_SITES))
-        reportTeam(
-          "nonliteral module loading can hide team/; use literal imports and inject providers",
-        );
-    })) {
+    for (const specifier of importsOf(
+      file,
+      (loader) => {
+        if (!publicCode) return;
+        if (loader === "getBuiltinModule")
+          reportTeam(
+            "getBuiltinModule with a computed name can hide a dependency; use a string literal",
+          );
+        else if (!(file.path in TEAM_LOADING_SITES))
+          reportTeam(
+            "nonliteral module loading can hide team/; use literal imports and inject providers",
+          );
+      },
+      entries,
+    )) {
       const targets = specifier.startsWith(".")
         ? [
             posix.join(
@@ -741,6 +757,11 @@ export function blockImports(edges: ReadonlyMap<string, Edge[]>) {
   for (const [file, refs] of edges) {
     if (!guarded.test(file)) continue;
     function follow(target: string, seen: Set<string>): void {
+      if (
+        /^src\/(core|surface)\//.test(file) &&
+        /^src\/registration(?:\.[jt]s)?$/.test(target)
+      )
+        throw new Error(file + " cannot import registration");
       const block = /^(?:src\/)?blocks\/([^/]+)(?:\/|$)/.exec(target)?.[1];
       if (
         block &&
