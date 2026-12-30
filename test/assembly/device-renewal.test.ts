@@ -2423,3 +2423,17 @@ for (const shift of [-10, 10])
     },
     10000,
   );
+
+test("login recovery cleans a failed credential write", async () => {
+  const secrets = new Map<string,string>();
+  const f = await fixture({}, secrets);
+  try {
+    const write = f.files.write.bind(f.files);
+    f.files.write = (name,text) => {
+      if(name === CREDENTIAL_FILE) throw Error();
+      write(name,text);
+    };
+    expect(await f.store().save(f.initial).then(()=>true,()=>false)).toBe(false);
+    expect(secrets.size).toBe(1);
+  } finally { f.close(); }
+});

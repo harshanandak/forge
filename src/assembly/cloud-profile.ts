@@ -961,7 +961,7 @@ export function credentialStore(
       const secret = enrollment?.privateKey
         ? JSON.stringify([entry.token, enrollment.privateKey])
         : entry.token;
-      if (enrollment) staged?.push(name);
+      staged?.push(name);
       const put = await handleStore.set(name, secret);
       if (unavailableOf(put)) return undefined;
       const back = await handleStore.get(name);
@@ -1005,7 +1005,7 @@ export function credentialStore(
   > {
     const nextCredentials = await referenced(credentials, staged);
     if (nextCredentials === undefined) return undefined;
-    const nextProjects = await referenced(projects);
+    const nextProjects = await referenced(projects, staged);
     if (nextProjects === undefined) return undefined;
     const keep = new Set([
       ...refHandles(nextCredentials),
