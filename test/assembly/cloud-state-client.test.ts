@@ -1,3 +1,4 @@
+import { cloudCommandPolicy } from "../../src/assembly/cloud-state-client.ts";
 import { randomBytes } from "node:crypto";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { parseStateInput } from "../../cloud/src/state-input.ts";
@@ -795,7 +796,12 @@ function wired(text: string, status = 200) {
       }),
     );
   };
-  const http = createCloudHttp({ origin: ORIGIN, project: PROJECT, fetch });
+  const http = createCloudHttp({
+    commandPolicy: cloudCommandPolicy,
+    origin: ORIGIN,
+    project: PROJECT,
+    fetch,
+  });
   const client = createCloudLeaseClient({
     key: KEY,
     credentials: credentialStore(filesWith([entry(NOW)])),
@@ -1270,6 +1276,7 @@ function recordRig(
   const credentials = credentialStore(files);
   const before = files.read(CREDENTIAL_FILE);
   const http = createCloudHttp({
+    commandPolicy: cloudCommandPolicy,
     origin: options.bound?.origin ?? ORIGIN,
     project: options.bound?.project ?? PROJECT,
     fetch: (url, init) => {
@@ -1592,6 +1599,7 @@ for (const [code, retry, message] of [
       const typed =
         route === "command" || route === "read" || route === "commit";
       const http = createCloudHttp({
+        commandPolicy: cloudCommandPolicy,
         origin: KEY.origin,
         project: KEY.project,
         fetch: () =>
@@ -1648,6 +1656,7 @@ for (const [retryAfterHeader, expectedMessage] of [
 ] as const) {
   test(`HTTP 429 RATE_LIMITED reaches caller as safe retry (Retry-After: ${retryAfterHeader ?? "none"})`, async () => {
     const http = createCloudHttp({
+      commandPolicy: cloudCommandPolicy,
       origin: KEY.origin,
       project: KEY.project,
       fetch: () =>
@@ -1691,6 +1700,7 @@ for (const [retryAfterHeader, expectedMessage] of [
 
 test("HTTP 503 RATE_LIMITED is still refused as malformed UNAVAILABLE", async () => {
   const http = createCloudHttp({
+    commandPolicy: cloudCommandPolicy,
     origin: KEY.origin,
     project: KEY.project,
     fetch: () =>
@@ -1727,6 +1737,7 @@ test("HTTP 503 RATE_LIMITED is still refused as malformed UNAVAILABLE", async ()
 
 test("refused issue.create with 429 RATE_LIMITED is not reported as created", async () => {
   const http = createCloudHttp({
+    commandPolicy: cloudCommandPolicy,
     origin: KEY.origin,
     project: KEY.project,
     fetch: () =>
@@ -1814,6 +1825,7 @@ for (const [label, op, wantRetry] of [
     test(`unknown cloud outcome for ${label} (${fault}) returns retry ${wantRetry} without automatic retry`, async () => {
       let sent = 0;
       const http = createCloudHttp({
+        commandPolicy: cloudCommandPolicy,
         origin: KEY.origin,
         project: KEY.project,
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
@@ -1846,6 +1858,7 @@ for (const [label, op, wantRetry] of [
 
 test("lease holder read and lease writes classify unknown outcomes independently", async () => {
   const http = createCloudHttp({
+    commandPolicy: cloudCommandPolicy,
     origin: KEY.origin,
     project: KEY.project,
     fetch: () => Promise.reject(new Error("socket hang up")),
@@ -1877,6 +1890,7 @@ test("lease holder read and lease writes classify unknown outcomes independently
 test("refusals, RATE_LIMITED, cancellation and before-send failures keep existing retry values", async () => {
   const refusedHttp = (code: string, status: number, serverRetry: string) =>
     createCloudHttp({
+      commandPolicy: cloudCommandPolicy,
       origin: KEY.origin,
       project: KEY.project,
       fetch: () =>
@@ -1955,6 +1969,7 @@ test("refusals, RATE_LIMITED, cancellation and before-send failures keep existin
 
 test("record client read classifies unknown outcome as safe and commit stays reconcile_first", async () => {
   const http = createCloudHttp({
+    commandPolicy: cloudCommandPolicy,
     origin: KEY.origin,
     project: KEY.project,
     fetch: () => Promise.resolve(new Response("{bad")),

@@ -5,18 +5,14 @@ import {
   carriesToken,
   isCloudConnectionFailure,
   INTERNAL_UNAVAILABLE,
-  unknownCloudRetry,
 } from "../adapters/http/index.ts";
 import type {
+  CommandPolicy,
   CloudHttp,
   LeaseRoute,
   LeaseWriteBody,
   RefusalDetails,
 } from "../ports/cloud-http.ts";
-import type {
-  CommandRefusalCode,
-  CommandWire,
-} from "../blocks/work/cloud-refusal.ts";
 import { isCloudDeliveryPolicy } from "../blocks/work/cloud-delivery-policy.ts";
 import {
   INTENT_CONFLICT_MESSAGE,
@@ -25,6 +21,10 @@ import {
 import { ForgeFailure } from "../contract/failure.ts";
 import { storageRefusal } from "../adapters/http/storage-refusal.ts";
 import {
+  type CommandRefusalCode,
+  type CommandWire,
+  checkedCloudRefusalReason,
+  safeCloudCommands,
   isCloudRefusalReasonId,
   laneRefusalMessages,
   REOPEN_DISABLED,
@@ -353,7 +353,7 @@ export function createCloudLeaseClient(
 
   return {
     async command(call, validate) {
-      const unknownRetry = unknownCloudRetry(call.op);
+      const unknownRetry = cloudCommandPolicy(call.op).retry;
       const credential = { ...(await stored(unknownRetry === "safe")) };
       const { device } = credential;
       const wire = {
@@ -517,5 +517,13 @@ export function createCloudRecordClient(
         throw error;
       }
     },
+  };
+}
+
+export function cloudCommandPolicy(op: string): CommandPolicy {
+  return {
+    retry: safeCloudCommands.includes(op) ? "safe" : "reconcile_first",
+    reason: (id, code, intent) =>
+      checkedCloudRefusalReason(id, code, op, intent),
   };
 }

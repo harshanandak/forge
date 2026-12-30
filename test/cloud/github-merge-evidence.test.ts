@@ -1,3 +1,4 @@
+import { cloudCommandPolicy } from "../../src/assembly/cloud-state-client.ts";
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { createCloudHttp } from "../../src/adapters/http/index.ts";
 import { evaluateMergeEvidence } from "../../cloud/src/merge-evidence.ts";
@@ -364,6 +365,7 @@ for (const [name, path, value, code] of rows)
         );
         try {
           const client = createCloudHttp({
+            commandPolicy: cloudCommandPolicy,
             origin: "https://forge.example.test",
             project: "forge",
             fetch: () => Promise.resolve(new Response("{}")),

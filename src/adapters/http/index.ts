@@ -4,16 +4,12 @@
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
-import {
-  checkedCloudRefusalReason,
-  type CommandWire,
-  type CommandRefusalCode,
-} from "../../blocks/work/cloud-refusal.ts";
 import { isIntentRequest } from "../../contract/retry-key.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { parseUntrustedJson } from "../../contract/untrusted.ts";
 import { parseRestoreJson } from "../../core/state/restore-json.ts";
 import type {
+  CommandPolicy,
   StateAnswer,
   CloudFetch,
   LeaseRefusalCode,
@@ -43,6 +39,7 @@ export {
 } from "./origin.ts";
 export { carriesToken } from "./command-refusal.ts";
 export interface CloudHttpOptions {
+  readonly commandPolicy?: (op: string) => CommandPolicy;
   readonly origin: string;
   readonly project: string;
   readonly fetch?: CloudFetch;
@@ -139,14 +136,6 @@ const REFUSALS = new Set([
 
 type Retry = "never" | "safe" | "reconcile_first";
 export const INTERNAL_UNAVAILABLE = "The Forge cloud had an internal error.";
-const CLOUD_READ_OPS = new Set(
-  "issue.show issue.orient issue.comments issue.links issue.list issue.preflight issue.ready issue.blocked issue.stale lane.control memory.search memory.show decision.list cloud.memory-list cloud.decision-show cloud.block-list cloud.block-show cloud.head-show".split(
-    " ",
-  ),
-);
-export const unknownCloudRetry = (op: string): "safe" | "reconcile_first" =>
-  CLOUD_READ_OPS.has(op) ? "safe" : "reconcile_first";
-
 // The failures this adapter made itself. A ForgeFailure from anywhere else, such as the transport
 // or its stream, is not passed on: its text could hold the bearer token.
 const own = new WeakSet<ForgeFailure>();
@@ -340,11 +329,12 @@ function parseRetryAfter(raw: string | null): number | undefined {
 
 function decodeCommand(
   { status, value: body, retryAfter }: Answer,
-  call: CommandWire,
+  call: Parameters<CloudHttp["command"]>[1],
+  policy: CommandPolicy | undefined,
   token: string,
 ): CommandResult {
   const { op } = call;
-  const retry = unknownCloudRetry(op);
+  const retry = policy?.retry ?? "reconcile_first";
   const bad = () => unavailable("the command answer failed its checks", retry);
   const keys = Object.keys(body).sort().join();
   const result = object(body.result);
@@ -356,7 +346,7 @@ function decodeCommand(
     return { kind: "ok", result };
   }
   const error = object(body.error);
-  const code = error?.code as CommandRefusalCode;
+  const code = error?.code as keyof typeof COMMAND_STATUS;
   const linked =
     code === "APPROVAL_REQUIRED" &&
     keys === "error,ok,op,result,status,warnings";
@@ -394,10 +384,9 @@ function decodeCommand(
   const { reasonId: wireReasonId, ...errorDetails } = error ?? {};
   const details = refusalDetails(code, call, errorDetails, token);
   if (details === undefined) throw bad();
-  const reasonId = checkedCloudRefusalReason(
+  const reasonId = policy?.reason(
     wireReasonId,
     code,
-    op,
     isIntentRequest(call.requestId),
   );
   const refused = {
@@ -662,6 +651,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
     async command(token, body, signal) {
       if (!TOKEN.test(token))
         throw invalid("the device token is not well formed");
+      const policy = options.commandPolicy?.(body.op);
       const { labelOrder, ...command } = body;
       const wire = JSON.stringify(command);
       const answer = await exchange(
@@ -671,10 +661,10 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         token,
         signal,
         commandMax,
-        unknownCloudRetry(body.op),
+        policy?.retry ?? "reconcile_first",
         labelOrder ? readyOrderHeader(labelOrder) : undefined,
       );
-      return decodeCommand(answer, body, token);
+      return decodeCommand(answer, body, policy, token);
     },
   };
 }
