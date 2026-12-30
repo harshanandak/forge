@@ -7,7 +7,7 @@ import {
   SYNC_FIELDS,
   syncFields,
   syncFieldsDigest,
-} from "../../src/blocks/work/v3-issue-digest.ts";
+} from "../../src/hosted/v3-issue-digest.ts";
 import {
   guardFixture,
   noWrites,

@@ -1,9 +1,4 @@
-import {
-  issueDigest,
-  SYNC_FIELDS,
-  syncedIssue,
-  syncFieldsDigest,
-} from "../../src/blocks/work/v3-issue-digest.ts";
+import { hosted } from "./hosted-registration.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { isObject } from "../../src/core/config/pointer.ts";
 import { validateTimestamp } from "../../src/generated/validators.ts";
@@ -72,14 +67,14 @@ function putValid(event: Record<string, unknown>, prefix: string): boolean {
     keysOf(event) !== "digest,key,op,revision,value" ||
     !isObject(value) ||
     Object.keys(value).some(
-      (field) => !(SYNC_FIELDS as readonly string[]).includes(field),
+      (field) => !hosted.records("work").sync.fields.includes(field),
     ) ||
     (value.updatedAt !== undefined && !validateTimestamp(value.updatedAt).ok)
   )
     return false;
   try {
     return (
-      syncFieldsDigest(value, prefix) === digest &&
+      hosted.records("work").sync.digest(value, prefix) === digest &&
       keyOf(String(value.id)) === key &&
       [value.id as string, ...linksOf(value as SyncValue)].every(isStoredId)
     );
@@ -144,16 +139,20 @@ function mergedEvents(
     for (const linked of linksOf(event.value).map(keyOf))
       if (sent.has(linked) ? sent.get(linked) === "delete" : !live(linked))
         throw conflict();
-    const hosted = { ...(image.load("record", key) as object | undefined) };
-    for (const field of SYNC_FIELDS) Reflect.deleteProperty(hosted, field);
-    const value = syncedIssue({ ...hosted, ...event.value }, prefix);
+    const { value, digest } = hosted
+      .records("work")
+      .sync.merge(
+        image.load("record", key) as object | undefined,
+        event.value,
+        prefix,
+      );
     return {
       key,
       op,
       prefix,
       revision,
       value,
-      digest: issueDigest(value, prefix),
+      digest,
     };
   });
 }
@@ -165,6 +164,7 @@ export function applyV3(
   input: Record<string, unknown>,
   { project, source, prefix, now, authorize }: Host,
 ): unknown {
+  if (!hosted.workRecords) throw fail("UNKNOWN_COMMAND", "No such command");
   configured(prefix);
   const { requestId, sent } = checkedRequest(input, prefix);
   const principal: ReceiptPrincipal = [

@@ -1,9 +1,6 @@
+import { syncedIssue, issueDigest } from "../../src/hosted/v3-issue-digest.ts";
 import { hosted } from "./hosted-registration.ts";
 import { changedDependencies, checkedDepInput } from "./issue-dep.ts";
-import {
-  issueDigest,
-  syncedIssue,
-} from "../../src/blocks/work/v3-issue-digest.ts";
 import {
   canonicalJson,
   digestValue,
@@ -482,8 +479,13 @@ export function applyEffect(
     try {
       configured(prefix);
       if (
-        canonicalJson(syncedIssue(value, prefix)) !== canonicalJson(value) ||
-        issueDigest(value, prefix) !== digest
+        canonicalJson(
+          (hosted.workRecords?.sync.project ?? syncedIssue)(value, prefix),
+        ) !== canonicalJson(value) ||
+        (hosted.workRecords?.sync.recordDigest ?? issueDigest)(
+          value,
+          prefix,
+        ) !== digest
       )
         throw refuse();
       shownItem(

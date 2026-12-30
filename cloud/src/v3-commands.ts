@@ -1,12 +1,6 @@
 import { hosted } from "./hosted-registration.ts";
 import { stampFormat } from "./format-guard.ts";
 import { checkedDepInput } from "./issue-dep.ts";
-import {
-  checkedCloudRefusalReason,
-  laneRefusalMessages,
-  REOPEN_DISABLED,
-} from "../../src/blocks/work/cloud-refusal.ts";
-import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { parseUntrustedJson } from "../../src/contract/untrusted.ts";
 import { decideLease } from "../../src/contract/lease.ts";
@@ -25,9 +19,6 @@ import {
   validateLeaseHolder,
 } from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
-import LinkInput from "../../src/blocks/work/schemas/link.json" with { type: "json" };
-import workConfig from "../../src/blocks/work/schemas/config.json" with { type: "json" };
-import { validateWithSchema } from "../../src/contract/schema.ts";
 import { prepareReceipt } from "./command-write.ts";
 import * as api from "./issue-commands.ts";
 import { checked } from "./issue-create.ts";
@@ -451,7 +442,7 @@ const commands: Readonly<Record<string, Command>> = {
     write(state) {
       const { image, call, prefix, now } = state;
       store.countWork(image, "decisions.typed");
-      if (validateWithSchema(LinkInput, call.input).length > 0)
+      if (!hosted.records("work").writes.linkValid(call.input))
         throw store.fail("INPUT_INVALID", LINK_INVALID);
       const {
         id: given,
@@ -1316,10 +1307,7 @@ export function commandV3(
       } catch {
         throw store.fail("INPUT_INVALID", "Invalid label order");
       }
-      if (
-        !order ||
-        validateWithSchema(workConfig.properties.labelOrder, order).length
-      )
+      if (!order || !hosted.records("work").labelsValid(order))
         throw store.fail("INPUT_INVALID", "Invalid label order");
     }
     const value = read(db, image, input, now, prefix, host.project, order);
@@ -1340,7 +1328,7 @@ export function commandV3(
     if (
       deliveryPolicy === null ||
       entry.policy.project !== host.project ||
-      !isCloudDeliveryPolicy(deliveryPolicy)
+      !hosted.records("work").deliveryValid(deliveryPolicy)
     )
       throw store.fail(
         "UNAVAILABLE",
@@ -1351,7 +1339,7 @@ export function commandV3(
   const replyFailure = (error: ForgeError) =>
     new ForgeFailure(
       error,
-      checkedCloudRefusalReason(
+      hosted.workRecords?.refusals.checked(
         error.message === CLOSE_DELIVERY_INVALID
           ? "receipt.delivery_mismatch"
           : undefined,
@@ -1366,7 +1354,7 @@ export function commandV3(
     throw new ForgeFailure(
       {
         code: "INPUT_INVALID",
-        message: laneRefusalMessages[reason],
+        message: hosted.records("work").refusals.unsupported[reason],
         retry: "never",
       },
       reason,
@@ -1391,7 +1379,11 @@ export function commandV3(
     op === "issue.claim" && isObject(input) && "reopen" in input;
   if (reopening && host.approvalConfig?.FORGE_HOME_REOPEN !== "1")
     throw new ForgeFailure(
-      { code: "INPUT_INVALID", message: REOPEN_DISABLED, retry: "never" },
+      {
+        code: "INPUT_INVALID",
+        message: hosted.records("work").refusals.reopen,
+        retry: "never",
+      },
       "claim.reopen_disabled",
     );
   const state = { ...host, db, image, call, outcomeId: id };

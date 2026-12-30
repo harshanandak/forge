@@ -15,7 +15,7 @@ import { showV3Issue } from "../../cloud/src/v3-reads.ts";
 import { append, bucketOf, publishV3 } from "../../cloud/src/v3-store.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { REPLAY_ENDED_MESSAGE } from "../../src/contract/retry-key.ts";
-import { syncFieldsDigest } from "../../src/blocks/work/v3-issue-digest.ts";
+import { syncFieldsDigest } from "../../src/hosted/v3-issue-digest.ts";
 import {
   guardFixture,
   noWrites,

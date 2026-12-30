@@ -70,8 +70,25 @@ function checkGraph(
 
 type DependencyReader = (id: string) => readonly string[] | undefined;
 
+import { validateWithSchema } from "../../src/contract/schema.ts";
+const reference = { type: "string", minLength: 1, maxLength: 200 };
+const storedDependency = (input: unknown) =>
+  validateWithSchema(
+    {
+      type: "object",
+      required: ["id", "target", "action", "expectRevision"],
+      properties: {
+        id: reference,
+        target: reference,
+        action: { enum: ["add", "remove"] },
+        expectRevision: { type: "integer", minimum: 1 },
+      },
+      additionalProperties: false,
+    },
+    input,
+  ).length === 0;
 export function checkedDepInput(input: unknown): Fields {
-  if (!hosted.records("work").writes.depValid(input))
+  if (!(hosted.workRecords?.writes.depValid ?? storedDependency)(input))
     throw fail(
       "INPUT_INVALID",
       "input must be { id, target, action, expectRevision } with valid issue ids",

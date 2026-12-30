@@ -1533,8 +1533,7 @@ test("import fit reloads every create across pages and refuses a damaged outcome
 });
 
 test("source digest survives import with a different hosted revision", async () => {
-  const { issueDigest } =
-    await import("../../src/blocks/work/v3-issue-digest.ts");
+  const { issueDigest } = await import("../../src/hosted/v3-issue-digest.ts");
   const s = seed();
   using _s = { [Symbol.dispose]: () => s.cleanup() };
   const { bundle } = await bundleFor(s, "digest");

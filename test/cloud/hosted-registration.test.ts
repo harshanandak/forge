@@ -170,6 +170,13 @@ for (const omitted of [
           expectUnknown(tool.op, registration);
         }
         for (const op of [
+          "lane.control",
+          "lane.stop",
+          "lane.resume",
+          "lane.dispatch",
+          "issue.close",
+          "issue.preflight",
+          "issue.apply",
           "issue.links",
           "issue.comments",
           "issue.dep",
@@ -729,4 +736,164 @@ test("stored file declarations retain work normalization, budgets and refusal me
       return result.ok ? { ...checked.value, ...result.patch } : result.message;
     }),
   ).toEqual(expected);
+}, 5000);
+
+import { checkedDepInput } from "../../cloud/src/issue-dep.ts";
+import { checkedUpdateInput } from "../../cloud/src/issue-update.ts";
+import { applyEffect } from "../../cloud/src/v3-record-transitions.ts";
+import { digestValue } from "../../src/core/config/pointer.ts";
+import { fromFailure } from "../../src/serve/errors.ts";
+
+test("stored dependency and update inputs agree with work during replay", () => {
+  const dep = {
+    id: "work-1",
+    target: "work-2",
+    action: "add" as const,
+    expectRevision: 1,
+  };
+  const deps = [
+    ...variants(dep),
+    { ...dep, action: "remove" },
+    { ...dep, action: "ADD" },
+    ...[0, 1.5].map((expectRevision) => ({ ...dep, expectRevision })),
+    ...["", "a".repeat(200), "é".repeat(201)].flatMap((id) => [
+      { ...dep, id },
+      { ...dep, target: id },
+    ]),
+  ];
+  const edits = [
+    ...declarations,
+    ...variants({ ...update, title: "Title", labels: ["one"], body: "body" }),
+    { ...update, kind: "bug" },
+    { ...update, dependsOn: [] },
+    { ...update, parent: null },
+  ];
+  const read = () => [
+    ...deps.map((row) => outcome(() => checkedDepInput(row))),
+    ...edits.map((row) => outcome(() => checkedUpdateInput(row))),
+  ];
+  const expected = read();
+  expect(checkedDepInput(dep)).toEqual(dep);
+  expect(checkedUpdateInput(update)).toMatchObject({
+    expectedFiles: ["src/a"],
+  });
+  using _work = withoutWork();
+  expect(read()).toEqual(expected);
+}, 5000);
+
+test("stored sync replay requires canonical issue values and the full record digest", () => {
+  const { parent: _parent, ...base } = storedIssue;
+  const value = {
+    ...base,
+    prefix: "app",
+    dependsOn: [],
+    body: "body",
+    kind: "bug",
+    expectedFiles: ["a"],
+    actualFiles: ["b"],
+    filesAt: update.filesAt,
+    updatedAt: base.createdAt,
+  };
+  const sync = hosted.records("work").sync;
+  const event = {
+    key: "r1",
+    op: "put",
+    prefix: "app",
+    revision: 1,
+    value,
+    digest: digestValue(value),
+  };
+  expect(sync.recordDigest(value, "app")).toBe(event.digest);
+  const closed = sync.project(
+    { ...value, status: "closed", receipt: "proof" },
+    "app",
+  );
+  expect(closed).toMatchObject({
+    withoutReceipt: "Imported: closed with receipt proof",
+  });
+  const put = (item: Row) => ({
+    ...event,
+    value: item,
+    digest: digestValue(item),
+  });
+  const batches = [
+    ...variants(event).map((row) => [row]),
+    ...variants(value).map((row) => [put(row)]),
+    [put(closed)],
+    ...[
+      event.digest.slice(1),
+      event.digest.toUpperCase(),
+      sync.digest(value, "app"),
+      digestValue({ ...value, body: "changed" }),
+    ].map((digest) => [{ ...event, digest }]),
+    [],
+    Array.from({ length: 101 }, (_, i) =>
+      put({ ...value, id: "work-" + (i + 1) }),
+    ).map((row, i) => ({ ...row, key: "r" + (i + 1) })),
+  ];
+  const replay = (events: unknown[]) =>
+    outcome(() =>
+      applyEffect(
+        events,
+        0,
+        0,
+        () => undefined,
+        () =>
+          new ForgeFailure({
+            code: "INPUT_INVALID",
+            message: "refused",
+            retry: "never",
+          }),
+      ),
+    );
+  const expected = batches.map(replay);
+  const hundred = batches.at(-1)!.slice(0, 100);
+  expect(replay(hundred)).toMatchObject({ floor: 100 });
+  expect(expected[0]).toMatchObject({ floor: 1 });
+  expect(replay([put(closed)])).toMatchObject({ floor: 1 });
+  for (const result of expected.slice(-6))
+    expect(result).toMatchObject({ message: "refused" });
+  using _work = withoutWork();
+  expect(replay(hundred)).toMatchObject({ floor: 100 });
+  expect(batches.map(replay)).toEqual(expected);
+}, 5000);
+
+test("stored refusals expose only reason ids known to work", () => {
+  const reasons = [
+    "guard.epoch_changed",
+    "guard.deadline_passed",
+    "claim.reopen_disabled",
+    "intent.conflict",
+    "intent.expired",
+    "lane.stop_unsupported",
+    "lane.dispatch_unsupported",
+    "lane.resume_unsupported",
+    "receipt.delivery_mismatch",
+    "receipt.pr_open",
+    "receipt.pr_closed_unmerged",
+    "store.unregistered_table",
+    "unknown",
+    "receipt.PR_OPEN",
+    "toString",
+    "__proto__",
+    "",
+  ];
+  const error = {
+    code: "INPUT_INVALID",
+    message: "bad",
+    retry: "never" as const,
+  };
+  const work = hosted.records("work").refusals;
+  const expected = reasons.map((reasonId) =>
+    work.known(reasonId) ? { ...error, reasonId } : error,
+  );
+  expect(expected).toEqual(
+    reasons.map((reasonId, i) => (i < 12 ? { ...error, reasonId } : error)),
+  );
+  using _work = withoutWork();
+  for (const [i, id] of reasons.entries())
+    expect(fromFailure(new ForgeFailure(error, id)).body).toEqual({
+      ok: false,
+      error: expected[i],
+    });
 }, 5000);

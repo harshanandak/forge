@@ -1,3 +1,4 @@
+import { hosted } from "./hosted-registration.ts";
 import {
   canonicalJson,
   digestValue,
@@ -354,6 +355,7 @@ export function resumeV3(call: ResumeV3Call) {
       ? ["token", call.token.id, call.token.device]
       : serveAdminPrincipal(image.root.incarnation);
   return db.transaction(() => {
+    if (!hosted.workRecords) throw fail("UNKNOWN_COMMAND", "No such command");
     const prior = readV3Value(
       db,
       image,
