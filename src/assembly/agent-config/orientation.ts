@@ -1,15 +1,11 @@
+import {
+  requireAgentConfig,
+  type Claims,
+  type HookInput,
+} from "../../registration.ts";
 import { commandsFor, type McpCandidate } from "../../contract/mcp.ts";
 import { isObject } from "../../core/config/pointer.ts";
 import { withAgentConfigLock } from "./trust-store.ts";
-import {
-  outcome,
-  settle,
-  type Claims,
-} from "../../blocks/agent-config/write-back.ts";
-import {
-  pushTargets,
-  shellCommand,
-} from "../../blocks/agent-config/hook-targets.ts";
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
@@ -21,10 +17,6 @@ import {
 import { nodeProjectPathProbe } from "../../adapters/fs/project-files.ts";
 import { createProcessPort } from "../../adapters/process/index.ts";
 import { ensurePrivateDirectory } from "../../adapters/store-sqlite/file-ops.ts";
-import {
-  orientationDecision,
-  type HookInput,
-} from "../../blocks/agent-config/orientation.ts";
 import { requireWorkReads } from "../../registration.ts";
 import type { TrackerItem } from "../../generated/types.ts";
 import {
@@ -127,11 +119,11 @@ export function preToolUse(
   input: HookInput,
   env: NodeJS.ProcessEnv = process.env,
 ): object {
-  const command = shellCommand(
+  const command = requireAgentConfig().shellCommand(
     input.tool_name ?? input.toolCall?.name ?? "",
     input.tool_input ?? input.toolCall?.args ?? {},
   );
-  for (const dirs of pushTargets(command ?? "")) {
+  for (const dirs of requireAgentConfig().pushTargets(command ?? "")) {
     try {
       const gate = pending(root, device, input, env, dirs);
       if (gate) return { decision: "deny", message: gate };
@@ -140,7 +132,7 @@ export function preToolUse(
     }
   }
   const session = sessionId(input, env);
-  return orientationDecision(input, root, (path) => {
+  return requireAgentConfig().orientationDecision(input, root, (path) => {
     try {
       const target = project(path);
       if (!session || !target) return false;
@@ -722,7 +714,7 @@ export async function settleClaims(
   input: HookInput & Record<string, unknown>,
   leases: LeaseReader,
 ): Promise<object> {
-  const found = outcome(input);
+  const found = requireAgentConfig().outcome(input);
   if (!found) return allow;
   const at = stateProject(root, input);
   if (!at) throw new Error("Missing session or project");
@@ -736,7 +728,7 @@ export async function settleClaims(
     const unchanged =
       current?.generation === observed?.generation &&
       current?.written === observed?.written;
-    if (settle(claims, found, unchanged ? live : null)) {
+    if (requireAgentConfig().settle(claims, found, unchanged ? live : null)) {
       ensurePrivateDirectory(dirname(file));
       writePrivateTextAtomic(file, JSON.stringify([...claims]));
     }

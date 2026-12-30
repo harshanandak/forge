@@ -75,15 +75,6 @@
   "cloud/src/v3-store.ts": {
     "work": 1
   },
-  "src/assembly/agent-config/commands.ts": {
-    "agent-config": 7
-  },
-  "src/assembly/agent-config/listed-blocks.ts": {
-    "agent-config": 2
-  },
-  "src/assembly/agent-config/orientation.ts": {
-    "agent-config": 3
-  },
   "src/assembly/first-party.ts": {
     "accounts": 1,
     "agent": 1,
@@ -99,7 +90,7 @@
     "work": 1
   },
   "src/registration.ts": {
-    "agent-config": 2,
+    "agent-config": 4,
     "check": 2,
     "cloud": 1,
     "memory": 2,

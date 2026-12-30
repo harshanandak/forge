@@ -1,6 +1,5 @@
+import { type ListedBlock, type ApplyNotice } from "../../registration.ts";
 import { localForgeCommand } from "../../adapters/node-runtime/catalog.ts";
-import type { ListedBlock } from "../../blocks/agent-config/index.ts";
-import type { ApplyNotice } from "../../blocks/agent-config/plan.ts";
 import { quoteDisplayText } from "../../contract/display-text.ts";
 import {
   approvalCommands,

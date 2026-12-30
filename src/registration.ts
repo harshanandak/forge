@@ -174,3 +174,15 @@ export type PlannedWrite = AgentConfig.PlannedWrite;
 export type RenderedFile = AgentConfig.RenderedFile;
 export type RenderedServers = AgentConfig.RenderedServers;
 export type TrustFailureCode = AgentConfig.TrustFailureCode;
+
+import type * as Bundle from "./blocks/agent-config/bundle-host.ts";
+const bundle = registration<typeof Bundle>(
+  "forge/agent-config",
+  new URL("./blocks/agent-config/bundle-host.ts", import.meta.url),
+);
+export function requireBundle(): typeof Bundle {
+  requireRouting();
+  return bundle();
+}
+export type AgentConfigManifest = Bundle.AgentConfigManifest;
+export type ListedBlock = Bundle.ListedBlock;

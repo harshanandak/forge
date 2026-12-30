@@ -303,3 +303,17 @@ test("missing routing refuses before reading applied policy", () => {
     `,
   ]);
 }, 15_000);
+
+test("missing agent config refuses routing and preserves secret detection", () => {
+  withoutBlock("agent-config", [
+    "--input-type=module",
+    "-e",
+    `
+    import assert from "node:assert/strict";
+    import { routingSource } from "./src/assembly/agent-config/commands.ts";
+    import { secretShape } from "./src/contract/secrets.ts";
+    assert.ok(secretShape("ghp_" + "a".repeat(32)));
+    assert.throws(() => routingSource(".", ".", {}), error => error.error.code === "UNAVAILABLE");
+    `,
+  ]);
+}, 15_000);
