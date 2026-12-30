@@ -151,7 +151,15 @@ const snippets = {
     const originalDevice = openDeviceRecordStore;
     openDeviceRecordStore = async (...args) => {
       globalThis.boardTiming("device records open start");
-      try { return await originalDevice(...args); }
+      try {
+        const result = await originalDevice(...args);
+        if (!args[1] && result?.ok && globalThis.interruptBoardStoreOpen) {
+          const interrupt = globalThis.interruptBoardStoreOpen;
+          delete globalThis.interruptBoardStoreOpen;
+          await interrupt();
+        }
+        return result;
+      }
       finally { globalThis.boardTiming("device records open end"); }
     };`,
   "/state-families.js": `globalThis.boardTiming("state families evaluated");`,

@@ -1738,17 +1738,8 @@ test(
 test(
   "a stalled POST reports server was slow with client and server timing markers",
   () => {
-    const stall = `import { registerHooks } from "node:module";
-      registerHooks({
-        load(url, context, next) {
-          const loaded = next(url, context);
-          if (!url.endsWith("/state-families.js")) return loaded;
-          return {
-            ...loaded,
-            source: "await new Promise((resolve) => setTimeout(resolve, 3500).unref());\\n" + loaded.source,
-          };
-        },
-      });`;
+    const stall = `globalThis.interruptBoardStoreOpen = () =>
+      new Promise((resolve) => setTimeout(resolve, 3500).unref());`;
     const preload = `data:text/javascript,${encodeURIComponent(stall)}`;
     return withBoard(
       async (origin, { token }) => {
