@@ -77,7 +77,7 @@ test("block imports match the inventory", async () => {
     Object.keys(observed).filter((path) => /^src\/(core|surface)\//.test(path)),
   ).toEqual([]);
   expect(observed).toEqual(inventory);
-});
+}, 5000);
 
 test.skipIf(git("rev-parse", "--is-shallow-repository").trim() === "true")(
   "block imports never grow from the merge base",
@@ -104,6 +104,7 @@ test.skipIf(git("rev-parse", "--is-shallow-repository").trim() === "true")(
       growth(blockImports(edges(files)), blockImports(edges(originals))),
     ).toEqual([]);
   },
+  5000,
 );
 
 test("CI requires the structure suite with full history", () => {
@@ -133,4 +134,4 @@ test("CI requires the structure suite with full history", () => {
     ),
   ).toBe(true);
   expect(jobs["ci-gate"].needs).toContain("structure");
-});
+}, 5000);
