@@ -1,4 +1,4 @@
-import Memory from "../../src/blocks/memory/schemas/defs.json" with { type: "json" };
+import { hosted } from "./hosted-registration.ts";
 import Output from "../../src/blocks/work/schemas/lane-resume.output.json" with { type: "json" };
 import type {
   LaneControl,
@@ -74,7 +74,7 @@ export function laneApprovalStatus(
 export function checkedRelay(value: unknown): Relay {
   const relay = value as Relay;
   if (
-    validateWithSchema(Memory.$defs.RelayedApproval, value).length > 0 ||
+    !hosted.records("memory").validRelayedApproval(value) ||
     [relay.request, relay.quote, ...Object.values(relay.source)].some(
       (text) => !text.trim() || carriesToken(text),
     )

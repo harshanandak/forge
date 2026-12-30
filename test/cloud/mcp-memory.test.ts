@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { expect, test } from "bun:test";
 import { createClerkMcpPort } from "../../cloud/src/adapters/clerk-mcp/index.ts";
-import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
+import { MEMORY_TOOLS } from "../../cloud/src/hosted-registration.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { rsaFixture } from "./clerk-mcp.fixture.ts";
 

@@ -1,14 +1,13 @@
+import { hosted } from "./hosted-registration.ts";
 import {
   canonicalJson,
   digestBytes,
   isObject,
 } from "../../src/core/config/pointer.ts";
-import {
-  decisionId,
-  decisionNumber,
-  decisionRevision,
-  type DecisionValue,
-} from "./v3-memory.ts";
+import type { DecisionValue } from "../../src/hosted/families.ts";
+
+const decisionRecords = () =>
+  hosted.records("memory").actions["decision.propose"];
 
 export type SupersedeApproval = (
   | { readonly by: "owner"; readonly quote: string }
@@ -119,7 +118,7 @@ export function validateSupersedeInput(
     return undefined;
   const docTargets = normalizeDocTargets(input.docTargets);
   if (
-    decisionNumber(input.id) === undefined ||
+    decisionRecords().number(input.id) === undefined ||
     !nat(input.expectRevision) ||
     input.expectRevision < 1 ||
     !text(input.title, 1, 200) ||
@@ -146,7 +145,7 @@ export function supersedeEffect(args: SupersedeArgs) {
   if (!predecessor)
     return fail("NOT_FOUND", `Decision ${input.id} was not found`);
   const p = predecessor;
-  if (p.id !== decisionId(p.number))
+  if (p.id !== decisionRecords().id(p.number))
     return fail(
       "INPUT_CONFLICT",
       `Predecessor id ${p.id} does not match number ${p.number}`,
@@ -161,7 +160,7 @@ export function supersedeEffect(args: SupersedeArgs) {
       "INPUT_CONFLICT",
       `Predecessor ${predecessor.id} does not match ${input.id}`,
     );
-  const currentRevision = decisionRevision(predecessor);
+  const currentRevision = decisionRecords().revision(predecessor);
   if (currentRevision !== input.expectRevision)
     return fail(
       "REVISION_CONFLICT",
@@ -180,7 +179,7 @@ export function supersedeEffect(args: SupersedeArgs) {
   const targets = normalizeDocTargets(input.docTargets);
   if (!targets) return fail("INPUT_INVALID", "Invalid doc target path");
   const number = floor + 1;
-  const id = decisionId(number);
+  const id = decisionRecords().id(number);
   const at = new Date(time).toJSON();
   const predecessorRevision = currentRevision + 1;
   if (!nat(number) || !nat(predecessorRevision))
@@ -262,7 +261,7 @@ export function validateSupersedeWrites(
   for (const k of act.keys())
     if (!exp.has(k)) return bad(`unexpected write key ${k}`);
   const number = args.floor + 1;
-  const succId = decisionId(number);
+  const succId = decisionRecords().id(number);
   const predKey = `decision-${args.predecessor!.number}`;
   const succKey = `decision-${number}`;
   const aPred = act.get(predKey);

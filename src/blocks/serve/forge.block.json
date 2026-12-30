@@ -127,6 +127,30 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "serve.status": {
+      "cli": "serve.status",
+      "input": "schemas/init-input.json",
+      "output": "schemas/control-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": [],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "serve.stop": {
+      "cli": "serve.stop",
+      "input": "schemas/init-input.json",
+      "output": "schemas/control-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "serve.up": {
       "cli": "serve.up",
       "input": "schemas/up-input.json",

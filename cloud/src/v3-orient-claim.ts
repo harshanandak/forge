@@ -1,6 +1,6 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { fail } from "./issue-read.ts";
-import { ORIENT_AND_CLAIM_OP } from "./mcp-blocks.ts";
+import { ORIENT_AND_CLAIM_OP } from "./hosted-registration.ts";
 import { commandV3 } from "./v3-commands.ts";
 import { orientMcpV3Issue } from "./v3-orient.ts";
 

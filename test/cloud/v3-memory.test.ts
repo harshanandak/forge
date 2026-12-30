@@ -12,7 +12,7 @@ import type { SqlDatabase } from "../../src/ports/store.ts";
 import { Project } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import { exportV3 } from "./v3-export-helper.ts";
-import { decisionEffect } from "../../cloud/src/v3-memory.ts";
+import { decisionEffect } from "../../src/blocks/memory/hosted-records.ts";
 import { listV3Decisions } from "../../cloud/src/v3-memory-reads.ts";
 import type { V3Image } from "../../cloud/src/v3-store.ts";
 import { guardFixture, newKey, probe } from "./v3-project.fixture.ts";

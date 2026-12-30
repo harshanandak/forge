@@ -1,6 +1,9 @@
 {
-  "cloud/src/hosted-routing.ts": {
-    "routing": 3
+  "cloud/src/hosted-registration.ts": {
+    "cloud": 1,
+    "memory": 1,
+    "routing": 1,
+    "report": 1
   },
   "cloud/src/issue-appended.ts": {
     "work": 2
@@ -12,8 +15,6 @@
     "work": 1
   },
   "cloud/src/issue-commands.ts": {
-    "cloud": 1,
-    "memory": 1,
     "work": 3
   },
   "cloud/src/issue-comment.ts": {
@@ -50,7 +51,6 @@
     "work": 1
   },
   "cloud/src/lane-approval.ts": {
-    "memory": 1,
     "work": 2
   },
   "cloud/src/lane-commands.ts": {
@@ -61,15 +61,6 @@
   },
   "cloud/src/lane-dispatch.ts": {
     "work": 2
-  },
-  "cloud/src/mcp-blocks.ts": {
-    "cloud": 7
-  },
-  "cloud/src/mcp-feedback.ts": {
-    "report": 1
-  },
-  "cloud/src/mcp-memory.ts": {
-    "memory": 8
   },
   "cloud/src/mcp-read.ts": {
     "work": 11
@@ -88,6 +79,9 @@
   },
   "cloud/src/v3-inventory.ts": {
     "work": 1
+  },
+  "cloud/src/v3-memory-reads.ts": {
+    "memory": 1
   },
   "cloud/src/v3-preflight.ts": {
     "work": 3

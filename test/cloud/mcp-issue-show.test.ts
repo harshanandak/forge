@@ -8,9 +8,9 @@ import {
   test,
 } from "bun:test";
 import { LIST_PROJECTS_TOOL, MCP_TOOLS } from "../../cloud/src/mcp-read.ts";
-import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
-import { BLOCK_TOOLS } from "../../cloud/src/mcp-blocks.ts";
-import { FEEDBACK_TOOL } from "../../cloud/src/mcp-feedback.ts";
+import { MEMORY_TOOLS } from "../../cloud/src/hosted-registration.ts";
+import { BLOCK_TOOLS } from "../../cloud/src/hosted-registration.ts";
+import { FEEDBACK_TOOL } from "../../cloud/src/hosted-registration.ts";
 import { mcpCommandBody } from "../../cloud/src/mcp-read.ts";
 import { guardFixture, newKey, probe } from "./v3-project.fixture.ts";
 

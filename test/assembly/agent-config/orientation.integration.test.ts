@@ -134,15 +134,17 @@ test("startup finds a live claim past the first open list page", () => {
   expect(f.before(edit).decision).toBe("allow");
 }, 60_000);
 
-test("packaged hooks require a successful write-back for each new claim generation", () => {
+test("packaged hooks require a successful write-back for each new claim generation", async () => {
   const identity = { FORGE_SESSION: "one", NODE_COMPILE_CACHE: "" };
   using f = fixture(identity);
   identity.NODE_COMPILE_CACHE = join(f.device, "compile-cache");
   f.start();
-  const create = (title: string) =>
-    f.call(["issue", "create", "--title", title, "--json"]).id;
-  const id = create("Claimed");
-  const other = create("Unrelated");
+  await using issues = f.issueClient();
+  const create = async (title: string) =>
+    ((await issues.invoke("create", "--title", title)).result as { id: string })
+      .id;
+  const id = await create("Claimed");
+  const other = await create("Unrelated");
   const shell = (command: string) => ({
     tool_name: "Bash",
     tool_input: { command },
@@ -153,56 +155,61 @@ test("packaged hooks require a successful write-back for each new claim generati
       ...shell(command),
       tool_response,
     });
-  const run = (...args: string[]) => ({
+  const run = async (...args: string[]) => ({
     exit_code: 0,
-    stdout: JSON.stringify(f.invoke(["issue", ...args, "--json"])),
+    stdout: JSON.stringify(await issues.invoke(...args)),
   });
-  function gates(blocked: boolean, cwd = f.root) {
-    expect(f.call(["--hook", "hook.stop"], { cwd }).decision).toBe(
-      blocked ? "block" : "allow",
-    );
-    expect(f.before({ ...shell("git push origin HEAD"), cwd }).decision).toBe(
-      blocked ? "deny" : "allow",
-    );
+  async function gates(blocked: boolean, cwd = f.root) {
+    const calls = [
+      f.hook("hook.stop", { cwd }),
+      f.hook("hook.pre-tool-use", { ...shell("git push origin HEAD"), cwd }),
+    ] as const;
+    try {
+      const [stop, push] = await Promise.all(calls);
+      expect(stop.decision).toBe(blocked ? "block" : "allow");
+      expect(push.decision).toBe(blocked ? "deny" : "allow");
+    } finally {
+      await Promise.allSettled(calls);
+    }
   }
-  gates(false);
+  await gates(false);
   const claim = "forge issue claim " + id;
-  const result = run("claim", id);
+  const result = await run("claim", id);
   post(claim, { ...result, exit_code: 1 });
-  gates(false);
+  await gates(false);
   post(claim, result);
-  gates(true);
+  await gates(true);
   identity.FORGE_SESSION = "two";
   f.start("two");
-  gates(false);
+  await gates(false);
   identity.FORGE_SESSION = "one";
   const nested = join(f.root, "nested");
   f.config(nested);
   f.start("one", nested);
-  gates(false, nested);
+  await gates(false, nested);
   for (const cmd of ["git status", "git commit -m push"])
     expect(f.before(shell(cmd)).decision).toBe("allow");
   post(
     "forge issue comment " + other + " --body progress",
-    run("comment", other, "--body", "progress"),
+    await run("comment", other, "--body", "progress"),
   );
   const comment = "forge issue comment " + id + " --body progress";
-  const success = run("comment", id, "--body", "progress");
+  const success = await run("comment", id, "--body", "progress");
   post(comment, { ...success, exit_code: 1 });
   post(comment + " --dry-run", success);
   post(comment, {});
-  gates(true);
+  await gates(true);
   post(comment, success);
-  gates(false);
-  f.call(["issue", "release", id, "--json"]);
-  post(claim, run("claim", id));
+  await gates(false);
+  await issues.invoke("release", id);
+  post(claim, await run("claim", id));
   post(comment, success);
-  gates(true);
+  await gates(true);
   post(
     "forge issue close " + id + " --without-receipt done",
-    run("close", id, "--without-receipt", "done"),
+    await run("close", id, "--without-receipt", "done"),
   );
-  gates(false);
+  await gates(false);
 }, 60_000);
 
 test("git -C checks claims in the push project and denies unresolved destinations", () => {

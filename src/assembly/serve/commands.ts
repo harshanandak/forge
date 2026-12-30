@@ -1,3 +1,12 @@
+import { cliOperation } from "../../contract/mcp.ts";
+import { cliWords } from "../../contract/naming.ts";
+import {
+  background,
+  child,
+  control,
+  serveUntilStopped,
+  startupFailure,
+} from "./background.ts";
 import {
   inspect,
   readPrivateText,
@@ -645,7 +654,7 @@ function requireServeHomeContents(entries: readonly string[]): void {
 }
 
 const handler =
-  (execute: Execute, existingOnly = false): ForegroundHandler =>
+  (execute?: Execute, existingOnly = false): ForegroundHandler =>
   async ({ op, input, context, dryRun }, target, _paths, signal) => {
     const bound = bindContext(target.declaration, context);
     if (!bound.ok) throw new ForgeFailure(bound.error);
@@ -657,6 +666,19 @@ const handler =
       refuse("INPUT_INVALID", "Invalid serve arguments.");
     const args = input as Record<string, unknown>;
     const dataDir = serveDataDir(args);
+    const declaredOp = target.declaredOp ?? op;
+    if (!execute)
+      return {
+        ok: true,
+        op,
+        status: "OK",
+        result: await control(
+          dataDir,
+          declaredOp === "serve.stop",
+          cliWords(cliOperation(target))![0],
+        ),
+        warnings: [],
+      };
     const readOnly = target.declaration.effects.length === 0;
     const registryExists = () => pathExists(join(dataDir, "serve-meta.sqlite"));
     if (
@@ -665,12 +687,12 @@ const handler =
       !pathExists(join(dataDir, "serve.lock.sqlite"))
     )
       refuseUninitialized();
-    if (op === "serve.up") {
+    if (declaredOp === "serve.up") {
       requireServeHomeFolder(dataDir);
       if (process.platform === "win32") await secureServeUpHome(dataDir);
     }
     const lock = await (
-      op === "serve.up" || op === "serve.start"
+      declaredOp === "serve.up" || declaredOp === "serve.start"
         ? acquireServeUpLock
         : acquireServeSharedLock
     )(dataDir);
@@ -882,7 +904,18 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       let failed = false;
       try {
         const ready = await verify?.(address);
-        await waitForServeStop(signal, ready);
+        const { host, port } = address;
+        await serveUntilStopped(
+          meta.dataDir,
+          "http://" +
+            (host.includes(":") ? "[" + host + "]" : host) +
+            ":" +
+            port,
+          meta.registry.projects().map((p) => p.projectId),
+          ready,
+          (s) => waitForServeStop(s, child ? undefined : ready),
+          signal,
+        );
       } catch (error) {
         failed = true;
         failure = error;
@@ -967,6 +1000,8 @@ function serverOperations({
   start: Start;
 }): [string, ForegroundHandler][] {
   return [
+    ["serve.status", handler()],
+    ["serve.stop", handler()],
     ["serve.start", handler((meta, args, signal) => start(meta, args, signal))],
     ["serve.up", (...call) => up(start, ...call)],
   ];
@@ -976,8 +1011,8 @@ const startingHomes = new Set<string>();
 const PLAIN_HOSTNAME =
   /^(?=.{1,253}\.?$)[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?)*\.?$/;
 
-const addressHelp =
-  "--host must be one address or plain host name of this device, such as 127.0.0.1 or its private network address. forge serve start still accepts all addresses.";
+const addressHelp = (noun: string) =>
+  `--host must be one address or plain host name of this device, such as 127.0.0.1 or its private network address. forge ${noun} start still accepts all addresses.`;
 
 function exactAddress(host: string) {
   const url = host.includes(":") ? `http://[${host}]` : `http://${host}`;
@@ -994,15 +1029,28 @@ function exactAddress(host: string) {
 }
 
 async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
+  const words = cliWords(cliOperation(call[1]))!;
+  const command = "forge " + words.join(" ");
   if (agentSession(process.env))
     refuse(
       "HUMAN_REQUIRED",
-      "Run forge serve up yourself outside an agent session.",
+      `Run ${command} yourself outside an agent session.`,
     );
   const args = call[0].input as Record<string, unknown>;
   if (typeof args.host === "string" && !exactAddress(args.host))
-    refuse("INPUT_INVALID", addressHelp);
+    refuse("INPUT_INVALID", addressHelp(words[0]));
   const project = requireProjectName(stringArg(args, "project"));
+  if (args.background === true && !child && !call[0].dryRun) {
+    if (validateWithSchema(call[1].inputSchema, args, "redacted").length)
+      refuse("INPUT_INVALID", `Check ${command} --help.`);
+    return {
+      ok: true as const,
+      op: call[0].op,
+      status: "OK" as const,
+      result: await background(serveDataDir(args), args, words),
+      warnings: [],
+    };
+  }
   let step = "open home";
   let resumeProject: string | undefined;
   let done = "nothing";
@@ -1047,8 +1095,7 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
       });
     const identity = inspect(file);
     if (!identity) {
-      reason =
-        "Restore your private copy of admin.token to that folder with the same private permissions, or save the original token from forge serve init there as admin.token.";
+      reason = `Restore your private copy of admin.token to that folder with the same private permissions, or save the original token from forge ${words[0]} init there as admin.token.`;
       throw new Error();
     }
     security?.file(file);
@@ -1094,7 +1141,7 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
       async ({ host, port }) => {
         done += ", listening";
         if (!exactAddress(host)) {
-          reason = addressHelp;
+          reason = addressHelp(words[0]);
           throw new Error();
         }
         const origin = `http://${host.includes(":") ? "[" + host + "]" : host}:${port}`;
@@ -1159,9 +1206,10 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
         );
       })
       .join(" ");
+    startupFailure(`Failed at ${step}. ${reason} Retry ${command}.`);
     refuse(
       "UNAVAILABLE",
-      `Failed at ${step}. Completed: ${done}. ${reason} Retry: forge serve up ${flags}`,
+      `Failed at ${step}. Completed: ${done}. ${reason} Retry: ${command} ${flags}`,
     );
   }
 }

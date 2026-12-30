@@ -1,12 +1,12 @@
 import { mcpGuide } from "../../src/contract/mcp-guide.ts";
-import { FEEDBACK_TOOL } from "./mcp-feedback.ts";
-import { BLOCK_TOOLS, ORIENT_AND_CLAIM_OP } from "./mcp-blocks.ts";
+import { hosted } from "./hosted-registration.ts";
+import { BLOCK_TOOLS, ORIENT_AND_CLAIM_OP } from "./hosted-registration.ts";
 import {
   ifNoneMatchMatches,
   notModifiedResponse,
   weakEtag,
 } from "./mcp-etag.ts";
-import { MEMORY_TOOLS } from "./mcp-memory.ts";
+import { MEMORY_TOOLS } from "./hosted-registration.ts";
 import {
   LIST_PROJECTS_TOOL,
   MCP_TOOLS,
@@ -19,7 +19,7 @@ const TOOLS: readonly McpTool[] = [
   ...MCP_TOOLS,
   ...MEMORY_TOOLS,
   ...BLOCK_TOOLS,
-  FEEDBACK_TOOL,
+  ...hosted.tools,
 ];
 
 export const MAX_MCP_BODY = 65_536;
@@ -272,7 +272,7 @@ async function callTool(
         isError: false,
       },
     });
-  if (tool.op === FEEDBACK_TOOL.op && isObject(envelope.result))
+  if (hosted.structuredError(tool.op) && isObject(envelope.result))
     return reply(id, {
       result: {
         content: [{ type: "text", text: JSON.stringify(envelope.result) }],

@@ -1,4 +1,7 @@
-import { cloudCommandPolicy } from "../../src/assembly/cloud-state-client.ts";
+import {
+  createStoredEditClient,
+  cloudCommandPolicy,
+} from "../../src/assembly/cloud-state-client.ts";
 import { randomBytes } from "node:crypto";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { parseStateInput } from "../../cloud/src/state-input.ts";
@@ -1991,3 +1994,179 @@ test("record client read classifies unknown outcome as safe and commit stays rec
     "reconcile_first",
   ]);
 }, 10_000);
+
+const epoch = "sha256:" + "a".repeat(64);
+const capabilities = { epoch, now: NOW, expiresAt: NOW + 60000 };
+const guard = { epoch, deadline: NOW + 1000 };
+const edit = {
+  ...cmd,
+  op: "issue.comment" as const,
+  input: { text: "private-input" },
+};
+const success = {
+  ok: true,
+  status: "OK",
+  op: edit.op,
+  result: { id: 1 },
+  warnings: [],
+};
+function edits(
+  fetch: (...args: Parameters<CloudFetch>) => Response | Promise<Response>,
+  signal = new AbortController().signal,
+) {
+  const options = {
+    key: KEY,
+    credentials: credentialStore(filesWith([entry(NOW)])),
+    now: () => NOW,
+    signal,
+    http: createCloudHttp({
+      origin: ORIGIN,
+      project: PROJECT,
+      fetch: (...args) => Promise.resolve(fetch(...args)),
+      commandPolicy: cloudCommandPolicy,
+    }),
+  };
+  return {
+    client: createStoredEditClient(options),
+    ordinary: createCloudLeaseClient(options),
+  };
+}
+const validEdit = (value: unknown) => JSON.stringify(value) === '{"id":1}';
+
+test("stored edits probe requires an exact authenticated Home answer", async () => {
+  const { client } = edits((url, init) => {
+    expect(url).toBe(ORIGIN + "/p/" + PROJECT + "/capabilities");
+    expect(init.method).toBe("GET");
+    expect(init.headers.authorization).toBe("Bearer " + TOKEN);
+    return Response.json({ ok: true, value: capabilities });
+  });
+  expect(await client.probe()).toEqual({
+    kind: "supported",
+    value: capabilities,
+  });
+  for (const response of [
+    new Response("missing", { status: 404 }),
+    Response.json([]),
+    Response.json({ ok: true, value: { ...capabilities, other: 1 } }),
+    Response.json({ ok: true, value: { ...capabilities, epoch: TOKEN } }),
+    Response.json({ ok: true, value: { ...capabilities, now: 1.5 } }),
+  ]) {
+    expect(await edits(() => response).client.probe()).toEqual({
+      kind: "unsupported",
+    });
+  }
+});
+
+test("guard and original id reach only the stored command", async () => {
+  const bodies: unknown[] = [];
+  const { client, ordinary } = edits((_, init) => {
+    bodies.push(JSON.parse(init.body!));
+    return Response.json(success);
+  });
+  expect(await client.send(edit, guard, validEdit)).toEqual({
+    kind: "accepted",
+    result: success.result,
+  });
+  await ordinary.command(edit, validEdit);
+  const expected = { ...edit, context: wireCmd.context };
+  expect(bodies).toEqual([{ ...expected, guard }, expected]);
+});
+
+test("guard reasons require a guarded conflict and older clients retain the conflict code", async () => {
+  for (const reasonId of ["guard.epoch_changed", "guard.deadline_passed"]) {
+    for (const [code, status] of [
+      ["INPUT_CONFLICT", 409],
+      ["INPUT_INVALID", 400],
+    ] as const) {
+      const http = (legacy: boolean) =>
+        createCloudHttp({
+          origin: ORIGIN,
+          project: PROJECT,
+          commandPolicy: legacy
+            ? () => ({ retry: "reconcile_first", reason: () => undefined })
+            : cloudCommandPolicy,
+          fetch: () =>
+            Promise.resolve(
+              Response.json(
+                { ok: false, error: { code, reasonId } },
+                { status },
+              ),
+            ),
+        });
+      const plain = { kind: "refused", code } as const;
+      expect(await http(true).command(TOKEN, { ...edit, guard })).toEqual(
+        plain,
+      );
+      expect(await http(false).command(TOKEN, edit)).toEqual(plain);
+      if (code === "INPUT_INVALID")
+        expect(await http(false).command(TOKEN, { ...edit, guard })).toEqual(
+          plain,
+        );
+    }
+  }
+});
+
+test("stored commands classify refusals and discard private diagnostics", async () => {
+  for (const [code, status, kind] of [
+    ["INPUT_CONFLICT", 409, "refused"],
+    ["AUTH_FORBIDDEN", 403, "refused"],
+    ["AUTH_INVALID", 401, "sign_in_ended"],
+    ["RATE_LIMITED", 429, "unknown"],
+  ] as const) {
+    const { client } = edits(() =>
+      Response.json(
+        { ok: false, error: { code, message: TOKEN + edit.input.text } },
+        { status },
+      ),
+    );
+    expect(await client.send(edit, guard, validEdit)).toEqual({ kind });
+  }
+});
+
+test("only cancellation before dispatch proves no send", async () => {
+  let sent = 0;
+  const lost = () => {
+    sent++;
+    throw new Error(TOKEN + edit.input.text);
+  };
+  expect(
+    await edits(lost, AbortSignal.abort()).client.send(edit, guard, validEdit),
+  ).toEqual({ kind: "not_reached" });
+  expect(sent).toBe(0);
+  expect(await edits(lost).client.send(edit, guard, validEdit)).toEqual({
+    kind: "unknown",
+  });
+  expect(sent).toBe(1);
+  for (const result of [{ id: 2 }, { id: TOKEN }]) {
+    expect(
+      await edits(() => Response.json({ ...success, result })).client.send(
+        edit,
+        guard,
+        () => result.id !== 2,
+      ),
+    ).toEqual({ kind: "unknown" });
+  }
+});
+test("a stored command timeout after dispatch leaves acceptance unknown", async () => {
+  let sent = false;
+  const { client } = edits(() => {
+    sent = true;
+    return new Promise<Response>(() => {});
+  }, AbortSignal.timeout(30));
+  expect(await client.send(edit, guard, validEdit)).toEqual({
+    kind: "unknown",
+  });
+  expect(sent).toBe(true);
+});
+
+test("a malformed stored guard cannot become an ordinary write", async () => {
+  let sent = false;
+  const { client } = edits(() => {
+    sent = true;
+    return Response.json(success);
+  });
+  expect(
+    await client.send(edit, { ...guard, deadline: NaN }, validEdit),
+  ).toEqual({ kind: "refused" });
+  expect(sent).toBe(false);
+});

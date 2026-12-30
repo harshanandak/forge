@@ -10,6 +10,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
   "test/assembly/registration.integration.test.ts":
     "Runs Node with omitted blocks.",
   "test/assembly/tool-server.integration.test.ts": "Starts a Node MCP fixture.",
+  "test/adapters/process/zombie.integration.test.ts":
+    "Starts a Node parent that delays reaping its child.",
   "test/adapters/process/owner-exit.integration.test.ts":
     "Kills a Node owner and verifies tunnel and tool server cleanup.",
   "test/tools/internal-canary/report.test.ts":
@@ -45,6 +47,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
   "test/assembly/mesh-pair.integration.test.ts":
     "Launches two Node CLIs to pair temporary devices.",
   "test/assembly/mesh-list.test.ts":
+    "Loads the mesh commands that launch Node.",
+  "test/assembly/mesh-overview.integration.test.ts":
     "Loads the mesh commands that launch Node.",
   "test/assembly/mesh-status-commands.integration.test.ts":
     "Launches the built CLI on Node to trust, listen and ask between two devices.",
@@ -102,6 +106,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node to verify background processes do not hold the caller's output open.",
   "test/adapters/process/daemon-shim-output.integration.test.ts":
     "Launches selected Node through stock npm shims to verify a cold daemon does not hold the caller's output open.",
+  "test/cloud/hosted-imports.integration.test.ts":
+    "Loads each hosted entry point first in a fresh Node process.",
   "test/cloud/workerd-exit.integration.test.ts":
     "Runs a real Node process with the exit recorder preloaded.",
   "test/cloud/v3-backup-tool.integration.test.ts":
@@ -362,6 +368,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for sandbox seal and Forge accounts guard coverage.",
   "test/sandbox/command.integration.test.ts":
     "Launches selected Node to check the sandbox subprocess wrapper.",
+  "test/serve/background.integration.test.ts":
+    "Launches the Node CLI to check detached home lifetime and shutdown.",
   "test/serve/backup.integration.test.ts":
     "Launches Node to verify Serve backup and restore behavior.",
   "test/serve/concurrent-open.integration.test.ts":

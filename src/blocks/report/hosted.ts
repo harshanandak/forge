@@ -1,7 +1,4 @@
-import { redactReport } from "../../src/blocks/report/redact.ts";
-import { ADDITIVE_WRITE_TOOL_ANNOTATIONS } from "./mcp-annotations.ts";
-import type { McpTool } from "./mcp-read.ts";
-
+import { redactReport } from "./redact.ts";
 const FIXED_TASK = "Using the hosted MCP server";
 const DESCRIPTION_LIMIT = 300;
 const OPERATION_LIMIT = 1_000;
@@ -43,7 +40,17 @@ export type SubmitFeedbackOutcome =
       readonly upstreamStatus?: number;
     };
 
-export const FEEDBACK_TOOL: McpTool = {
+export const FEEDBACK_TOOL: {
+  readonly op: string;
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly annotations: {
+    readonly readOnlyHint: false;
+    readonly destructiveHint: false;
+    readonly idempotentHint: false;
+  };
+} = {
   op: "feedback.submit",
   name: "submit_feedback",
   description:
@@ -87,7 +94,11 @@ export const FEEDBACK_TOOL: McpTool = {
     required: ["kind", "task", "description"],
     additionalProperties: false,
   },
-  annotations: ADDITIVE_WRITE_TOOL_ANNOTATIONS,
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+  },
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -225,7 +236,7 @@ export interface SubmitFeedbackRequest {
   readonly labels: readonly string[];
   readonly takeBucket: (now: number) => Promise<boolean>;
   readonly now?: number;
-  readonly fetchFn?: typeof fetch;
+  readonly fetchFn: typeof fetch;
 }
 
 export async function submitFeedback(
@@ -257,7 +268,7 @@ export async function submitFeedback(
     source: CLERK_SOURCE,
     reporter: CLERK_REPORTER,
   };
-  const doFetch = request.fetchFn ?? fetch;
+  const doFetch = request.fetchFn;
   let response: Response;
   try {
     response = await doFetch(CLERK_FEEDBACK_URL, {

@@ -55,7 +55,7 @@
     },
     "mesh.status": {
       "args": ["name"],
-      "input": "schemas/status-input.json",
+      "input": "schemas/overview-input.json",
       "output": "schemas/status-output.json",
       "context": "device",
       "foregroundOnly": true,

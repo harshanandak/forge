@@ -1,3 +1,4 @@
+import { hosted } from "./hosted-registration.ts";
 import { stampFormat } from "./format-guard.ts";
 import { checkedDepInput } from "./issue-dep.ts";
 import { readLaneControl } from "../../src/blocks/work/lane-control.ts";
@@ -69,26 +70,10 @@ import {
   HEAD_REFUSALS,
   MEMORY_REFUSALS,
 } from "./v3-authority.ts";
-import {
-  blockEffect,
-  blockResult,
-  blockSlotKey,
-  blockSlotValid,
-  registryAccepts,
-  validateBlockManifest,
-  type BlockValue,
-} from "./v3-block.ts";
+import type { BlockValue } from "../../src/hosted/families.ts";
+import { registryAccepts } from "./issue-list.ts";
 import { invokeV3Block, listV3Blocks, showV3Block } from "./v3-block-reads.ts";
-import {
-  decisionEffect,
-  forgetEffect,
-  memorySlotValid,
-  noteEffect,
-  validateDecisionInput,
-  validateForgetInput,
-  validateNoteInput,
-  type NoteValue,
-} from "./v3-memory.ts";
+import type { NoteValue } from "../../src/hosted/families.ts";
 import {
   checkSharedNote,
   NOTE_CHECK_INVALID,
@@ -197,6 +182,7 @@ export type CloseProof = Readonly<{
 
 type Host = api.CommandHost &
   CommandOptions & {
+    commandEpoch?: (root: store.V3Image["root"]) => string;
     approvalConfig?: Readonly<Record<string, unknown>>;
     evidence?: EvidencePorts &
       Readonly<{ repository: Repository; verifierVersion?: string }>;
@@ -283,13 +269,15 @@ const commands: Readonly<Record<string, Command>> = {
     refusalCodes: BLOCK_REFUSALS,
     write(state) {
       store.countWork(state.image, "decisions.typed");
-      const manifest = validateBlockManifest(state.call.input);
+      const blocks = hosted.records("block");
+      const register = blocks.actions["cloud.block-register"];
+      const manifest = register.validate(state.call.input);
       if (manifest === undefined)
         throw store.fail("INPUT_INVALID", BLOCK_REGISTER_INVALID);
-      const key = blockSlotKey(manifest.id, manifest.version);
+      const key = register.id(manifest.id, manifest.version);
       const existing = state.image.load("block", key);
       if (existing !== undefined) {
-        if (!isObject(existing) || !blockSlotValid(key, existing))
+        if (!isObject(existing) || !blocks.slotValid(key, existing))
           throw store.unavailable();
         if (existing.digest !== manifest.digest)
           throw store.fail(
@@ -298,12 +286,12 @@ const commands: Readonly<Record<string, Command>> = {
           );
         return {
           events: [{ key }],
-          result: blockResult(existing as unknown as BlockValue, "exists"),
+          result: blocks.result(existing as unknown as BlockValue, "exists"),
         };
       }
       if (!registryAccepts(state.image.entries.block.size, false))
         throw store.fail("INPUT_INVALID", BLOCK_REGISTRY_FULL);
-      const effect = blockEffect(manifest, state.now);
+      const effect = register.effect(manifest, state.now);
       return { events: effect.events, result: effect.result };
     },
   },
@@ -363,18 +351,19 @@ const commands: Readonly<Record<string, Command>> = {
   "memory.add": {
     refusalCodes: MEMORY_REFUSALS,
     write(state) {
+      const action = hosted.records("memory").actions["memory.add"];
       store.countWork(state.image, "decisions.typed");
       const { input } = state.call;
       if (isObject(input) && input.level === "device")
         throw store.fail("INPUT_INVALID", MEMORY_DEVICE_LEVEL);
       const { note, requested, check } = splitNoteCheck(input);
-      const fields = validateNoteInput(note, state.now);
+      const fields = action.validate(note, state.now);
       if (requested && (fields === undefined || check === undefined))
         throw refuseUnrecorded(NOTE_CHECK_INVALID);
       if (fields === undefined)
         throw store.fail("INPUT_INVALID", MEMORY_ADD_INVALID);
       checkSharedNote(state.db, state.image, fields, check);
-      const effect = noteEffect({
+      const effect = action.effect({
         ...fields,
         number: memoryFloor(state, "notes") + 1,
         time: state.now,
@@ -385,14 +374,18 @@ const commands: Readonly<Record<string, Command>> = {
   "memory.propose-forget": {
     refusalCodes: MEMORY_REFUSALS,
     write(state) {
+      const action = hosted.records("memory").actions["memory.propose-forget"];
       store.countWork(state.image, "decisions.typed");
-      const input = validateForgetInput(state.call.input);
+      const input = action.validate(state.call.input);
       if (input === undefined)
         throw store.fail("INPUT_INVALID", MEMORY_FORGET_INVALID);
       const existing = state.image.load("memory", input.id);
-      if (existing !== undefined && !memorySlotValid(input.id, existing))
+      if (
+        existing !== undefined &&
+        !hosted.records("memory").slotValid(input.id, existing)
+      )
         throw store.unavailable();
-      const effect = forgetEffect({
+      const effect = action.effect({
         ...input,
         time: state.now,
         existing: existing as NoteValue | undefined,
@@ -403,11 +396,12 @@ const commands: Readonly<Record<string, Command>> = {
   "decision.propose": {
     refusalCodes: MEMORY_REFUSALS,
     write(state) {
+      const action = hosted.records("memory").actions["decision.propose"];
       store.countWork(state.image, "decisions.typed");
-      const fields = validateDecisionInput(state.call.input);
+      const fields = action.validate(state.call.input);
       if (fields === undefined)
         throw store.fail("INPUT_INVALID", DECISION_PROPOSE_INVALID);
-      const effect = decisionEffect({
+      const effect = action.effect({
         ...fields,
         number: memoryFloor(state, "decisions") + 1,
         time: state.now,
@@ -1052,8 +1046,30 @@ const HELD_LEASE_MCP_OPS: ReadonlySet<string> = new Set([
 
 const MAX_REPLAY_GENERATIONS = 64;
 
+function checkGuard(
+  call: api.PreparedCommand,
+  host: Host,
+  root: store.V3Image["root"],
+) {
+  const guard = call.guard;
+  if (!guard) return;
+  if (!host.commandEpoch)
+    throw store.fail("INPUT_INVALID", "Command guards require a Home");
+  if (host.commandEpoch(root) !== guard.epoch)
+    throw new ForgeFailure(
+      store.fail("INPUT_CONFLICT", "Home epoch changed").error,
+      "guard.epoch_changed",
+    );
+  if (Math.max(host.now, Date.now()) >= guard.deadline)
+    throw new ForgeFailure(
+      store.fail("INPUT_CONFLICT", "Command deadline passed").error,
+      "guard.deadline_passed",
+    );
+}
+
 function receiptPayload(call: api.PreparedCommand, host: Host) {
   return {
+    ...(call.guard === undefined ? {} : { guard: call.guard }),
     op: call.op,
     input: call.input,
     context: call.context,
@@ -1283,6 +1299,8 @@ export function commandV3(
         ? reads[op]
         : undefined;
   if (read) {
+    if (call.guard)
+      throw store.fail("INPUT_INVALID", "Command guards require a write");
     if (call.snapshotRev !== undefined)
       throw store.fail(
         "INPUT_INVALID",
@@ -1393,6 +1411,9 @@ export function commandV3(
   if (requestId === "resume" || requestId === "promotion")
     throw store.fail("INPUT_INVALID", "requestId is reserved");
   if (call.replayOnly) expiredReplay(false, intent);
+  checkGuard(call, host, image.root);
+  if (reopening && call.guard)
+    throw store.fail("INPUT_INVALID", "Guarded claims cannot reopen issues");
   if (reopening) reopenForClaim(state, seal, fingerprint);
   if (op === "issue.close") checkCloseCancellation(host);
   let effect: Effect;
@@ -1439,7 +1460,8 @@ export function commandV3(
         ...(refusal && { basis: refusal.basis }),
       },
     ],
-    (txDb, txImage, incarnation) => {
+    (txDb, txImage, incarnation, root) => {
+      checkGuard(call, host, root);
       if (call.snapshotRev !== undefined)
         assertSnapshotRev(txDb, txImage, incarnation, call.snapshotRev);
       if (op === "issue.dep" && !refusal) stampFormat(txDb, 3);
@@ -1486,21 +1508,11 @@ export async function prepareCloseProof(
     "command",
     host.principal,
     call.requestId,
-    {
-      op: call.op,
-      input,
-      context: call.context,
-      device: host.device,
-      ...(typeof call.closeRevision === "number"
-        ? { closeRevision: call.closeRevision }
-        : {}),
-      ...(call.snapshotRev === undefined
-        ? {}
-        : { snapshotRev: call.snapshotRev }),
-    },
+    receiptPayload(call, host),
   );
   if (store.readV3Value(db, image, "outcome", outcomeId) !== undefined)
     return undefined;
+  checkGuard(call, host, image.root);
   let id: string;
   try {
     id = storedId(fields.id, host.prefix, minted(image));
