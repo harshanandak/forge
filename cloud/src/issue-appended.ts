@@ -1,3 +1,4 @@
+import { hosted } from "./hosted-registration.ts";
 // The one bounded read of an issue's appended records (comments, links): the same read-only views and
 // fixed statements as show and list, and no lease. The issue must exist; its records are scanned for key
 // and size before any body is loaded, so an issue over the row budget, or over the response cap in stored
@@ -5,10 +6,6 @@
 // untrusted and checked whole: any bad row refuses the read. Parity with the local read holds within
 // these cloud limits: full records, in append-number order, with no pagination. Each caller keeps only
 // its own manifest guard, key kind and over-budget message.
-import ItemRef from "../../src/blocks/work/schemas/ItemRef.json" with { type: "json" };
-import Records from "../../src/blocks/work/schemas/records.json" with { type: "json" };
-import { SchemaRegistry } from "../../src/contract/schema.ts";
-import { SCHEMA_DOCUMENTS } from "../../src/generated/schemas.ts";
 import {
   configured,
   fail,
@@ -20,18 +17,12 @@ import {
   parseBody,
   ROWS,
   SCAN,
-  schemas,
   storedId,
   type IssueViews,
 } from "./issue-read.ts";
 import { MAX_SCAN_ROWS } from "./issue-list.ts";
 
 const NAMESPACE = "forge/work";
-
-// records.json is its own inline root, so it gets its own registry beside the one with the list input.
-let output: SchemaRegistry | undefined;
-const outputs = (): SchemaRegistry =>
-  (output ??= new SchemaRegistry([...SCHEMA_DOCUMENTS, Records]));
 
 /** The issue's records of one kind in append order: the key order first, then a stable sort on the number each key ends with. */
 export function listAppendedRecords(
@@ -41,7 +32,7 @@ export function listAppendedRecords(
   kind: { key: "comment" | "link"; overBudgetMessage: string },
 ): { records: object[] } {
   configured(prefix);
-  if (schemas().validate(ItemRef.$ref, input).length > 0)
+  if (!hosted.records("work").refValid(input))
     throw fail("INPUT_INVALID", "input must be { id } with a valid issue id");
   const given = (input as { id: string }).id;
   const id = storedId(given, prefix, minted(views.records));
@@ -70,6 +61,6 @@ export function listAppendedRecords(
   const result = {
     records: records.toSorted((a, b) => number(a) - number(b)),
   };
-  if (outputs().validate("#", result).length > 0) throw invalid();
+  if (!hosted.records("work").recordsValid(result)) throw invalid();
   return result;
 }

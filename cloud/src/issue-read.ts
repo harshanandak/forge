@@ -116,12 +116,12 @@ export function storedId(
   prefix: string,
   minted: (given: string) => boolean,
 ): string {
-  const match = QUALIFIED.exec(id);
-  if (match === null) throw fail("INPUT_INVALID", INVALID_ID);
-  const given = match[1]!.toLowerCase();
+  const match = hosted.records("work").storedId(id);
+  if (!match) throw fail("INPUT_INVALID", INVALID_ID);
+  const given = match.prefix;
   if (given !== prefix && !minted(given))
     throw fail("INPUT_INVALID", UNKNOWN_PREFIX);
-  return `work-${match[2]}`;
+  return match.id;
 }
 
 /** Whether a stored issue in `db` carries the id prefix `given`: the historical prefixes an id may name. */
@@ -138,7 +138,7 @@ export const minted =
 
 /** The shown id for a stored `work-<digits>`: the current prefix in place of `work`. Any other id is kept. */
 export const shownId = (stored: string, prefix: string): string =>
-  /^work-\d+$/.test(stored) ? `${prefix}-${stored.slice(5)}` : stored;
+  hosted.records("work").shownId(stored, prefix);
 
 /** A lease that holds its issue at `now`: not released and not yet expired. */
 export const holds = (lease: Json | undefined, now: number): boolean =>
@@ -197,14 +197,10 @@ export function checkedValue(record: Json, id: string): Checked {
   if (
     record.namespace !== NAMESPACE ||
     record.key !== `issue:${id}` ||
-    !object(value) ||
-    value.id !== id ||
-    !Array.isArray(value.dependsOn) ||
-    !value.dependsOn.every((dep) => typeof dep === "string") ||
-    !["string", "undefined"].includes(typeof value.parent)
+    !hosted.records("work").slotValid(record.key, value)
   )
     throw invalid();
-  return value as Checked;
+  return value;
 }
 
 /** The stored lease for `id`, if any, once its subject agrees. Reads state_leases. */
@@ -223,26 +219,10 @@ export function shownItem(
   prefix: string,
 ): TrackerItem {
   const value = checkedValue(record, id);
-  const shown = (stored: string): string => shownId(stored, prefix);
-  const {
-    closeReason: _reason,
-    prefix: _minted,
-    lease: _forged,
-    ...rest
-  } = value;
-  const item = {
-    ...rest,
-    id: shown(id),
-    dependsOn: value.dependsOn.map(shown),
-    ...(value.parent === undefined
-      ? {}
-      : { parent: shown(value.parent as string) }),
-    updatedAt: record.updatedAt,
-    revision: record.revision,
-    ...(holds(lease, now) ? { lease } : {}),
-  };
-  // Everything projected above, including the wrapper's revision and updatedAt and the live lease.
-  if (!hosted.records("work").itemValid(item)) throw invalid();
+  const item = hosted
+    .records("work")
+    .project(record, value, id, prefix, holds(lease, now) ? lease : undefined);
+  if (!item) throw invalid();
   return item;
 }
 
