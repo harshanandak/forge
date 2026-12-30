@@ -320,14 +320,13 @@ export function inspectGuard(
 export function readGuard(root: string): ReturnType<typeof validateRules> {
   const state = inspectGuard(root);
   if (state.ok) return state.rules;
-  const path = join(root, guardFile);
   const remedy =
     state.problem === "not private" && process.platform !== "win32"
-      ? `Check that you own the device directory and file. Set the directory mode to 700 and use chmod 600 on "${path}".`
+      ? `Check that you own the device directory and file. Set the directory mode to 700 and use chmod 600 on ${state.file} in the Forge device folder.`
       : state.problem === "not a regular file" ||
           state.problem === "not private" ||
           state.problem.startsWith("cannot be read")
-        ? `Restore owner-only access to the device directory. Move "${path}" away, then run forge mesh guard set rules.json in a terminal with your replacement rules.`
+        ? `Restore owner-only access to the device directory. Move ${state.file} in the Forge device folder away, then run forge mesh guard set rules.json in a terminal with your replacement rules.`
         : "Save your replacement rules as rules.json, then run forge mesh guard set rules.json --reset in a terminal to back up the damaged file and replace it.";
   refuse(
     "UNAVAILABLE",
