@@ -7001,7 +7001,7 @@ const cleanup = {
         try {
           const write = async () =>
             (await git(["write-tree"], temp.path)).trim();
-          await git(["read-tree", "--empty"], temp.path);
+
           await git(["update-index", "-z", "--index-info"], temp.path, entries);
           const staged = await write();
           await git(["add", "-A", "--", "."], temp.path);
@@ -7015,27 +7015,50 @@ const cleanup = {
           const rows = (
             await git(["ls-files", "--stage", "-z"], temp.path)
           ).split("\0");
+          const batch: { row: string; path: string }[] = [];
+          let length = 0;
+          const flush = async () => {
+            if (!batch.length) return;
+            const hashes = (
+              await git([
+                "hash-object",
+                "-w",
+                "--no-filters",
+                "--",
+                ...batch.map(({ path }) => path),
+              ])
+            )
+              .trim()
+              .split(/\r?\n/);
+            if (hashes.length !== batch.length)
+              refuse("INPUT_CONFLICT", "Cannot safely set aside the lane");
+            let updates = "";
+            for (const [i, { row, path }] of batch.entries()) {
+              const raw = hashes[i];
+              if (!raw || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(raw))
+                refuse("INPUT_CONFLICT", "Cannot safely set aside the lane");
+              if (!row.includes(" " + raw + " "))
+                updates += row.slice(0, 6) + " " + raw + "\t" + path + "\0";
+            }
+            if (updates)
+              await git(
+                ["update-index", "-z", "--index-info"],
+                temp.path,
+                updates,
+              );
+            batch.length = 0;
+            length = 0;
+          };
           for (const row of rows) {
             const path = row.slice(row.indexOf("\t") + 1);
             if (row.startsWith("160000 "))
               refuse("INPUT_CONFLICT", "Nested repository cannot be set aside");
             if (!changed.has(path) || row.startsWith("120000 ")) continue;
-            const raw = (
-              await git(["hash-object", "-w", "--no-filters", "--", path])
-            ).trim();
-            if (!row.includes(" " + raw + " "))
-              await git(
-                [
-                  "update-index",
-                  "--add",
-                  "--cacheinfo",
-                  row.slice(0, 6),
-                  raw,
-                  path,
-                ],
-                temp.path,
-              );
+            if (length + path.length > 8192) await flush();
+            batch.push({ row, path });
+            length += path.length + 3;
           }
+          await flush();
           return { staged, tree: await write(), ignoredCount };
         } finally {
           temp.release();
