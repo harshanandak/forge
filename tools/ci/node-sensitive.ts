@@ -136,6 +136,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for the built agent configuration init command.",
   "test/assembly/agent-config/sync.integration.test.ts":
     "Launches selected Node for the built agent configuration apply command and real git for sync coverage.",
+  "test/assembly/agent-config/routing-repair.integration.test.ts":
+    "Launches selected Node, bash and PowerShell to check routing grant argv.",
   "test/assembly/attended-block.integration.test.ts":
     "Launches selected Node to type a terminal-only block command.",
   "test/assembly/board/board-claims.integration.test.ts":
