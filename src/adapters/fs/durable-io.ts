@@ -1043,6 +1043,7 @@ export async function folderPage(
   };
 }
 
+export const openWindowsRead = (path: string): number => openSync(path, "r");
 export async function writeVerified(
   target: string,
   source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
@@ -1053,7 +1054,11 @@ export async function writeVerified(
   const parent = dirname(target);
   const info = statSync(parent);
   const refused = new Error("File creation refused.");
-  if (info.uid !== process.getuid?.() || info.mode & 0o022) throw refused;
+  if (
+    process.platform !== "win32" &&
+    (info.uid !== process.getuid?.() || info.mode & 0o022)
+  )
+    throw refused;
   const temp = join(parent, ".mesh-copy-" + randomUUID());
   const fd = createPrivateFile(temp, false);
   try {

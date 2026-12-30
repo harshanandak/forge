@@ -642,8 +642,8 @@ const listen: Run = async (
       refuse("HUMAN_REQUIRED", "Run this command yourself in a terminal.");
     if (!readLiveMeshNodeConfig(deviceRoot).files)
       refuse("INPUT_INVALID", "Run forge mesh files on first.");
-    if (process.platform !== "linux")
-      refuse("UNAVAILABLE", "File copying requires Linux.");
+    if (process.platform !== "linux" && process.platform !== "win32")
+      refuse("UNAVAILABLE", "File copying requires Linux or Windows.");
     const terminal = createInterface({
       input: process.stdin,
       output: process.stderr,

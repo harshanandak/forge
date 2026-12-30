@@ -7,6 +7,23 @@ import { readGuard, readLiveMeshNodeConfig } from "./mesh-config.ts";
 import type { MeshAnswer } from "./mesh-exchange.ts";
 import { checkCall } from "./tool-guard.ts";
 const linux = io.linuxDeviceFs;
+const windows = process.platform === "win32";
+function validWindowsPath(path: string) {
+  return (
+    /^[a-z]:\\/i.test(path) &&
+    path
+      .slice(3)
+      .split("\\")
+      .every(
+        (part) =>
+          !!part &&
+          !/[:/]|[. ]$/.test(part) &&
+          !/^(con(in\$|out\$)?|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/i.test(
+            part,
+          ),
+      )
+  );
+}
 function deny(code = "EACCES"): never {
   throw Object.assign(new Error("File access refused."), { code });
 }
@@ -98,7 +115,11 @@ export function meshFiles(
       use: (target: string, check: () => void) => Promise<T>,
     ) {
       try {
-        if (!copy || process.platform !== "linux" || resolve(path) !== path)
+        if (
+          !copy ||
+          (windows ? !validWindowsPath(path) : process.platform !== "linux") ||
+          resolve(path) !== path
+        )
           deny();
         function check() {
           const config = readLiveMeshNodeConfig(root);
@@ -131,7 +152,9 @@ export function meshFiles(
           if (!Number.isSafeInteger(limit) || limit < 0) deny();
           if (!before?.isFile() || before.nlink !== 1n || before.size > limit)
             deny();
-          const fd = linux.openChild(target);
+          const fd = windows
+            ? io.openWindowsRead(target)
+            : linux.openChild(target);
           try {
             const bytes = Buffer.alloc(Number(before.size));
             let total = 0;
@@ -139,13 +162,25 @@ export function meshFiles(
               check();
               const now = linux.fstat(fd);
               if (
-                !isLocal(fd) ||
+                (!windows && !isLocal(fd)) ||
                 !io.sameFile(now, before) ||
                 now.nlink !== 1n ||
                 now.size !== before.size ||
-                linux.readlink(held(fd)) !== path
+                (!windows && linux.readlink(held(fd)) !== path)
               )
                 deny();
+              if (windows) {
+                const real = io.canonicalPath(target);
+                const current = io.inspect(target);
+                if (
+                  !current?.isFile() ||
+                  current.nlink !== 1n ||
+                  !io.sameFile(now, current) ||
+                  real !== path
+                )
+                  deny();
+                filePolicy(root, "read_file")(real);
+              }
               if (total === bytes.length) return bytes;
               const chunk = bytes.subarray(total, total + 262144);
               const size = linux.readChunk(fd, chunk, chunk.length);

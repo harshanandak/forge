@@ -281,3 +281,102 @@ linux(
   },
   15000,
 );
+
+const windows = test.skipIf(process.platform !== "win32");
+windows(
+  "Windows holds parents through binary reads and creates",
+  async () => {
+    const { path, dir, open } = setup();
+    const bytes = Buffer.alloc(1048576, 0xff);
+    bytes[1] = 0;
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    const files = open(true);
+    await files.create(path, [bytes], bytes.length, digest);
+    const pending = files.read(path, bytes.length);
+    expect(() => renameSync(dir, dir + "old")).toThrow();
+    expect(
+      createHash("sha256")
+        .update(await pending)
+        .digest("hex"),
+    ).toBe(digest);
+    await expect(files.read(path, bytes.length - 1)).rejects.toThrow();
+    symlinkSync(dir, dir + "alias", "junction");
+    await expect(
+      files.read(join(dir + "alias", "data"), bytes.length),
+    ).rejects.toThrow();
+    linkSync(path, path + "hard");
+    await expect(files.read(path, bytes.length)).rejects.toThrow();
+  },
+  30000,
+);
+windows(
+  "Windows rejects private aliases and ambiguous names",
+  async () => {
+    const { dir, open } = setup();
+    writeFileSync(join(dir, "node-key.pem"), data);
+    writeFileSync(join(dir, "data"), data);
+    const files = open(true);
+
+    const long = join(dir, "longer-private");
+    mkdirSync(long);
+    writeFileSync(join(long, "node-key.pem"), data);
+    const short = join(dir, "LONGER~1", "node-key.pem");
+    if (existsSync(short)) expect(readFileSync(short)).toEqual(data);
+    await expect(files.read(short, 5)).rejects.toThrow();
+    for (const name of [
+      "node-key.pem",
+      "NODE-KEY.PEM",
+      "node-key.pem::$DATA",
+      "data::$DATA",
+      "NUL",
+      "data.",
+      "data ",
+    ])
+      await expect(files.read(join(dir, name), 5)).rejects.toThrow(
+        "File access refused.",
+      );
+  },
+  15000,
+);
+function canLink() {
+  if (process.platform !== "win32") return false;
+  try {
+    symlinkSync(join(folder, "missing"), join(folder, "probe"), "file");
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EPERM") return false;
+    throw error;
+  }
+}
+test.skipIf(!canLink())(
+  "Windows refuses a file symlink",
+  async () => {
+    const { path, open } = setup();
+    writeFileSync(path, data);
+    symlinkSync(path, path + "alias", "file");
+    await expect(open(true).read(path + "alias", 5)).rejects.toThrow();
+  },
+  15000,
+);
+windows(
+  "Windows keeps a concurrent destination and honors cancellation",
+  async () => {
+    const { path, open, root, peer, dir } = setup();
+    function* race() {
+      yield data;
+      writeFileSync(path, "winner");
+    }
+    await expect(open(true).create(path, race(), 5, hash)).rejects.toThrow();
+    expect(readFileSync(path, "utf8")).toBe("winner");
+    expect(readdirSync(dir)).toEqual(["data"]);
+    writeFileSync(path, Buffer.alloc(1048576));
+    const stop = new AbortController();
+    const pending = meshFiles(root, true)(peer, stop.signal).read(
+      path,
+      1048576,
+    );
+    stop.abort();
+    await expect(pending).rejects.toThrow();
+  },
+  20000,
+);
