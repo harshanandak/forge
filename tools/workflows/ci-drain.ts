@@ -116,7 +116,7 @@ export function unfinishedRuns(fetchPages: (status: string) => string): Run[] {
   return [...runs.values()];
 }
 
-function command(program: "gh" | "git", args: string[]): string {
+export function command(program: "gh" | "git", args: string[]): string {
   const result = runCommand(program, args, {
     encoding: "utf8",
     windowsHide: true,

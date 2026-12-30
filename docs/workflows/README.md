@@ -2,6 +2,12 @@
 
 One-command routines. Add one when friction recurs or a change makes work more than 2x faster: script it in `tools/workflows/` and list it in `AGENTS.md` in the same pull request.
 
+## Before requesting review
+
+Run `bun tools/workflows/review-ready.ts <pr> --head <40 hex> --brief <file>` for a read-only snapshot. Exit codes are 0 READY, 1 NOT_READY and 2 INCOMPLETE. Name the PR (`#123`) and full head in the brief. Use nonempty Markdown sections for Expected result, Edge cases and failures, Tests, Reused work, Scope, Risk cases, Acceptance and Evidence.
+
+This does not replace CI or the merge gate, count rounds or authorize a reviewer. The dispatch guard still requires `Review fallback: codex-quota-exhausted <evidence>` for quota fallback.
+
 ## Before a push: `pr-preflight`
 
 ```sh
