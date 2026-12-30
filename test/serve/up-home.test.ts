@@ -2,6 +2,7 @@ import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
 import { requirePrivateEntry } from "../../src/adapters/store-sqlite/private-files.ts";
 import { expect, test } from "bun:test";
 import {
+  renameSync,
   closeSync,
   linkSync,
   openSync,
@@ -124,10 +125,171 @@ test.skipIf(process.platform !== "win32")(
       const lock = join(root, "serve.lock.sqlite");
       writeFileSync(lock, "");
       linkSync(lock, join(root, "second"));
-      expect(() => commands.hasServeLock(root)).toThrow("(serve.lock.sqlite)");
+      expect(() => commands.hasServeLock(root)).toThrow(
+        "(lock check serve.lock.sqlite)",
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   },
   3000,
 );
+
+for (const name of [
+  "index.sqlite-wal",
+  "index.sqlite-shm",
+  "index.sqlite-journal",
+  "admin.token.12345678-1234-1234-1234-123456789abc.tmp",
+  "index.sqlite",
+  "admin.token",
+])
+  for (const outcome of [
+    "private",
+    "foreign",
+    "gone",
+    "changing",
+    "linked",
+  ] as const)
+    test(
+      name + " changes during ACL inspection: " + outcome,
+      async () => {
+        const root = mkdtempSync(join(tmpdir(), "home-"));
+        const file = join(root, name);
+        const durable = name === "index.sqlite" || name === "admin.token";
+        let changes = 0;
+        let reads = 0;
+        const native = {
+          sid: "SY",
+          owner: (path: string) =>
+            path === file && changes && outcome === "foreign" ? "other" : "SY",
+          read(path: string) {
+            if (path === root) return "D:P(A;OICI;FA;;;SY)";
+            reads++;
+            if (!changes || outcome === "changing") {
+              renameSync(file, join(root, "old-" + changes++));
+              if (outcome !== "gone") writeFileSync(file, "");
+              if (outcome === "linked") linkSync(file, join(root, "alias"));
+              return "D:";
+            }
+            return "D:P(A;;FA;;;SY)";
+          },
+          protect() {
+            throw new Error("unexpected repair");
+          },
+        };
+        try {
+          writeFileSync(file, "");
+          const open = commands.secureServeUpHome(root, () => native);
+          if (
+            durable ||
+            outcome === "foreign" ||
+            outcome === "changing" ||
+            outcome === "linked"
+          ) {
+            await expect(open).rejects.toThrow(name);
+            expect(changes).toBeLessThanOrEqual(6);
+          } else {
+            await open;
+            if (outcome === "private") expect(reads).toBeGreaterThanOrEqual(4);
+          }
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      },
+      3000,
+    );
+
+test("Home reports the failing folder step without native error text", async () => {
+  const root = mkdtempSync(join(tmpdir(), "home-"));
+  try {
+    const open = commands.secureServeUpHome(root, () => ({
+      sid: "SY",
+      owner: () => "SY",
+      read() {
+        throw new Error(root + " secret");
+      },
+      protect() {},
+    }));
+    await expect(open).rejects.toThrow(/\(directory access Home\)$/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 3000);
+for (const outcome of ["gone", "replaced", "continuous"])
+  test(
+    "project side files during Home checks: " + outcome,
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "home-"));
+      const paths = Array.from(
+        { length: outcome === "continuous" ? 1 : 5 },
+        (_, i) => join(root, "project" + i + ".sqlite-wal"),
+      );
+      const changed = new Set<string>();
+      const verified = new Map<string, number>();
+      let moves = 0;
+      function change(path: string) {
+        if (changed.has(path) && outcome !== "continuous") return;
+        renameSync(path, join(root, "old-" + moves++));
+        changed.add(path);
+        if (outcome !== "gone") writeFileSync(path, "");
+      }
+      try {
+        for (const path of paths) writeFileSync(path, "");
+        const open = commands.secureServeUpHome(root, () => ({
+          sid: "SY",
+          owner(path) {
+            if (path === paths[0] && outcome !== "replaced") change(path);
+            return "SY";
+          },
+          read(path) {
+            if (path === root) {
+              if (outcome === "gone") change(paths[4]!);
+              return "D:P(A;OICI;FA;;;SY)";
+            }
+            if (changed.has(path))
+              verified.set(path, (verified.get(path) ?? 0) + 1);
+            if (outcome !== "gone" || path !== paths[4]) change(path);
+            return verified.has(path) && outcome !== "continuous"
+              ? "D:P(A;;FA;;;SY)"
+              : "D:";
+          },
+          protect() {
+            throw new Error("unexpected repair");
+          },
+        }));
+        if (outcome === "continuous") {
+          await expect(open).rejects.toThrow("project0.sqlite-wal");
+          expect(moves).toBeLessThanOrEqual(3);
+        } else {
+          await open;
+          expect(changed.size).toBe(5);
+          if (outcome === "replaced")
+            for (const path of paths)
+              expect(verified.get(path)).toBeGreaterThanOrEqual(3);
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    5000,
+  );
+
+test("the last Home scan checks a newly arrived side file", async () => {
+  const root = mkdtempSync(join(tmpdir(), "home-"));
+  const file = join(root, "late.sqlite-shm");
+  try {
+    await expect(
+      commands.secureServeUpHome(root, () => ({
+        sid: "SY",
+        owner: (path) => (path === file ? "other" : "SY"),
+        read() {
+          writeFileSync(file, "");
+          return "D:P(A;OICI;FA;;;SY)";
+        },
+        protect() {},
+      })),
+    ).rejects.toThrow("late.sqlite-shm");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 3000);
