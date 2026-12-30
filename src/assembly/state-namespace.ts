@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { CapturedBlock } from "../core/catalog/index.ts";
-import { refuse } from "../core/trust/index.ts";
+import { digest, refuse } from "../core/trust/index.ts";
 import type { BlockSource, StateNamespace } from "../generated/types.ts";
 import { validateDigest } from "../generated/validators.ts";
 import { readProjectManifest } from "./project-manifest.ts";
@@ -68,4 +68,18 @@ export function deviceProjectNamespace(
     .update(JSON.stringify([namespace, project.id]))
     .digest("hex");
   return `~copy/device-project/${hex}`;
+}
+
+export function projectNoteScope(
+  manifestRoot: string,
+  root: string,
+  canonicalRoot: string,
+): string {
+  return digest(
+    JSON.stringify([
+      deviceProjectNamespace("forge.project-notes@1", manifestRoot),
+      root,
+      canonicalRoot,
+    ]),
+  );
 }

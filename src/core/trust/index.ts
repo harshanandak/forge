@@ -21,6 +21,7 @@ export const TRUST_NAMESPACE = "forge/core-trust";
 
 export interface TrustRecord {
   readonly admitted: boolean;
+  readonly noteScopes?: readonly string[];
   readonly readScopes?: readonly string[];
   readonly effects: readonly string[];
 }
@@ -66,6 +67,7 @@ export class TrustStore {
       {
         admitted: true,
         effects: previous?.effects ?? [],
+        ...(previous?.noteScopes && { noteScopes: previous.noteScopes }),
         ...(previous?.readScopes && { readScopes: previous.readScopes }),
       },
       previous?.revision ?? 0,
@@ -99,12 +101,19 @@ export class TrustStore {
     const remaining = record.effects.filter(
       (effect) => !effects.includes(effect),
     );
-    if (remaining.length === record.effects.length) return false;
+    const removeNotes = effects.includes("project-notes:write");
+    if (
+      remaining.length === record.effects.length &&
+      !(removeNotes && record.noteScopes?.length)
+    )
+      return false;
     this.#records.set(
       digest,
       {
         admitted: record.admitted,
         effects: remaining,
+        ...(!removeNotes &&
+          record.noteScopes && { noteScopes: record.noteScopes }),
         ...(remaining.includes("files:read") &&
           record.readScopes && { readScopes: record.readScopes }),
       },
@@ -118,6 +127,7 @@ export class TrustStore {
     capturedDigest: string,
     effects: readonly string[],
     readScope?: string,
+    noteScope?: string,
   ): void {
     if (
       !this.#approve(approval, "config.grant", {
@@ -131,6 +141,13 @@ export class TrustStore {
       capturedDigest,
       {
         admitted: previous?.admitted ?? false,
+        ...(noteScope && effects.includes("project-notes:write")
+          ? {
+              noteScopes: [
+                ...new Set([...(previous?.noteScopes ?? []), noteScope]),
+              ],
+            }
+          : previous?.noteScopes && { noteScopes: previous.noteScopes }),
         ...(readScope && effects.includes("files:read")
           ? {
               readScopes: [
@@ -138,7 +155,12 @@ export class TrustStore {
               ],
             }
           : previous?.readScopes && { readScopes: previous.readScopes }),
-        effects: [...new Set([...(previous?.effects ?? []), ...effects])],
+        effects: [
+          ...new Set([
+            ...(previous?.effects ?? []),
+            ...effects.filter((effect) => effect !== "project-notes:write"),
+          ]),
+        ],
       },
       previous?.revision ?? 0,
     );
