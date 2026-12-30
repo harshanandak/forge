@@ -670,12 +670,19 @@ export function agentAdapterObservation(
   instance: string,
 ): readonly DetectionObservation[] {
   const directory = new URL("agents/", firstPartyTemplates.delivery);
-  const schema = JSON.parse(
-    readFileSync(
-      new URL("schemas/adapter.json", firstPartyBlocks["forge/agent"]),
-      "utf8",
-    ),
-  ) as JsonSchema;
+  let schema: JsonSchema;
+  try {
+    schema = JSON.parse(
+      readFileSync(
+        new URL("schemas/adapter.json", firstPartyBlocks["forge/agent"]),
+        "utf8",
+      ),
+    ) as JsonSchema;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT")
+      refuse("UNAVAILABLE", "The forge/agent block is unavailable.");
+    throw error;
+  }
   const adapters = readdirSync(directory)
     .filter((name) => name.endsWith(".yaml"))
     .sort()

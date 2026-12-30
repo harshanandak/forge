@@ -5,6 +5,7 @@
 // rest stay and are reported. To diff, revert or blame a config file, use version control.
 // A template file's skills are not copied: the record keeps the file's path, and skills sync
 // renders `skills/<name>/SKILL.md` next to it on each run.
+import { discoveryHints } from "../../generated/core-discovery.ts";
 import { jsonEqual } from "../../contract/schema.ts";
 import { renderExample } from "../../contract/example.ts";
 import { DEFAULT_PARSE_LIMITS } from "../../contract/untrusted.ts";
@@ -328,11 +329,10 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
                       op: "set",
                       path: pointer,
                       value:
-                        pointer === "/blocks/check/config/commands"
-                          ? { test: "node --test" }
-                          : source
-                            ? { builtin: "<publisher>/<name>" }
-                            : "<required value>",
+                        templateExample(pointer) ??
+                        (source
+                          ? { builtin: "<publisher>/<name>" }
+                          : "<required value>"),
                     },
                   ],
                   expectRevision: current.revision,
@@ -417,7 +417,7 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
     importTemplate(input) {
       const template = load(input.template);
       const ref = refOf(template);
-      const check = template.config.blocks?.check?.source;
+
       const { detail, ...written } = editWith(
         "template.import",
         input.expectRevision,
@@ -474,8 +474,12 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
         input.template,
       );
       const next = ["forge skills sync"];
-      if (check && "builtin" in check && check.builtin === "forge/check")
-        next.push(...(env.commandsFor?.("check.run") ?? []));
+      for (const hint of discoveryHints) {
+        if (!hint.template) continue;
+        const source = template.config.blocks?.[hint.template.instance]?.source;
+        if (source && "builtin" in source && source.builtin === hint.id)
+          next.push(...(env.commandsFor?.(hint.template.next) ?? []));
+      }
       return { ...written, template: ref, ...detail, next };
     },
 
@@ -542,4 +546,14 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
       return { ...written, template: ref, ...detail };
     },
   };
+}
+
+function templateExample(pointer: string) {
+  for (const { template } of discoveryHints) {
+    if (!template) continue;
+    for (const [key, value] of Object.entries(template.examples))
+      if (pointer === `/blocks/${template.instance}/config/${key}`)
+        return value;
+  }
+  return undefined;
 }

@@ -1,7 +1,3 @@
-// The short config form. A file may leave out schemaVersion, name a built-in by its short name
-// (`check:` is forge/check), name an outside block with `use:`, and put a block's settings straight
-// under its instance; it is read as the long form. Nothing here applies defaults: those are the
-// lowest layer of the one resolver (layers.ts), read from the block's own configSchema.
 import type { JsonSchema } from "../../contract/schema.ts";
 import { formatPointer, isObject, type JsonObject } from "./pointer.ts";
 

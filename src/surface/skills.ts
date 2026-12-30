@@ -1,5 +1,6 @@
 // The skills surface: one SKILL.md per block noun, generated from catalog metadata only, next to
 // the generated CLI and MCP surfaces. The lint (D9) keeps any skill honest against the catalog.
+import { discoveryHints } from "../generated/core-discovery.ts";
 import {
   cliOperation,
   isAgentCallable,
@@ -110,7 +111,9 @@ function inSkill(c: McpCandidate) {
   return (
     isAgentCallable(d) ||
     (c.builtin &&
-      c.blockId === "forge/mesh" &&
+      discoveryHints.some(
+        (hint) => hint.id === c.blockId && hint.foregroundSkills,
+      ) &&
       d.foregroundOnly &&
       ((d.callers.includes("agent") && d.effects.length === 0) ||
         ((d.idempotent || d.callers.includes("agent")) &&

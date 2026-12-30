@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { scanContextDocs } from "../blocks/work/context-docs/index.ts";
+import { requireWorkReads } from "../registration.ts";
 import type { ProcessPort } from "../ports/process.ts";
 import {
   CONTEXT_DOCS_ROOT,
@@ -73,10 +73,12 @@ export function extractCitedPaths(text: string): readonly string[] {
   return [...found];
 }
 export const contextIssueIds = (projectRoot: string): readonly string[] => [
-  ...scanContextDocs(
-    createContextDocReader(projectRoot),
-    CONTEXT_DOCS_ROOT,
-  ).byLink.keys(),
+  ...requireWorkReads()
+    .context.scanContextDocs(
+      createContextDocReader(projectRoot),
+      CONTEXT_DOCS_ROOT,
+    )
+    .byLink.keys(),
 ];
 export const decisionIssueIds = (result: unknown): ReadonlySet<string> =>
   issueIds(strings(object(result)?.decisions).join("\n"));
@@ -85,7 +87,10 @@ export function contextRecheckRecords(
   issue: string | readonly string[],
 ): readonly RecheckRecord[] {
   const reader = createContextDocReader(projectRoot);
-  const index = scanContextDocs(reader, CONTEXT_DOCS_ROOT);
+  const index = requireWorkReads().context.scanContextDocs(
+    reader,
+    CONTEXT_DOCS_ROOT,
+  );
   const linked = new Map<string, (typeof index.docs)[number]>();
   for (const target of typeof issue === "string" ? [issue] : issue)
     for (const doc of index.byLink.get(target) ?? [])

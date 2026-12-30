@@ -1,0 +1,7 @@
+{
+  "template": {
+    "instance": "check",
+    "next": "check.run",
+    "examples": { "commands": { "test": "node --test" } }
+  }
+}
