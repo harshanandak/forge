@@ -22,7 +22,11 @@ export async function listedBlocks(
     const approval = deviceApproval(readTrust, digest, effects);
     const { admitted, missingEffects } = approval;
     if (admitted && missingEffects.length === 0)
-      return { ...block, state: "approved", missingEffects };
+      return {
+        ...block,
+        state: approval.deviceOnly ? "device_approved" : "approved",
+        missingEffects,
+      };
     const commands = approvalCommands(digest, admitted, missingEffects);
     if (!admitted) commands.unshift(localForgeCommand(["block", "add", name]));
     const source = quoteDisplayText(`${name}@${version}`);

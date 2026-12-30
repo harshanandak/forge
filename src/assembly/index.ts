@@ -65,6 +65,7 @@ import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
 import { createExternalProgramHost } from "../adapters/fs/external-program.ts";
 import { hostNodeExecutable } from "../adapters/process/resolve.ts";
 import type { TrackerGuard } from "./report-tracker.ts";
+import { grantCommand } from "./grant-command.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
 import { discardTerminalInput } from "../adapters/process/terminal.ts";
 import {
@@ -1128,11 +1129,14 @@ async function assemble(
       interfaceSatisfies("forge.routing-source@1.0.0", binding.interface),
     );
   const reportTrust = (blocks: ReadonlyMap<string, CapturedBlock>) => {
+    const enabled = new Set([...blocks.values()].map((block) => block.digest));
     const routing = new Set(
       [...blocks.values()].filter(requiresRouting).map((block) => block.digest),
     );
     return (digest: string) => {
       const record = readTrust(digest);
+      if (record && !enabled.has(digest))
+        return { ...record, deviceOnly: true };
       if (
         record &&
         routing.has(digest) &&
@@ -4320,7 +4324,7 @@ async function assemble(
                   candidates
                     .map((block) => externalNotice(block, format))
                     .join("")
-                : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.${routingGrant ? ` Its code runs with your account rights and can read routing settings and quota state for project ${format(projectName(root))}.` : ""}`;
+                : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.${routingGrant ? ` Its code runs with your account rights and can read routing settings and quota state for project ${format(basename(root))}.` : ""}`;
             const approval = routingGrant
               ? await attendedApproval(
                   request,
@@ -4334,14 +4338,7 @@ async function assemble(
                 "APPROVAL_REQUIRED",
                 "Routing access requires confirmation at an attended terminal.",
                 {
-                  repair: localForgeCommand([
-                    "config",
-                    "grant",
-                    "--digest",
-                    digest,
-                    "--effects",
-                    JSON.stringify(effects),
-                  ]),
+                  repair: grantCommand(digest, effects),
                 },
               );
             checkCancellation(signal);
@@ -5485,7 +5482,7 @@ async function assemble(
                       "GRANT_REQUIRED",
                       "Approve routing access for this project.",
                       {
-                        repair: `forge config grant ${block.digest} --effects '["files:read"]'`,
+                        repair: grantCommand(block.digest, ["files:read"]),
                       },
                     );
                   if (!providers.routingSource)

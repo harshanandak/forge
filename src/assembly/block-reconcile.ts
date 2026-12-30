@@ -1,6 +1,7 @@
 import { isAbsolute, relative, resolve, sep, win32 } from "node:path";
 import { realpath } from "../adapters/fs/index.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
+import { grantCommand } from "./grant-command.ts";
 import { renamedOperation } from "../contract/mcp.ts";
 import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
 import type { CapturedBlock } from "../core/catalog/index.ts";
@@ -53,7 +54,9 @@ export interface ReconcileResult {
 
 export type ReadTrust = (
   digest: string,
-) => (TrustRecord & { routingRequired?: boolean }) | undefined;
+) =>
+  | (TrustRecord & { routingRequired?: boolean; deviceOnly?: boolean })
+  | undefined;
 
 export interface ReconcileInput {
   readonly root: string;
@@ -128,12 +131,17 @@ export function deviceApproval(
   readonly admitted: boolean;
   readonly missingEffects: string[];
   readonly routingRequired: boolean;
+  readonly deviceOnly: boolean;
 } {
   const record = readTrust(digest);
   return {
     admitted: record?.admitted === true,
     routingRequired: record?.routingRequired === true,
-    missingEffects: effects.filter(
+    deviceOnly: record?.deviceOnly === true,
+    missingEffects: (record?.routingRequired && !effects.includes("files:read")
+      ? [...effects, "files:read"]
+      : effects
+    ).filter(
       (effect) =>
         !record?.effects.includes(effect) ||
         (effect === "files:read" && record.routingRequired === true),
@@ -167,12 +175,9 @@ export function approvalCommands(
   admitted: boolean,
   effects: readonly string[],
 ): string[] {
-  const grant = ["config", "grant", "--digest", digest, "--effects"];
   return [
     ...(admitted ? [] : [localForgeCommand(["block", "admit", digest])]),
-    ...(effects.length > 0
-      ? [localForgeCommand([...grant, JSON.stringify(effects)])]
-      : []),
+    ...(effects.length > 0 ? [grantCommand(digest, effects)] : []),
   ];
 }
 

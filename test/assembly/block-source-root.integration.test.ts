@@ -1,3 +1,4 @@
+import { grantCommand } from "../../src/assembly/grant-command.ts";
 import { relay } from "../fixtures/owner-approval.ts";
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
@@ -572,9 +573,7 @@ test("block.reconcile reports missing source, missing grant, skips disabled, wri
             instance: "grantme",
             status: "grants_required",
             missingEffects: ["alpha:write"],
-            next: [
-              `npx forge config grant --digest ${grantDigest} --effects '["alpha:write"]'`,
-            ],
+            next: [grantCommand(grantDigest, ["alpha:write"])],
           },
           { instance: "missing", status: "source_missing" },
         ],
@@ -830,9 +829,7 @@ test("block.reconcile reports unsupported cloud project state apart from missing
       ...unsupported,
       status: "grants_required",
       missingEffects: ["writer:read", "writer:write"],
-      next: [
-        `npx forge config grant --digest ${cloud.digest} --effects '["writer:read"]'`,
-      ],
+      next: [grantCommand(cloud.digest, ["writer:read"])],
     });
     await cloud.grant("writer:read");
     expect((await cloud.reconcile()).blocks[0]).toMatchObject({
@@ -1200,7 +1197,7 @@ for (const [name, before, after, compared] of [
       const digest = await f.approve(before);
       f.write("2.0.0", after);
       const changed = await f.current();
-      const grant = `npx forge config grant --digest ${changed.digest} --effects '${JSON.stringify(after)}'`;
+      const grant = grantCommand(changed.digest, after);
       expect(changed.digest).not.toBe(digest);
       expect(changed).toMatchObject({
         version: "2.0.0",

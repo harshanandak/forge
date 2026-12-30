@@ -143,7 +143,7 @@ async function run() {
             package: "@example/router",
             version: "1.0.0",
             digest,
-            effects: ["files:read"],
+            effects: [],
           },
         ],
       }),

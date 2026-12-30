@@ -116,8 +116,14 @@
           "version": { "type": "string" },
           "digest": { "type": "string" },
           "state": {
-            "enum": ["admission_required", "grants_required", "approved"]
+            "enum": [
+              "admission_required",
+              "grants_required",
+              "device_approved",
+              "approved"
+            ]
           },
+          "next": { "type": "array", "items": { "type": "string" } },
           "missingEffects": { "type": "array", "items": { "type": "string" } }
         }
       }

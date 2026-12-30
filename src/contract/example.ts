@@ -8,7 +8,11 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function quote(raw: string, shell: string, scalar: boolean): string {
+export function quoteExampleArgument(
+  raw: string,
+  shell: string,
+  scalar: boolean,
+): string {
   if (/^[a-zA-Z0-9_./:@=-]+$/.test(raw)) return raw;
   if (scalar && !/["\\$`%!]/.test(raw)) return `"${raw}"`;
   if (shell === "POSIX") return `'${raw.replaceAll("'", "'\\''")}'`;
@@ -91,7 +95,7 @@ export function renderExample(
                     `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
                 )
               : raw;
-          const quoted = quote(nativeRaw, shell, scalar);
+          const quoted = quoteExampleArgument(nativeRaw, shell, scalar);
           return positional.includes(key)
             ? quoted
             : `--${flagName(key)} ${quoted}`;
