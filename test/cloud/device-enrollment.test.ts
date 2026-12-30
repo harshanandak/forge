@@ -122,7 +122,7 @@ async function flow(
       );
       return (await response.json()) as Record<string, unknown>;
     };
-    if (move.startsWith("home-")) {
+    if (org === "team" && move.startsWith("home-")) {
       const homeStart = {
         kind: "serve.up" as const,
         project: "workshop",
@@ -403,13 +403,47 @@ async function flow(
       }
       return;
     }
-    const start = await login("loginstart", {
-      device: "laptop",
-      session: "session",
-      ...(signed ? { deviceKeyId: fingerprint } : {}),
-    });
-    expect(start).not.toHaveProperty("purpose");
-    expect(start.ok).toBe(true);
+    const home = move.startsWith("home-");
+    const deny = move === "home-deny";
+    const created = Date.now() - 10000;
+    const start: Record<string, unknown> = home
+      ? {
+          ...(await createDeviceLogin({
+            project: "alpha",
+            incarnation: (await enrollment(db, env, "alpha", "root"))!.fence,
+            store: loginStore(db, 1),
+            userCodeKey: await importLoginKey(env.DEVICE_LOGIN_HMAC_KEY),
+            now: () => created,
+            random: (n) => crypto.getRandomValues(new Uint8Array(n)),
+            issue: () => Promise.reject(new Error("Unexpected issuance")),
+            homeStart: {
+              isOwner: () => true,
+              grant: () => Promise.reject(new Error("Unexpected issuance")),
+            },
+          }).start(
+            { label: "laptop" },
+            {
+              kind: "serve.up",
+              project: "alpha",
+              folderLabel: '<img onerror="bad">&',
+              address: "127.0.0.1",
+              port: 3210,
+              background: true,
+              deviceKeyId: "0123456789abcdef" + "a".repeat(48),
+              argsHash: deviceKeyId,
+              nonce: deviceKeyId,
+            },
+          )),
+        }
+      : await login("loginstart", {
+          device: "laptop",
+          session: "session",
+          ...(signed ? { deviceKeyId: fingerprint } : {}),
+        });
+    if (!home) {
+      expect(start).not.toHaveProperty("purpose");
+      expect(start.ok).toBe(true);
+    }
     const browser = (
       path: string,
       cookie = "",
@@ -425,8 +459,12 @@ async function flow(
         "alpha",
         {
           upstream: {
-            begin: (state) =>
-              Promise.resolve(origin + "/callback?code=proof&state=" + state),
+            begin: (state, _, fresh) => {
+              expect(!!fresh).toBe(home);
+              return Promise.resolve(
+                origin + "/callback?code=proof&state=" + state,
+              );
+            },
             verify: async (_, now) =>
               testIdentityVerifier(
                 new Map([
@@ -434,10 +472,22 @@ async function flow(
                     "proof",
                     {
                       issuer: env.CLERK_ISSUER,
-                      subject: env.FORGE_OWNER_SUBJECT,
+                      subject:
+                        move === "home-member" || deny
+                          ? "user_Member1"
+                          : env.FORGE_OWNER_SUBJECT,
+                      ...(move === "home-agent"
+                        ? {
+                            agent: {
+                              id: "agt_grant_test",
+                              taskId: "task_grant_test",
+                            },
+                          }
+                        : {}),
                       audience: "client",
                       expiresAt: now + 60000,
-                      authenticatedAt: now,
+                      authenticatedAt:
+                        deny || move === "home-stale" ? created : now,
                     },
                   ],
                 ]),
@@ -456,20 +506,43 @@ async function flow(
       await browser("/device", cookie, { csrf, code: String(start.user_code) })
     ).text();
     if (signed) {
-      expect(page).toContain(zoneId);
+      if (home) {
+        for (const fact of [
+          "Start a Forge Home once?",
+          "Approve once",
+          "&lt;img",
+          "&amp;",
+          "0123 4567 89ab cdef",
+          "127.0.0.1",
+          "3210",
+          "background",
+          start.user_code,
+        ])
+          expect(page).toContain(String(fact));
+        expect(page).not.toContain("<img onerror");
+        expect(page).not.toContain("Approve this device?");
+      } else {
+        expect(page).toContain(zoneId);
+        expect(page).not.toContain("Start a Forge Home once?");
+      }
       const raw = await crypto.subtle.exportKey("raw", keys.publicKey);
       expect(page).toContain(
         createHash("sha256").update(new Uint8Array(raw)).digest("hex"),
       );
     }
-    const ticket = /name="ticket" value="([^"]+)"/.exec(page)![1]!;
+    const ticket = [...page.matchAll(/name="ticket" value="([^"]+)"/g)][
+      deny ? 1 : 0
+    ]![1]!;
     const challenge = /name="challenge" value="([^"]+)"/.exec(page)![1]!;
-    const chosen = await browser("/device/approve", cookie, {
-      ticket,
-      challenge,
-      csrf,
-      confirm: "yes",
-    });
+    const choose = () =>
+      browser(deny ? "/device/deny" : "/device/approve", cookie, {
+        ticket,
+        challenge,
+        csrf,
+        confirm: "yes",
+      });
+    const chosen = await choose();
+    if (home) expect((await choose()).status).toBe(400);
     expect(chosen.status).toBe(302);
     if (move === "approval" || move === "return") relocate();
     if (move === "return") assign(zoneId);
@@ -478,6 +551,21 @@ async function flow(
       chosen.headers.get("location")!.slice(origin.length),
       cookieOf(chosen),
     );
+    if (home) {
+      const expected =
+        move === "home-agent"
+          ? "agent_session"
+          : move === "home-member"
+            ? "Only the owner"
+            : move === "home-stale"
+              ? "Sign in again on this page"
+              : deny
+                ? "Denied. Nothing was started."
+                : "Approved. The Home starts on that machine now. You can close this page.";
+      expect(await callback.text()).toContain(expected);
+      expect(callback.status).toBe(deny || move === "home-owner" ? 200 : 403);
+      return;
+    }
     if (move === "poll") relocate();
     if (move === "rekey-poll") await replaceKey();
     const result = await login("loginpoll", { device_code: start.device_code });
@@ -1110,5 +1198,14 @@ for (const step of ["start", "member", "invalid", "move", "owner", "unsigned"])
   test(
     "Home start route " + step,
     () => flow("team", "home-" + step, step !== "unsigned"),
+    5000,
+  );
+
+for (const kind of ["owner", "member", "agent", "stale", "deny"])
+  test(
+    "Home start decision for " + kind,
+    async () => {
+      await flow("org", "home-" + kind);
+    },
     5000,
   );

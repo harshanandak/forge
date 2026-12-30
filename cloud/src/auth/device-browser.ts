@@ -44,7 +44,7 @@ const bindName = (stateHash: string) =>
 const USER_CODE = /^[BCDFGHJKLMNPQRSTVWXYZ]{4}-[BCDFGHJKLMNPQRSTVWXYZ]{4}$/;
 
 export interface DeviceUpstream {
-  begin(state: string, verifier: string): Promise<string>;
+  begin(state: string, verifier: string, fresh?: boolean): Promise<string>;
   verify(
     request: Request,
     now: number,
@@ -66,6 +66,7 @@ interface Pending {
   expiresAt: number;
   tickets?: { approve: string; deny: string };
   decided?: {
+    home?: { projectPath: boolean };
     stateHash: string;
     bindHash: string;
     action: "approve" | "deny";
@@ -204,6 +205,7 @@ function devicePage(
   title: string,
   main: string,
   cookie?: string,
+  description = "Approve a Forge device login in your browser.",
 ): Response {
   const headers = new Headers(pageHeaders("no-store"));
   headers.set("Content-Security-Policy", DEVICE_POLICY);
@@ -211,12 +213,20 @@ function devicePage(
   return new Response(
     shellPage({
       title: `${title} · Forge`,
-      description: "Approve a Forge device login in your browser.",
+      description,
       main,
     }),
     { status, headers },
   );
 }
+const homePage = (status: number, title: string, content = "") =>
+  devicePage(
+    status,
+    title,
+    `<section class="device"><h1 class="h-lg">${escapeHtml(title)}</h1>${content}</section>`,
+    undefined,
+    "Review a one-time Forge Home start.",
+  );
 const result = (status: number, word: string) => {
   const shown = RESULTS[word] ?? FAILED;
   return devicePage(
@@ -341,6 +351,13 @@ export async function deviceRoute(
     userCodeKey,
     now: () => Date.now(),
     random: (length) => crypto.getRandomValues(new Uint8Array(length)),
+    homeStart: {
+      isOwner: (identity) =>
+        scope !== undefined &&
+        identity.issuer === env.CLERK_ISSUER &&
+        identity.subject === env.FORGE_OWNER_SUBJECT,
+      grant: () => Promise.reject(new Error("Approval never grants")),
+    },
     issue: () => Promise.reject(new Error("Approval never issues")),
   });
 
@@ -436,7 +453,12 @@ export async function deviceRoute(
       action: `device.${taken.action}`,
       authority: "single-owner",
     });
-    if (!decided.allowed) {
+    if (taken.home) {
+      if (proof.identity.issuer !== env.CLERK_ISSUER)
+        return result(401, "AUTH_INVALID");
+      if (taken.action === "approve" && !decided.allowed)
+        return homePage(403, "Only the owner can approve a Home start.");
+    } else if (!decided.allowed) {
       const issuer = String(env.CLERK_ISSUER);
       const member =
         proof.identity.issuer === issuer &&
@@ -445,6 +467,21 @@ export async function deviceRoute(
     }
     // The verified identity goes to the engine as it came, in this same execution.
     const decision = await login[taken.action](taken.code, proof.identity);
+    if (taken.home) {
+      if (decision.ok)
+        return homePage(
+          200,
+          taken.action === "approve"
+            ? "Approved. The Home starts on that machine now. You can close this page."
+            : "Denied. Nothing was started.",
+        );
+      if (decision.error === "access_denied")
+        return homePage(
+          403,
+          "Sign in again on this page to approve the Home start.",
+          `<p><a href="${taken.home.projectPath ? "/p/" + escapeHtml(project) : ""}/device">Enter the code again</a></p>`,
+        );
+    }
     return decision.ok
       ? result(200, taken.action === "approve" ? "approved" : "denied")
       : result(REFUSAL[decision.error] ?? 400, decision.error);
@@ -503,7 +540,11 @@ export async function deviceRoute(
       held.browser = held.browser!.filter((entry) => now < entry.expiresAt);
       delete row.tickets;
       row.expiresAt = now + UPSTREAM_STATE_TTL_MS;
+      const home = challenge?.purpose !== undefined;
       row.decided = {
+        ...(home
+          ? { home: { projectPath: deviceMatch?.[1] !== undefined } }
+          : {}),
         stateHash,
         bindHash,
         action,
@@ -511,13 +552,15 @@ export async function deviceRoute(
         code: row.code,
         expiresAt: row.expiresAt,
       };
-      return "chosen";
+      return { home };
     });
     if (chosen === "limited") return result(429, "rate_limited");
-    if (chosen !== "chosen") return result(400, "invalid_request");
-    const location = await upstream!.begin(state, verifier).catch(() => {
-      throw unavailable("upstream");
-    });
+    if (chosen === "refused") return result(400, "invalid_request");
+    const location = await upstream!
+      .begin(state, verifier, chosen.home)
+      .catch(() => {
+        throw unavailable("upstream");
+      });
     return new Response(null, {
       status: 302,
       headers: {
@@ -577,6 +620,7 @@ export async function deviceRoute(
     };
     state.browser = [...kept, row];
     return {
+      home: challenge.purpose?.action,
       device: challenge.deviceInfo.label,
       session: challenge.deviceInfo.session,
     };
@@ -584,15 +628,46 @@ export async function deviceRoute(
   if (shown.refused === "code_busy") return result(409, "code_busy");
   if ("refused" in shown)
     return result(shown.refused === "invalid_code" ? 400 : 429, shown.refused);
-  const consent = scope
-    ? ` I approve project <code>${escapeHtml(project)}</code> in organisation <code>${escapeHtml(scope.zoneId)}</code>. Signing key SHA-256 fingerprint: <code>${await scope.fingerprint()}</code>.`
-    : "";
-  const confirmation =
-    '<label class="check"><input type="checkbox" name="confirm" value="yes" required> I started this login myself, and this code matches the one in my terminal.' +
-    consent +
-    "</label>";
+  const home = shown.home;
+  if (home && !scope) throw unavailable("signing key");
+  const consent =
+    scope && !home
+      ? ` I approve project <code>${escapeHtml(project)}</code> in organisation <code>${escapeHtml(scope.zoneId)}</code>. Signing key SHA-256 fingerprint: <code>${await scope.fingerprint()}</code>.`
+      : "";
+  const confirmation = home
+    ? '<label class="check"><input type="checkbox" name="confirm" value="yes" required> I started this myself and the code and machine key match.</label>'
+    : '<label class="check"><input type="checkbox" name="confirm" value="yes" required> I started this login myself, and this code matches the one in my terminal.' +
+      consent +
+      "</label>";
   const choice = (action: "approve" | "deny") =>
-    `<form method="post" action="${base}/device/${action}"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="ticket" value="${tickets[action]}"><input type="hidden" name="challenge" value="${escapeHtml(hash)}">${action === "approve" ? confirmation : ""}<button class="${action === "approve" ? "primary" : "secondary"}" type="submit">${action === "approve" ? "Approve" : "Deny"}</button></form>`;
+    `<form method="post" action="${base}/device/${action}"><input type="hidden" name="csrf" value="${escapeHtml(csrf)}"><input type="hidden" name="ticket" value="${tickets[action]}"><input type="hidden" name="challenge" value="${escapeHtml(hash)}">${action === "approve" ? confirmation : ""}<button class="${action === "approve" ? "primary" : "secondary"}" type="submit">${action === "approve" ? (home ? "Approve once" : "Approve") : "Deny"}</button></form>`;
+  if (home && scope) {
+    const fact = (name: string, value: string) =>
+      `<p class="fact">${name} <code>${escapeHtml(value)}</code></p>`;
+    return homePage(
+      200,
+      "Start a Forge Home once?",
+      [
+        '<p class="lede">Only approve if you started this yourself and code and machine key match the terminal.</p>',
+        fact("Home project", home.project),
+        fact("Folder name", home.folderLabel),
+        fact("Address", home.address),
+        fact("Port", String(home.port)),
+        fact("Run in", home.background ? "background" : "foreground"),
+        fact(
+          "Machine key",
+          home.deviceKeyId.slice(0, 16).match(/.{4}/g)?.join(" ") ?? "",
+        ),
+        fact("Code", code),
+        fact(
+          "Service signing key SHA-256 fingerprint",
+          await scope.fingerprint(),
+        ),
+        choice("approve"),
+        choice("deny"),
+      ].join(""),
+    );
+  }
   const session =
     shown.session === undefined
       ? ""
