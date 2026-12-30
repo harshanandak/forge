@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -265,6 +265,58 @@ test("an unreadable project rule list folder refuses both remember and seal", ()
     upgrade.capture(true, undefined, false, id);
     expect(() => upgrade.remember("note/000000001", stamp)).toThrow();
     expect(() => upgrade.seal(true, { "note/000000001": stamp })).toThrow();
+    expect(existsSync(file + ".strict")).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test("an unpublished lock warns once while the rule list write waits", () => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-rules-warn-"));
+  const id = "0123456789abcdef";
+  const file = join(dir, "memory-rules-" + id);
+  const stamp = JSON.stringify(["blocked", ["rule"], "general", undefined]);
+  try {
+    writeFileSync(file, "{}");
+    mkdirSync(file + ".lock");
+    writeFileSync(
+      join(
+        file + ".lock",
+        ".forge-owner-11111111-1111-1111-1111-111111111111.tmp",
+      ),
+      "{}",
+    );
+    const upgrade = memoryUpgrade(dir, { known: true });
+    upgrade.capture(true, undefined, false, id);
+    let warnings = 0;
+    const spy = spyOn(process, "emitWarning").mockImplementation(() => {
+      warnings++;
+    });
+    try {
+      expect(() => upgrade.remember("note/000000001", stamp)).toThrow(
+        /saved.*waits for confirmation/i,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(warnings).toBe(1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test("an unreadable project rule list says the note was saved and how to repair it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-rules-unreadable-"));
+  const id = "0123456789abcdef";
+  const file = join(dir, "memory-rules-" + id);
+  const stamp = JSON.stringify(["blocked", ["rule"], "general", undefined]);
+  try {
+    mkdirSync(file);
+    const upgrade = memoryUpgrade(dir, { known: true });
+    upgrade.capture(true, undefined, false, id);
+    expect(() => upgrade.remember("note/000000001", stamp)).toThrow(
+      /note was saved.*does not load yet.*memory convert --confirm-rules --level project/i,
+    );
     expect(existsSync(file + ".strict")).toBe(false);
   } finally {
     rmSync(dir, { recursive: true, force: true });

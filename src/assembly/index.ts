@@ -504,7 +504,10 @@ export function memoryUpgrade(
         text = readFileSync(file, "utf8");
       } catch (e) {
         if (!(e instanceof Error && "code" in e && e.code === "ENOENT"))
-          throw e;
+          refuse(
+            "INPUT_INVALID",
+            `The note was saved, but the project rule list is unreadable; the rule does not load yet. Make ${file} readable or remove it, then run forge memory convert --confirm-rules --level project.`,
+          );
       }
       const current = text === undefined ? {} : parseRules(text);
       if (!current && held)
