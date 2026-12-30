@@ -333,7 +333,12 @@ test("deeply nested Windows shells end without blowing up", () => {
   const rules = validateRules([{ ...ask, words: ["git", "push", "--force"] }]);
   for (const prefix of ["pwsh (", "pwsh -c $(", "cmd /c $("]) {
     const command = prefix.repeat(150) + "x" + ")".repeat(150);
-    expect(checkCall(start(command), rules).result).toBe("run");
+    expect(checkCall(start(command), rules)).toMatchObject({
+      result: "block",
+      rule: "unreadable",
+    });
+    const small = prefix.repeat(2) + "x" + ")".repeat(2);
+    expect(checkCall(start(small), rules).result).toBe("run");
   }
   expect(checkCall(start("echo ok\n".repeat(20000)), rules).result).toBe("run");
   expect(checkCall(start("echo " + "a".repeat(100000)), rules).result).toBe(
@@ -347,7 +352,12 @@ test("deeply nested Windows shells end without blowing up", () => {
 test("nested shells stop on character and segment budgets", () => {
   const rules = validateRules([{ ...ask, words: ["git", "push", "--force"] }]);
   const big = "pwsh $(".repeat(90) + "a".repeat(62000) + ")".repeat(90);
-  expect(checkCall(start(big), rules).result).toBe("run");
+  expect(checkCall(start(big), rules)).toMatchObject({
+    result: "block",
+    rule: "unreadable",
+  });
+  const small = "pwsh $(".repeat(2) + "a".repeat(62000) + ")".repeat(2);
+  expect(checkCall(start(small), rules).result).toBe("run");
   const bomb = "echo " + "pwsh -c ".repeat(20) + "a".repeat(62000);
   expect(checkCall(start(bomb), rules)).toMatchObject({
     result: "block",

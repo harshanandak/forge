@@ -439,7 +439,6 @@ function scanWindows(text, device, depth, budget) {
   return windowsCommand(words, text, device, depth, budget);
 }
 function rawNameOf(text, token, budget) {
-  if (token.start === undefined) return "";
   const limit = budget
     ? Math.max(token.start, token.end - budget.remaining)
     : token.start;
@@ -460,7 +459,7 @@ function rawNameOf(text, token, budget) {
     .toLowerCase()
     .replace(/\.exe$/, "");
 }
-function check(tokens, depth, text, device, budget) {
+function check(tokens, depth, text, device, budget, heredocRule) {
   const raw = tokens.map((token) => token.text);
   const inputs = raw.flatMap((word, index) =>
     word === "<" && raw[index + 1] !== undefined ? [raw[index + 1]] : [],
@@ -523,11 +522,16 @@ function check(tokens, depth, text, device, budget) {
     args = words.slice(i);
   const token = tokens[i - 1];
   if (!token) return;
-  const shell = windowsShell.test(cmd) ? cmd : rawNameOf(text, token, budget);
-  if (shell === null) return "unreadable";
-  if (windowsShell.test(shell)) {
-    const rest = text.slice(token.end, tokens.at(-1).end);
-    return windowsRule(rest, device, depth, budget, shell);
+  if (token.start === undefined) {
+    const rule = heredocRule();
+    if (rule) return rule;
+  } else {
+    const shell = windowsShell.test(cmd) ? cmd : rawNameOf(text, token, budget);
+    if (shell === null) return "unreadable";
+    if (windowsShell.test(shell)) {
+      const rest = text.slice(token.end, tokens.at(-1).end);
+      return windowsRule(rest, device, depth, budget, shell);
+    }
   }
   if (/^(sh|bash|zsh|dash)$/.test(cmd) && depth < 3) {
     const option = args.findIndex((arg) => /^-[^-]*c/.test(arg));
@@ -592,8 +596,17 @@ function check(tokens, depth, text, device, budget) {
   }
 }
 function inspect(text, device, depth = 0, budget = createBudget(text.length)) {
+  let checkedHeredoc = false;
+  const heredocRule = () => {
+    if (checkedHeredoc) return;
+    checkedHeredoc = true;
+    const shell = rawNameOf(text, { start: 0, end: text.length }, budget);
+    if (shell === null) return "unreadable";
+    if (windowsShell.test(shell))
+      return windowsRule(text, device, depth, budget, shell);
+  };
   for (const words of readSegments(text, false, 0, budget)) {
-    const rule = check(words, depth, text, device, budget);
+    const rule = check(words, depth, text, device, budget, heredocRule);
     if (rule) return rule;
   }
   if (budget.exceeded) return "unreadable";
