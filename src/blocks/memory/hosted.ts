@@ -1,25 +1,22 @@
-import manifest from "../../src/blocks/memory/forge.block.json" with { type: "json" };
-import AddInput from "../../src/blocks/memory/schemas/add.input.json" with { type: "json" };
-import Defs from "../../src/blocks/memory/schemas/defs.json" with { type: "json" };
-import ListInput from "../../src/blocks/memory/schemas/list.input.json" with { type: "json" };
-import ProposeInput from "../../src/blocks/memory/schemas/propose.input.json" with { type: "json" };
-import ProposeForgetInput from "../../src/blocks/memory/schemas/propose-forget.input.json" with { type: "json" };
-import SearchInput from "../../src/blocks/memory/schemas/search.input.json" with { type: "json" };
-import ShowInput from "../../src/blocks/memory/schemas/show.input.json" with { type: "json" };
-import { mcpToolName } from "../../src/contract/naming.ts";
-import { bundleSchema } from "../../src/contract/schema-bundle.ts";
-import {
-  SchemaRegistry,
-  type SchemaObject,
-} from "../../src/contract/schema.ts";
-import { SCHEMA_DOCUMENTS } from "../../src/generated/schemas.ts";
+import manifest from "./forge.block.json" with { type: "json" };
+import AddInput from "./schemas/add.input.json" with { type: "json" };
+import Defs from "./schemas/defs.json" with { type: "json" };
+import ListInput from "./schemas/list.input.json" with { type: "json" };
+import ProposeInput from "./schemas/propose.input.json" with { type: "json" };
+import ProposeForgetInput from "./schemas/propose-forget.input.json" with { type: "json" };
+import SearchInput from "./schemas/search.input.json" with { type: "json" };
+import ShowInput from "./schemas/show.input.json" with { type: "json" };
+import { mcpToolName } from "../../contract/naming.ts";
+import { bundleSchema } from "../../contract/schema-bundle.ts";
+import { SchemaRegistry, type SchemaObject } from "../../contract/schema.ts";
+import { SCHEMA_DOCUMENTS } from "../../generated/schemas.ts";
 import {
   ADDITIVE_WRITE_TOOL_ANNOTATIONS,
   IDEMPOTENT_WRITE_TOOL_ANNOTATIONS,
   READ_ONLY_TOOL_ANNOTATIONS,
   type McpToolAnnotations,
-} from "../../src/contract/mcp-annotations.ts";
-import type { McpTool } from "./mcp-read.ts";
+} from "../../contract/mcp-annotations.ts";
+import type { McpTool } from "../../contract/mcp-annotations.ts";
 
 const INPUTS: Readonly<Record<string, SchemaObject>> = {
   "schemas/add.input.json": AddInput,
@@ -285,7 +282,3 @@ export const MEMORY_TOOLS: readonly McpTool[] = DECLARED.flatMap((tool) => {
       ]
     : [];
 });
-
-export const MEMORY_TOOL_OPS: ReadonlySet<string> = new Set(
-  MEMORY_TOOLS.map((tool) => tool.op),
-);

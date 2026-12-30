@@ -6,7 +6,7 @@ import {
   notModifiedResponse,
   weakEtag,
 } from "./mcp-etag.ts";
-import { MEMORY_TOOLS } from "./mcp-memory.ts";
+import { MEMORY_TOOLS } from "./hosted-registration.ts";
 import {
   LIST_PROJECTS_TOOL,
   MCP_TOOLS,

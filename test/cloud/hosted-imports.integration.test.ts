@@ -1,7 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 
-test.each(["v3-store", "v3-authority", "hosted-registration"])(
+setDefaultTimeout(15_000);
+
+test.each(["mcp-read", "v3-store", "v3-authority", "hosted-registration"])(
   "%s loads first in a fresh Node process",
   (entry) => {
     expect(() =>

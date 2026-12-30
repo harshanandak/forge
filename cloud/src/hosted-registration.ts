@@ -1,3 +1,4 @@
+import { MEMORY_TOOLS } from "../../src/blocks/memory/hosted.ts";
 import type { HostedRecordFamily } from "../../src/contract/hosted-records.ts";
 import { hostedBlocks } from "../../src/blocks/cloud/hosted.ts";
 import type { BlockFamily } from "../../src/hosted/families.ts";
@@ -98,3 +99,5 @@ export const hosted = registerHosted({
   blocks: true,
 });
 export const BLOCK_TOOLS = hosted.blockTools;
+
+export { MEMORY_TOOLS };

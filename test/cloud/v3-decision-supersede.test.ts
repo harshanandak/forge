@@ -1,7 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { canonicalJson } from "../../src/core/config/pointer.ts";
 import { AGENT_MCP_TOOLS } from "../../cloud/src/clerk-mcp.ts";
-import { MEMORY_TOOLS } from "../../cloud/src/mcp-memory.ts";
+import { MEMORY_TOOLS } from "../../cloud/src/hosted-registration.ts";
 import { authorityFault } from "../../cloud/src/v3-authority.ts";
 import {
   obligationKey,

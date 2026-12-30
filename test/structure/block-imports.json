@@ -1,8 +1,9 @@
 {
   "cloud/src/hosted-registration.ts": {
+    "memory": 1,
     "cloud": 1,
-    "report": 1,
-    "routing": 1
+    "routing": 1,
+    "report": 1
   },
   "cloud/src/issue-appended.ts": {
     "work": 2
@@ -14,8 +15,8 @@
     "work": 1
   },
   "cloud/src/issue-commands.ts": {
-    "memory": 1,
-    "work": 3
+    "work": 3,
+    "memory": 1
   },
   "cloud/src/issue-comment.ts": {
     "work": 3
@@ -62,9 +63,6 @@
   },
   "cloud/src/lane-dispatch.ts": {
     "work": 2
-  },
-  "cloud/src/mcp-memory.ts": {
-    "memory": 8
   },
   "cloud/src/mcp-read.ts": {
     "work": 11
@@ -177,8 +175,8 @@
   },
   "src/assembly/index.ts": {
     "project": 1,
-    "report": 3,
-    "work": 2
+    "work": 2,
+    "report": 3
   },
   "src/assembly/issue-orient.ts": {
     "work": 1
