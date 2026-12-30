@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { expect, test } from "bun:test";
+import { expect, onTestFinished, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { projectTemp } from "../../support/project-temp.ts";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { lockDirectory } from "../../../src/adapters/fs/clone-files.ts";
 import { memoryUpgrade } from "../../../src/assembly/index.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
@@ -36,10 +36,23 @@ function runUpgradeChild(dir: string, id: string, ready: string, code: string) {
   );
 }
 
-async function waitForFile(path: string) {
-  const stop = Date.now() + 10_000;
-  while (!existsSync(path) && Date.now() < stop) await Bun.sleep(10);
-  expect(existsSync(path)).toBe(true);
+async function waitForFile(
+  path: string,
+  child: Pick<
+    ReturnType<typeof runUpgradeChild>,
+    "stderr" | "exited" | "exitCode" | "signalCode"
+  >,
+) {
+  const stderr = new Response(child.stderr).text();
+  while (!existsSync(path)) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      if (existsSync(path)) return;
+      throw new Error(
+        `${basename(path)} missing after exit ${await child.exited}: ${await stderr}`,
+      );
+    }
+    await Bun.sleep(10);
+  }
 }
 
 test("two processes confirming different rules wait on the lock and both load", async () => {
@@ -58,7 +71,7 @@ test("two processes confirming different rules wait on the lock and both load", 
       ready,
       `u.remember("note/000000001", ${JSON.stringify(stamp1)});`,
     );
-    await waitForFile(ready);
+    await waitForFile(ready, child);
     await Bun.sleep(100);
     expect(
       JSON.parse(readFileSync(file, "utf8")) as Record<string, string>,
@@ -94,7 +107,7 @@ test("a confirmation written while convert seals survives and left-out baseline 
       ready,
       `u.seal(true, { "note/000000001": ${JSON.stringify(kept)} });`,
     );
-    await waitForFile(ready);
+    await waitForFile(ready, child);
     await Bun.sleep(100);
     expect(existsSync(file + ".strict")).toBe(false);
     writeFileSync(
@@ -137,7 +150,7 @@ test("seal runs its check callback inside the lock and refuses without sealing w
       ready,
       `try { u.seal(true, { "note/000000001": ${JSON.stringify(kept)} }, () => { throw new Error("Rules changed"); }); } catch (e) { console.error(e.message); process.exit(42); }`,
     );
-    await waitForFile(ready);
+    await waitForFile(ready, child);
     await Bun.sleep(100);
     lock.release();
     expect(await child.exited).toBe(42);
@@ -166,16 +179,16 @@ test("two first registrations together keep the rule the first process confirmed
   const indexMod = join(import.meta.dir, "../../../src/assembly/index.ts");
   const spawnRegistration = (name: string, confirmRule: boolean) => {
     const ready = join(dir, `${name}.ready`);
-    const go = join(dir, `${name}.go`);
+
     const child = Bun.spawn(
       [
         process.execPath,
         "-e",
-        `import { existsSync, writeFileSync } from "node:fs";
+        `import { readSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openLevels } from ${JSON.stringify(levelsMod)};
 import { LocalState } from ${JSON.stringify(stateMod)};
-import { memoryUpgrade } from ${JSON.stringify(indexMod)};
+${confirmRule ? `import { memoryUpgrade } from ${JSON.stringify(indexMod)};` : ""}
 const root = ${JSON.stringify(root)};
 const deviceRoot = ${JSON.stringify(deviceRoot)};
 const id = ${JSON.stringify(id)};
@@ -196,11 +209,7 @@ const opened = openLevels({
   beforeRegistration() {
     if (++calls !== 2) return;
     writeFileSync(${JSON.stringify(ready)}, "");
-    const stop = Date.now() + 10000;
-    while (!existsSync(${JSON.stringify(go)})) {
-      if (Date.now() > stop) throw new Error("registration gate timed out");
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-    }
+    if (readSync(0, Buffer.alloc(1)) !== 1) throw new Error("registration cancelled");
   },
 });
 try {
@@ -216,9 +225,19 @@ try {
   await deviceState.close();
 }`,
       ],
-      { stdout: "pipe", stderr: "pipe" },
+      { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
     );
-    return { child, ready, go };
+    onTestFinished(() => {
+      if (child.exitCode === null) child.kill();
+    });
+    return {
+      child,
+      ready,
+      async go() {
+        await child.stdin.write("g");
+        await child.stdin.end();
+      },
+    };
   };
   try {
     mkdirSync(join(root, ".forge"), { recursive: true });
@@ -235,21 +254,22 @@ try {
     const first = spawnRegistration("first", true);
     const second = spawnRegistration("second", false);
     try {
-      await waitForFile(first.ready);
-      await waitForFile(second.ready);
-      writeFileSync(first.go, "");
+      await Promise.all(
+        [first, second].map(({ ready, child }) => waitForFile(ready, child)),
+      );
+      await first.go();
       expect(await first.child.exited).toBe(0);
       expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
         "note/000000001": sha("owner-confirmed:" + stamp),
       });
-      writeFileSync(second.go, "");
+      await second.go();
       expect(await second.child.exited).toBe(0);
       expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
         "note/000000001": sha("owner-confirmed:" + stamp),
       });
     } finally {
-      writeFileSync(first.go, "");
-      writeFileSync(second.go, "");
+      for (const { child } of [first, second])
+        if (child.exitCode === null) child.kill();
       await Promise.allSettled([first.child.exited, second.child.exited]);
     }
   } finally {
