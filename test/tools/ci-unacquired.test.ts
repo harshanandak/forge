@@ -551,6 +551,46 @@ const output = (jobs: CiJob[], run_attempt = 1) =>
     ciWorkflow,
   ).split("\n");
 
+const ciJobTemplates = Object.values(
+  (
+    Bun.YAML.parse(ciWorkflow) as {
+      jobs: Record<string, { name: string }>;
+    }
+  ).jobs,
+).map((job) => job.name);
+const reusedGateJobs: CiJob[] = [
+  named("Changes"),
+  ...ciJobTemplates
+    .filter((name) => name !== "Changes" && name !== "CI Gate")
+    .map((name) => ({ ...skipped, name })),
+  gate,
+];
+
+test("does not rerun a reused CI gate when the edited title is wrong", () => {
+  const lines = output(reusedGateJobs);
+  expect(lines).toContain("rerun=false");
+}, 1000);
+
+test("still reruns a run with a job that never got a runner", () => {
+  const rest = complete.filter((job) => job.name !== "Pack artifact");
+  const lines = output([
+    ...rest,
+    { ...unacquired, name: "Pack artifact" },
+    gate,
+  ]);
+  expect(lines).toContain("rerun=true");
+  expect(lines).toContain("scope=failed");
+}, 1000);
+
+test("still reruns a reused gate mixed with a job that never got a runner", () => {
+  const jobs = reusedGateJobs.map((job) =>
+    job.name === "Pack artifact" ? { ...unacquired, name: job.name } : job,
+  );
+  const lines = output(jobs);
+  expect(lines).toContain("rerun=true");
+  expect(lines).toContain("scope=failed");
+}, 1000);
+
 test.each([...verifyMainNames, ...verifyPrNames])(
   "reruns everything when verification is missing %s",
   (name) => {

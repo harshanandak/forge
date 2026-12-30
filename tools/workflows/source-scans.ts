@@ -1,9 +1,11 @@
+export const errorRetryTest = "test/contract/error-retry.test.ts";
+
 const elsewhere = [
   "test/adapters/l4-config/fs-files.integration.test.ts",
   "test/blocks/l9-check/structure.integration.test.ts",
   "test/blocks/report/sharing-origin.integration.test.ts",
   "test/cloud/web/landing.test.ts",
-  "test/contract/error-retry.test.ts",
+  errorRetryTest,
   "test/core/operation-deadlines/declarations.test.ts",
   "test/surface/true-flags.integration.test.ts",
   "test/templates/delivery/skill-contract.test.ts",
