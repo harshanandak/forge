@@ -7143,6 +7143,7 @@ const cleanup = {
           forceSubmodule = await checkLaneModules(
             files,
             worktree,
+            slash(checkout) + "/.worktrees",
             aside
               ? ""
               : await run(

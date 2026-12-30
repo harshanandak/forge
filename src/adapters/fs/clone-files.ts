@@ -99,7 +99,7 @@ export interface CloneFilesService {
     path: string,
     lanes: string,
   ): { owned(): boolean; abandon(): void };
-  lane(path: string, lanes: string): CloneLaneState;
+  lane(path: string, lanes: string, modulePath?: string): CloneLaneState;
   laneDiscard(
     path: string,
     lanes: string,
@@ -1405,7 +1405,7 @@ function createCloneFilesAccess(
         },
       };
     },
-    lane(path: string, lanes: string): CloneLaneState {
+    lane(path: string, lanes: string, modulePath?: string): CloneLaneState {
       checkActive();
       if (!options.read)
         failure(
@@ -1414,7 +1414,14 @@ function createCloneFilesAccess(
         );
       laneChecks(path, lanes);
       if (stat(lanes) === null) return "missing";
-      const target = laneTarget(path, lanes);
+      let target = laneTarget(path, lanes);
+      for (const part of modulePath?.split("/") ?? []) {
+        if (!plainChildName(part)) laneRefused();
+        target = join(target, part);
+        const entry = stat(target);
+        if (!entry) return "missing";
+        if (!entry.isDirectory()) return "leftover";
+      }
       const info = stat(target);
       if (info === null) return "missing";
       if (!info.isDirectory()) return "leftover";

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   rmSync,
@@ -8,12 +9,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createCloneFiles } from "../../../src/adapters/fs/clone-files.ts";
 import { checkLaneModules } from "../../../src/blocks/work/lane-modules.ts";
 import { childStdoutSync } from "./child-stdout-fixture.ts";
 
 test("forced removal deletes the only copy of a submodule commit even after switching back to a pushed HEAD", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-module-"));
-  const lane = join(root, "lane"),
+  const lanes = join(root, ".worktrees");
+  const lane = join(lanes, "lane"),
     child = join(lane, "lib");
   function git(cwd: string, ...args: string[]) {
     const result = childStdoutSync(
@@ -37,17 +40,35 @@ test("forced removal deletes the only copy of a submodule commit even after swit
   try {
     git(root, "init", "-b", "main");
     git(root, "commit", "--allow-empty", "-m", "base");
+    git(
+      root,
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      "160000",
+      git(root, "rev-parse", "HEAD"),
+      "inner",
+    );
+    git(root, "commit", "-m", "nested module");
     git(root, "clone", "--bare", ".", "remote.git");
+    git(root, "rm", "--cached", "inner");
     git(root, "submodule", "add", join(root, "remote.git"), "lib");
+    writeFileSync(join(root, ".gitignore"), "node_modules/\n");
+    git(root, "add", ".gitignore");
     git(root, "commit", "-am", "module");
     git(root, "worktree", "add", "--detach", lane);
-    git(lane, "submodule", "update", "--init");
-    const data = git(child, "rev-parse", "--absolute-git-dir");
-    const pushed = git(child, "rev-parse", "HEAD");
     const common = join(root, ".git");
     const inspect = (retained = false) =>
       checkLaneModules(
         {
+          ...createCloneFiles({
+            projectRoot: lane,
+            gitDirectory: common,
+            commonDirectory: common,
+            read: true,
+            write: false,
+            signal: new AbortController().signal,
+          }),
           list: (path) => readdirSync(join(common, path)),
           inspect: (path) =>
             existsSync(join(common, path))
@@ -56,6 +77,7 @@ test("forced removal deletes the only copy of a submodule commit even after swit
           roots: { project: lane, common, git: root },
         },
         lane,
+        lanes,
         retained ? "" : git(lane, "ls-files", "--stage", "-z"),
         retained ? "worktrees/lane/modules" : undefined,
         (args, cwd) => Promise.resolve(git(cwd, ...args)),
@@ -63,8 +85,25 @@ test("forced removal deletes the only copy of a submodule commit even after swit
           throw new Error(message);
         },
       );
+    mkdirSync(join(lane, "node_modules"));
+    writeFileSync(join(lane, "node_modules", "ignored"), "cache");
+    expect(git(lane, "status", "--ignored", "--porcelain")).toContain(
+      "!! node_modules/",
+    );
+    expect(await inspect()).toBe(true);
+    writeFileSync(join(child, "draft"), "work");
+    await expect(inspect()).rejects.toThrow("lib: cannot read");
+    rmSync(child, { recursive: true });
+    expect(await inspect()).toBe(true);
+    git(lane, "submodule", "update", "--init");
+    const data = git(child, "rev-parse", "--absolute-git-dir");
+    const pushed = git(child, "rev-parse", "HEAD");
     expect(await inspect()).toBe(true);
     expect(await inspect(true)).toBe(true);
+    const nested = join(child, "inner", "draft");
+    writeFileSync(nested, "work");
+    await expect(inspect()).rejects.toThrow("lib/inner: cannot read");
+    rmSync(nested);
     writeFileSync(join(child, "draft"), "work");
     await expect(inspect()).rejects.toThrow("untracked");
     git(child, "stash", "push", "-u");
@@ -94,11 +133,13 @@ test("nested modules report the exact checkout on local history or read failure"
   for (const unreadable of [true, false]) {
     const inspection = checkLaneModules(
       {
+        lane: () => "worktree",
         list: () => [],
         inspect: () => undefined,
         roots: { project: "lane", common: "common", git: "git" },
       },
       "lane",
+      ".worktrees",
       "160000 abc 0\touter\0",
       undefined,
       (args, cwd) => {

@@ -1,10 +1,11 @@
-import type { FilesService } from "../../assembly/providers.ts";
+import type { FilesService as Files } from "../../assembly/providers.ts";
 
 type Read = (args: string[], cwd: string) => Promise<string>;
 
 export async function checkLaneModules(
-  files: Pick<FilesService, "list" | "inspect" | "roots" | "safeLanePath">,
+  files: Pick<Files, "lane" | "list" | "inspect" | "roots" | "safeLanePath">,
   lane: string,
+  lanes: string,
   index: string,
   storage: string | undefined,
   read: Read,
@@ -15,29 +16,37 @@ export async function checkLaneModules(
     "--no-optional-locks --no-replace-objects --no-lazy-fetch -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false".split(
       " ",
     );
-  const check = async (path: string, depth: number, directory?: string) => {
+  const check = async (
+    path: string,
+    depth: number,
+    directory?: string,
+    data?: string,
+  ) => {
     if (--remaining < 0 || depth > 8)
       return refuse(path + ": submodule inspection limit exceeded");
     const cwd = directory ? lane : lane + "/" + path;
+    const location = directory
+      ? ["--git-dir=" + directory, "--work-tree=" + lane]
+      : [];
     const git = async (...args: string[]) => {
       try {
-        return await read(
-          [
-            ...options,
-            ...(directory
-              ? ["--git-dir=" + directory, "--work-tree=" + lane]
-              : []),
-            ...args,
-          ],
-          cwd,
-        );
+        return await read([...options, ...location, ...args], cwd);
       } catch {
         return refuse(
           `${path}: cannot read submodule (${args[0]} failed). Repair it or move its work before closing`,
         );
       }
     };
-    if (!directory && (await git("rev-parse", "--show-prefix")))
+    const state = directory ? "worktree" : files.lane(lane, lanes, path);
+    if (
+      (state === "missing" || state === "empty") &&
+      !(data && files.inspect(data, "common"))
+    )
+      return;
+    if (
+      state !== "worktree" ||
+      (!directory && (await git("rev-parse", "--show-prefix")))
+    )
       refuse(
         path +
           ": cannot read submodule checkout. Initialize it or move its work before closing",
@@ -59,7 +68,7 @@ export async function checkLaneModules(
     );
     if (filters.length > 64) refuse(path + ": too many submodule filters");
     const nested = await git("ls-files", "--stage", "-v", "-z");
-    await walk(nested, path + "/", depth + 1);
+    await walk(nested, path + "/", depth + 1, data && data + "/modules");
     if (
       nested.split("\0").some((row) => /^[a-zS] /.test(row)) ||
       (await git(
@@ -77,18 +86,24 @@ export async function checkLaneModules(
         path + ": move uncommitted or untracked submodule files before closing",
       );
   };
-  async function walk(entries: string, prefix: string, depth: number) {
+  async function walk(
+    entries: string,
+    prefix: string,
+    depth: number,
+    base?: string,
+  ) {
     let found = false;
     for (const row of entries.split("\0")) {
       if (!/^(?:. )?160000 /.test(row)) continue;
-      const path = prefix + row.slice(row.indexOf("\t") + 1);
+      const name = row.slice(row.indexOf("\t") + 1);
+      const path = prefix + name;
       if (
         !row.includes("\t") ||
         path.includes("\ufffd") ||
         files.safeLanePath?.(path) === false
       )
         refuse(path + ": unreadable submodule path");
-      await check(path, depth);
+      await check(path, depth, undefined, base && base + "/" + name);
       found = true;
     }
     return found;
@@ -113,7 +128,7 @@ export async function checkLaneModules(
       }
     }
   }
-  const linked = await walk(index, "", 1);
+  const linked = await walk(index, "", 1, storage);
   if (storage) await retained(storage, "", 1);
   return linked || !!storage;
 }
