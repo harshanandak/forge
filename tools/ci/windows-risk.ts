@@ -15,6 +15,33 @@ const windowsPaths = [
   "src/adapters/fs",
   "src/adapters/process",
   "src/adapters/store-sqlite",
+  "src/assembly/block-reconcile.ts",
+  "src/assembly/cloud-profile.ts",
+  "src/assembly/command-words.ts",
+  "src/assembly/context-resources.ts",
+  "src/assembly/doctor.ts",
+  "src/assembly/doctor-program.ts",
+  "src/assembly/engine.ts",
+  "src/assembly/mcp-install.ts",
+  "src/assembly/providers.ts",
+  "src/assembly/remote-admin.ts",
+  "src/assembly/remote-connect.ts",
+  "src/assembly/report-send-request.ts",
+  "src/assembly/report-suppressors.ts",
+  "src/assembly/resolve-outside.ts",
+  "src/assembly/skills.ts",
+  "src/assembly/tool-answer.ts",
+  "src/assembly/work-map-read.ts",
+  "src/assembly/serve",
+  "src/serve/registry.ts",
+  "src/serve/server.ts",
+  "src/core/runtime/external.ts",
+  "src/blocks/accounts/entry.cts",
+  "src/blocks/agent/entry.cts",
+  "src/blocks/check/entry.cts",
+  "test/adapters/store-sqlite",
+  "test/adapters/package-manager",
+  "test/adapters/vcs-git",
   "src/contract/example.ts",
   "src/contract/env-value.ts",
   "src/ports/private-files.ts",
@@ -42,7 +69,6 @@ const windowsPaths = [
   "cloud/src/web/js.ts",
   "src/surface/help.ts",
   "src/blocks/work/entry.cts",
-  "src/blocks/work/docs.json",
   "src/blocks/project/detect.ts",
   "src/ports/external-program.ts",
   "src/ports/vcs.ts",
@@ -56,23 +82,18 @@ const platform =
 const storage =
   /(?:^|[/.-])(?:sqlite|stores?|storage|state|migrations?|migrate|backup|restore|memory|streams?|outbox|wal|checkpoint|replica|journal|sync|portable|v3-import|v3-export)(?:[/.-]|$)/;
 const security =
-  /(?:^|[/.-])(?:trust|e2ee|device|mesh|identity|credentials?|tokens?|login|secrets?|tool-guard|oidc|agent-config|hooks?|auth|authorization|oauth|clerk|kms|key-wrap|dek|seal|reseal|authority|pairing|session|redact|grant|crypto|encryption|signing)(?:[/.-]|$)/;
+  /(?:^|[/.-])(?:approvals?|trust|e2ee|device|mesh|identity|credentials?|tokens?|login|secrets?|tool-guard|oidc|agent-config|hooks?|auth|authorization|oauth|clerk|kms|key-wrap|dek|seal|reseal|authority|pairing|session|redact|grant|crypto|encryption|signing)(?:[/.-]|$)/;
 const cloudStorage =
-  /^(?:cloud\/src|test\/cloud)\/(?:command-rate-limit|dump|evidence-receipts|feedback-bucket|format-guard|issue-index|issue-receipts|lane-approval|project|serve-approvals|serve-bridge|v3-approvals|v3-hold|v3-maintenance|v3-promote|v3-publisher)\./;
-const runtime =
-  /^(?:src|test)\/(?:blocks\/(?:accounts|agent|check)|core\/runtime|serve)(?:\/|$)/;
-const assembly =
-  /^(?:src|test)\/assembly\/(?:artifact|block-dev|block-new|block-reconcile|capture|install-native|cloud|command|context-resources|doc-coverage|docs|doctor|engine|grant|index|mcp|merge-outcome|providers|recheck|remote|reports?|resolve-outside|serve|skills|tool|work-map-read)(?:[/.-]|$)/;
-
+  /^cloud\/src\/(?:command-rate-limit|dump|evidence-receipts|feedback-bucket|format-guard|issue-index|issue-receipts|lane-approval|project|serve-approvals|serve-bridge|v3-approvals|v3-hold|v3-maintenance|v3-promote|v3-publisher)\./;
 function namedRisk(path: string): boolean {
   if (!/^(?:src|cloud|test|tools)\//.test(path)) return false;
+  if (platform.test(path)) return true;
+  if (path.startsWith("test/")) return false;
   return (
-    platform.test(path) ||
     storage.test(path) ||
     cloudStorage.test(path) ||
     security.test(path) ||
-    runtime.test(path) ||
-    assembly.test(path)
+    path.startsWith("src/assembly/artifact-")
   );
 }
 
@@ -93,7 +114,11 @@ export function windowsRisk(
   return {
     windows:
       commentGuard ||
-      paths.some((path) => includesPath(windowsPaths, path) || namedRisk(path)),
+      paths.some(
+        (path) =>
+          !path.endsWith(".md") &&
+          (includesPath(windowsPaths, path) || namedRisk(path)),
+      ),
     comment_guard: commentGuard,
   };
 }

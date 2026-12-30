@@ -33,8 +33,11 @@ Routine pull requests merge without Windows. Ready code pull requests and
 merge groups run all four Windows Node 24 source shards when a changed path
 matches a rule in `tools/ci/windows-risk.ts`. These rules cover shared CI,
 package and release inputs, native and process code, storage and migrations,
-security and device trust, and related tests. Unrecognized paths alone do
-not select Windows. An unavailable or ambiguous diff still selects full checks.
+security, device trust and artifact transfer. Test-only changes select Windows
+for platform paths, designated adapter and process tests, or CI and Comment
+guard inputs. Storage and security names alone do not select tests. Markdown
+in source directories and unrecognized paths skip Windows unless shared CI
+inputs apply. An unavailable or ambiguous diff still selects full checks.
 
 Every push to main runs Windows. Fix a red Windows run on main right away
 while unrelated pull requests continue to merge. Nothing is released or
