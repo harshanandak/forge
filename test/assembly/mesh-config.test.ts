@@ -712,6 +712,36 @@ for (const kind of ["own", "foreign", "foreign then own"])
     5000,
   );
 
+for (const stage of ["inspection", "open"])
+  test.skipIf(process.platform !== "win32")(
+    "a listener retries a temporary absence during " + stage,
+    () => {
+      const dir = deviceDir();
+      writeMeshNodeConfig(dir, config);
+      const missing =
+        stage === "inspection"
+          ? spyOn(durableIo, "inspect").mockReturnValueOnce(undefined)
+          : spyOn(durableIo, "readPrivateText").mockImplementationOnce(() => {
+              throw Object.assign(new Error("missing"), { code: "ENOENT" });
+            });
+      try {
+        expect(readLiveMeshNodeConfig(dir)).toEqual(
+          validateMeshNodeConfig(config),
+        );
+      } finally {
+        missing.mockRestore();
+      }
+    },
+    5000,
+  );
+
+test("a listener uses defaults after settings are deleted", () => {
+  const dir = deviceDir();
+  writeMeshNodeConfig(dir, config);
+  unlinkSync(join(dir, "mesh-node.json"));
+  expect(readLiveMeshNodeConfig(dir)).toEqual(defaultMeshNodeConfig());
+}, 5000);
+
 test("a removed device is gone from the first read after its save finishes", () => {
   const dir = deviceDir();
   for (let save = 0; save < 20; save++) {
