@@ -2082,7 +2082,7 @@ function settingsOffer() {
   const signal = new AbortController().signal;
   const ask = async (request = encodeSettingsRequest()) =>
     decodeSettingsReply(await handle(request, peer, signal));
-  return { w, ask };
+  return { w, ask, handle, peer };
 }
 
 test("settings offer survives a temporarily unavailable folder", async () => {
@@ -2165,3 +2165,68 @@ test("settings offer rechecks sharing before confirming the same commit", async 
     w.cleanup();
   }
 }, 30_000);
+
+for (const all of [false, true]) {
+  test(
+    all
+      ? "last disconnect stops preparation and a retry starts fresh"
+      : "first disconnect leaves the other settings receiver running",
+    async () => {
+      const { w, handle, peer, ask } = settingsOffer();
+      const create = processes.createProcessPort;
+      const gate = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<AbortSignal>();
+      let probes = 0;
+      const spy = spyOn(processes, "createProcessPort").mockImplementation(
+        (options) => {
+          const port = create(options);
+          return {
+            ...port,
+            async run(command, args, settings) {
+              if (
+                args.includes("--show-prefix") &&
+                ++probes === 1 &&
+                settings?.signal
+              ) {
+                started.resolve(settings.signal);
+                await gate.promise;
+                settings.signal.throwIfAborted();
+              }
+              return port.run(command, args, settings);
+            },
+          };
+        },
+      );
+      try {
+        const first = new AbortController();
+        const second = new AbortController();
+        const receive = async ({ signal }: AbortController) =>
+          decodeSettingsReply(
+            await handle(encodeSettingsRequest(), peer, signal),
+          );
+        const one = receive(first);
+        const work = await started.promise;
+        const two = receive(second);
+        first.abort();
+        expect(work.aborted).toBe(false);
+        expect(await one).toEqual({ error: "failed" });
+        if (all) {
+          second.abort();
+          expect(await two).toEqual({ error: "failed" });
+          expect(work.aborted).toBe(true);
+          expect(await ask()).toHaveProperty("piece");
+          expect(probes).toBe(2);
+        } else {
+          gate.resolve();
+          expect(await two).toHaveProperty("piece");
+          expect(probes).toBe(1);
+        }
+      } finally {
+        gate.resolve();
+        spy.mockRestore();
+        w.cleanup();
+      }
+    },
+    30_000,
+  );
+}

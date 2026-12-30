@@ -283,7 +283,10 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
         cached.delete(k);
   };
   const live = () => readLiveMeshNodeConfig(deviceRoot).settings;
-  const pending = new Map<string, Promise<Buffer>>();
+  const pending = new Map<
+    string,
+    { work: AbortController; result: Promise<Buffer>; readers: number }
+  >();
   return async (request, _peer, signal) => {
     const dir = live();
     if (!dir) return (pending.clear(), cached.clear(), err("off"));
@@ -293,27 +296,32 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     const req = decodeRequest(request);
     if (!req) return err("invalid");
     const key = keyOf(dir, req.have, req.commit, req.sum) + ":" + req.off;
-    const active = pending.get(key);
-    if (active) {
-      const stop = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
-      if (stop.aborted) return err("failed");
-      const aborted = Promise.withResolvers<Buffer>();
-      const cancel = () => aborted.resolve(err("failed"));
-      stop.addEventListener("abort", cancel, { once: true });
-      try {
-        const reply = await Promise.race([active, aborted.promise]);
-        return live() === dir ? Buffer.from(reply) : err("off");
-      } finally {
-        stop.removeEventListener("abort", cancel);
-      }
+    const stop = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+    if (stop.aborted) return err("failed");
+    let active = pending.get(key);
+    if (!active) {
+      const work = new AbortController();
+      const limit = AbortSignal.any([work.signal, AbortSignal.timeout(30_000)]);
+      active = { work, result: prepare(dir, req, limit), readers: 0 };
+      if (pending.size < 4) pending.set(key, active);
     }
-    const result = prepare(dir, req, signal);
-    if (pending.size >= 4) return result;
-    pending.set(key, result);
+    const job = active;
+    job.readers++;
+    const aborted = Promise.withResolvers<Buffer>();
+    const leave = () => {
+      if (--job.readers === 0) {
+        if (pending.get(key) === job) pending.delete(key);
+        job.work.abort();
+      }
+      aborted.resolve(err("failed"));
+    };
+    stop.addEventListener("abort", leave, { once: true });
     try {
-      return await result;
+      const reply = await Promise.race([job.result, aborted.promise]);
+      return live() === dir ? Buffer.from(reply) : err("off");
     } finally {
-      if (pending.get(key) === result) pending.delete(key);
+      stop.removeEventListener("abort", leave);
+      if (!stop.aborted) leave();
     }
   };
   async function prepare(
