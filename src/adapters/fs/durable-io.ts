@@ -22,6 +22,8 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
+  statSync,
+  realpathSync,
   statfsSync,
   unlinkSync,
   writeFileSync,
@@ -859,7 +861,13 @@ export function removeSameEntry(path: string, held: BigIntStats): boolean {
 export const linuxLocalFilesystems: ReadonlySet<number> =
   localPosixAclFilesystems;
 
+export const canonicalPath = (path: string): string =>
+  realpathSync.native(path);
 export const linuxDeviceFs = {
+  mountId: (fd: number): string | undefined =>
+    /^mnt_id:\s*(\d+)/m.exec(
+      readFileSync("/proc/self/fdinfo/" + fd, "utf8"),
+    )?.[1],
   supported: (): boolean =>
     [
       constants.O_DIRECTORY,
@@ -999,6 +1007,7 @@ export async function folderPage(
   folder: string,
   after: string,
   limit: number,
+  allowed?: (name: string) => boolean,
 ): Promise<{ entries: FolderEntry[]; cursor?: string }> {
   let kinds: Promise<import("node:fs").Dirent[]> | undefined;
   const found = (await readdir(folder, { encoding: "buffer" }))
@@ -1013,7 +1022,7 @@ export async function folderPage(
         );
       return { name: escaped + " [invalid UTF-8 / Forge cannot open]" };
     })
-    .filter(({ name }) => name > after)
+    .filter(({ name }) => name > after && (!allowed || allowed(name)))
     .sort((a, b) => (a.name < b.name ? -1 : 1));
   const entries = await Promise.all(
     found.slice(0, limit).map(async (item): Promise<FolderEntry> => {
@@ -1036,4 +1045,42 @@ export async function folderPage(
     entries,
     ...(found.length > limit && { cursor: found[limit - 1]!.name }),
   };
+}
+
+export async function writeVerified(
+  target: string,
+  source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
+  bytes: number,
+  sha256: string,
+  check: () => void,
+): Promise<void> {
+  const parent = dirname(target);
+  const info = statSync(parent);
+  const refused = new Error("File creation refused.");
+  if (info.uid !== process.getuid?.() || info.mode & 0o022) throw refused;
+  const temp = join(parent, ".mesh-copy-" + randomUUID());
+  const fd = createPrivateFile(temp, false);
+  try {
+    const hash = createHash("sha256");
+    let total = 0;
+    for await (const chunk of source) {
+      check();
+      total += chunk.length;
+      if (total > bytes || writeSync(fd, chunk) !== chunk.length) throw refused;
+      hash.update(chunk);
+    }
+    if (total !== bytes || hash.digest("hex") !== sha256) throw refused;
+    fsyncSync(fd);
+    check();
+    const held = linuxDeviceFs.fstat(fd);
+    if (!sameEntry(inspect(temp), held) || held.nlink !== 1n) throw refused;
+    publishExclusive(temp, target);
+  } finally {
+    try {
+      if (removeSameEntry(temp, linuxDeviceFs.fstat(fd)))
+        syncParentDirectory(target);
+    } finally {
+      closeSync(fd);
+    }
+  }
 }

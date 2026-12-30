@@ -8,6 +8,7 @@
       "x-cli-repeat": true,
       "items": { "type": "string", "enum": ["lan", "tailscale"] }
     },
+    "copy": { "type": "boolean" },
     "address": { "type": "string" },
     "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
   }

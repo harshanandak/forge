@@ -1,0 +1,235 @@
+import { expect, test, afterEach } from "bun:test";
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { join } from "node:path";
+import {
+  mkdtempSync,
+  rmSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { answerList, gatherList } from "../../src/assembly/mesh-list.ts";
+import { tmpdir } from "node:os";
+import { meshFiles, filePolicy } from "../../src/assembly/mesh-file-access.ts";
+import {
+  writeMeshNodeConfig,
+  writeGuard,
+} from "../../src/assembly/mesh-config.ts";
+import { validateMeshNodeConfig } from "../../src/contract/mesh-config.ts";
+const linux = test.skipIf(process.platform !== "linux");
+const folder = mkdtempSync(join(tmpdir(), "mesh-access-"));
+afterEach(() => rmSync(folder, { recursive: true, force: true }));
+const data = Buffer.from("hello");
+const hash = createHash("sha256").update(data).digest("hex");
+function setup() {
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const root = join(folder, "owner");
+  const { publicKey } = generateKeyPairSync("ed25519");
+  const peer = { nodeId: "peer", role: "worker" as const, publicKey };
+  const config = {
+    v: 1,
+    enabled: true,
+    files: true,
+    nodeId: "owner",
+    role: "hub",
+    peers: [
+      {
+        nodeId: "peer",
+        role: "worker",
+        publicKeyPem: publicKey
+          .export({ type: "spki", format: "pem" })
+          .toString(),
+      },
+    ],
+  };
+  writeMeshNodeConfig(root, config);
+  const dir = join(folder, "work");
+  mkdirSync(dir, { mode: 0o700 });
+  const path = join(dir, "data");
+  const open = (copy = false) =>
+    meshFiles(root, copy)(peer, new AbortController().signal);
+  return { root, dir, path, config, open, peer };
+}
+test("listing alone grants no bytes and keeps the old configuration shape", async () => {
+  const { root, path, open } = setup();
+  writeFileSync(path, data);
+  await expect(open().read(path)).rejects.toThrow();
+  await expect(open().create(path + "2", [data], 5, hash)).rejects.toThrow();
+  const saved = JSON.parse(
+    readFileSync(join(root, "mesh-node.json"), "utf8"),
+  ) as Record<string, unknown>;
+  expect(
+    Object.keys(saved).every((k) =>
+      "v files enabled role nodeId transports telemetry peers"
+        .split(" ")
+        .includes(k),
+    ),
+  ).toBe(true);
+  expect(validateMeshNodeConfig(saved).files).toBe(true);
+}, 15000);
+test("private names, traversal, blocked, approval and damaged rules refuse access", () => {
+  const { root, dir, path } = setup();
+  for (const name of [
+    root,
+    root.toUpperCase(),
+    join(dir, ".forge", "state"),
+    join(dir, "node-key.pem"),
+    dir + "/../owner/key",
+  ]) {
+    expect(() => filePolicy(root, "list_directory")(name)).toThrow();
+  }
+  for (const result of ["block", "require_approval"] as const) {
+    writeGuard(root, [
+      { field: "path", pathPrefixes: [dir], result, message: "stop" },
+    ]);
+    for (const tool of [
+      "read_file",
+      "write_file",
+      "create_directory",
+      "list_directory",
+    ] as const)
+      expect(() => filePolicy(root, tool)(path)).toThrow();
+  }
+  writeFileSync(join(root, "mesh-guard.json"), "{");
+  expect(() => filePolicy(root, "read_file")(path)).toThrow();
+}, 15000);
+linux(
+  "publishes verified bytes exclusively and refuses links and devices",
+  async () => {
+    const { path, dir, open, root } = setup();
+    const files = open(true);
+    await files.create(path, [data], 5, hash);
+    expect(await files.read(path)).toEqual(data);
+    symlinkSync(path, path + "sym");
+    symlinkSync(root, dir + "alias", "dir");
+    linkSync(path, path + "hard");
+    for (const name of [
+      path,
+      path + "hard",
+      path + "sym",
+      dir + "alias/file",
+      "/dev/null",
+      dir,
+    ])
+      await expect(files.read(name)).rejects.toThrow();
+  },
+  15000,
+);
+linux(
+  "parent replacement cannot redirect publication to the device",
+  async () => {
+    const { root, path, dir, open } = setup();
+    writeFileSync(join(root, "node-key.pem"), "secret");
+    function* swap() {
+      renameSync(dir, dir + "old");
+      symlinkSync(root, dir);
+      yield data;
+    }
+    await expect(open(true).create(path, swap(), 5, hash)).rejects.toThrow();
+    expect(existsSync(path)).toBe(false);
+    expect(readdirSync(dir + "old")).toEqual([]);
+    await expect(open(true).read(join(dir, "node-key.pem"))).rejects.toThrow();
+  },
+  15000,
+);
+linux(
+  "short, corrupt, interrupted, revoked and competing writes leave only the winner",
+  async () => {
+    const { root, path, dir, open, config } = setup();
+    const files = open(true);
+    await expect(files.create(path, [data], 6, hash)).rejects.toThrow();
+    await expect(files.create(path, [data], 5, "bad")).rejects.toThrow();
+    for (const action of [
+      () => {
+        throw Object.assign(new Error(), { code: "ENOSPC" });
+      },
+      () => writeMeshNodeConfig(root, { ...config, files: false }),
+      () => writeMeshNodeConfig(root, { ...config, peers: [] }),
+      () => writeFileSync(path, "winner"),
+    ]) {
+      writeMeshNodeConfig(root, config);
+      function* stream() {
+        yield data.subarray(0, 2);
+        action();
+        yield data.subarray(2);
+      }
+      await expect(files.create(path, stream(), 5, hash)).rejects.toThrow();
+    }
+    expect(readFileSync(path, "utf8")).toBe("winner");
+    expect(readdirSync(dir)).toEqual(["data"]);
+  },
+  15000,
+);
+
+test("listing filters private entries before metadata and denies the device and its aliases", async () => {
+  const { root, dir, peer, path } = setup();
+  writeFileSync(path, data);
+  writeFileSync(join(dir, "node-key.pem"), "secret");
+  writeFileSync(join(dir, "blocked"), "secret");
+  linkSync(join(dir, "node-key.pem"), join(dir, "alias"));
+  writeGuard(root, [
+    {
+      field: "path",
+      tool: "list_directory",
+      pathPrefixes: [join(dir, "blocked")],
+      result: "require_approval",
+      message: "stop",
+    },
+  ]);
+  const handle = answerList(root);
+  const list = (path: string) =>
+    gatherList(
+      { exchange: async (request, signal) => handle(request, peer, signal) },
+      new AbortController().signal,
+      path,
+    );
+  expect(await list(dir)).toMatchObject({
+    entries: [{ name: "data", kind: "file" }],
+  });
+  expect(await list(root)).toHaveProperty("error");
+  const alias = dir + "-alias";
+  symlinkSync(root, alias, process.platform === "win32" ? "junction" : "dir");
+  expect(await list(alias)).toHaveProperty("error");
+  writeFileSync(join(root, "mesh-guard.json"), "{");
+  expect(await list(dir)).toHaveProperty("error");
+}, 15000);
+linux(
+  "revoking listing between read chunks withholds the whole result",
+  async () => {
+    const { open, path, root, config } = setup();
+    writeFileSync(path, Buffer.alloc(1024 * 1024));
+    const pending = open(true).read(path);
+    writeMeshNodeConfig(root, { ...config, files: false });
+    await expect(pending).rejects.toThrow();
+  },
+  15000,
+);
+linux(
+  "cleanup preserves a replacement for the unfinished file",
+  async () => {
+    const { dir, path, open } = setup();
+    function* change() {
+      yield data;
+      const temp = join(dir, readdirSync(dir)[0]!);
+      renameSync(temp, path + "old");
+      writeFileSync(temp, "replacement");
+    }
+    await expect(open(true).create(path, change(), 5, hash)).rejects.toThrow();
+    expect(existsSync(path)).toBe(false);
+    expect(
+      readFileSync(
+        join(
+          dir,
+          readdirSync(dir).find((name) => name.startsWith(".mesh-copy-"))!,
+        ),
+        "utf8",
+      ),
+    ).toBe("replacement");
+  },
+  15000,
+);

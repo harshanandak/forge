@@ -1,3 +1,5 @@
+import { createInterface } from "node:readline/promises";
+import { meshFiles } from "./mesh-file-access.ts";
 import type { Overview } from "./mesh-overview.ts";
 import { askTools, toolsPrefix, toolBytes } from "./mesh-tool-request.ts";
 import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
@@ -567,14 +569,22 @@ export async function answerDevices(
   port: number,
   signal: AbortSignal,
   addresses?: () => Promise<string[]>,
-): Promise<MeshListener & { names: readonly string[] }> {
+  copy = false,
+): Promise<
+  MeshListener & {
+    names: readonly string[];
+    files: ReturnType<typeof meshFiles>;
+  }
+> {
   const { config, privateKey } = trustedSettings(deviceRoot);
   const { openArtifactRequests } = await import("./artifact-requests.ts");
   const { LocalState } = await import("./state.ts");
   const records = LocalState.deviceRecords(deviceRoot);
   const artifacts = openArtifactRequests(deviceRoot, records);
   const tools = answerTools(deviceRoot);
+  const lifetime = new AbortController();
   async function release() {
+    lifetime.abort();
     try {
       await tools.close();
     } finally {
@@ -607,7 +617,8 @@ export async function answerDevices(
       await closed;
     }
     const names = config.peers.map(({ nodeId }) => nodeId);
-    return { ...listener, closed, close, names };
+    const files = meshFiles(deviceRoot, copy, lifetime.signal);
+    return { ...listener, closed, close, names, files };
   } catch (error) {
     await release();
     throw error;
@@ -615,7 +626,7 @@ export async function answerDevices(
 }
 
 const listen: Run = async (
-  { port, on = [], address },
+  { port, on = [], address, copy },
   { paths, signal: parent },
 ) => {
   const kinds = on as string[];
@@ -626,6 +637,28 @@ const listen: Run = async (
       "HUMAN_REQUIRED",
       "Only a person can start listening. Run this command yourself, outside an agent session.",
     );
+  if (copy) {
+    if (!attendedSession({ env: process.env }))
+      refuse("HUMAN_REQUIRED", "Run this command yourself in a terminal.");
+    if (!readLiveMeshNodeConfig(deviceRoot).files)
+      refuse("INPUT_INVALID", "Run forge mesh files on first.");
+    if (process.platform !== "linux")
+      refuse("UNAVAILABLE", "File copying requires Linux.");
+    const terminal = createInterface({
+      input: process.stdin,
+      output: process.stderr,
+    });
+    try {
+      const answer = await terminal.question(
+        "Allow paired devices to read and create files while listening? [y/N] ",
+        parent ? { signal: parent } : {},
+      );
+      if (!/^y(es)?$/i.test(answer.trim()))
+        refuse("APPROVAL_REQUIRED", "File access declined.");
+    } finally {
+      terminal.close();
+    }
+  }
   return untilStopped(parent, async (signal) => {
     const listener = await answerDevices(
       deviceRoot,
@@ -636,6 +669,7 @@ const listen: Run = async (
             tailSelf(meshDeps(deviceRoot, 0), signal),
           )
         : undefined,
+      copy === true,
     ).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "EADDRINUSE") throw error;
       refuse(

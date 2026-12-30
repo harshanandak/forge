@@ -208,14 +208,18 @@ route. If none proves the expected identity and you see
 
 Upgrade Forge and restart the listener on every device before turning this on.
 On the desk, confirm `forge mesh files on` in a terminal. All trusted devices
-can then see names, kinds, sizes and modification times in **any folder your
-account can access**. Listing starts off. Check it with `forge mesh key`.
+can then see names, kinds, sizes and modification times in accessible folders. Forge hides
+private files and applies the owner's listing rules. Listing starts off. Check it with `forge mesh key`.
 
 From the laptop, run `forge mesh list desk` for the desk's home folder or
 `forge mesh list desk "My Documents"` for a folder under it. An entry without a
 size is one the desk could not read. Quote `~` to
 expand it on the desk. Absolute paths use the desk's path conventions.
-Confirm `forge mesh files off` on the desk to stop listing immediately.
+Confirm `forge mesh files off` on the desk to stop listing and file access immediately.
+
+On Linux, `forge mesh listen --copy` asks separately for permission to read
+and create files. Approval lasts only until that listener stops. The file
+transfer command is not available yet.
 
 ### Extra command rules
 

@@ -1,6 +1,7 @@
-import { errorCode } from "../adapters/fs/durable-io.ts";
+import { errorCode, inspect } from "../adapters/fs/durable-io.ts";
 import { homedir } from "node:os";
-import { resolve, sep } from "node:path";
+import { filePolicy, withFolder } from "./mesh-file-access.ts";
+import { join, resolve, sep } from "node:path";
 import { folderPage } from "../adapters/fs/durable-io.ts";
 import { readLiveMeshNodeConfig } from "./mesh-config.ts";
 import type { MeshAnswer, MeshExchangeChannel } from "./mesh-exchange.ts";
@@ -30,7 +31,7 @@ export function answerList(
   root: string,
   read: typeof folderPage = folderPage,
 ): MeshAnswer["handle"] {
-  return async (request) => {
+  return async (request, _peer, signal) => {
     if (!readLiveMeshNodeConfig(root).files) return encode({ error: "off" });
     try {
       const { path, cursor } = JSON.parse(
@@ -44,7 +45,23 @@ export function answerList(
         path.includes("\0")
       )
         return encode({ error: "invalid" });
-      const page = await read(meshPath(path), cursor, limit);
+      const folder = meshPath(path);
+      const policy = filePolicy(root, "list_directory");
+      policy(folder);
+      const page = await withFolder(folder, async (at, verify) => {
+        const result = await read(at, cursor, limit, (name) => {
+          try {
+            policy(join(folder, name));
+            const entry = inspect(join(at, name));
+            return !entry?.isFile() || entry.nlink === 1n;
+          } catch {
+            return false;
+          }
+        });
+        verify();
+        signal.throwIfAborted();
+        return result;
+      });
       return encode(
         readLiveMeshNodeConfig(root).files ? page : { error: "off" },
       );
