@@ -2,6 +2,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
+    "verify": {
+      "const": true,
+      "type": "boolean",
+      "description": "Check this revision locally without editing or approving it."
+    },
     "subject": { "$ref": "defs.json#/$defs/FactName" },
     "predicate": { "$ref": "defs.json#/$defs/FactName" },
     "text": {
@@ -28,7 +33,7 @@
     },
     "level": {
       "$ref": "defs.json#/$defs/Level",
-      "description": "Where a new note goes. Agents always say; a person on the CLI may leave it out to get the configured default."
+      "description": "Required for agents adding notes. CLI users may use the configured default."
     },
     "scope": {
       "anyOf": [
@@ -39,7 +44,7 @@
           "type": "null"
         }
       ],
-      "description": "A label that groups notes. New device notes default to the resolved project scope; null creates an unscoped note. On an edit, leave it out to keep the stored scope, or send null to clear it."
+      "description": "Device notes default to the project scope. Omit on edit to keep it. Use null for no scope."
     },
     "validTo": {
       "anyOf": [
@@ -71,7 +76,7 @@
     },
     "id": {
       "$ref": "defs.json#/$defs/NoteRef",
-      "description": "Edit this note instead of adding a new one. An edit changes only the fields you send."
+      "description": "Edit only the fields you send, or verify this note."
     },
     "expectRevision": {
       "type": "integer",
@@ -99,7 +104,11 @@
   },
   "then": {
     "required": ["expectRevision"],
-    "anyOf": [{ "required": ["text"] }, { "required": ["validTo"] }]
+    "anyOf": [
+      { "required": ["text"] },
+      { "required": ["validTo"] },
+      { "required": ["verify"] }
+    ]
   },
   "else": {
     "required": ["text"],

@@ -344,7 +344,7 @@ test("memory.search and memory.list return expired notes only when includeExpire
         ]),
       )
       .digest("hex")
-      .slice(0, 16)}:4:1`,
+      .slice(0, 16)}:4:1~${NOW_MS + 90 * 86_400_000}`,
   );
 
   const includedPage = (await call("memory.search", {
