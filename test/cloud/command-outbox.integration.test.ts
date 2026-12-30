@@ -1,0 +1,194 @@
+import { Database } from "bun:sqlite";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  test,
+  setDefaultTimeout,
+} from "bun:test";
+import {
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  mkdirSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  openCommandOutbox,
+  type CommandOutbox,
+} from "../../src/assembly/command-outbox.ts";
+
+setDefaultTimeout(90000);
+const dest = { origin: "https://home.example", project: "demo" };
+const command = {
+  ...dest,
+  op: "issue.comment",
+  input: { id: "demo-1", body: "private note" },
+  requestId: "request",
+  actor: { kind: "human", id: "owner" },
+  session: { id: "session", device: "device" },
+  tokenId: "credential-id",
+  epoch: "epoch",
+  savedAt: 1,
+} as const;
+const valid = () => true;
+let root: string, path: string, box: CommandOutbox;
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), "forge-command-"));
+  path = join(root, "command-outbox.sqlite");
+  box = await openCommandOutbox(root);
+});
+afterEach(async () => {
+  await box.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("restart and removal of the entire reply cache preserve pinned commands and attempts", async () => {
+  const cache = join(root, "cache", "cloud");
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(join(cache, "reply.sqlite"), "cached");
+  const ref = box.enqueue(command, valid);
+  box.attempt(ref, 2, 10);
+  await box.close();
+  rmSync(cache, { recursive: true });
+  box = await openCommandOutbox(root);
+  expect(box.get(ref)).toEqual({
+    ...command,
+    ref,
+    state: "attempting",
+    firstSendAt: 2,
+    replayDeadline: 10,
+  });
+  expect(() => box.attempt(ref, 5, 15)).toThrow();
+  expect(box.get(ref)).toMatchObject({ firstSendAt: 2, replayDeadline: 10 });
+});
+
+test("independent writers retain both commands with distinct permanent references", async () => {
+  const code = `import {openCommandOutbox} from "./src/assembly/command-outbox.ts";
+const box=await openCommandOutbox(${JSON.stringify(root)});
+try {console.log(box.enqueue({... ${JSON.stringify(command)},requestId:process.argv.at(-1)},()=>true))}finally{await box.close()}`;
+  const writers = ["one", "two"].map((id) =>
+    Bun.spawn(["bun", "-e", code, id], { stdout: "pipe" }),
+  );
+  const refs = await Promise.all(
+    writers.map(async (p) => {
+      expect(await p.exited).toBe(0);
+      return (await new Response(p.stdout).text()).trim();
+    }),
+  );
+  expect(refs.sort()).toEqual(["Q1", "Q2"]);
+  expect(
+    box
+      .list(dest)
+      .map((x) => x.requestId)
+      .sort(),
+  ).toEqual(["one", "two"]);
+});
+
+test("origin and project both scope list and count", () => {
+  for (const change of [
+    {},
+    { project: "other", op: "issue.create" },
+    { origin: "https://other.example", op: "memory.add" },
+  ] as const)
+    box.enqueue({ ...command, ...change }, valid);
+  expect(box.count(dest)).toBe(1);
+  expect(box.list(dest)).toEqual([{ ...command, ref: "Q1", state: "waiting" }]);
+});
+
+test("only an attempt can be confirmed, only confirmations acknowledged, and blocked entries require discard", () => {
+  const ref = box.enqueue(command, valid);
+  const refuse = () => {
+    expect(() => box.sent(ref, "demo-2")).toThrow();
+    expect(() => box.acknowledge(ref)).toThrow();
+  };
+  refuse();
+  expect(() => box.attempt(ref, 10, 2)).toThrow();
+  box.attempt(ref, 2, 10);
+  expect(() => box.acknowledge(ref)).toThrow();
+  box.block(ref, "expired");
+  refuse();
+  expect(() => box.block(ref, "again")).toThrow();
+  expect(() => box.attempt(ref, 3, 11)).toThrow();
+  expect(box.get(ref)).toMatchObject({ state: "blocked", reason: "expired" });
+  box.discard(ref);
+  expect(box.get(ref)).toBeUndefined();
+  const next = box.enqueue(command, valid);
+  expect(next).toBe("Q2");
+  box.attempt(next, 2, 10);
+  box.sent(next, "demo-2");
+  expect(box.get(next)).toMatchObject({ state: "sent", permanentId: "demo-2" });
+  expect(() => box.sent(next, "demo-3")).toThrow();
+  expect(() => box.block(next, "error")).toThrow();
+  expect(() => box.attempt(next, 3, 11)).toThrow();
+  box.acknowledge(next);
+  expect(box.count(dest)).toBe(0);
+  const waiting = box.enqueue(command, valid);
+  box.block(waiting, "identity changed");
+  box.discard(waiting);
+});
+
+test("refusals never echo payloads or save secrets, unsupported operations or invalid inputs", () => {
+  const body = "ghp_" + "a".repeat(30);
+  expect(() => box.enqueue({ ...command, input: { body } }, valid)).toThrow(
+    /secret/,
+  );
+  expect(() =>
+    box.enqueue(
+      { ...command, op: "issue.close" } as unknown as typeof command,
+      valid,
+    ),
+  ).toThrow();
+  expect(() => box.enqueue(command, () => false)).toThrow();
+  expect(() =>
+    box.enqueue(command, () => {
+      throw new Error(command.input.body);
+    }),
+  ).toThrow(/^Invalid offline command$/);
+  expect(box.count(dest)).toBe(0);
+  expect(readFileSync(path).includes(body)).toBeFalse();
+});
+
+test("the byte and entry limits never evict earlier commands", () => {
+  const first = box.enqueue(command, valid);
+  expect(() =>
+    box.enqueue(
+      { ...command, input: { body: " ".repeat(8 * 1024 * 1024) } },
+      valid,
+    ),
+  ).toThrow(/full/);
+  for (let i = 1; i < 1000; i++)
+    box.enqueue({ ...command, requestId: String(i) }, valid);
+  expect(() => box.enqueue(command, valid)).toThrow(/full/);
+  expect(box.count(dest)).toBe(1000);
+  expect(box.get(first)).toMatchObject(command);
+});
+
+test("a failure after insertion rolls back the entry and its reference", () => {
+  const sql = new Database(path);
+  try {
+    sql.exec(
+      "CREATE TRIGGER fail AFTER INSERT ON commands BEGIN SELECT RAISE(ABORT,'private note'); END",
+    );
+    expect(() => box.enqueue(command, valid)).toThrow(
+      /^Command outbox unavailable$/,
+    );
+    expect(box.count(dest)).toBe(0);
+    sql.exec("DROP TRIGGER fail");
+    expect(box.enqueue(command, valid)).toBe("Q1");
+  } finally {
+    sql.close();
+  }
+});
+
+test("a newer schema is refused byte for byte", async () => {
+  await box.close();
+  const sql = new Database(path);
+  sql.exec("PRAGMA user_version=2");
+  sql.close();
+  const before = readFileSync(path);
+  await expect(openCommandOutbox(root)).rejects.toThrow();
+  expect(readFileSync(path)).toEqual(before);
+});

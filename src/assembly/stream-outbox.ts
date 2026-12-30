@@ -1,8 +1,4 @@
-import { resolve } from "node:path";
-import {
-  acquireSqliteLock,
-  openDeviceRecordStore,
-} from "../adapters/store-sqlite/index.ts";
+import { checkCapacity, openOutbox } from "./outbox-store.ts";
 import { secretShape } from "../blocks/agent-config/secrets.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import {
@@ -15,7 +11,6 @@ import {
   validateStreamItem,
 } from "../contract/stream.ts";
 import type { SqlDatabase, SqlRow } from "../ports/store.ts";
-import { deviceStoreSecurity } from "./state.ts";
 
 type Edit<T = StreamItem> = T extends StreamItem
   ? Omit<T, "device" | "sequence">
@@ -117,7 +112,7 @@ function initialize(
   if (!old) db.run("INSERT INTO cursor VALUES(?,?,0,0)", [device, epoch]);
 }
 
-function screen(key: string, value: unknown) {
+export function screen(key: string, value: unknown): unknown {
   if (secretShape(key) || (typeof value === "string" && secretShape(value)))
     throw new Error("Refusing secret in offline edit");
   if (
@@ -183,11 +178,7 @@ function enqueue(db: SqlDatabase, device: string, edit: Edit) {
   const usage = db.get(
     "SELECT count(*) AS n,total(length(CAST(item AS BLOB))) AS bytes FROM pending",
   );
-  if (
-    Number(usage?.n) >= 1000 ||
-    Number(usage?.bytes) + Buffer.byteLength(text) > 8 * 1024 * 1024
-  )
-    throw new Error("Offline outbox full; sync or reconcile waiting edits");
+  checkCapacity(usage, text);
   const target =
     item.kind === "record"
       ? JSON.stringify([item.scope, item.block, item.name, item.key])
@@ -209,11 +200,7 @@ export async function openStreamOutbox(
     throw new Error("Expected a stream epoch string and non-secret device");
   if (!origin || !project)
     throw new Error("Expected an outbox origin and project");
-  const path = resolve(deviceRoot, "stream-outbox.sqlite");
-  const opened = await openDeviceRecordStore(path, false, (verify) =>
-    deviceStoreSecurity(!!verify),
-  );
-  if (!opened?.ok) throw new Error("Private stream outbox unavailable");
+  const opened = await openOutbox(deviceRoot, "stream");
   const db = opened.handle.value;
   try {
     local(() =>
@@ -240,7 +227,7 @@ export async function openStreamOutbox(
     async drain(send) {
       if (send.origin !== origin || send.project !== project)
         throw new Error("Sender belongs to a different origin or project");
-      const lock = await acquireSqliteLock(path + ".lock", "exclusive");
+      const lock = await opened.lock();
       try {
         return await drain(db, send, device);
       } finally {
