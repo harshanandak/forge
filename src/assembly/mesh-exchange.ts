@@ -17,7 +17,7 @@ const error = new Error("Mesh session failed");
 export interface MeshLimits {
   messageBytes?: number;
   requestBytes?: number;
-  extendedRequest?: { prefix: string; bytes: number };
+  requests?: Record<string, { bytes: number; exchangeMs: number }>;
   idleMs?: number;
   exchangeMs?: number;
 }
@@ -39,7 +39,7 @@ export interface MeshAnswer extends Identity {
   ): Uint8Array | Promise<Uint8Array>;
 }
 
-type FrameLimits = Required<Omit<MeshLimits, "extendedRequest">> & {
+type FrameLimits = Required<Omit<MeshLimits, "requests">> & {
   callerMs: number;
   closeMs: number;
 };
@@ -297,17 +297,20 @@ export async function acceptMeshExchange(
     let reply: Uint8Array = empty;
     for (;;) {
       const [request] = await Promise.all([
-        link.read(options.extendedRequest?.bytes ?? limits.requestBytes),
+        link.read(
+          Math.max(
+            limits.requestBytes,
+            ...Object.values(options.requests ?? {}).map((x) => x.bytes),
+          ),
+        ),
         link.reply(reply, limits.messageBytes),
       ]);
       link.over.throwIfAborted();
-      if (
-        request.length > limits.requestBytes &&
-        !request
-          .subarray(0, options.extendedRequest?.prefix.length)
-          .equals(Buffer.from(options.extendedRequest?.prefix ?? ""))
-      )
-        throw error;
+      const match = Object.entries(options.requests ?? {}).find(([key]) =>
+        request.subarray(0, key.length).equals(Buffer.from(key)),
+      )?.[1];
+      if (request.length > (match?.bytes ?? limits.requestBytes)) throw error;
+      if (match) link.arm(false, match.exchangeMs);
       reply = await answer.handle(request, peer, link.over);
     }
   }

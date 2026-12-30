@@ -79,6 +79,20 @@
       "title": "Join a trusted device",
       "summary": "Paste an invitation in a terminal. Use --port for a local SSH forward.",
       "examples": [{ "input": {} }]
+    },
+    "mesh.tools-list": {
+      "title": "List tools on a paired device",
+      "summary": "Start the enabled server if needed and show its tools and input schemas.",
+      "examples": [{ "input": { "name": "desk" } }]
+    },
+    "mesh.tools-call": {
+      "title": "Call a tool on a paired device",
+      "summary": "Send --arguments as a JSON object once. Check the call ID before repeating a call with an unknown result.",
+      "examples": [
+        {
+          "input": { "name": "desk", "tool": "list_sessions", "arguments": {} }
+        }
+      ]
     }
   }
 }

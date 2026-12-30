@@ -1,3 +1,4 @@
+import { askTools, toolsPrefix, toolBytes } from "./mesh-tool-request.ts";
 import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
 import { lookup } from "node:dns/promises";
 import { listenAddresses } from "./mesh-listen-addresses.ts";
@@ -26,6 +27,7 @@ import type { ForegroundHandler } from "./first-party.ts";
 import type { DeviceConnection } from "./artifact-transfer/connect.ts";
 import { FORMAT, MESSAGE_BYTES, PIECE_MS } from "./artifact-transfer/format.ts";
 import { answerList, gatherList, listPrefix } from "./mesh-list.ts";
+import { answerTools } from "./mesh-tools.ts";
 import { checkCall } from "./tool-guard.ts";
 import { answerByStart } from "./mesh-answer.ts";
 import {
@@ -232,10 +234,35 @@ const changeTools: Run = async (args, { request, paths, warnings }) => {
         "Tool settings changed while you were confirming. Run it again.",
       );
     checkToolServer(server);
-    return toolsStatus(writeMeshTools(deviceRoot, server, !add));
+    return toolsStatus(
+      add
+        ? writeMeshTools(deviceRoot, server, false)
+        : enableTools(deviceRoot, server),
+    );
   });
 };
 
+export function enableTools(
+  root: string,
+  server: Parameters<typeof writeMeshTools>[1],
+): ReturnType<typeof writeMeshTools> {
+  try {
+    return writeMeshTools(root, server, true);
+  } catch (error) {
+    refuse(
+      "UNAVAILABLE",
+      "Tool access may be on. Run forge mesh tools off. " +
+        redactDiagnosticPaths(String(error)),
+    );
+  }
+}
+function keyTools(root: string) {
+  try {
+    return toolsStatus(readMeshTools(root, true));
+  } catch {
+    return { enabled: "unknown" };
+  }
+}
 const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
   settingsFor(deviceRoot, name, role);
   const key = await meshIdentity(deviceRoot).acquire();
@@ -260,7 +287,7 @@ const showKey: Run = async ({ name, role }, { paths: { deviceRoot } }) => {
     files: config.files === true,
     publicKey,
     mintCommand: `forge serve device mint --data-dir /srv/forge-serve --project my-project --device ${config.nodeId} --session main --ttl-ms 604800000 --public-key ${publicKey}`,
-    tools: toolsStatus(readMeshTools(deviceRoot)),
+    tools: keyTools(deviceRoot),
     trustCommand: `forge mesh trust ${config.nodeId} --role ${config.role} --key ${text}`,
   };
 };
@@ -468,18 +495,22 @@ const pieceLimits = {
 export const listenLimits: MeshLimits = {
   ...pieceLimits,
   requestBytes: meshStatusBytes,
-  extendedRequest: { prefix: listPrefix, bytes: 256 * 1024 },
+  requests: {
+    [listPrefix]: { bytes: 256 * 1024, exchangeMs: PIECE_MS },
+    [toolsPrefix]: { bytes: toolBytes, exchangeMs: 60000 },
+  },
 };
 export const connectTrusted =
   (
     deviceRoot: string,
     onCloseError?: (error: Error) => void,
+    limits: MeshLimits = pieceLimits,
   ): DeviceConnection =>
   async (device, signal, use) => {
     const { config, privateKey } = trustedDevice(deviceRoot, device);
     const deps = {
       ...meshDeps(deviceRoot, await pickFreePort()),
-      limits: pieceLimits,
+      limits,
       ...(onCloseError && { onCloseError }),
     };
     return askPeer(config, device, { privateKey }, deps, signal, use);
@@ -497,13 +528,19 @@ export async function answerDevices(
   const { LocalState } = await import("./state.ts");
   const records = LocalState.deviceRecords(deviceRoot);
   const artifacts = openArtifactRequests(deviceRoot, records);
+  const tools = answerTools(deviceRoot);
   async function release() {
-    artifacts.close();
-    await records.close();
+    try {
+      await tools.close();
+    } finally {
+      artifacts.close();
+      await records.close();
+    }
   }
   const handle = answerByStart({
     [meshStatusRequest]: answerMeshStatus(deviceRoot),
     [FORMAT]: artifacts.handle,
+    [toolsPrefix.trimEnd()]: tools.handle,
     [listPrefix.trimEnd()]: answerList(deviceRoot),
   });
   try {
@@ -581,6 +618,17 @@ const warnOnClose =
       message: `${message}: a helper program may still be running.`,
     });
 
+const remoteTools: Run = async (args, { paths, signal, warnings }) => {
+  const limits = { ...pieceLimits, idleMs: 60000, exchangeMs: 60000 };
+  const warn = warnOnClose(warnings);
+  const connect = connectTrusted(paths.deviceRoot, warn, limits);
+  const { name, tool, arguments: input } = args;
+  return untilStopped(signal, (cancel) =>
+    askTools(connect, String(name), tool, input, cancel, (w) =>
+      warnings.push(w),
+    ),
+  );
+};
 const status: Run = async (args, { paths, signal: parent, warnings }) => {
   const { deviceRoot } = paths;
   const name = String(args.name);
@@ -607,6 +655,8 @@ const pairing: Run = async ({ port }, { request, paths, signal }) => {
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["mesh.guard-set", handler(setGuard)],
   ["mesh.guard-check", handler(checkGuard)],
+  ["mesh.tools-list", handler(remoteTools)],
+  ["mesh.tools-call", handler(remoteTools)],
   ["mesh.tools-add", handler(changeTools)],
   ["mesh.tools-on", handler(changeTools)],
   ["mesh.tools-off", handler(changeTools)],
