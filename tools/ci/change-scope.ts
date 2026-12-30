@@ -2,9 +2,14 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { gitExecutable } from "../git-executable.ts";
 import type { DependencyTree } from "./affected-dependencies.ts";
+import {
+  regressionGroups,
+  regressionCommands,
+  expandRegressions,
+} from "./affected-selection.ts";
 import { changeScopeCases } from "./change-scope-cases.ts";
 import { packedScope } from "./packed-scope.ts";
-import { subsystemScope } from "./subsystem-scope.ts";
+import { inactiveSubsystemRoots, subsystemScope } from "./subsystem-scope.ts";
 import { isSharedCiInput, windowsRisk } from "./windows-risk.ts";
 
 export type Scope = "docs" | "full";
@@ -207,7 +212,7 @@ function dependencyTree(ref: string, cwd: string): DependencyTree {
   };
 }
 
-function sourceTests(testedSha: string, cwd: string): string[] {
+function allTests(testedSha: string, cwd: string): string[] {
   const entries = gitRecords(
     git(
       [
@@ -230,7 +235,6 @@ function sourceTests(testedSha: string, cwd: string): string[] {
       (path) =>
         repoPath(path) &&
         path.endsWith(".test.ts") &&
-        !path.endsWith("packed.integration.test.ts") &&
         !path.split("/").some((part) => part.startsWith(".")),
     )
     .sort();
@@ -418,8 +422,12 @@ function prepareManifest(input: ChangeManifestInput, cwd: string) {
         reasons: [fallback],
       }
     : pathSelection(event, paths, commentGuardPaths ?? []);
-  const tests = selection.scope === "full" ? sourceTests(testedSha, cwd) : [];
+  const files = selection.scope === "full" ? allTests(testedSha, cwd) : [];
+  const tests = files.filter(
+    (path) => !path.endsWith("packed.integration.test.ts"),
+  );
   return {
+    files,
     paths,
     testedBase,
     data: { version: 1 as const, ...identity, ...selection, tests },
@@ -445,6 +453,19 @@ function finalizeManifest(
   });
 }
 
+function configuredGroups(
+  testedSha: string,
+  cwd: string,
+  files: readonly string[],
+) {
+  return regressionGroups(
+    regressionCommands(
+      git(["show", testedSha + ":.forge/config.yaml"], cwd).toString("utf8"),
+    ),
+    files,
+  );
+}
+
 type SelectionInput = ChangeManifestInput & { selectAffected?: boolean };
 
 export function classifyChangeManifest(
@@ -460,14 +481,23 @@ export function classifyChangeManifest(
   cwd: string,
 ): ChangeManifest | Promise<ChangeManifest>;
 export function classifyChangeManifest(input: SelectionInput, cwd: string) {
-  const { paths, testedBase, data } = prepareManifest(input, cwd);
+  const { files, paths, testedBase, data } = prepareManifest(input, cwd);
   if (input.selectAffected !== true) return finalizeManifest(data);
+  const groups =
+    data.scope === "full" ? configuredGroups(data.testedSha, cwd, files) : [];
   if (
     !data.mergeBaseSha ||
     !data.reasons.includes("affected-selection-inactive")
   )
     return Promise.resolve(finalizeManifest(data));
-  return affectedManifest(data, paths, data.mergeBaseSha, testedBase, cwd);
+  return affectedManifest(
+    data,
+    paths,
+    data.mergeBaseSha,
+    testedBase,
+    cwd,
+    groups,
+  );
 }
 
 async function affectedManifest(
@@ -476,6 +506,7 @@ async function affectedManifest(
   mergeBaseSha: string,
   testedBase: string | null,
   cwd: string,
+  groups: string[][],
 ): Promise<ChangeManifest> {
   const reasons = data.reasons.filter(
     (reason) => reason !== "affected-selection-inactive",
@@ -526,6 +557,9 @@ async function affectedManifest(
       if (result.linuxPacked === "all") linuxPacked = "all";
     }
     if (!selected.size) return fallback("unexplained-consumers");
+    const regression = expandRegressions(groups, [...selected, ...paths]);
+    for (const test of regression.tests) selected.add(test);
+    if (regression.packed) linuxPacked = "all";
     return finalizeManifest({
       ...data,
       tests: [...selected].sort(),
@@ -694,6 +728,29 @@ if (import.meta.main) {
       }
       return null;
     });
+    if (
+      process.env.EVENT === "pull_request" &&
+      result.scope === "full" &&
+      tested &&
+      git(["ls-tree", tested, "--", ".forge/config.yaml"], cwd).length
+    ) {
+      const members = configuredGroups(
+        tested,
+        cwd,
+        allTests(tested, cwd),
+      ).flat();
+      result.packed ||= members.some((file) =>
+        file.endsWith("packed.integration.test.ts"),
+      );
+      for (const job of ["cloud", "team"] as const) {
+        const roots = inactiveSubsystemRoots(
+          job === "cloud" ? { CI_CLOUD: "false" } : { CI_TEAM: "false" },
+        );
+        result[job] ||= members.some((file) =>
+          roots.some((root) => file === root || file.startsWith(root + "/")),
+        );
+      }
+    }
     for (const [key, value] of Object.entries(result))
       console.log(`${key}=${value}`);
   }
