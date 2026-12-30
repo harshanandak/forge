@@ -39,8 +39,7 @@ export async function prepareUndo(
         }
       }
       const prior = entryKind(top, folder || path);
-      const keep =
-        (status === "A" || status === "T") && !folder && prior !== "missing";
+      const keep = status === "A" && !folder && prior !== "missing";
       return { path, old: old!, next: next!, status, folder, keep, prior };
     });
   return async () => {

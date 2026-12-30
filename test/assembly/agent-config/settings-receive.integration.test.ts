@@ -11,6 +11,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   truncateSync,
   writeFileSync,
 } from "node:fs";
@@ -1233,6 +1234,50 @@ for (const from of ["desk", undefined]) {
       180000,
     );
   }
+}
+
+for (const wasLink of [false, true]) {
+  test.skipIf(process.platform !== "linux")(
+    `failed merge restores a ${wasLink ? "link" : "file"} after a type change`,
+    async () => {
+      const w = await makeWorld();
+      try {
+        const local = (...args: string[]) => git(w.laptopRepo, w.gitHome, args);
+        const path = join(w.laptopRepo, "aaa");
+        const replace = (link: boolean) => {
+          rmSync(path, { force: true });
+          if (link) symlinkSync(BEHAVIOR, path);
+          else writeFileSync(path, "regular");
+          local("add", "aaa");
+        };
+        replace(wasLink);
+        local("commit", "-m", "original");
+        const before = local("rev-parse", "HEAD").trim();
+        replace(!wasLink);
+        const blob = local("rev-parse", "HEAD:agent-config.yaml").trim();
+        local(
+          "update-index",
+          "--add",
+          "--cacheinfo",
+          "100644",
+          blob,
+          "zzz/" + "z".repeat(256),
+        );
+        local("commit", "-m", "type change and oversized name");
+        const target = local("rev-parse", "HEAD").trim();
+        local("reset", "--hard", before);
+        const undo = await recovery.prepareUndo(w.laptopRepo, before, target);
+        expect(() => local("merge", "--ff-only", target)).toThrow();
+        expect(lstatSync(path).isSymbolicLink()).toBe(!wasLink);
+        await undo();
+        expect(lstatSync(path).isSymbolicLink()).toBe(wasLink);
+        expect(local("status", "--porcelain")).toBe("");
+      } finally {
+        w.cleanup();
+      }
+    },
+    60_000,
+  );
 }
 
 test("a concurrent file survives failed checkout recovery", async () => {
