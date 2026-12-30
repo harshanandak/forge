@@ -24,11 +24,16 @@ import { CLOUD_REPLY_REFRESH_HOT_WINDOW_MS } from "../../src/assembly/cloud-refr
 import { bin, profile, project } from "./sync-client.fixture.ts";
 import { syncProxy } from "./live-sync-proxy.fixture.ts";
 
-async function stopRefresher(lock: string) {
+function refresherOwner(lock: string) {
   if (!existsSync(lock)) return;
-  const marker = readdirSync(lock).find((name) =>
+  return readdirSync(lock).find((name) =>
     /^owner-[1-9]\d*-[a-f0-9-]{36}$/.test(name),
   );
+}
+
+async function stopRefresher(lock: string, owner: string | undefined) {
+  const marker = owner ?? refresherOwner(lock);
+  if (!marker && !existsSync(lock)) return;
   if (!marker) throw new Error("Missing refresher owner");
   const pid = Number(marker.split("-")[1]);
   const gone = () => {
@@ -40,6 +45,10 @@ async function stopRefresher(lock: string) {
       throw error;
     }
   };
+  if (!existsSync(join(lock, marker))) {
+    await until("detached refresher exit", gone, 3000);
+    return;
+  }
   if (process.platform === "win32") {
     whileWindowsIdIsHeld(pid, () => {
       const started = processStartTime(pid)?.split(":")[1];
@@ -71,6 +80,7 @@ test("built CLI refresher receives a push, replays one missed change and loses a
   const dir = mkdtempSync(join(tmpdir(), "forge-sync-"));
   let proxy: ReturnType<typeof syncProxy> | undefined;
   let lock = "";
+  let owner: string | undefined;
   let host: ChildProcess | undefined;
   async function stop() {
     if (!host || host.exitCode !== null || host.signalCode !== null) return;
@@ -164,6 +174,8 @@ test("built CLI refresher receives a push, replays one missed change and loses a
       () => events.join().includes("replay,fetch"),
       6000,
     );
+    owner = refresherOwner(lock);
+    expect(owner).toBeDefined();
     const files = cacheFiles();
     expect(files).toHaveLength(1);
     const db = new Database(join(folder, files[0]!), { readonly: true });
@@ -241,7 +253,7 @@ test("built CLI refresher receives a push, replays one missed change and loses a
     }
   } finally {
     try {
-      await stopRefresher(lock);
+      await stopRefresher(lock, owner);
     } finally {
       await proxy?.stop();
       await stop();
