@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import {
+  appendFileSync,
+  copyFileSync,
   cpSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -12,6 +15,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  bundleBlocks,
+  bundleJobs,
+} from "../../tools/bundle-work-primitives.ts";
 import { writeCoreManifest } from "../../tools/gen/core.ts";
 import { preload } from "../../tools/gen/preload.ts";
 import { OUTPUTS, write } from "../../tools/gen/types.ts";
@@ -76,3 +83,73 @@ test("preload leaves every current generated output untouched", async () => {
     rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+const expectedJobs = [
+  "work/record-primitives",
+  "work/file-declarations",
+  "work/lane-modules",
+  "memory/pr-evidence",
+  "memory/snapshot-rev",
+  "memory/history",
+  "memory/validity",
+  "memory/note-match",
+  "report/store",
+  "agent/rooted-paths",
+  "agent/env-value",
+  "accounts/display-text",
+  "work/github-env",
+  "check/github-env",
+];
+
+for (const removed of ["accounts", "agent", undefined]) {
+  test(`packaging jobs with ${removed ?? "nothing"} removed`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-packaging-"));
+    try {
+      for (const block of new Set(
+        expectedJobs.map((job) => job.split("/")[0]!),
+      )) {
+        if (block === removed) continue;
+        const directory = join("src/blocks", block);
+        mkdirSync(join(root, directory), { recursive: true });
+        copyFileSync(
+          join(import.meta.dirname, "../..", directory, "forge.block.json"),
+          join(root, directory, "forge.block.json"),
+        );
+      }
+      const jobs = bundleJobs(root);
+      expect(
+        jobs.map(
+          ({ block, specifier }) => block + "/" + specifier.split("/").at(-1),
+        ),
+      ).toEqual(expectedJobs.filter((job) => !job.startsWith(removed + "/")));
+      for (const job of jobs) {
+        const output = join(root, "dist/src/blocks", job.block);
+        mkdirSync(output, { recursive: true });
+        appendFileSync(
+          join(output, job.entry),
+          `require("${job.specifier}.js");\n`,
+        );
+        mkdirSync(join(root, "src/contract"), { recursive: true });
+        writeFileSync(join(root, "src", job.module), "export const value = 1;");
+      }
+      await bundleBlocks(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 10_000);
+}
+
+test("a registered agent with a missing compiled entry fails packaging", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-packaging-"));
+  try {
+    const directory = "src/blocks/agent";
+    mkdirSync(join(root, directory), { recursive: true });
+    copyFileSync(
+      join(import.meta.dirname, "../..", directory, "forge.block.json"),
+      join(root, directory, "forge.block.json"),
+    );
+    await expect(bundleBlocks(root)).rejects.toThrow(/agent[/\\]entry\.cjs/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 10_000);

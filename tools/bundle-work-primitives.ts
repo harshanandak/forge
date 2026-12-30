@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { writeGenerated } from "./gen/write.ts";
 
@@ -55,9 +55,10 @@ export function inlineGithubEnv(entry: string, block: string): Promise<string> {
   );
 }
 
-if (import.meta.main) {
-  const root = resolve(import.meta.dirname, "..");
-  for (const { block, entry, module, specifier } of [
+export function bundleJobs(root: string) {
+  const blocks = join(root, "src/blocks");
+  const present = new Set(readdirSync(blocks));
+  return [
     {
       block: "work",
       entry: "entry.cjs",
@@ -142,7 +143,20 @@ if (import.meta.main) {
       module: "contract/github-env.ts",
       specifier: "../../contract/github-env",
     },
-  ]) {
+  ].filter(({ block, entry }) => {
+    if (!present.has(block)) return false;
+    const manifest = JSON.parse(
+      readFileSync(join(blocks, block, "forge.block.json"), "utf8"),
+    ) as { entry?: unknown };
+    if (manifest.entry !== entry)
+      throw new Error(`Expected ${block}/${entry} in forge.block.json`);
+    return true;
+  });
+}
+
+export async function bundleBlocks(root: string): Promise<void> {
+  const jobs = bundleJobs(root);
+  for (const { block, entry, module, specifier } of jobs) {
     const entryPath = join(root, "dist/src/blocks", block, entry);
     const marker = `require("${specifier}.ts")`;
     writeGenerated(
@@ -157,6 +171,7 @@ if (import.meta.main) {
       ),
     );
   }
+  if (!jobs.some((job) => job.block === "agent")) return;
   const agent = readFileSync(
     join(root, "dist/src/blocks/agent/entry.cjs"),
     "utf8",
@@ -164,3 +179,5 @@ if (import.meta.main) {
   if (/\brequire\s*\(/.test(agent))
     throw new Error("Bundled agent entry must be self-contained");
 }
+
+if (import.meta.main) await bundleBlocks(resolve(import.meta.dirname, ".."));
