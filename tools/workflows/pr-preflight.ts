@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { bunRevision } from "../bun-builtin.ts";
 import lintVersion from "../bun-lint-version.json" with { type: "json" };
-import { errorRetryTest, sourceScans } from "./source-scans.ts";
+import { errorRetryTest, repositoryRoot, sourceScans } from "./source-scans.ts";
 
 const USAGE =
   "usage: bun tools/workflows/pr-preflight.ts [--affected | --all | --filter <pattern>]";
@@ -74,7 +74,7 @@ export function preflightSteps(
 
 export function runSteps(
   steps: readonly Step[],
-  run: (step: Step) => number | null,
+  run: (step: Step, cwd: string) => number | null,
   write: (line: string) => void,
 ): number {
   let result = 0;
@@ -84,7 +84,7 @@ export function runSteps(
       continue;
     }
     write(`preflight: ${step.name}`);
-    const status = run(step);
+    const status = run(step, repositoryRoot);
     if (status === 0) continue;
     const code = status === null || status === 2 ? 2 : 1;
     write(
@@ -110,8 +110,9 @@ if (import.meta.main) {
   process.exit(
     runSteps(
       steps,
-      (step) =>
+      (step, cwd) =>
         spawnSync(process.execPath, step.args, {
+          cwd,
           stdio: "inherit",
           windowsHide: true,
         }).status,
