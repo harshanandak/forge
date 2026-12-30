@@ -44,13 +44,14 @@ export function gitRunner(
   root: string,
   timeoutMs: number,
   signal?: AbortSignal,
-  offlineObjects = false,
+  offlineObjects: boolean | "device" = false,
 ): GitRunner {
   const env = userEnvironment();
   if (offlineObjects) {
     env.GIT_NO_LAZY_FETCH = "1";
     env.GIT_GRAFT_FILE = "/dev/null";
   }
+  if (offlineObjects === "device") env.GIT_ALLOC_LIMIT = "64m";
   const port: ProcessPort = createProcessPort({ supervision: SUPERVISION });
   const git = port.resolve("git", env);
   if (git.kind !== "resolved")
@@ -87,8 +88,9 @@ export async function readGit(
   timeoutMs: number,
   options: string[],
   signal?: AbortSignal,
+  offlineObjects: true | "device" = true,
 ): Promise<GitRunner> {
-  const runner = gitRunner(root, timeoutMs, signal, true);
+  const runner = gitRunner(root, timeoutMs, signal, offlineObjects);
   options.push("--no-optional-locks", "-c", "core.fsmonitor=false");
   const git: GitRunner = {
     run: (step, args, input, observer) =>

@@ -8,6 +8,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import * as os from "node:os";
@@ -677,6 +678,48 @@ test("receiver refuses wrong signature and missing signature without changing re
     ).toBe("");
   } finally {
     await stop();
+    w.cleanup();
+  }
+});
+
+test("device import refuses a compressed Git object above the allocation limit and cleans up", async () => {
+  const w = await makeWorld();
+  using _home = spyOn(os, "homedir").mockReturnValue(w.laptopHome);
+  try {
+    expect((await w.runSetup("setup.init")).ok).toBe(true);
+    const large = join(w.deskRepo, "large.bin");
+    writeFileSync(large, "");
+    truncateSync(large, 65 * 1024 * 1024);
+    w.commitDesk("New.\n", "large object");
+    const bundle = makeBundle(
+      w.deskRepo,
+      w.gitHome,
+      ["refs/heads/main", `^${w.seedSha}`],
+      join(w.work, "large.bundle"),
+    );
+    const before = w.stateOf();
+    const stop = await w.startServer(async () =>
+      bundleFrame(
+        {
+          commit: bundle.commit,
+          branch: "refs/heads/main",
+          digest: bundle.digest,
+          size: bundle.body.length,
+        },
+        bundle.body,
+      ),
+    );
+    try {
+      const result = await w.runSetup("setup.pull", { from: "desk" });
+      expect(!result.ok && result.error.message).toContain(
+        "Could not import bundle",
+      );
+      expect(w.stateOf()).toEqual(before);
+      expect(readdirSync(join(w.laptopDevice, SETTINGS_PULL_DIR))).toEqual([]);
+    } finally {
+      await stop();
+    }
+  } finally {
     w.cleanup();
   }
 });

@@ -1223,7 +1223,13 @@ async function previewTree(
   hold?: PullHold,
 ) {
   const options = ["--no-replace-objects", "-c", "core.hooksPath=/dev/null"];
-  const git = await readGit(root, 55000, options, signal);
+  const git = await readGit(
+    root,
+    55000,
+    options,
+    signal,
+    from ? "device" : true,
+  );
   const read = async (...args: string[]) => {
     const result = await git.run(args[0]!, args);
     mustSucceed(args[0]!, result);
