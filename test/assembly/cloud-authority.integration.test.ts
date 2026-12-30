@@ -8655,3 +8655,97 @@ for (const settings of [
       ),
     30000,
   );
+
+for (const path of [
+  "off",
+  "missing capability",
+  "damaged settings",
+  "no session",
+  "other session device",
+  "waiting while off",
+  "unreadable outbox",
+  "explicit intent_id sends a distinct write once and leaves the waiting edit alone",
+]) {
+  test("unresolved comment with " + path, () =>
+    using(
+      {
+        steps: [
+          ({ url }) =>
+            url.endsWith("/capabilities")
+              ? Response.json({}, { status: 404 })
+              : answer(COMMENTED, "issue.comment"),
+        ],
+      },
+      async (r) => {
+        const { openCommandOutbox, inspectCommands } =
+          await import("../../src/assembly/command-outbox.ts");
+        const explicit = path.startsWith("explicit");
+        const waiting = explicit || path.startsWith("waiting");
+        const box = await openCommandOutbox(r.s.deviceRoot);
+        try {
+          const ref = box.enqueue(
+            {
+              origin: fx.ORIGIN,
+              project: fx.PROJECT,
+              tokenId: fx.entry(NOW).id,
+              op: "issue.comment",
+              input: COMMENT,
+              actor: { kind: "agent", id: "a1" },
+              session: LEASE.holder.session,
+              epoch: "sha256:" + "a".repeat(64),
+              savedAt: NOW,
+              requestId: "lost",
+            },
+            () => true,
+          );
+          if (!waiting) box.attempt(ref, NOW, NOW + 60000);
+        } finally {
+          await box.close();
+        }
+        const off = path.endsWith("off");
+        openCloudFiles(r.s.home).write(
+          "settings.json",
+          path === "damaged settings"
+            ? "{"
+            : JSON.stringify({ offlineEdits: off ? "off" : "on" }),
+        );
+        if (path === "unreadable outbox")
+          writeFileSync(
+            join(r.s.deviceRoot, "command-outbox.sqlite"),
+            "broken",
+          );
+        const request = r.request("issue.comment", COMMENT);
+        const result = await r.assembly.catalog.invoke({
+          ...request,
+          ...(explicit ? { requestId: "intent-" + "a".repeat(64) } : {}),
+          context: {
+            ...request.context,
+            ...(path === "no session"
+              ? {}
+              : {
+                  session: {
+                    id: "s1",
+                    device: path === "other session device" ? "dev-2" : "dev-1",
+                  },
+                }),
+          },
+        });
+        if (explicit) expect(result.ok).toBe(true);
+        else {
+          expect(result).toMatchObject({
+            ok: false,
+            error: { retry: "reconcile_first" },
+          });
+          if (path !== "unreadable outbox")
+            expect(result.ok ? "" : result.error.message).toContain("Q1");
+        }
+        const sends = r.net.calls.filter((c) => c.url.endsWith("/command"));
+        expect(sends).toHaveLength(explicit ? 1 : 0);
+        if (path !== "unreadable outbox")
+          expect(await inspectCommands(r.s.deviceRoot)).toMatchObject([
+            { requestId: "lost", state: waiting ? "waiting" : "attempting" },
+          ]);
+      },
+    ),
+  );
+}

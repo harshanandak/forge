@@ -706,46 +706,65 @@ export async function selectCloud(
             ])
           : undefined;
       signal.throwIfAborted();
+      const saving =
+        declared === "issue.comment"
+          ? await import("./comment-admission.ts")
+          : undefined;
       const admission =
         credential &&
-        declared === "issue.comment" &&
+        saving &&
         wireDeviceId(device) === credential.device &&
         request.context.session &&
         (!request.context.session.device ||
           wireDeviceId(request.context.session.device) === credential.device)
-          ? await import("./comment-admission.ts")
+          ? saving
           : undefined;
       const files = credential ? openCloudFiles(location, security) : undefined;
       const target =
         admission && admission.enabled(files!, cacheWarnings)
           ? await admission.destination(files!, http, credential!, signal)
           : undefined;
-      pending = credential
-        ? await Promise.race([
-            pendingWrite(
-              files!,
-              issueWrite
-                ? [key, declared, request.input, request.context.session?.id]
-                : [key, declared, request.input],
-              request.context,
-              credential,
-              request.requestId,
-              clockNow(),
-              cacheWarnings,
-              signal,
-              issueWrite,
-              !!target,
-            ),
-            expired,
-          ])
-        : undefined;
+      const command = { ...request, op: declared };
+      const unresolved = await saving?.unresolved(
+        deps.deviceRoot,
+        http,
+        command,
+        target && credential
+          ? {
+              tokenId: credential.id,
+              epoch: target.epoch,
+              device: credential.device,
+            }
+          : undefined,
+      );
+      pending = unresolved
+        ? null
+        : credential
+          ? await Promise.race([
+              pendingWrite(
+                files!,
+                issueWrite
+                  ? [key, declared, request.input, request.context.session?.id]
+                  : [key, declared, request.input],
+                request.context,
+                credential,
+                request.requestId,
+                clockNow(),
+                cacheWarnings,
+                signal,
+                issueWrite,
+                !!target,
+              ),
+              expired,
+            ])
+          : undefined;
       if (pending === null && target && admission && credential) {
         edit = await admission.admitComment(
           deps.deviceRoot,
           target,
           http,
           credential,
-          request,
+          command,
           clockNow(),
           signal,
           (input) => block.validate(operation.declaration.input, input),

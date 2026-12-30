@@ -2,13 +2,14 @@ import {
   isCloudConnectionFailure,
   carriesToken,
 } from "../adapters/http/index.ts";
+import { isIntentRequest } from "../contract/retry-key.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { digestValue } from "../core/config/pointer.ts";
 import type { InvocationRequest, Warning } from "../generated/types.ts";
 import type { CloudHttp, HomeCapabilities } from "../ports/cloud-http.ts";
 import type { DeviceFiles } from "../ports/device-files.ts";
 import type { DeviceCredential } from "./cloud-profile.ts";
-import { openCommandOutbox } from "./command-outbox.ts";
+import { inspectCommands, openCommandOutbox } from "./command-outbox.ts";
 
 export function enabled(files: DeviceFiles, warnings?: Warning[]): boolean {
   try {
@@ -76,7 +77,55 @@ export async function destination(
   }
 }
 
-class ChangedSignIn extends ForgeFailure {}
+class Reconcile extends ForgeFailure {
+  constructor(ref?: string) {
+    super({
+      code: "UNAVAILABLE",
+      retry: "reconcile_first",
+      message: ref
+        ? `Check Home for ${ref}, then send or discard it with \`forge remote edits\`.`
+        : "Nothing was saved or sent. Cannot read the saved edits. Check Home and review `forge remote edits` before trying again.",
+    });
+  }
+}
+
+export async function unresolved(
+  root: string,
+  http: Pick<CloudHttp, "origin" | "project">,
+  request: InvocationRequest,
+  reuse?: { tokenId: string; epoch: string; device: string },
+  locked?: Awaited<ReturnType<typeof openCommandOutbox>>,
+): Promise<Awaited<ReturnType<typeof inspectCommands>>[number] | undefined> {
+  let entries;
+  try {
+    entries = locked ? locked.list(http) : await inspectCommands(root);
+  } catch {
+    throw new Reconcile();
+  }
+  if (isIntentRequest(request.requestId)) return;
+  const { actor, session } = request.context;
+  const key = digestValue([request.input, actor]);
+  const old = entries.find(
+    (e) =>
+      e.origin === http.origin &&
+      e.project === http.project &&
+      e.op === request.op &&
+      e.state !== "sent" &&
+      (!session || e.session.id === session.id) &&
+      digestValue([e.input, e.actor]) === key,
+  );
+  if (
+    old &&
+    (!reuse ||
+      old.tokenId !== reuse.tokenId ||
+      old.epoch !== reuse.epoch ||
+      old.state === "blocked" ||
+      digestValue(old.session) !==
+        digestValue({ ...session, device: reuse.device }))
+  )
+    throw new Reconcile(old.ref);
+  return old;
+}
 
 export class SavedComment extends ForgeFailure {}
 
@@ -108,7 +157,7 @@ export async function admitComment(
       "Nothing was saved or sent. Review waiting edits with `forge remote edits`.",
   });
   const box = await openCommandOutbox(root).catch(() => {
-    throw unavailable;
+    throw new Reconcile();
   });
   let lock;
   try {
@@ -119,23 +168,13 @@ export async function admitComment(
       actor,
       session: { ...session, device: credential.device },
     };
-    const key = digestValue([request.input, actor, context.session]);
-    const old = box
-      .list(http)
-      .find(
-        (e) =>
-          e.op === "issue.comment" &&
-          e.state !== "sent" &&
-          digestValue([e.input, e.actor, e.session]) === key,
-      );
-    if (old && old.tokenId !== credential.id)
-      throw new ChangedSignIn({
-        code: "UNAVAILABLE",
-        retry: "reconcile_first",
-        message: `Your sign-in changed. Check Home for ${old.ref}, then send or discard it with \`forge remote edits\`.`,
-      });
-    if (old && (old.epoch !== epoch || old.state === "blocked"))
-      throw unavailable;
+    const old = await unresolved(
+      root,
+      http,
+      request,
+      { tokenId: credential.id, epoch, device: credential.device },
+      box,
+    );
     const requestId = old?.requestId ?? request.requestId;
     let queued = old?.ref;
     queued ??= box.enqueue(
@@ -204,7 +243,7 @@ export async function admitComment(
   } catch (error) {
     lock?.release();
     await box.close();
-    if (error instanceof SavedComment || error instanceof ChangedSignIn)
+    if (error instanceof SavedComment || error instanceof Reconcile)
       throw error;
     throw unavailable;
   }

@@ -288,6 +288,16 @@ for (const scenario of [
             await fault(argv, "drop");
             const saved = (await edits()).entries;
             expect(saved).toMatchObject([{ ref: "Q1", state: "attempting" }]);
+            openCloudFiles({ deviceRoot: a.deviceRoot }).write(
+              "settings.json",
+              JSON.stringify({ offlineEdits: "off" }),
+            );
+            expect(await a.run(argv)).toMatchObject({
+              ok: false,
+              error: { retry: "reconcile_first" },
+            });
+            expect(await comments()).toHaveLength(1);
+            enable(a.deviceRoot);
             await connect(a);
             const retry = await a.run(argv);
             expect(retry.ok ? "" : retry.error.message).toContain("Q1");
