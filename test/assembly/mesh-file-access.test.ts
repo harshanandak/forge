@@ -3,6 +3,7 @@ import { createHash, generateKeyPairSync } from "node:crypto";
 import { folderPage } from "../../src/adapters/fs/durable-io.ts";
 import { join } from "node:path";
 import {
+  chmodSync,
   mkdtempSync,
   realpathSync,
   rmSync,
@@ -24,6 +25,9 @@ import {
 } from "../../src/assembly/mesh-config.ts";
 import { validateMeshNodeConfig } from "../../src/contract/mesh-config.ts";
 const linux = test.skipIf(process.platform !== "linux");
+const linuxNonRoot = test.skipIf(
+  process.platform !== "linux" || process.getuid?.() === 0,
+);
 const folder = realpathSync.native(mkdtempSync(join(tmpdir(), "mesh-access-")));
 afterEach(() => rmSync(folder, { recursive: true, force: true }));
 const data = Buffer.from("hello");
@@ -139,6 +143,95 @@ linux(
     await expect(
       open(true).read(join(dir, "node-key.pem"), 5),
     ).rejects.toThrow();
+  },
+  15000,
+);
+for (const mode of [0o711, 0o300, 0o100]) {
+  (mode === 0o711 ? linux : linuxNonRoot)(
+    `listing, reading and creating work below a parent with mode ${mode.toString(8)}`,
+    async () => {
+      const { root, peer, open } = setup();
+      const parent = join(folder, "parent");
+      const below = join(parent, "below");
+      mkdirSync(below, { recursive: true, mode: 0o700 });
+      writeFileSync(join(below, "data"), data);
+      chmodSync(parent, mode);
+      try {
+        const handle = answerList(root);
+        const list = (path: string) =>
+          gatherList(
+            {
+              exchange: async (request, signal) =>
+                handle(request, peer, signal),
+            },
+            new AbortController().signal,
+            path,
+          );
+        expect(await list(below)).toMatchObject({
+          entries: [{ name: "data", kind: "file" }],
+        });
+        const files = open(true);
+        expect(await files.read(join(below, "data"), 5)).toEqual(data);
+        await files.create(join(below, "created"), [data], 5, hash);
+        expect(readFileSync(join(below, "created"))).toEqual(data);
+      } finally {
+        chmodSync(parent, 0o700);
+      }
+    },
+    15000,
+  );
+}
+for (const mode of [0o300, 0o100]) {
+  linuxNonRoot(
+    `listing a last folder with mode ${mode.toString(8)} is refused`,
+    async () => {
+      const { root, peer } = setup();
+      const target = join(folder, "unreadable");
+      mkdirSync(target, { mode: 0o700 });
+      writeFileSync(join(target, "data"), data);
+      chmodSync(target, mode);
+      try {
+        const handle = answerList(root);
+        expect(
+          await gatherList(
+            {
+              exchange: async (request, signal) =>
+                handle(request, peer, signal),
+            },
+            new AbortController().signal,
+            target,
+          ),
+        ).toEqual({ error: "Permission denied on that device." });
+      } finally {
+        chmodSync(target, 0o700);
+      }
+    },
+    15000,
+  );
+}
+linux(
+  "a parent swapped for a link during listing is still refused",
+  async () => {
+    const { root, peer } = setup();
+    const parent = join(folder, "parent");
+    const below = join(parent, "below");
+    const decoy = join(folder, "decoy");
+    mkdirSync(below, { recursive: true, mode: 0o700 });
+    mkdirSync(decoy, { mode: 0o700 });
+    writeFileSync(join(below, "data"), data);
+    writeFileSync(join(decoy, "decoy"), data);
+    const handle = answerList(root, async (at, cursor, limit, allowed) => {
+      renameSync(parent, parent + "-old");
+      symlinkSync(decoy, parent, "dir");
+      return folderPage(at, cursor, limit, allowed);
+    });
+    expect(
+      await gatherList(
+        { exchange: async (request, signal) => handle(request, peer, signal) },
+        new AbortController().signal,
+        below,
+      ),
+    ).toEqual({ error: "Permission denied on that device." });
   },
   15000,
 );

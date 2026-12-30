@@ -863,6 +863,7 @@ export const linuxLocalFilesystems: ReadonlySet<number> =
 
 export const canonicalPath = (path: string): string =>
   realpathSync.native(path);
+const LINUX_O_PATH = 0o10000000;
 export const linuxDeviceFs = {
   supported: (): boolean =>
     [
@@ -872,10 +873,7 @@ export const linuxDeviceFs = {
       constants.O_NOCTTY,
     ].every((flag) => !!flag),
   openDir: (path: string): number =>
-    openSync(
-      path,
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-    ),
+    openSync(path, LINUX_O_PATH | constants.O_DIRECTORY | constants.O_NOFOLLOW),
   openChild: (path: string): number =>
     openSync(
       path,
