@@ -8,7 +8,7 @@ import {
   commentsAfter,
   validateCommentsInput,
 } from "./issue-comments.ts";
-import { MAX_SCAN_BYTES, MAX_SCAN_ROWS } from "./issue-list.ts";
+import { issuePage, MAX_SCAN_BYTES, MAX_SCAN_ROWS } from "./issue-list.ts";
 import { commentSlotValid, linkSlotValid } from "./v3-authority.ts";
 import {
   configured,
@@ -701,8 +701,7 @@ function list(
   const { order, after, ...coreInput } = input;
   if (
     (order !== undefined && order !== "updated" && order !== "id") ||
-    (after !== undefined &&
-      (typeof after !== "string" || (order !== "updated" && order !== "id")))
+    (after !== undefined && (typeof after !== "string" || after.length > 256))
   )
     throw fail("INPUT_INVALID", "Invalid issue list input");
   if (schemas().validate("#", coreInput).length > 0)
@@ -712,7 +711,7 @@ function list(
     after !== undefined && listOrder !== undefined
       ? decodeCursor(after, listOrder)
       : undefined;
-  if (after !== undefined && cursor === undefined)
+  if (listOrder !== undefined && after !== undefined && cursor === undefined)
     throw fail("INPUT_INVALID", "Invalid issue list input");
   const { limit = 1000, label = [], labels = [], ...by } = coreInput as Input;
   const parent =
@@ -823,7 +822,6 @@ function list(
     for (const row of source) {
       if (!accepts(row)) continue;
       picked.push(row);
-      if (labelOrder.length === 0 && picked.length > limit) break;
     }
     return labelOrder.length === 0
       ? picked
@@ -831,10 +829,19 @@ function list(
           (a, b) => rank(labelOrder, a.stored) - rank(labelOrder, b.stored),
         );
   })();
-  const page = ranked.slice(0, limit);
+  const paging =
+    listOrder === undefined
+      ? issuePage(
+          ranked,
+          input as Input,
+          forceReady ? "ready" : mode,
+          labelOrder,
+        )
+      : undefined;
+  const page = paging?.page ?? ranked.slice(0, limit);
   if (page.reduce((sum, row) => sum + row.size, 0) > MAX_SCAN_BYTES)
     throw fail("UNAVAILABLE", "Issue list is over its read budget");
-  const truncated = ranked.length > limit;
+  const truncated = paging?.truncated ?? ranked.length > limit;
   const last = page.at(-1);
   const next =
     truncated && listOrder !== undefined && last !== undefined
@@ -845,7 +852,7 @@ function list(
             ? Date.parse(indexedUpdatedAt(db, image, last))
             : 0,
         )
-      : undefined;
+      : paging?.next;
   return {
     items: page.map((row) => {
       const value = store.readV3Value(db, image, "record", row.key);

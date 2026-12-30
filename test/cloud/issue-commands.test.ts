@@ -2981,7 +2981,7 @@ test("the cloud issue.show agrees with the local handler on aliases, case, histo
   }
 }, 30_000);
 
-function pageWithoutLocalCursor(
+function localPage(
   handler: Handler,
   input: unknown,
   config: object,
@@ -2990,12 +2990,11 @@ function pageWithoutLocalCursor(
   const crypto = {
     sha256: (text: string) => createHash("sha256").update(text).digest("hex"),
   };
-  const { next: _next, ...page } = handler({
+  return handler({
     input,
     config,
     services: { state, crypto },
-  }) as { next?: string };
-  return page;
+  });
 }
 
 test("the cloud issue.list agrees with the local handler on order, limit, truncation and live leases", async () => {
@@ -3026,12 +3025,7 @@ test("the cloud issue.list agrees with the local handler on order, limit, trunca
       );
       const local = (() => {
         try {
-          return pageWithoutLocalCursor(
-            handlers["issue.list"]!,
-            input,
-            config,
-            state,
-          );
+          return localPage(handlers["issue.list"]!, input, config, state);
         } catch (error) {
           return { code: String(error).split(":")[1]!.trim() };
         }
@@ -3685,7 +3679,11 @@ test("a project over 10,000 issues lists its first page, the same whatever the f
     const got = await f.send({ ...listCall, input }, { token });
     expect([got.status, got.json.result]).toEqual([
       200,
-      { items: [shown({ title: "t", labels: [] })], truncated: true },
+      {
+        items: [shown({ title: "t", labels: [] })],
+        truncated: true,
+        next: expect.stringMatching(/^1:[a-f0-9]{64}$/) as unknown,
+      },
     ]);
   }
   const none = await f.send(
@@ -3871,7 +3869,7 @@ async function withLocal(
         requestId: "oracle",
       });
       try {
-        return pageWithoutLocalCursor(handlers[op]!, input, config, state);
+        return localPage(handlers[op]!, input, config, state);
       } catch (error) {
         return { code: String(error).split(":")[1]!.trim() };
       } finally {

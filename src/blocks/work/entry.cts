@@ -18,6 +18,8 @@ const {
   clockKey,
   MERGE_KEY,
   approvalFor,
+  canonical,
+  issueCursor,
   MERGE_FILE_OUTPUT_LIMIT,
   learnMergeFiles,
   readMergeFiles,
@@ -776,15 +778,6 @@ const matches = (a: LeaseHolder, b: LeaseHolder) =>
   (a.session.device !== undefined
     ? a.session.device === b.session.device
     : a.actor.kind === b.actor.kind && a.actor.id === b.actor.id);
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (typeof value === "object" && value !== null)
-    return `{${Object.entries(value)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`)
-      .join(",")}}`;
-  return JSON.stringify(value) ?? "undefined";
-}
 function copyPlanned<T>(value: T, seen = new Map<object, object>()): T {
   if (value === null || typeof value !== "object") return value;
   const old = seen.get(value);
@@ -1393,35 +1386,20 @@ function list(
     records = records.toSorted(
       (a, b) => rank(order, stored(a)) - rank(order, stored(b)),
     );
-  const { after, limit = 1000, ...filters } = input;
-  let fingerprint: string | undefined;
-  const cursor = (position: number) => {
-    if (!crypto)
-      fail("UNAVAILABLE", "Issue pagination requires crypto service");
-    fingerprint ??= crypto.sha256(
-      canonical([
-        mode ?? "list",
-        order,
-        filters,
-        records.map((record) => stored(record).id),
-      ]),
-    );
-    return position + ":" + fingerprint;
-  };
-  let offset = 0;
-  if (after !== undefined) {
-    offset = Number(after.split(":")[0]);
-    if (
-      !Number.isSafeInteger(offset) ||
-      offset < 1 ||
-      offset >= records.length ||
-      cursor(offset) !== after
-    )
-      fail(
-        "INPUT_INVALID",
-        "Invalid or stale after cursor. Restart with the same filters.",
-      );
-  }
+  const {
+    cursor,
+    limit,
+    offset: start,
+  } = issueCursor(
+    input,
+    mode,
+    order,
+    records.length,
+    () => records.map((record) => stored(record).id),
+    crypto && ((text) => crypto.sha256(text)),
+    fail,
+  );
+  let offset = start;
   const items: TrackerItem[] = [];
   let bytes = 0;
   let nodes = 4;

@@ -1,3 +1,4 @@
+export { canonical, issueCursor } from "./issue-cursor.ts";
 import check from "../check/entry.cts";
 import type * as Check from "../check/types.ts";
 export {

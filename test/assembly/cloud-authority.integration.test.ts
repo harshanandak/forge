@@ -1358,6 +1358,26 @@ test("a routed write that reaches the selector as a dry run is refused before an
     expect(r.net.calls).toHaveLength(0);
   }));
 
+test(
+  "an older server reports a cut off issue list without a continuation or retry",
+  () =>
+    using(
+      { steps: [() => answer({ ...PAGE, truncated: true }, "issue.list")] },
+      async (r) => {
+        const reply = await r.assembly.catalog.invoke(
+          r.request("issue.list", { limit: 1 }),
+        );
+        expect(reply).toMatchObject({
+          ok: true,
+          result: { ...PAGE, truncated: true },
+        });
+        expect(reply.result).not.toHaveProperty("next");
+        expect(r.net.calls).toHaveLength(1);
+      },
+    ),
+  30_000,
+);
+
 const FILTERS = { status: "open", labels: ["a"], limit: 5 };
 for (const [source, op, input, declared] of [
   [WORK, "issue.list", {}, "issue.list"],
