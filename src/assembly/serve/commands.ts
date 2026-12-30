@@ -516,8 +516,30 @@ export function checkedEntry<T>(file: string, check: () => T): T | undefined {
     return check();
   } catch (error) {
     if (departedServeEntry(file)) return undefined;
+    if (error instanceof Error) Object.assign(error, { path: file });
     throw error;
   }
+}
+
+export function homeDetail(error: unknown, root: string): string {
+  let name = "";
+  while (error instanceof Error) {
+    const { code, path } = error as NodeJS.ErrnoException;
+    const file = path && dirname(path) === root ? basename(path) : "";
+    if (isServeHomeDatabaseFile(file)) name = file;
+    const key = serveHomeEntryName(file);
+    if (key === "admin.token" || ADMIN_TOKEN_TEMP_FILE.test(key)) name = file;
+    const api = /^Windows security API failed \((\d+)\)$/.exec(error.message);
+    const tool =
+      /^Private ACL application or verification failed \(((?:icacls|whoami)\.exe exit -?\d+):/;
+    const system = code?.match(/^E[A-Z0-9]+$/)?.[0];
+    const reason = api
+      ? "Windows " + api[1]
+      : (system ?? tool.exec(error.message)?.[1]);
+    if (reason) return " (" + [name, reason].filter(Boolean).join(" ") + ")";
+    error = error.cause;
+  }
+  return name ? " (" + name + ")" : "";
 }
 
 function checkServeHomeFiles(
@@ -546,13 +568,13 @@ function checkServeHomeFiles(
   return { hasToken, toHarden };
 }
 
-function hasServeLock(dataDir: string): boolean {
+export function hasServeLock(dataDir: string): boolean {
   try {
     const lock = join(dataDir, "serve.lock.sqlite");
     if (!inspect(lock)) return false;
     const native = windowsPrivateFiles();
     requirePrivateEntry(native, dataDir, true, true);
-    requirePrivateEntry(native, lock, false, true);
+    checkedEntry(lock, () => requirePrivateEntry(native, lock, false, true));
     for (const suffix of SQLITE_SIDE_SUFFIXES) {
       const side = lock + suffix;
       if (inspect(side))
@@ -562,7 +584,8 @@ function hasServeLock(dataDir: string): boolean {
     }
     return true;
   } catch (error) {
-    refuse("UNAVAILABLE", homeFailure(accessKind(error)));
+    const reason = homeFailure(accessKind(error));
+    refuse("UNAVAILABLE", reason + homeDetail(error, dataDir));
   }
 }
 
@@ -609,10 +632,18 @@ async function secureServeUpHome(dataDir: string): Promise<void> {
             durable.slice(i, i + ACL_TARGET_LIMIT),
             processPort,
             env,
+            process.platform,
+            checkedEntry,
           );
         for (const file of remaining.filter(transientServeEntry)) {
           try {
-            await hardenPrivatePaths([file], processPort, env);
+            await hardenPrivatePaths(
+              [file],
+              processPort,
+              env,
+              process.platform,
+              checkedEntry,
+            );
           } catch (error) {
             if (!departedServeEntry(file)) throw error;
           }
@@ -622,7 +653,8 @@ async function secureServeUpHome(dataDir: string): Promise<void> {
     verify.directory(dataDir);
     checkServeHomeFiles(dataDir, native, verify);
   } catch (error) {
-    refuse("UNAVAILABLE", homeFailure(accessKind(error)));
+    const reason = homeFailure(accessKind(error));
+    refuse("UNAVAILABLE", reason + homeDetail(error, dataDir));
   }
 }
 
@@ -735,17 +767,23 @@ const handler =
       declaredOp === "serve.up" && process.platform === "win32";
     const lockFirst = secureHome && hasServeLock(dataDir);
     if (secureHome && !lockFirst) await secureServeUpHome(dataDir);
+    const openFailure = (error: unknown): never => {
+      const detail = homeDetail(error, dataDir);
+      if (declaredOp === "serve.start" && detail)
+        refuse("UNAVAILABLE", homeFailure("disk") + detail);
+      throw error;
+    };
     const lock = await (
       declaredOp === "serve.up" || declaredOp === "serve.start"
         ? acquireServeUpLock
         : acquireServeSharedLock
-    )(dataDir);
+    )(dataDir).catch(openFailure);
     let meta: OpenMeta;
     try {
       if (lockFirst) await secureServeUpHome(dataDir);
       if ((readOnly || existingOnly) && !registryExists())
         refuseUninitialized();
-      meta = await openMeta(dataDir, readOnly);
+      meta = await openMeta(dataDir, readOnly).catch(openFailure);
     } catch (error) {
       lock.release();
       throw error;
@@ -1236,6 +1274,8 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
       if (error.error.code === "INPUT_INVALID" || call[0].dryRun) throw error;
       reason = error.error.message;
     }
+    if (step === "open home" || step === "init")
+      reason += homeDetail(error, serveDataDir(args));
     if ((error as NodeJS.ErrnoException).code === "EADDRINUSE")
       reason = "Port already in use. Stop the other listener.";
     const flags = Object.entries(args)
