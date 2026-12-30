@@ -87,6 +87,7 @@ export async function checkSharedForget(
 export function memoryRoute(
   declared: string,
   input: unknown,
+  binding?: () => import("./cloud-binding.ts").CloudBindingState,
 ): "local" | "cloud" | ForgeFailure {
   const { id, level } = isObject(input) ? input : ({} as Json);
   if (
@@ -114,6 +115,20 @@ export function memoryRoute(
     return refused(
       "This project's home does not support subject and predicate yet.",
     );
+  if (
+    typeof id === "string" &&
+    id.startsWith("project/") &&
+    level === undefined &&
+    isObject(input) &&
+    input.verify === true
+  ) {
+    const bound = binding?.();
+    if (
+      bound?.kind === "bound" &&
+      !id.startsWith(`project/${projectKey(bound.identity)}/`)
+    )
+      return "local";
+  }
   if (id !== undefined)
     return level === undefined &&
       !(typeof id === "string" && id.startsWith("project/"))

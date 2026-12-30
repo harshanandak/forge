@@ -70,6 +70,7 @@ interface Services {
   readonly state: ExtendedStateClient;
   /** The declared forge.project-state@1 slot: this host's project, and other projects read-only. */
   readonly levels: StoreLevels & {
+    readonly deviceVerification?: boolean;
     snapshot?: (local: boolean) => Record<string, string>;
     legacy?: (
       local: boolean,
@@ -272,6 +273,7 @@ interface Source {
   readonly origin: Origin;
   /** The id prefix: device, or project/<project id>. */
   readonly prefix: string;
+  readonly device?: ExtendedStateClient;
   readonly state: ExtendedStateClient;
   readonly readOnly: boolean;
 }
@@ -811,7 +813,12 @@ async function ownProject(
   options?: ProjectStoreOptions,
 ): Promise<Source | undefined> {
   const own = await services.levels.project(options);
-  return own && projectSource(own.identity, own.state, false);
+  return (
+    own && {
+      ...projectSource(own.identity, own.state, false),
+      device: services.state,
+    }
+  );
 }
 type Unreached =
   | { readonly ref: string; readonly status: "not_found" }
@@ -1489,16 +1496,35 @@ interface Fact {
 
 const dayMs = 86_400_000;
 
-function verifiedAt(source: Source, number: number, record: StateRecord) {
-  const key = numberKey("verified/", number);
-  const mark = source.state.count(key)
-    ? (source.state.get(key)?.value as
+function verificationTime(
+  state: ExtendedStateClient,
+  key: string,
+  record: StateRecord,
+) {
+  const mark = state.count(key)
+    ? (state.get(key)?.value as
         { revision: number; last_verified_at: number } | undefined)
     : undefined;
   return mark?.revision === record.revision &&
     Number.isFinite(mark.last_verified_at)
     ? mark.last_verified_at
     : undefined;
+}
+
+function verifiedAt(source: Source, number: number, record: StateRecord) {
+  const local = verificationTime(
+    source.state,
+    numberKey("verified/", number),
+    record,
+  );
+  const device =
+    source.device &&
+    verificationTime(
+      source.device,
+      numberKey(`verified/${source.prefix}/`, number),
+      record,
+    );
+  return device === undefined ? local : Math.max(local ?? device, device);
 }
 
 function verification(source: Source, note: Note) {
@@ -1512,7 +1538,7 @@ function freshness(
   now: number,
 ) {
   if (value.tags?.includes("rule")) return {};
-  const changed = Date.parse(value.changedAt ?? record.updatedAt);
+  const changed = Date.parse(contentTime(source.state, record, value));
   if (now < changed + 90 * dayMs) return { next: changed + 90 * dayMs };
   if (!Number.isFinite(changed)) return {};
   const verified = verifiedAt(source, number, record);
@@ -2961,8 +2987,13 @@ module.exports = {
             "REVISION_CONFLICT",
             "Read the current revision before verifying it.",
           );
-        const mark = numberKey("verified/", number);
-        source.state.putMany(
+        const device = source.device && services.levels.deviceVerification;
+        const marks = device ? services.state : source.state;
+        const mark = numberKey(
+          device ? `verified/${source.prefix}/` : "verified/",
+          number,
+        );
+        marks.putMany(
           [
             {
               key: mark,
@@ -2970,10 +3001,12 @@ module.exports = {
                 revision: existing.revision,
                 last_verified_at: services.now?.() ?? Date.now(),
               },
-              expectRevision: source.state.get(mark)?.revision ?? 0,
+              expectRevision: marks.get(mark)?.revision ?? 0,
             },
           ],
-          { readSet: [{ key, expectRevision: input.expectRevision }] },
+          device
+            ? {}
+            : { readSet: [{ key, expectRevision: input.expectRevision }] },
         );
         return { status: "verified" as const, id: editing };
       }
@@ -3432,6 +3465,10 @@ module.exports = {
             input.scope ?? null,
             input.tag ?? null,
             input.trust ?? null,
+            ...(own?.device?.count(`verified/${own.prefix}/`) &&
+            input.level === "project"
+              ? [own.device.namespaceRevision?.()]
+              : []),
             ...covered.map(({ prefix, state }) =>
               state.namespaceRevision === undefined
                 ? prefix
@@ -4717,6 +4754,16 @@ module.exports = {
             },
           }),
     });
+    const exportHistory = (note: Note) => {
+      const versions = shown(source.state, note.record, note.value, false);
+      return {
+        ...dates(source.state, note.record, note.value),
+        changedAt: contentTime(source.state, note.record, note.value),
+        textAt: versions.at(-1)!.at,
+        ...verification(source, note),
+        versions,
+      };
+    };
     const bundle = {
       format: waiting
         ? ("forge.memory.export/3" as const)
@@ -4729,13 +4776,7 @@ module.exports = {
       notes: chosen.map((note) => ({
         id: note.id,
         revision: note.record.revision,
-        history: {
-          ...dates(source.state, note.record, note.value),
-          changedAt: contentTime(source.state, note.record, note.value),
-          textAt: note.value.textAt ?? note.record.updatedAt,
-          ...verification(source, note),
-          versions: shown(source.state, note.record, note.value, false),
-        },
+        history: exportHistory(note),
         ...(note.value.scope === undefined ? {} : { scope: note.value.scope }),
         ...(note.value.validTo === undefined
           ? {}
