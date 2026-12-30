@@ -181,6 +181,28 @@ export interface DeviceFileChecks {
   directory(path: string, created?: boolean): void;
   file(path: string): void;
 }
+export function homeMachineFile(
+  deviceRoot: string,
+  security: DeviceFileChecks | undefined,
+  processStartTime: (pid: number) => string | undefined,
+): {
+  read(): string | undefined;
+  write(text: string): void;
+  lock: DeviceFiles["lock"];
+} {
+  const files = createDeviceFiles(
+    { deviceRoot },
+    security,
+    "device-access",
+    processStartTime,
+  );
+  const file = "home.json";
+  return {
+    read: () => files.read(file),
+    write: (text) => files.write(file, text),
+    lock: () => files.lock(),
+  };
+}
 export function createDeviceFiles(
   home: PrivateLocation,
   security?: DeviceFileChecks,

@@ -1,0 +1,89 @@
+import { test, expect, setDefaultTimeout, afterEach } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { homeMachine } from "../../src/assembly/serve/home-machine.ts";
+setDefaultTimeout(30000);
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0))
+    rmSync(root, { recursive: true, force: true });
+});
+function setup() {
+  const parent = mkdtempSync(join(tmpdir(), "forge-machine-"));
+  roots.push(parent);
+  const root = join(parent, "device");
+  return { root, file: join(root, "device-access", "home.json") };
+}
+const target = { origin: "https://example.org", project: "sample" };
+const pin = {
+  ...target,
+  signingPublicKey: Buffer.alloc(32, 1).toString("base64url"),
+  ownerPrincipalId: "owner",
+  nonce: "a".repeat(64),
+  expiresAt: Date.now() + 60000,
+};
+test("concurrent starts share one machine and only the first approved owner wins", async () => {
+  const { root, file } = setup();
+  const [a, b] = await Promise.all([
+    homeMachine(root, target),
+    homeMachine(root, target),
+  ]);
+  expect(a.deviceKeyId).toBe(b.deviceKeyId);
+  expect(a.signingPublicKey).toBeUndefined();
+  await a.commit(pin);
+  await expect(b.commit({ ...pin, ownerPrincipalId: "other" })).rejects.toThrow(
+    "normal terminal",
+  );
+  const next = await homeMachine(root, target);
+  expect(next.deviceKeyId).toBe(a.deviceKeyId);
+  expect(next.signingPublicKey).toBe(pin.signingPublicKey);
+  await next.commit({ ...pin, nonce: "b".repeat(64) });
+  expect(readFileSync(file, "utf8")).not.toContain('"owner"');
+  for (const change of [{ origin: "https://other.org" }, { project: "other" }])
+    await expect(homeMachine(root, { ...target, ...change })).rejects.toThrow(
+      "normal terminal",
+    );
+  await expect(
+    next.commit({
+      ...pin,
+      signingPublicKey: Buffer.alloc(32, 2).toString("base64url"),
+    }),
+  ).rejects.toThrow("normal terminal");
+});
+test("a reopened machine retains spent nonces through clock tolerance", async () => {
+  const { root, file } = setup();
+  let now = 1000;
+  const open = () => homeMachine(root, target, () => now);
+  const first = await open(),
+    other = await open();
+  const grant = { ...pin, expiresAt: 61000 };
+  await first.commit(grant);
+  await expect(other.commit(grant)).rejects.toThrow("already used");
+  now = 120999;
+  const reopened = await open();
+  await expect(reopened.commit(grant)).rejects.toMatchObject({
+    error: {
+      code: "HOME_START_REFUSED",
+      message: "This Home approval was already used. Request a new approval.",
+    },
+  });
+  await reopened.commit({ ...grant, nonce: "b".repeat(64), expiresAt: 180000 });
+  expect(readFileSync(file, "utf8")).toContain(grant.nonce);
+  now++;
+  await expect(reopened.commit(grant)).rejects.toThrow("expired");
+  await reopened.commit({ ...grant, nonce: "c".repeat(64), expiresAt: 180000 });
+  expect(readFileSync(file, "utf8")).not.toContain(grant.nonce);
+});
+test("a damaged machine record is never replaced", async () => {
+  const { root, file } = setup();
+  await homeMachine(root, target);
+  for (const text of [
+    "{",
+    readFileSync(file, "utf8").replace(/"deviceKeyId":"./, '"deviceKeyId":"!'),
+  ]) {
+    writeFileSync(file, text);
+    await expect(homeMachine(root, target)).rejects.toThrow();
+    expect(readFileSync(file, "utf8")).toBe(text);
+  }
+});
