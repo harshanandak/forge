@@ -707,6 +707,8 @@ export function createCloudLogin(deps: CloudLoginDeps): CloudLogin {
     login: (input) => login(deps, input),
     logout: async (input) => logout(bound(), input),
     remoteConnect: (input) => remote.connect(input),
+    remoteEdits: async (input) =>
+      (await import("./remote-edits.ts")).remoteEdits(deps, input),
     remoteStatus: async (input) => createRemote(bound()).status(input),
     remoteDisconnect: async (input) => createRemote(bound()).disconnect(input),
     remoteAdmin: (route, input) => remoteAdmin(route, input, deps),

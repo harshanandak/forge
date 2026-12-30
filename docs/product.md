@@ -125,6 +125,7 @@ Bind or unbind a local checkout using the cloud sign-in flow.
 - `forge/cloud` / `cloud.remote-provision` · CLI `forge remote provision` · MCP human-only
 - `forge/cloud` / `cloud.remote-restore` · CLI `forge remote restore` · MCP human-only
 - `forge/cloud` / `cloud.remote-revoke` · CLI `forge remote revoke` · MCP human-only
+- `forge/cloud` / `cloud.remote-edits` · CLI `forge remote edits` · MCP human-only
 - `forge/cloud` / `cloud.remote-status` · CLI `forge remote status` · MCP human-only
 
 ### Project configuration

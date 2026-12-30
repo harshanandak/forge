@@ -1,0 +1,30 @@
+{
+  "x-cli-output": "text",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["lines", "entries"],
+  "properties": {
+    "lines": { "type": "array", "items": { "type": "string" } },
+    "delivery": { "type": "string" },
+    "discarded": { "type": "string" },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ref", "op", "origin", "project", "state", "createdAt"],
+        "properties": {
+          "ref": { "type": "string" },
+          "op": { "enum": ["issue.comment", "issue.create", "memory.add"] },
+          "origin": { "type": "string" },
+          "project": { "type": "string" },
+          "issue": { "type": "string" },
+          "state": { "enum": ["waiting", "attempting", "sent", "blocked"] },
+          "createdAt": { "type": "string" },
+          "reason": { "type": "string" },
+          "permanentId": { "type": "string" }
+        }
+      }
+    }
+  }
+}

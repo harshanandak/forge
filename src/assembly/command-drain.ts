@@ -72,10 +72,11 @@ export async function drainCommands(options: Options): Promise<Report> {
       if (signal.aborted) return finish(stop());
       if (entries.length >= batch) return finish("limit");
       const { ref, op, input, requestId, actor, session, epoch } = entry;
+      const uncertain = entry.state === "attempting";
       const row: Row = { ref, state: entry.state };
       entries.push(row);
       function block(reason: string) {
-        box.block(ref, reason);
+        box.block(ref, reason, uncertain);
         row.state = "blocked";
       }
       let current: Awaited<ReturnType<typeof resolveCredential>> | undefined;
@@ -104,10 +105,9 @@ export async function drainCommands(options: Options): Promise<Report> {
         block("invalid saved command");
         continue;
       }
-      const deadline =
-        entry.state === "attempting"
-          ? entry.replayDeadline
-          : Math.min(home.now + windowMs, home.expiresAt);
+      const deadline = uncertain
+        ? entry.replayDeadline
+        : Math.min(home.now + windowMs, home.expiresAt);
       if (entry.state === "waiting") {
         if (deadline <= home.now) return finish("sign_in_ended");
         box.attempt(ref, home.now, deadline);
@@ -143,7 +143,7 @@ export async function drainCommands(options: Options): Promise<Report> {
           break;
         case "deadline_passed":
           block(
-            entry.state === "attempting"
+            uncertain
               ? "may have arrived, check before sending again"
               : "not delivered in time",
           );

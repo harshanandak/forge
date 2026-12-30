@@ -161,6 +161,7 @@ for (const ecosystem of ["pnpm", "npm"]) {
       .map(({ op }) => op),
     [
       "cloud.remote-dump",
+      "cloud.remote-edits",
       "cloud.remote-hold",
       "cloud.remote-provision",
       "cloud.remote-restore",
