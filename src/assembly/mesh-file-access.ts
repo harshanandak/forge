@@ -41,7 +41,7 @@ export function filePolicy(root: string, tool: Action): (path: string) => void {
   return (path: string) => {
     const lower = resolve(path).toLowerCase();
     if (
-      (sep === "/" && path.includes("\\")) ||
+      (sep === "/" && tool !== "list_directory" && path.includes("\\")) ||
       lower === privateRoot ||
       lower.startsWith(privateRoot + sep) ||
       (tool !== "list_directory" && /^\/(proc|sys|dev)(\/|$)/.test(lower))

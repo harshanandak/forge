@@ -236,6 +236,66 @@ linux(
   15000,
 );
 linux(
+  "unusual names stay listed while private entries, guard rules and backslash access stay refused",
+  async () => {
+    const { root, dir, peer, open } = setup();
+    mkdirSync(join(dir, ".ssh"));
+    writeFileSync(join(dir, ".ssh", "id"), "secret");
+    writeFileSync(join(dir, ".ssh\\secret"), "secret");
+    writeFileSync(join(dir, "prefix\\.ssh"), "secret");
+    writeFileSync(join(dir, "guarded\\file"), "secret");
+    writeFileSync(join(dir, "back\\slash"), data);
+    writeFileSync(join(dir, "ordinary"), data);
+    writeFileSync(
+      Buffer.concat([Buffer.from(join(dir, "odd-")), Buffer.from([0x80])]),
+      data,
+    );
+    writeGuard(root, [
+      {
+        field: "path",
+        tool: "list_directory",
+        pathPrefixes: [join(dir, "guarded")],
+        result: "block",
+        message: "stop",
+      },
+    ]);
+    const handle = answerList(root);
+    const list = (path: string) =>
+      gatherList(
+        { exchange: async (request, signal) => handle(request, peer, signal) },
+        new AbortController().signal,
+        path,
+      );
+    expect(await list(dir)).toEqual({
+      entries: [
+        {
+          name: "back\\slash",
+          kind: "file",
+          size: 5,
+          modifiedMs: expect.any(Number) as number,
+        },
+        {
+          name: "odd-\\x80 [invalid UTF-8 / Forge cannot open]",
+          kind: "other",
+        },
+        {
+          name: "ordinary",
+          kind: "file",
+          size: 5,
+          modifiedMs: expect.any(Number) as number,
+        },
+      ],
+    });
+    const files = open(true);
+    await expect(files.read(join(dir, "back\\slash"), 5)).rejects.toThrow();
+    await expect(
+      files.create(join(dir, "new\\slash"), [data], 5, hash),
+    ).rejects.toThrow();
+    expect(existsSync(join(dir, "new\\slash"))).toBe(false);
+  },
+  15000,
+);
+linux(
   "short, corrupt, interrupted, revoked and competing writes leave only the winner",
   async () => {
     const { root, path, dir, open, config } = setup();
