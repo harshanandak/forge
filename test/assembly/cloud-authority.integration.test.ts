@@ -9024,3 +9024,154 @@ for (const onlineFirst of [true, false]) {
     10000,
   );
 }
+
+for (const scenario of [
+  "git",
+  "writable",
+  "unsafe",
+  "unreadable",
+  "denied",
+  "-wal",
+  "-journal",
+  "link",
+  "directory",
+]) {
+  test(
+    "comment and remote edits with outbox " + scenario,
+    () =>
+      using(
+        { steps: [() => answer(COMMENTED, "issue.comment")] },
+        async (r) => {
+          if (
+            process.platform === "win32" &&
+            ["writable", "unreadable", "denied", "link"].includes(scenario)
+          )
+            return;
+          const { root, home, deviceRoot } = r.s;
+          const { remoteEdits } =
+            await import("../../src/assembly/remote-edits.ts");
+          const list = () =>
+            remoteEdits(
+              {
+                root,
+                home,
+                deviceRoot,
+                env: {},
+                signal: new AbortController().signal,
+              },
+              {},
+            );
+          mkdirSync(deviceRoot, { recursive: true });
+          const path = join(deviceRoot, "command-outbox.sqlite");
+          if (scenario === "unsafe" || scenario === "unreadable") {
+            const { openCommandOutbox } =
+              await import("../../src/assembly/command-outbox.ts");
+            await (await openCommandOutbox(deviceRoot)).close();
+          }
+          if (scenario === "git" || scenario === "unsafe")
+            mkdirSync(join(deviceRoot, ".git"));
+          if (scenario === "writable") chmodSync(r.s.dir, 0o777);
+          if (scenario === "unreadable") chmodSync(path, 0);
+          if (scenario === "denied") chmodSync(deviceRoot, 0);
+          if (scenario.startsWith("-"))
+            writeFileSync(path + scenario, "leftover");
+          if (scenario === "link") symlinkSync("missing", path);
+          if (scenario === "directory") mkdirSync(path);
+          try {
+            const result = await guardedComment(r);
+            if (scenario === "git" || scenario === "writable") {
+              expect(await list()).toMatchObject({ entries: [] });
+              expect(result.ok).toBeTrue();
+              expect(r.net.calls).toHaveLength(1);
+              expect(existsSync(path)).toBeFalse();
+            } else {
+              await expect(list()).rejects.toThrow("Cannot read");
+              expect(result.ok).toBeFalse();
+              expect(r.net.calls).toHaveLength(0);
+            }
+          } finally {
+            chmodSync(deviceRoot, 0o700);
+            chmodSync(r.s.dir, 0o700);
+          }
+        },
+      ),
+    10000,
+  );
+}
+
+for (const late of [false, true]) {
+  test(
+    "already delivered comment appears before reservation, late " + late,
+    async () => {
+      let save: () => Promise<void>;
+      await using(
+        {
+          steps: [
+            async () => {
+              if (late) await save();
+              return commentCapabilities();
+            },
+            () => answer(COMMENTED, "issue.comment"),
+          ],
+        },
+        async (r) => {
+          enableComments(r);
+          save = async () => {
+            const { openCommandOutbox } =
+              await import("../../src/assembly/command-outbox.ts");
+            const box = await openCommandOutbox(r.s.deviceRoot);
+            try {
+              const ref = box.enqueue(
+                {
+                  origin: fx.ORIGIN,
+                  project: fx.PROJECT,
+                  tokenId: fx.entry(NOW).id,
+                  op: "issue.comment",
+                  input: COMMENT,
+                  actor: { kind: "agent", id: "a1" },
+                  session: LEASE.holder.session,
+                  epoch: "sha256:" + "a".repeat(64),
+                  savedAt: NOW,
+                  requestId: "lost",
+                },
+                () => true,
+              );
+              box.attempt(ref, NOW, NOW + 60000);
+              box.sent(ref, "c-1");
+            } finally {
+              await box.close();
+            }
+          };
+          if (!late) await save();
+          const reply = await guardedComment(r);
+          expect(reply.ok ? "" : reply.error.message).toMatch(
+            /Q1.*already delivered.*intent_id/,
+          );
+          expect(
+            r.net.calls.filter((c) => c.url.endsWith("/command")),
+          ).toHaveLength(0);
+        },
+      );
+    },
+    10000,
+  );
+}
+
+test(
+  "comment settings accept a byte order mark",
+  () =>
+    using(
+      {
+        steps: [commentCapabilities, () => answer(COMMENTED, "issue.comment")],
+      },
+      async (r) => {
+        openCloudFiles(r.s.home).write(
+          "settings.json",
+          '\uFEFF{"offlineEdits":"on"}',
+        );
+        expect((await guardedComment(r)).ok).toBeTrue();
+        expect(r.net.calls[0]?.url).toEndWith("/capabilities");
+      },
+    ),
+  10000,
+);

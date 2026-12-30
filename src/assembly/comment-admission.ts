@@ -13,7 +13,9 @@ import { inspectCommands, openCommandOutbox } from "./command-outbox.ts";
 
 export function enabled(files: DeviceFiles, warnings?: Warning[]): boolean {
   try {
-    const settings: unknown = JSON.parse(files.read("settings.json") ?? "{}");
+    const settings: unknown = JSON.parse(
+      files.read("settings.json")?.replace(/^\uFEFF/, "") ?? "{}",
+    );
     if (settings && typeof settings === "object" && !Array.isArray(settings)) {
       if (!("offlineEdits" in settings) || settings.offlineEdits === "off")
         return false;
@@ -115,10 +117,15 @@ export async function unresolved(
       e.origin === http.origin &&
       e.project === http.project &&
       e.op === request.op &&
-      e.state !== "sent" &&
       (!session || e.session.id === session.id) &&
       digestValue([e.input, e.actor]) === key,
   );
+  if (old?.state === "sent")
+    throw new ForgeFailure({
+      code: "UNAVAILABLE",
+      retry: "reconcile_first",
+      message: `${old.ref} was already delivered. For another copy, include a new intent_id with the original fields in --input JSON.`,
+    });
   if (
     reuse !== null &&
     old &&
