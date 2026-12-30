@@ -1043,12 +1043,13 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
   if (args.background === true && !child && !call[0].dryRun) {
     if (validateWithSchema(call[1].inputSchema, args, "redacted").length)
       refuse("INPUT_INVALID", `Check ${command} --help.`);
+    const warnings: Warning[] = [];
     return {
       ok: true as const,
       op: call[0].op,
       status: "OK" as const,
-      result: await background(serveDataDir(args), args, words),
-      warnings: [],
+      result: await background(serveDataDir(args), args, words, warnings),
+      warnings,
     };
   }
   let step = "open home";

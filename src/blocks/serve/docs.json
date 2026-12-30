@@ -145,7 +145,7 @@
     },
     "serve.up": {
       "title": "Set up and start Forge serve",
-      "summary": "Create or resume a home, verify project access and serve until interrupted. Use --background to keep running after the terminal closes. Only the owner can run this command.",
+      "summary": "Create or resume a home, verify project access and serve until interrupted. Use --background to keep running after the terminal closes. On Windows, if warned that Home may stop with the session, start it from a local terminal instead. Only the owner can run this command.",
       "examples": [
         {
           "input": {

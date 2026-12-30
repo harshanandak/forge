@@ -4,6 +4,7 @@ import { ProcessSpawnError } from "./errors.ts";
 import type { SpawnPlan } from "./plan.ts";
 import {
   asNativeFunction,
+  currentJobLimits,
   windowsJobHandle,
   windowsNativeFoundation,
   type KoffiBoundary,
@@ -15,6 +16,8 @@ const PROC_THREAD_ATTRIBUTE_JOB_LIST = 0x0002000d;
 const EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
 const CREATE_UNICODE_ENVIRONMENT = 0x00000400;
 const CREATE_NO_WINDOW = 0x08000000;
+const CREATE_BREAKAWAY_FROM_JOB = 0x01000000;
+const ERROR_ACCESS_DENIED = 5;
 const DETACHED_PROCESS = 0x00000008;
 const CREATE_NEW_PROCESS_GROUP = 0x00000200;
 const STARTF_USESHOWWINDOW = 0x00000001;
@@ -701,25 +704,34 @@ function launch(
       lpAttributeList: list,
     };
     const information: Record<string, unknown> = {};
-    const created = api.createProcess(
-      application,
-      Buffer.from(`${commandLine}\0`, "utf16le"),
-      null,
-      null,
-      1,
-      EXTENDED_STARTUPINFO_PRESENT |
-        CREATE_UNICODE_ENVIRONMENT |
-        (job === undefined
-          ? DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-          : hide
-            ? CREATE_NO_WINDOW
-            : 0),
-      environment,
-      win32.resolve(options.cwd),
-      startup,
-      information,
-    );
-    if (created === 0) throw startFailure(api.lastError());
+    const limits = job === undefined ? currentJobLimits() : undefined;
+    const create = (extraFlags: number) =>
+      api.createProcess(
+        application,
+        Buffer.from(`${commandLine}\0`, "utf16le"),
+        null,
+        null,
+        1,
+        extraFlags |
+          EXTENDED_STARTUPINFO_PRESENT |
+          CREATE_UNICODE_ENVIRONMENT |
+          (job === undefined
+            ? DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            : hide
+              ? CREATE_NO_WINDOW
+              : 0),
+        environment,
+        win32.resolve(options.cwd),
+        startup,
+        information,
+      );
+    const breakaway = limits?.breakaway ?? false;
+    if (create(breakaway ? CREATE_BREAKAWAY_FROM_JOB : 0) === 0) {
+      const error = api.lastError();
+      if (!breakaway || error !== ERROR_ACCESS_DENIED)
+        throw startFailure(error);
+      if (create(0) === 0) throw startFailure(api.lastError());
+    }
     const { hProcess, hThread, dwProcessId } = information;
     if (isHandle(hThread, size)) api.closeHandle(hThread);
     if (isHandle(hProcess, size) && typeof dwProcessId === "number") {
