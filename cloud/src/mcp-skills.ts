@@ -4,7 +4,7 @@ import type {
   SkillManifestFile,
 } from "../../src/ports/skill-resources.ts";
 import { acceptsIntentId } from "./mcp-idempotency.ts";
-import type { McpTool } from "./mcp-read.ts";
+import type { McpTool } from "./mcp-project.ts";
 
 export const SKILL_URI = "skill://forge/SKILL.md";
 export const REFERENCE_URI = "skill://forge/reference.md";

@@ -1,5 +1,5 @@
-import type { McpTool } from "./mcp-read.ts";
-import { fail } from "./issue-read.ts";
+import type { McpTool } from "./mcp-project.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
 
 const EXPLICIT_LEASE_OPS: ReadonlySet<string> = new Set([
   "issue.close",
@@ -43,8 +43,9 @@ export function requireLeaseGeneration(op: string, context: unknown): void {
   const given = isRecord(context) ? context.leaseGeneration : undefined;
   if (typeof given === "number" && Number.isSafeInteger(given) && given >= 1)
     return;
-  throw fail(
-    "CONTEXT_MISSING",
-    `${op} needs leaseGeneration, the generation your issue_claim returned; if you lost it, use issue_show to confirm the claim is still yours`,
-  );
+  throw new ForgeFailure({
+    code: "CONTEXT_MISSING",
+    message: `${op} needs leaseGeneration, the generation your issue_claim returned; if you lost it, use issue_show to confirm the claim is still yours`,
+    retry: "never",
+  });
 }

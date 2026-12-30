@@ -129,7 +129,7 @@ import {
 import { readIssue } from "./issue-read.ts";
 import { hosted } from "./hosted-registration.ts";
 import { feedbackBucketTake } from "./feedback-bucket.ts";
-import { feedbackBucketProject, isMcpOp, mcpProject } from "./mcp-read.ts";
+import { feedbackBucketProject, isMcpOp, mcpProject } from "./mcp-project.ts";
 import { REPORT_ROUTE, REPORT_UNTIL, renderIssue } from "./report-app.ts";
 import { appReply, appUnavailable } from "./report-http.ts";
 import {

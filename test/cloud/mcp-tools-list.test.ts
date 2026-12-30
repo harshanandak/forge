@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { clerkMcpRoute, type ClerkMcpPort } from "../../cloud/src/clerk-mcp.ts";
 import { READ_ONLY_TOOL_ANNOTATIONS } from "../../src/contract/mcp-annotations.ts";
-import type { McpTool } from "../../cloud/src/mcp-read.ts";
+import type { McpTool } from "../../cloud/src/mcp-project.ts";
 import {
   mcpRpc,
   type McpRun,

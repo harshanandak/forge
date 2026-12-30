@@ -12,7 +12,7 @@ import {
   MCP_TOOLS,
   PROJECT_PROPERTY,
   type McpTool,
-} from "./mcp-read.ts";
+} from "./mcp-project.ts";
 import { hostedSkill, SKILL_URI } from "./mcp-skills.ts";
 
 const TOOLS: readonly McpTool[] = [

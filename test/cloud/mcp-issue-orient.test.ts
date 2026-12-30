@@ -8,7 +8,7 @@ import {
   test,
 } from "bun:test";
 import { hostedMcpTools } from "../../cloud/src/clerk-mcp.ts";
-import type { McpTool } from "../../cloud/src/mcp-read.ts";
+import type { McpTool } from "../../cloud/src/mcp-project.ts";
 import { mcpRpc, type McpRun } from "../../cloud/src/mcp-rpc.ts";
 import { commentAuthorTrust } from "../../cloud/src/v3-author-trust.ts";
 import { writableStore } from "../../cloud/src/store.ts";

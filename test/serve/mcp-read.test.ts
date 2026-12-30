@@ -1,7 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { request as httpRequest } from "node:http";
-import { mcpCommandBody } from "../../cloud/src/mcp-read.ts";
+import { mcpCommandBody } from "../../cloud/src/mcp-project.ts";
 import { Project } from "../../cloud/src/project.ts";
 import {
   createV3Host,

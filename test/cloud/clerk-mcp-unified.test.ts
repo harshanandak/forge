@@ -10,7 +10,7 @@ import {
   LIST_PROJECTS_TOOL,
   MCP_TOOLS,
   PROJECT_PREFLIGHT_TOOL,
-} from "../../cloud/src/mcp-read.ts";
+} from "../../cloud/src/mcp-project.ts";
 import { createWorker } from "../../cloud/src/worker.ts";
 import { rsaFixture } from "./clerk-mcp.fixture.ts";
 import { guardFixture, probe } from "./v3-project.fixture.ts";

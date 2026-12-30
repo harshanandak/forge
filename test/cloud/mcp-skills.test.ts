@@ -11,7 +11,7 @@ import {
   MCP_TOOLS,
   PROJECT_PREFLIGHT_TOOL,
   type McpTool,
-} from "../../cloud/src/mcp-read.ts";
+} from "../../cloud/src/mcp-project.ts";
 import {
   HOSTED_SKILL_DESCRIPTION_MAX,
   HOSTED_SKILL_MAX_BYTES,

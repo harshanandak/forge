@@ -1,6 +1,6 @@
 import { READ_ONLY_TOOL_ANNOTATIONS } from "../../src/contract/mcp-annotations.ts";
 import type { CustomBlockTarget } from "../../src/hosted/families.ts";
-import type { McpTool } from "./mcp-read.ts";
+import type { McpTool } from "./mcp-project.ts";
 import type { McpRun, McpToolPolicy } from "./mcp-rpc.ts";
 
 export type ToolListProfile = "default" | "compact";
