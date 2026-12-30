@@ -6,7 +6,10 @@ import {
 import { createProcessPort } from "../../adapters/process/index.ts";
 import { windowsPrivateFiles } from "../../adapters/process/windows-acl.ts";
 import { hardenPrivatePaths } from "../../adapters/store-sqlite/private-acl.ts";
-import { privateFileGuard } from "../../adapters/store-sqlite/private-files.ts";
+import {
+  privateFileGuard,
+  requirePrivateEntry,
+} from "../../adapters/store-sqlite/private-files.ts";
 import { quoteArgument } from "../../adapters/node-runtime/catalog.ts";
 import { isIP } from "node:net";
 import { dirname, join, resolve } from "node:path";
@@ -414,54 +417,67 @@ const ACL_SUPERVISION = {
 const SERVE_HOME_ACL_FAILURE =
   "The Serve home folder could not be made private. Make sure the owner is the current account and that you can change permissions on the folder and its database files, then retry.";
 
+const SERVE_HOME_DATABASES = [
+  "serve-meta.sqlite",
+  "serve.lock.sqlite",
+] as const;
+
+const SQLITE_SIDE_SUFFIXES = ["-wal", "-shm", "-journal"] as const;
+
+function serveHomeDatabaseFiles(dataDir: string): string[] {
+  return SERVE_HOME_DATABASES.flatMap((name) => [
+    join(dataDir, name),
+    ...SQLITE_SIDE_SUFFIXES.map((suffix) => join(dataDir, name + suffix)),
+  ]);
+}
+
 async function secureServeUpHome(dataDir: string): Promise<void> {
   try {
     const native = windowsPrivateFiles();
     const created = !pathExists(dataDir);
     if (created) ensurePrivateDirectory(dataDir);
-    if (created || !pathExists(join(dataDir, "admin.token")))
-      privateFileGuard(native, { requireOwner: true }).directory(dataDir);
+    const tokenPath = join(dataDir, "admin.token");
+    const hasToken = !created && pathExists(tokenPath);
+    const protectDir = created || !hasToken;
+    requirePrivateEntry(native, dataDir, true, true);
+    const databaseFiles = serveHomeDatabaseFiles(dataDir).filter((file) =>
+      pathExists(file),
+    );
+    const checkedFiles = hasToken
+      ? [...databaseFiles, tokenPath]
+      : databaseFiles;
+    for (const file of checkedFiles)
+      requirePrivateEntry(native, file, false, true);
     const verify = privateFileGuard(native, {
       requireOwner: true,
       verifyOnly: true,
     });
+    if (!protectDir) verify.directory(dataDir);
+    if (hasToken) verify.file(tokenPath);
     const toHarden: string[] = [];
-    for (const file of [
-      join(dataDir, "serve-meta.sqlite"),
-      join(dataDir, "serve.lock.sqlite"),
-    ]) {
-      if (!pathExists(file)) continue;
+    for (const file of databaseFiles) {
       try {
         verify.file(file);
-      } catch (error) {
-        if (
-          !(error instanceof Error) ||
-          !error.message.startsWith("Private ACL verification failed for ") ||
-          !(error.cause instanceof Error) ||
-          !error.cause.message.startsWith("Private ACL refused: ")
-        )
-          throw error;
+      } catch {
         toHarden.push(file);
       }
     }
-    if (toHarden.length > 0) {
+    if (protectDir)
+      privateFileGuard(native, { requireOwner: true }).directory(dataDir);
+    if (toHarden.length > 0)
       await hardenPrivatePaths(
         toHarden,
         createProcessPort({ supervision: ACL_SUPERVISION }),
         process.env as Readonly<Record<string, string>>,
       );
-      for (const file of toHarden) verify.file(file);
-    }
+    verify.directory(dataDir);
+    for (const file of checkedFiles) verify.file(file);
   } catch {
     refuse("UNAVAILABLE", SERVE_HOME_ACL_FAILURE);
   }
 }
 
-const SERVE_HOME_FILES = [
-  "serve-meta.sqlite",
-  "serve.lock.sqlite",
-  "admin.token",
-] as const;
+const SERVE_HOME_FILES = [...SERVE_HOME_DATABASES, "admin.token"] as const;
 
 function requireServeHomeFolder(dataDir: string): void {
   if (!pathIsDirectory(dataDir)) return;

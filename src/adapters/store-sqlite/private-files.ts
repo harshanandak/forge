@@ -1,4 +1,4 @@
-import { lstatSync, type Stats } from "node:fs";
+import { lstatSync, type BigIntStats, type Stats } from "node:fs";
 import type { PrivateFiles } from "../../ports/private-files.ts";
 
 /** The Administrators group owns what an elevated user creates; it is the one other owner accepted. */
@@ -197,6 +197,40 @@ interface DeviceFolderGuard extends PrivateFileGuard {
   parent(path: string, childExists: boolean): string | undefined;
 }
 
+function refusePrivateAcl(path: string): never {
+  throw new Error(
+    `Private ACL refused: ${path}; remove unexpected ACL entries and grant only the current user full control before retrying`,
+  );
+}
+
+export function requirePrivateEntry(
+  native: PrivateFiles,
+  path: string,
+  directory: boolean,
+  requireOwner: boolean | "device" = false,
+): BigIntStats {
+  const info = lstatSync(path, { bigint: true });
+  if (
+    info.isSymbolicLink() ||
+    (directory ? !info.isDirectory() : !info.isFile()) ||
+    (!directory && info.nlink !== 1n)
+  )
+    refusePrivateAcl(path);
+  if (requireOwner) {
+    let owner: string | undefined;
+    try {
+      owner = native.owner(path);
+    } catch {
+      owner = undefined;
+    }
+    const group =
+      requireOwner === "device" ? native.defaultOwnerGroup : ADMINISTRATORS;
+    if (owner === undefined || (owner !== native.sid && owner !== group))
+      refusePrivateAcl(path);
+  }
+  return info;
+}
+
 /** Windows can change a DACL without changing stat times; always read it natively. */
 export function privateFileGuard(
   native: PrivateFiles,
@@ -206,33 +240,14 @@ export function privateFileGuard(
     readonly verifyOnly?: boolean;
   } = {},
 ): DeviceFolderGuard {
-  const fail = (path: string): never => {
-    throw new Error(
-      `Private ACL refused: ${path}; remove unexpected ACL entries and grant only the current user full control before retrying`,
-    );
-  };
+  const fail = refusePrivateAcl;
   function verify(path: string, directory: boolean, created = false): void {
-    const info = lstatSync(path, { bigint: true });
-    if (
-      info.isSymbolicLink() ||
-      (directory ? !info.isDirectory() : !info.isFile()) ||
-      (!directory && info.nlink !== 1n)
-    )
-      fail(path);
-    if (options.requireOwner) {
-      let owner: string | undefined;
-      try {
-        owner = native.owner(path);
-      } catch {
-        owner = undefined;
-      }
-      const group =
-        options.requireOwner === "device"
-          ? native.defaultOwnerGroup
-          : ADMINISTRATORS;
-      if (owner === undefined || (owner !== native.sid && owner !== group))
-        fail(path);
-    }
+    const info = requirePrivateEntry(
+      native,
+      path,
+      directory,
+      options.requireOwner ?? false,
+    );
     const entry = `(A;OICI;FA;;;${native.sid})`;
     const ownTrustees = [native.sid, ...(native.aliases ?? [])];
     const trustees = ownTrustees.join("|");
