@@ -40,14 +40,30 @@ function source(path: string) {
 
 type Counts = ReturnType<typeof blockImports>;
 function growth(actual: Counts, base: Counts) {
-  return Object.entries(actual).flatMap(([file, row]) =>
-    Object.entries(row)
-      .filter(([block, count]) => count > (base[file]?.[block] ?? 0))
-      .map(
-        ([block, count]) => file + " imports " + block + " " + count + " times",
-      ),
-  );
+  function totals(files: Counts) {
+    const counts = new Map<string, number>();
+    for (const row of Object.values(files))
+      for (const [block, count] of Object.entries(row))
+        counts.set(block, (counts.get(block) ?? 0) + count);
+    return counts;
+  }
+  const previous = totals(base);
+  return [...totals(actual)]
+    .filter(([block, count]) => count > (previous.get(block) ?? 0))
+    .map(([block, count]) => block + " imported " + count + " times");
 }
+
+test("moving an import preserves only its own block budget", async () => {
+  const files = [
+    { path: "src/assembly/a.ts", text: 'import "../blocks/check/a.ts";' },
+    { path: "src/registration.ts", text: 'import "./blocks/check/b.ts";' },
+  ];
+  const edges = await importEdges(files);
+  const base = blockImports(edges(files.slice(0, 1)));
+  expect(growth(blockImports(edges(files.slice(1))), base)).toEqual([]);
+  expect(growth(blockImports(edges(files)), base)).toHaveLength(1);
+  expect(growth(base, { old: { other: 1 } })).toHaveLength(1);
+}, 5000);
 
 function fixture(name: string) {
   return readFileSync(
