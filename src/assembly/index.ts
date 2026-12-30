@@ -48,7 +48,17 @@ import { yamlConfigCodec } from "../adapters/config-yaml/index.ts";
 import { compatibleConfig } from "../core/config/compatible.ts";
 import { describeConfigFormat } from "./config-format.ts";
 import { parsePointer } from "../core/config/pointer.ts";
-import { detectProject, createFolderFiles } from "../blocks/project/index.ts";
+import {
+  createPackageManagerPort as assembleManager,
+  type PackageManagerAdapterOptions,
+} from "../adapters/package-manager/index.ts";
+import {
+  detectProject,
+  createFolderFiles,
+  resolveNodePackageManager,
+  scriptArguments,
+  type ProjectFiles,
+} from "../blocks/project/index.ts";
 import type { DefaultLaneSnapshot } from "../blocks/work/lane-admission.ts";
 import {
   Catalog,
@@ -7050,4 +7060,18 @@ export function localCall(
       process.stdin.isTTY === true,
     ),
   };
+}
+
+export function createPackageManagerPort(
+  options: Omit<
+    PackageManagerAdapterOptions<ProjectFiles>,
+    "resolve" | "scriptArguments" | "files"
+  > & { readonly files?: (root: string) => ProjectFiles },
+): ReturnType<typeof assembleManager> {
+  return assembleManager({
+    ...options,
+    files: options.files ?? createFolderFiles,
+    resolve: resolveNodePackageManager,
+    scriptArguments,
+  });
 }

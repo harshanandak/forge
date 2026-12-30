@@ -1,5 +1,5 @@
 import { classify } from "../../core/classify/classify.ts";
-import { plainChildName } from "../../blocks/device/paths.ts";
+import { plainChildName } from "../../contract/file-names.ts";
 import type {
   DeviceChild,
   OpenDeviceFolder,

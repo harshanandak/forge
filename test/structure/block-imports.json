@@ -104,17 +104,8 @@
   "cloud/src/v3-store.ts": {
     "work": 1
   },
-  "src/adapters/fs/clone-files.ts": {
-    "device": 1
-  },
-  "src/adapters/fs/device-read-files.ts": {
-    "device": 1
-  },
   "src/adapters/http/index.ts": {
     "work": 1
-  },
-  "src/adapters/package-manager/index.ts": {
-    "project": 2
   },
   "src/assembly/agent-config/commands.ts": {
     "agent-config": 9,

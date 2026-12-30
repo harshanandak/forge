@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { createPackageManagerPort } from "../../../src/adapters/package-manager/index.ts";
+import { createPackageManagerPort } from "../../../src/assembly/index.ts";
 import { createMemoryFiles } from "../../../src/blocks/project/index.ts";
 import { fakeProcess } from "../process/fake-process.ts";
 

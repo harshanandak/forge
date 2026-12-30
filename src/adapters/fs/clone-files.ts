@@ -1,4 +1,4 @@
-import { plainChildName } from "../../blocks/device/paths.ts";
+import { plainChildName } from "../../contract/file-names.ts";
 import {
   fchmodSync,
   closeSync,

@@ -3,34 +3,38 @@
 // reading is the project block's Node detector, so what this adapter reports and what
 // `project.detect` shows can never disagree.
 import type { Unavailable } from "../../generated/types.ts";
-import {
-  createFolderFiles,
-  type ProjectFiles,
-} from "../../blocks/project/files.ts";
-import {
-  resolveNodePackageManager,
-  scriptArguments,
-} from "../../blocks/project/detect-node.ts";
 import type {
   DetectedPackageManager,
   PackageManagerPort,
 } from "../../ports/package-manager.ts";
 import type { ProcessPort, ProcessResult } from "../../ports/process.ts";
 
-export interface PackageManagerAdapterOptions {
+type Reader = { read(path: string): string | undefined };
+export interface PackageManagerAdapterOptions<Files extends Reader> {
   readonly process: ProcessPort;
   /** The environment the manager runs in. */
   readonly env: Readonly<Record<string, string>>;
   readonly maxOutputBytes: number;
-  /** How project files are read; defaults to the folder on disk. */
-  readonly files?: (projectRoot: string) => ProjectFiles;
+  readonly files: (root: string) => Files;
+  readonly resolve: (
+    files: Files,
+  ) =>
+    | DetectedPackageManager
+    | { kind: "conflict"; managers: Readonly<Record<string, string>> }
+    | { kind: "none"; reason: string }
+    | undefined;
+  readonly scriptArguments: (
+    manager: string,
+    script: string,
+    args: readonly string[],
+  ) => string[];
 }
 
 function unavailable(reason: string, remedy: string): Unavailable {
   return { kind: "unavailable", reason, remedy };
 }
 
-function declaredScripts(files: ProjectFiles): {
+function declaredScripts(files: Reader): {
   readonly scripts: Readonly<Record<string, string>>;
   readonly problem?: Unavailable;
 } {
@@ -69,13 +73,13 @@ function declaredScripts(files: ProjectFiles): {
   return { scripts };
 }
 
-export function createPackageManagerPort(
-  options: PackageManagerAdapterOptions,
+export function createPackageManagerPort<Files extends Reader>(
+  options: PackageManagerAdapterOptions<Files>,
 ): PackageManagerPort {
-  const filesOf = options.files ?? createFolderFiles;
+  const filesOf = options.files;
 
   function detect(projectRoot: string): DetectedPackageManager | Unavailable {
-    const resolution = resolveNodePackageManager(filesOf(projectRoot));
+    const resolution = options.resolve(filesOf(projectRoot));
     if (resolution === undefined) {
       return unavailable(
         "there is no package.json in this folder",
@@ -139,7 +143,7 @@ export function createPackageManagerPort(
       if (executable.kind === "unavailable") return executable;
       return options.process.run(
         executable,
-        scriptArguments(manager.name, script, args),
+        options.scriptArguments(manager.name, script, args),
         {
           cwd: projectRoot,
           env: options.env,
