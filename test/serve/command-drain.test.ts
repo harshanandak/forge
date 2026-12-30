@@ -422,6 +422,64 @@ test("discard requires confirmation only for uncertain delivery", async () => {
   expect((await edits(root, { discard: refused })).discarded).toBe(refused);
 }, 30000);
 
+test("sign-in changed keeps an attempting entry uncertain", async () => {
+  const { root, box, enqueue, run, now, expiresAt } = await fixture();
+  const ref = enqueue(undefined, "other");
+  box.attempt(ref, now, expiresAt);
+  await run();
+  expect(box.get(ref)).toMatchObject({
+    state: "blocked",
+    reason: "sign-in changed, check before sending again",
+    maybeSent: true,
+  });
+  await expect(edits(root, { discard: ref })).rejects.toThrow("--maybe-sent");
+  expect((await edits(root, { discard: ref, maybeSent: true })).discarded).toBe(
+    ref,
+  );
+}, 30000);
+
+test("sign-in changed leaves a waiting entry certain", async () => {
+  const { root, box, enqueue, run } = await fixture();
+  const ref = enqueue(undefined, "other");
+  await run();
+  expect(box.get(ref)).toMatchObject({
+    state: "blocked",
+    reason: "sign-in changed, check before sending again",
+  });
+  expect(box.get(ref)?.maybeSent).toBeUndefined();
+  expect((await edits(root, { discard: ref })).discarded).toBe(ref);
+}, 30000);
+
+test("epoch changed keeps an attempting entry uncertain", async () => {
+  const { root, box, enqueue, run, control, now, expiresAt } = await fixture();
+  const ref = enqueue();
+  box.attempt(ref, now, expiresAt);
+  control.restore = true;
+  expect((await run()).state).toBe("epoch_changed");
+  expect(box.get(ref)).toMatchObject({
+    state: "blocked",
+    reason: "Home was restored, check it before sending again",
+    maybeSent: true,
+  });
+  await expect(edits(root, { discard: ref })).rejects.toThrow("--maybe-sent");
+  expect((await edits(root, { discard: ref, maybeSent: true })).discarded).toBe(
+    ref,
+  );
+}, 30000);
+
+test("epoch changed leaves a waiting entry certain", async () => {
+  const { root, box, enqueue, run, control } = await fixture();
+  const ref = enqueue();
+  control.restore = true;
+  expect((await run()).state).toBe("epoch_changed");
+  expect(box.get(ref)).toMatchObject({
+    state: "blocked",
+    reason: "Home was restored, check it before sending again",
+  });
+  expect(box.get(ref)?.maybeSent).toBeUndefined();
+  expect((await edits(root, { discard: ref })).discarded).toBe(ref);
+}, 30000);
+
 test("send shows Home receipts when local recording fails", async () => {
   const { root, box, enqueue, run } = await fixture();
   const first = enqueue(),
