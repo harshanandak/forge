@@ -1,0 +1,7 @@
+import { value } from "../blocks/static/index.ts";
+import type { Type } from "../blocks/types/index.ts";
+import schema from "../../blocks/json/schema.json" with { type: "json" };
+await import("../blocks/dynamic/index.ts");
+await import("../blocks/dynamic/index.ts");
+new URL("../blocks/asset/data.json", import.meta.url);
+import { hidden } from "../shared/index.ts";

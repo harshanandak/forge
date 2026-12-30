@@ -1,7 +1,9 @@
 import { builtinModules, isBuiltin } from "node:module";
 import { posix } from "node:path";
 import { FILESYSTEM_OWNERS } from "./filesystem-owners.ts";
-import { maskSource } from "./platform.ts";
+import * as ts from "typescript/unstable/ast";
+import { parseFiles } from "./syntax.ts";
+import { maskSource, moduleReference } from "./platform.ts";
 import type { SourceFile, Violation } from "./repo.ts";
 import { CODE_FILE, DETECTOR_MODULE, isTestFile } from "./repo.ts";
 import { findWords } from "./words.ts";
@@ -658,4 +660,107 @@ export function findToolchainNames(files: readonly SourceFile[]): Violation[] {
     (term) =>
       `shipped code names "${term}"; our toolchain is not the user's, so only adapters and detectors may`,
   );
+}
+
+type Edge = { target: string; forwarded: boolean };
+const guarded = /^(src\/(core|surface|ports|assembly|adapters)|cloud\/src)\//;
+
+function localAsset(file: string, expression: string) {
+  return (
+    /^`\.\.\/(?:\.\.\/bin|adapters\/store-sqlite)\/[\w-]+\.\$\{extension\}`$/.test(
+      expression,
+    ) ||
+    expression === '"../../bin/forge." + ext' ||
+    expression === "`../core/config/schemas/${name}`" ||
+    (file === "src/assembly/report-debug.ts" &&
+      (expression === "`../${module}`" ||
+        expression.startsWith("`../../../src/${module.replace(")))
+  );
+}
+
+export async function importEdges(files: readonly SourceFile[]) {
+  const parsed = new Map<SourceFile, Edge[]>();
+  const unreadable = new Map<SourceFile, string>();
+  await parseFiles(files, (file, source) => {
+    const refs: Edge[] = [];
+    parsed.set(file, refs);
+    function visit(node: ts.Node): void {
+      const url =
+        ts.isNewExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === "URL";
+      const arg = url ? node.arguments?.[0] : moduleReference(node);
+      if (arg && ts.isStringLiteralLikeNode(arg)) {
+        const path = arg.text.replaceAll("\\", "/").split(/[?#]/)[0]!;
+        const target = path.startsWith(".")
+          ? posix.join(posix.dirname(file.path), path)
+          : posix.normalize(path);
+        refs.push({ target, forwarded: ts.isExportDeclaration(node) });
+      } else if (arg && guarded.test(file.path)) {
+        const expression = arg.getText(source).trim();
+        const sqlite =
+          expression === "specifier" &&
+          /const specifier = "bun:sqlite";\s*const runtime = \(await import\($/.test(
+            file.text.slice(0, arg.pos),
+          ) &&
+          file.path === "src/adapters/store-sqlite/index.ts";
+        const asset =
+          url &&
+          (node.arguments?.[1]?.getText(source).trim() !== "import.meta.url" ||
+            localAsset(file.path, expression));
+        const generic =
+          url &&
+          ((file.path === "src/assembly/capture.ts" && expression === "path") ||
+            (file.path === "src/assembly/first-party.ts" &&
+              expression ===
+                'import.meta.url.endsWith(".ts") ? "../../" : "../../../"'));
+        if (!sqlite && !asset && !generic)
+          unreadable.set(
+            file,
+            file.path + " has an unreadable loader target " + expression,
+          );
+      }
+      node.forEachChild(visit);
+    }
+    visit(source);
+  });
+  return (inputs: readonly SourceFile[]) => {
+    const edges = new Map<string, Edge[]>();
+    for (const file of inputs) {
+      const error = unreadable.get(file);
+      if (error) throw new Error(error);
+      edges.set(file.path, parsed.get(file)!);
+    }
+    return edges;
+  };
+}
+
+export function blockImports(edges: ReadonlyMap<string, Edge[]>) {
+  const counts: Record<string, Record<string, number>> = {};
+  for (const [file, refs] of edges) {
+    if (!guarded.test(file)) continue;
+    function follow(target: string, seen: Set<string>): void {
+      const block = /^(?:src\/)?blocks\/([^/]+)(?:\/|$)/.exec(target)?.[1];
+      if (
+        block &&
+        !/^(?:src\/)?blocks\/(?:checked|packed)\.json$/.test(target)
+      ) {
+        const row = (counts[file] ??= Object.create(null));
+        row[block] = (row[block] ?? 0) + 1;
+        return;
+      }
+      const key = [
+        target,
+        target.replace(/\.js$/, ".ts"),
+        target + ".ts",
+        target + "/index.ts",
+      ].find((path) => edges.has(path));
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      for (const ref of edges.get(key)!)
+        if (ref.forwarded) follow(ref.target, seen);
+    }
+    for (const ref of refs) follow(ref.target, new Set());
+  }
+  return counts;
 }
