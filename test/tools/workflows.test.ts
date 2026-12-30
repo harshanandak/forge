@@ -52,7 +52,7 @@ test("preflight skips filtered tests after a failed build", () => {
     (line) => lines.push(line),
   );
   expect(code).toBe(1);
-  expect(ran).toEqual(["typecheck", "lint", "format", "build"]);
+  expect(ran).toEqual(["typecheck", "lint", "format", "error codes", "build"]);
   expect(lines.slice(-2)).toEqual([
     "preflight FAIL: build; do not push",
     "preflight INCOMPLETE: filtered tests did not run",
@@ -84,7 +84,11 @@ test("preflight keeps the steps of a full or filtered run", () => {
       .slice(3)
       .map(({ name }) => name);
   expect(names(["--all"])).toEqual(["all tests"]);
-  expect(names(["--filter", "x"])).toEqual(["build", "filtered tests"]);
+  expect(names(["--filter", "x"])).toEqual([
+    "error codes",
+    "build",
+    "filtered tests",
+  ]);
 });
 
 test("preflight reports a step that never ran as incomplete", () => {

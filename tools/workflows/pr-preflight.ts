@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { bunRevision } from "../bun-builtin.ts";
 import lintVersion from "../bun-lint-version.json" with { type: "json" };
-import { sourceScans } from "./source-scans.ts";
+import { errorRetryTest, sourceScans } from "./source-scans.ts";
 
 const USAGE =
   "usage: bun tools/workflows/pr-preflight.ts [--affected | --all | --filter <pattern>]";
@@ -41,6 +41,7 @@ export function preflightSteps(
     });
   } else if (values.filter !== undefined) {
     steps.push(
+      { name: "error codes", args: ["test", errorRetryTest] },
       { name: "build", args: ["run", "build"], requiresPass: true },
       {
         name: "filtered tests",
