@@ -172,3 +172,107 @@ test("an injected clock expires a search page exactly when verification changes 
   await call("memory.add", check);
   expect(await call("memory.show", { id })).not.toHaveProperty("note.age");
 });
+
+function sharedNotes() {
+  const entry = loadEntry("memory");
+  const device = memoryState();
+  const state = Object.assign(device, {
+    namespaceRevision: () => device.counts.putMany,
+  });
+  const identity = { id: "abcdef0123456789", name: "shared" };
+  const original = {
+    text: "quartz old",
+    scope: "general",
+    tags: [],
+    links: [],
+    previous: [],
+    changedAt: "2020-01-01T00:00:00.000Z",
+  };
+  const restore = (patch: object) => {
+    const project = memoryState();
+    for (const [i, note] of [
+      { ...original, ...patch },
+      ...["two", "three"].map((text) => ({
+        ...original,
+        text: "quartz " + text,
+        changedAt: "2030-01-01T00:00:00.000Z",
+      })),
+    ].entries())
+      project.put("note/00000000" + (i + 1), note, { expectRevision: 0 });
+    return { identity, state: project };
+  };
+  let store = restore({});
+  const call = (op: string, input: object, inProject = true) =>
+    entry[op]!({
+      input,
+      services: {
+        state,
+        now: () => Date.UTC(2030, 0, 2),
+        levels: {
+          ...device,
+          inProject,
+          deviceVerification: true,
+          project: () => Promise.resolve(store),
+          peer: () => Promise.resolve({ status: "found", ...store }),
+        },
+      },
+    });
+  const id = "project/" + identity.id + "/note-1";
+  const search = async (inside: boolean, extra: object = {}) =>
+    (await call(
+      "memory.search",
+      { query: "quartz", level: "project", projects: [identity.id], ...extra },
+      inside,
+    )) as { hits: { id: string }[]; next: string };
+  return {
+    id,
+    search,
+    device,
+    replace: (patch: object) => {
+      store = restore(patch);
+    },
+    verify: () => call("memory.add", { id, verify: true, expectRevision: 1 }),
+    exportNotes: () => call("memory.export", { level: "project" }),
+  };
+}
+
+test("restoring different text or scope at the checked revision drops the device date", async () => {
+  const h = sharedNotes();
+  await h.verify();
+  expect((await h.search(true)).hits.map((hit) => hit.id)).toContain(h.id);
+  for (const patch of [{ text: "quartz replacement" }, { scope: "other" }]) {
+    h.replace(patch);
+    expect((await h.search(true)).hits.map((hit) => hit.id)).not.toContain(
+      h.id,
+    );
+    expect(JSON.stringify(await h.exportNotes())).not.toContain(
+      "last_verified_at",
+    );
+  }
+  h.replace({});
+  h.device.put(
+    "verified/project/abcdef0123456789/000000001",
+    { revision: 1, last_verified_at: Date.UTC(2030, 0, 2) },
+    { expectRevision: 1 },
+  );
+  expect((await h.search(true)).hits.map((hit) => hit.id)).not.toContain(h.id);
+});
+
+test("named projects use the same device checks inside and outside the project", async () => {
+  const h = sharedNotes();
+  await h.verify();
+  expect((await h.search(false)).hits.map((hit) => hit.id)).toContain(h.id);
+  const { next } = await h.search(true, { limit: 1 });
+  expect(next).toBeDefined();
+  await h.search(false, { cursor: next });
+});
+
+test("a named project cursor expires when a device check changes rank", async () => {
+  const h = sharedNotes();
+  const { next } = await h.search(false, { limit: 1 });
+  expect(next).toBeDefined();
+  await h.verify();
+  await expect(h.search(false, { cursor: next })).rejects.toThrow(
+    /different search/,
+  );
+});

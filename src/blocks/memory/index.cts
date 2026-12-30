@@ -275,7 +275,7 @@ interface Source {
   readonly origin: Origin;
   /** The id prefix: device, or project/<project id>. */
   readonly prefix: string;
-  readonly device?: ExtendedStateClient;
+  readonly device?: Pick<Services, "state" | "crypto">;
   readonly state: ExtendedStateClient;
   readonly readOnly: boolean;
 }
@@ -791,6 +791,7 @@ function deviceSource(state: ExtendedStateClient): Source {
   };
 }
 function projectSource(
+  device: Services,
   identity: ProjectIdentity,
   state: ExtendedStateClient,
   readOnly: boolean,
@@ -802,6 +803,7 @@ function projectSource(
       project: { id: identity.id, name: identity.name },
     },
     prefix: `project/${identity.id}`,
+    device,
     state,
     readOnly,
   };
@@ -812,12 +814,7 @@ async function ownProject(
   options?: ProjectStoreOptions,
 ): Promise<Source | undefined> {
   const own = await services.levels.project(options);
-  return (
-    own && {
-      ...projectSource(own.identity, own.state, false),
-      device: services.state,
-    }
-  );
+  return own && projectSource(services, own.identity, own.state, false);
 }
 type Unreached =
   | { readonly ref: string; readonly status: "not_found" }
@@ -840,7 +837,7 @@ async function pulled(
   const found: PeerLookup = await services.levels.peer(ref, false, idOnly);
   switch (found.status) {
     case "found":
-      return projectSource(found.identity, found.state, true);
+      return projectSource(services, found.identity, found.state, true);
     case "not_found":
       return { ref, status: "not_found" };
     case "unavailable":
@@ -1589,17 +1586,25 @@ interface Fact {
 
 const dayMs = 86_400_000;
 
+function verificationDigest(crypto: Services["crypto"], record: StateRecord) {
+  const { text, scope } = record.value as NoteValue;
+  return crypto.sha256(JSON.stringify([text, scope]));
+}
+
 function verificationTime(
   state: ExtendedStateClient,
   key: string,
   record: StateRecord,
+  crypto?: Services["crypto"],
 ) {
   const mark = state.count(key)
     ? (state.get(key)?.value as
-        { revision: number; last_verified_at: number } | undefined)
+        | { revision: number; last_verified_at: number; digest?: string }
+        | undefined)
     : undefined;
   return mark?.revision === record.revision &&
-    Number.isFinite(mark.last_verified_at)
+    Number.isFinite(mark.last_verified_at) &&
+    (!crypto || mark.digest === verificationDigest(crypto, record))
     ? mark.last_verified_at
     : undefined;
 }
@@ -1613,9 +1618,10 @@ function verifiedAt(source: Source, number: number, record: StateRecord) {
   const device =
     source.device &&
     verificationTime(
-      source.device,
+      source.device.state,
       numberKey(`verified/${source.prefix}/`, number),
       record,
+      source.device.crypto,
     );
   return device === undefined ? local : Math.max(local ?? device, device);
 }
@@ -3078,6 +3084,9 @@ module.exports = {
               key: mark,
               value: {
                 revision: existing.revision,
+                ...(device
+                  ? { digest: verificationDigest(services.crypto, existing) }
+                  : {}),
                 last_verified_at: services.now?.() ?? Date.now(),
               },
               expectRevision: marks.get(mark)?.revision ?? 0,
@@ -3560,9 +3569,11 @@ module.exports = {
             input.scope ?? null,
             input.tag ?? null,
             input.trust ?? null,
-            ...(own?.device?.count(`verified/${own.prefix}/`) &&
-            input.level === "project"
-              ? [own.device.namespaceRevision?.()]
+            ...(input.level === "project" &&
+            covered.some(({ prefix }) =>
+              services.state.count(`verified/${prefix}/`),
+            )
+              ? [services.state.namespaceRevision?.()]
               : []),
             ...covered.map(({ prefix, state }) =>
               state.namespaceRevision === undefined
