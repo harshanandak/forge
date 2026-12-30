@@ -75,10 +75,60 @@ const windowsPaths = [
   "test/blocks/l7-work/lane-close.integration.test.ts",
   "test/blocks/l7-work/lane-repository-fixture.ts",
   "test/blocks/l7-work/lane-start-fixture.ts",
+  "cloud/src/mirror",
+  "cloud/src/safe-log.ts",
+  "cloud/src/v3-binding.ts",
+  "cloud/src/worker.ts",
+  "field-reports/migrations",
+  "src/assembly/board/serve.ts",
+  "src/assembly/report-sharing.ts",
+  "src/contract/scope-binding.ts",
+  "src/core/team-policy",
+  "templates/delivery/harness/guard-rules.mjs",
+  "templates/delivery/harness/memory-start.mjs",
+  "templates/delivery/skills/forge-build/done-claim.mjs",
+  "templates/delivery/skills/forge-review/list-threads.mjs",
+  "templates/delivery/skills/forge-review/reply-and-resolve.mjs",
+  "test/adapters/assembly-providers/cloud-device-files.test.ts",
+  "test/adapters/assembly-providers/device-folder-parent.test.ts",
+  "test/adapters/l4-config/private-create.integration.test.ts",
+  "test/adapters/secret-provider/os-store.test.ts",
+  "test/assembly/agent-config/routing-repair.integration.test.ts",
+  "test/assembly/agent-config/sync.integration.test.ts",
+  "test/assembly/block-source-root.integration.test.ts",
+  "test/assembly/doctor.integration.test.ts",
+  "test/assembly/doctor.test.ts",
+  "test/assembly/report-batch.integration.test.ts",
+  "test/assembly/sqlite-acl.integration.test.ts",
+  "test/assembly/state-acl-cli.integration.test.ts",
+  "test/assembly/tool-answer.test.ts",
+  "test/cloud/prepare-tracker-input.integration.test.ts",
+  "test/surface/example-quoting.integration.test.ts",
+  "test/tools/cleanup-attribution.integration.test.ts",
+  "test/tools/cli-speed.integration.test.ts",
+  "test/tools/internal-canary/run.integration.test.ts",
+  "test/tools/lane-run-claude.integration.test.ts",
+  "test/tools/lane-run-detach.integration.test.ts",
+  "tools/check-admit.ts",
+  "tools/check-block-package.ts",
+  "tools/checks",
+  "tools/ci-compare.ts",
+  "tools/cloud-to-local-delta.ts",
+  "tools/digest.ts",
+  "tools/e2e",
+  "tools/lane-run.ts",
+  "tools/lane-tier.ts",
+  "tools/lane.ts",
+  "tools/prepare-tracker-input.ts",
+  "tools/run-command.ts",
+  "tools/test-changed.ts",
+  "tools/workflows/ci-drain.ts",
+  "tools/workflows/help-fingerprints.ts",
+  "tools/workflows/pr-preflight.ts",
 ];
 
 const platform =
-  /(?:^|[/.-])(?:windows|win32|powershell|spawn|bound-lane|process|package-manager|vcs-git|node-runtime|daemon|launcher|launch|private-files)(?:[/.-]|$)/;
+  /(?:^|[/.-])(?:owner-policy|windows|win32|powershell|spawn|bound-lane|process|package-manager|vcs-git|node-runtime|daemon|launcher|launch|private-files)(?:[/.-]|$)/;
 const storage =
   /(?:^|[/.-])(?:sqlite|stores?|storage|state|migrations?|migrate|backup|restore|memory|streams?|outbox|wal|checkpoint|replica|journal|sync|portable|v3-import|v3-export)(?:[/.-]|$)/;
 const security =
@@ -86,7 +136,7 @@ const security =
 const cloudStorage =
   /^cloud\/src\/(?:command-rate-limit|dump|evidence-receipts|feedback-bucket|format-guard|issue-index|issue-receipts|lane-approval|project|serve-approvals|serve-bridge|v3-approvals|v3-hold|v3-maintenance|v3-promote|v3-publisher)\./;
 function namedRisk(path: string): boolean {
-  if (!/^(?:src|cloud|test|tools)\//.test(path)) return false;
+  if (!/^(?:src|cloud|test|tools|team|templates)\//.test(path)) return false;
   if (platform.test(path)) return true;
   if (path.startsWith("test/")) return false;
   return (

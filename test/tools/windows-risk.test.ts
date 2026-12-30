@@ -9,6 +9,23 @@ const all = { ...windows, comment_guard: true };
 
 test.each([
   ["src/index.ts", none],
+  ["src/assembly/owner-policy.ts", windows],
+  ["test/surface/owner-policy.test.ts", windows],
+  ["test/tools/lane-run-claude.integration.test.ts", windows],
+  ["tools/lane-run.ts", windows],
+  ["tools/run-command.ts", windows],
+  ["tools/lane.ts", windows],
+  ["tools/cloud-to-local-delta.ts", windows],
+  ["templates/delivery/harness/guard-rules.mjs", windows],
+  ["src/core/team-policy/index.ts", windows],
+  ["src/assembly/board/serve.ts", windows],
+  ["cloud/src/mirror/index.ts", windows],
+  ["team/identity.ts", windows],
+  ["team/migrations.ts", windows],
+  ["field-reports/migrations/001.sql", windows],
+  ["cloud/src/v3-binding.ts", windows],
+  ["src/contract/scope-binding.ts", windows],
+
   ["src/assembly/index.ts", none],
   ["src/assembly/report-batch.ts", none],
   ["src/assembly/doc-coverage.ts", none],

@@ -1,3 +1,4 @@
+import { ownerPolicy } from "./owner-policy.ts";
 import { boardText } from "./board-text.ts";
 import {
   deviceRootOverride,
@@ -37,9 +38,6 @@ import { isDeepStrictEqual } from "node:util";
 import { pathRecord, nodeConfigFiles } from "../adapters/fs/index.ts";
 import { lockDirectory } from "../adapters/fs/clone-files.ts";
 import {
-  inspect as inspectPolicy,
-  readPrivateText,
-  untrustedFileReason,
   writePrivateTextAtomic,
   writePrivateTextIfAbsent,
 } from "../adapters/fs/durable-io.ts";
@@ -240,7 +238,6 @@ import {
   approvedAdmissions,
   requestBoundTo,
   requestSpent,
-  unattendedOps,
   memoryOwnerAsk,
   memoryOwnerClaim,
   memoryOwnerDisplayAsk,
@@ -6851,50 +6848,7 @@ export function localContext(
 export function localSession(fallback: string): string {
   return sessionIdentity(process.env, fallback);
 }
-async function verifyWindowsPolicy(root: string, path: string) {
-  const { windowsPrivateFiles } =
-    await import("../adapters/process/windows-acl.ts");
-  const { privateFileGuard } =
-    await import("../adapters/store-sqlite/private-files.ts");
-  const guard = privateFileGuard(windowsPrivateFiles(), {
-    requireOwner: "device",
-    verifyOnly: true,
-  });
-  guard.directory(root);
-  guard.file(path);
-}
-/** owner.json grants authority, so a file anyone else could have written is ignored whole. */
-export async function ownerPolicy(
-  deviceRoot: string,
-  verify:
-    | ((root: string, path: string) => void | Promise<void>)
-    | undefined = process.platform === "win32"
-    ? verifyWindowsPolicy
-    : undefined,
-): Promise<ReturnType<typeof unattendedOps>> {
-  const path = join(deviceRoot, "owner.json");
-  let reason = untrustedFileReason(path);
-  if (verify) {
-    try {
-      const held = inspectPolicy(path);
-      if (!held) return unattendedOps(undefined);
-      await verify(deviceRoot, path);
-      return unattendedOps(readPrivateText(deviceRoot, path, 65536, held));
-    } catch {
-      reason = "could not verify private file access";
-    }
-  }
-  if (reason !== undefined)
-    return {
-      ops: new Set(),
-      problem: `owner.json was ignored: ${reason}. Write it again with forge owner policy.`,
-    };
-  try {
-    return unattendedOps(readFileSync(path, "utf8"));
-  } catch {
-    return unattendedOps(undefined);
-  }
-}
+export { ownerPolicy };
 let promptBusy = false;
 const promptQueue: Array<() => void> = [];
 function releasePrompt(): void {
