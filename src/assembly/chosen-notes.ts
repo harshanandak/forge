@@ -11,19 +11,11 @@ import { isIntentRequest } from "../contract/retry-key.ts";
 import { grantCommand } from "./grant-command.ts";
 import { memoryProblem } from "./memory-secrets.ts";
 
-export function chosenNotes(
+function noteInput(
   catalog: Catalog,
   request: InvocationRequest,
-  read: (key: string) => TrustRecord | undefined,
-  scope: () => string,
   revision: string,
-):
-  | {
-      trust: TrustStore;
-      request: InvocationRequest;
-      answer(reply: ResultEnvelope): ResultEnvelope;
-    }
-  | undefined {
+) {
   const { input } = request;
   if (!isObject(input) || input.level !== "project") return;
   const { operation, block } = catalog.resolve(request.op);
@@ -58,6 +50,19 @@ export function chosenNotes(
   const problem = memoryProblem({ text: input[key] });
   if (problem) refuse("INPUT_INVALID", problem);
   const repair = `forge config apply --input '${JSON.stringify({ expectRevision: revision, patch: [{ op: "remove", path: "/blocks/" + operation.instance + "/config/projectNotes" }] })}'`;
+  return { input, operation, block, add, id, key, limit, repair };
+}
+
+export function notesProblem(catalog: Catalog, id: string): string {
+  try {
+    notesProvider(catalog, id);
+    return "";
+  } catch (error) {
+    return error instanceof Error ? error.message : "Invalid notes provider";
+  }
+}
+
+function notesProvider(catalog: Catalog, id: string, add = true, repair = "") {
   const entries = catalog
     .list()
     .map((op) => ({ op, ...catalog.resolve(op) }))
@@ -101,6 +106,27 @@ export function chosenNotes(
       `${id} must offer only add and search using only forge.device-project-state@1 and ${write} on add.`,
       { repair },
     );
+  return { captured, noun, write, selected };
+}
+
+export function chosenNotes(
+  catalog: Catalog,
+  request: InvocationRequest,
+  read: (key: string) => TrustRecord | undefined,
+  scope: () => string,
+  revision: string,
+):
+  | {
+      trust: TrustStore;
+      request: InvocationRequest;
+      answer(reply: ResultEnvelope): ResultEnvelope;
+    }
+  | undefined {
+  const parsed = noteInput(catalog, request, revision);
+  if (!parsed) return;
+  const { input, operation, block, add, id, key, limit, repair } = parsed;
+  const provider = notesProvider(catalog, id, add, repair);
+  const { captured, noun, write, selected } = provider;
   const approvedScope = scope();
   const approved = () => {
     const record = read(captured);

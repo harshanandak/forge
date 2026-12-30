@@ -1,7 +1,7 @@
 import { isAbsolute, relative, resolve, sep, win32 } from "node:path";
 import { realpath } from "../adapters/fs/index.ts";
 import { localForgeCommand } from "../adapters/node-runtime/catalog.ts";
-import { grantCommand } from "./grant-command.ts";
+import { grantCommands } from "./grant-command.ts";
 import { renamedOperation } from "../contract/mcp.ts";
 import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
 import type { CapturedBlock } from "../core/catalog/index.ts";
@@ -52,10 +52,11 @@ export interface ReconcileResult {
   readonly blocks: readonly ReconcileBlockResult[];
 }
 
+type ReportTrust = TrustRecord & { notes?: boolean | string };
 export type ReadTrust = (
   digest: string,
 ) =>
-  | (TrustRecord & { routingRequired?: boolean; deviceOnly?: boolean })
+  | (ReportTrust & { routingRequired?: boolean; deviceOnly?: boolean })
   | undefined;
 
 export interface ReconcileInput {
@@ -134,6 +135,13 @@ export function deviceApproval(
   readonly deviceOnly: boolean;
 } {
   const record = readTrust(digest);
+  if (record?.notes !== undefined)
+    return {
+      admitted: record.admitted && typeof record.notes === "boolean",
+      routingRequired: false,
+      deviceOnly: false,
+      missingEffects: record.notes ? [] : ["project-notes:write"],
+    };
   return {
     admitted: record?.admitted === true,
     routingRequired: record?.routingRequired === true,
@@ -177,7 +185,7 @@ export function approvalCommands(
 ): string[] {
   return [
     ...(admitted ? [] : [localForgeCommand(["block", "admit", digest])]),
-    ...(effects.length > 0 ? [grantCommand(digest, effects)] : []),
+    ...(effects.length > 0 ? grantCommands(digest, effects) : []),
   ];
 }
 
@@ -196,6 +204,8 @@ export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
     const source = relativeSource(input.root, instance.source);
     const captured = input.captured.get(name);
     if (captured !== undefined) {
+      const notes = input.readTrust(captured.digest)?.notes;
+      const reason = typeof notes === "string" ? notes : undefined;
       const { admitted, missingEffects } = deviceApproval(
         input.readTrust,
         captured.digest,
@@ -207,6 +217,7 @@ export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
           .filter(([declaredOp]) => !blocked.includes(declaredOp))
           .flatMap(([, operation]) => operation.effects),
       );
+      usable.add("project-notes:write");
       const grantable = missingEffects.filter((effect) => usable.has(effect));
       const status: ReconcileStatus = !admitted
         ? "admission_required"
@@ -215,7 +226,9 @@ export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
           : blocked.length > 0
             ? "cloud_unsupported"
             : "ready";
-      const next = approvalCommands(captured.digest, admitted, grantable);
+      const next = reason
+        ? []
+        : approvalCommands(captured.digest, admitted, grantable);
       const admittedBefore =
         next.length > 0 ? earlierAdmissions(captured, input) : [];
       blocks.push({
@@ -225,6 +238,7 @@ export function reconcileBlocks(input: ReconcileInput): ReconcileResult {
         source,
         digest: captured.digest,
         status,
+        ...(reason && { status: "invalid" as const, reason }),
         missingEffects,
         ...(admittedBefore.length > 0 && { admittedBefore }),
         next,

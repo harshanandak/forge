@@ -117,11 +117,24 @@ test("chosen project notes stay private across switches, transports, projects an
     expect(builtin.ok).toBe(true);
     configure();
     await approve(false);
+    expect(await call("block.reconcile", {})).toMatchObject({
+      result: {
+        blocks: [
+          {
+            status: "grants_required",
+            missingEffects: ["project-notes:write"],
+          },
+        ],
+      },
+    });
     expect(await call("memory.add", add)).toMatchObject({
       ok: false,
       error: { code: "APPROVAL_REQUIRED" },
     });
     await approve();
+    expect(await call("block.reconcile", {})).toMatchObject({
+      result: { ready: true },
+    });
     expect(
       await call("memory.add", { ...add, text: "ghp_" + "A".repeat(36) }),
     ).toMatchObject({ ok: false, error: { code: "INPUT_INVALID" } });
@@ -211,6 +224,9 @@ test("chosen project notes stay private across switches, transports, projects an
     appendFileSync(join(root, "journal/index.cjs"), " ");
     expect((await search()).ok).toBe(false);
     journal(root, true);
+    expect(await call("block.reconcile", {})).toMatchObject({
+      result: { blocks: [{ status: "invalid" }] },
+    });
     await approve();
     expect(await search()).toMatchObject({
       ok: false,

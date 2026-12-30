@@ -1,4 +1,7 @@
-import { grantCommand } from "../../../src/assembly/grant-command.ts";
+import {
+  grantCommand,
+  grantCommands,
+} from "../../../src/assembly/grant-command.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { promisify } from "node:util";
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -2296,7 +2299,7 @@ test("routing reports require project approval after a legacy file grant", async
   const result = (await recordingBlock(f).read("reports")) as unknown as {
     digest: string;
   };
-  const next = [routingCommand(result.digest)];
+  const next = grantCommands(result.digest, ["files:read"]);
   const check = f.cli(["setup", "check", "--json"]).envelope.result;
   expect(validateWithSchema(checkOutput, check)).toEqual([]);
   expect({
@@ -2367,7 +2370,7 @@ for (const mode of ["notes-question", "notes-agent"]) {
     if (mode === "notes-agent") {
       expect(result).toMatchObject({
         code: "APPROVAL_REQUIRED",
-        repair: `npx forge config grant --digest ${digest} --effects '["project-notes:write"]'`,
+        repair: grantCommand(digest, ["project-notes:write"]),
       });
     } else {
       expect(result).toHaveProperty(

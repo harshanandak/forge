@@ -32,8 +32,10 @@ export function journal(root: string, extra = false) {
         : []),
     ],
     operations: {
-      "journal.add": operation(["journal:write"]),
-      "journal.search": operation([]),
+      "journal.add": operation(
+        extra ? ["journal:write", "files:read"] : ["journal:write"],
+      ),
+      "journal.search": operation(extra ? ["files:read"] : []),
     },
   });
   json("schema.json", { type: "object" });

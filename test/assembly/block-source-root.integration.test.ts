@@ -1,4 +1,7 @@
-import { grantCommand } from "../../src/assembly/grant-command.ts";
+import {
+  grantCommand,
+  grantCommands,
+} from "../../src/assembly/grant-command.ts";
 import { relay } from "../fixtures/owner-approval.ts";
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
@@ -20,6 +23,58 @@ import { reportFixture } from "../blocks/report/fixtures.ts";
 import { publishAs } from "../support/shipped-blocks.ts";
 
 setDefaultTimeout(30_000);
+
+test("grant repairs fit the error schema for full operations and blocks", () => {
+  const commands = grantCommands("sha256:" + "a".repeat(64), ["files:read"]);
+  expect(commands).toHaveLength(2);
+  expect(commands[0]).not.toBe(commands[1]);
+  for (const command of commands)
+    expect(command).toMatch(/^npx forge config grant [^\n]+$/);
+  const effects = Array.from(
+    { length: 128 * 16 },
+    (_, i) => "external:" + String(i).padStart(55, "a"),
+  );
+  for (const count of [16, effects.length]) {
+    const repair = grantCommand(
+      "sha256:" + "a".repeat(64),
+      effects.slice(0, count),
+    );
+    expect(repair.length).toBeLessThanOrEqual(2000);
+  }
+});
+
+test("routing requires files:read on each operation at check and startup", async () => {
+  const root = mkdtempSync(join(tmpdir(), "routing-check-"));
+  try {
+    mkdirSync(join(root, ".forge"));
+    writeCustomBlock(join(root, "router"), {
+      id: "example.org/router",
+      op: "router.run",
+      requires: [{ slot: "routing", interface: "forge.routing-source@1" }],
+    });
+    writeFileSync(
+      join(root, ".forge/config.yaml"),
+      JSON.stringify({
+        schemaVersion: "forge.config/1",
+        blocks: { router: { source: { path: "./router" } } },
+      }),
+    );
+    const opened = await openDevice(root, join(root, "device"));
+    try {
+      const reason = expect.stringMatching(/router.run.*files:read/) as string;
+      expect(
+        await opened.call("block.check", { path: "./router" }),
+      ).toMatchObject({ ok: false, error: { message: reason } });
+      expect(await opened.call("block.reconcile")).toMatchObject({
+        result: { blocks: [{ status: "invalid", reason }] },
+      });
+    } finally {
+      await opened.assembly.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 const example = resolve(import.meta.dirname, "../../examples/hello-block");
 
@@ -573,7 +628,7 @@ test("block.reconcile reports missing source, missing grant, skips disabled, wri
             instance: "grantme",
             status: "grants_required",
             missingEffects: ["alpha:write"],
-            next: [grantCommand(grantDigest, ["alpha:write"])],
+            next: grantCommands(grantDigest, ["alpha:write"]),
           },
           { instance: "missing", status: "source_missing" },
         ],
@@ -829,7 +884,7 @@ test("block.reconcile reports unsupported cloud project state apart from missing
       ...unsupported,
       status: "grants_required",
       missingEffects: ["writer:read", "writer:write"],
-      next: [grantCommand(cloud.digest, ["writer:read"])],
+      next: grantCommands(cloud.digest, ["writer:read"]),
     });
     await cloud.grant("writer:read");
     expect((await cloud.reconcile()).blocks[0]).toMatchObject({
@@ -1197,12 +1252,12 @@ for (const [name, before, after, compared] of [
       const digest = await f.approve(before);
       f.write("2.0.0", after);
       const changed = await f.current();
-      const grant = grantCommand(changed.digest, after);
+      const grant = grantCommands(changed.digest, after);
       expect(changed.digest).not.toBe(digest);
       expect(changed).toMatchObject({
         version: "2.0.0",
         status: "admission_required",
-        next: [`npx forge block admit ${changed.digest}`, grant],
+        next: [`npx forge block admit ${changed.digest}`, ...grant],
       });
       expect(changed.admittedBefore).toEqual([
         { digest, ...compared, keptEffects: ["sample:read"], unknown },

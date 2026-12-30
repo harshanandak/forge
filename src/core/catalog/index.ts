@@ -41,6 +41,7 @@ import { digest, refuse } from "../trust/index.ts";
 import type { TrustStore } from "../trust/index.ts";
 import { nounRefusal } from "../../contract/naming.ts";
 import {
+  interfaceSatisfies,
   parseInterfaceVersionRef,
   satisfiesRange,
 } from "../../contract/version.ts";
@@ -549,6 +550,14 @@ function captureDetailed(
     throw new ForgeFailure(failure);
   }
   const manifest = checked.value;
+  if (
+    manifest.requires?.some((binding) =>
+      interfaceSatisfies("forge.routing-source@1.0.0", binding.interface),
+    )
+  )
+    for (const [op, declaration] of Object.entries(manifest.operations))
+      if (!declaration.effects.includes("files:read"))
+        refuse("INPUT_INVALID", `${op} must declare files:read for routing.`);
   const duplicate = (manifest.requires ?? []).findIndex(
     ({ slot }, index, slots) => slots.findIndex((s) => s.slot === slot) < index,
   );

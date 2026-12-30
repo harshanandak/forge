@@ -1,4 +1,4 @@
-import { grantCommand } from "../../../src/assembly/grant-command.ts";
+import { grantCommands } from "../../../src/assembly/grant-command.ts";
 import { generateKeyPairSync } from "node:crypto";
 import { signBundlePin } from "../../../src/blocks/agent-config/trust.ts";
 import rollbackInput from "../../../src/blocks/agent-config/schemas/rollback-input.json" with { type: "json" };
@@ -1152,7 +1152,7 @@ test("a synced block list shows what a second device has not approved and never 
   expect((await a.run("setup.init", {}, approve)).ok).toBe(true);
   expect((await a.run("setup.trust", {}, approve)).ok).toBe(true);
   const admit = `npx forge block admit ${digest}`;
-  const grant = grantCommand(digest, ["files:read"]);
+  const grant = grantCommands(digest, ["files:read"]).join("`, `");
   const before = existsSync(join(a.deviceRoot, "trust.sqlite"));
   const applied = a.cliApply();
   expect(applied.envelope).toMatchObject({

@@ -1,4 +1,4 @@
-import { chosenNotes } from "./chosen-notes.ts";
+import { chosenNotes, notesProblem } from "./chosen-notes.ts";
 import { boardText } from "./board-text.ts";
 import {
   deviceRootOverride,
@@ -1146,13 +1146,27 @@ async function assemble(
     block.manifest.requires?.some((binding) =>
       interfaceSatisfies("forge.routing-source@1.0.0", binding.interface),
     );
-  const reportTrust = (blocks: ReadonlyMap<string, CapturedBlock>) => {
+  const reportTrust = ({ blocks, catalog }: ReturnType<typeof snapshot>) => {
+    const notes = new Map<string, string>();
+    for (const [name, block] of blocks) {
+      if (!block.shipped || block.manifest.id !== "forge/memory") continue;
+      const id = record(catalog.config.blocks[name]?.config)?.projectNotes;
+      for (const provider of blocks.values())
+        if (!provider.shipped && provider.manifest.id === id)
+          notes.set(provider.digest, notesProblem(catalog, id));
+    }
     const enabled = new Set([...blocks.values()].map((block) => block.digest));
     const routing = new Set(
       [...blocks.values()].filter(requiresRouting).map((block) => block.digest),
     );
     return (digest: string) => {
       const record = readTrust(digest);
+      if (notes.has(digest))
+        return {
+          ...(record ?? { admitted: false, effects: [] }),
+          notes:
+            notes.get(digest) || !!record?.noteScopes?.includes(noteScope()),
+        };
       if (record && !enabled.has(digest))
         return { ...record, deviceOnly: true };
       if (
@@ -4011,7 +4025,7 @@ async function assemble(
               captured: current.blocks,
               unavailable: current.unavailable,
               sourceMissing: (source) => blockSourceMissing(root, source),
-              readTrust: reportTrust(current.blocks),
+              readTrust: reportTrust(current),
               approvedDigests: approvedAdmissions(
                 trustState.currentReader?.list(APPROVALS_NAMESPACE) ?? [],
                 deviceRoot,
@@ -4557,7 +4571,7 @@ async function assemble(
                   noteUpgrade,
                   openBlockTrust: async () => {
                     await openBlockTrust();
-                    return reportTrust(current.blocks);
+                    return reportTrust(current);
                   },
                   attendedApproval: (ask, displayAsk = ask) =>
                     attendedApproval(request, ask, displayAsk, signal),
