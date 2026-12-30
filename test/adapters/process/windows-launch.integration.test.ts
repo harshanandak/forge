@@ -1,7 +1,13 @@
 // [integration] The Windows launcher starts a command inside its job and builds what Node's spawn builds.
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -159,7 +165,8 @@ describe.skipIf(!windows)("windows launcher", () => {
           try {
             if (outer) {
               job.attach(parent.pid);
-              writeFileSync(ready, "true");
+              writeFileSync(`${ready}.tmp`, "true");
+              renameSync(`${ready}.tmp`, ready);
             }
           } finally {
             closeLaunchedProcess(parent);
