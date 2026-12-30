@@ -974,7 +974,7 @@ for (const mode of ["file", "handles"]) {
             f.store().lookup(second, half)?.renewal?.pending,
           ).toBeUndefined();
           if (secrets) {
-            expect(secrets.size).toBe(kind === "connect" ? 2 : 3);
+            expect(secrets.size).toBe(2);
             expect(f.store().lookup(second, half)?.token).not.toBe(
               f.store().lookup(f.initial, half)?.token,
             );
@@ -1274,7 +1274,7 @@ for (const mode of ["file", "handles"]) {
           }
           if (secrets) {
             expect(secrets.has(oldHandleB!)).toBe(false);
-            expect(secrets.size).toBe(2);
+            expect(secrets.size).toBe(removed ? 1 : 2);
           }
         } finally {
           f.close();
@@ -2158,3 +2158,253 @@ test("snapshot omits pending and sent renewal fields", async () => {
     f.close();
   }
 });
+
+test("a moved login recovers the waiting renewal at the credential write boundary", async () => {
+  const f = await fixture({ origin: "http://127.0.0.1:4201" });
+  try {
+    f.state.fault = "lost";
+    await f.resolve();
+    const next = { ...f.initial, origin: "http://127.0.0.1:4202" };
+    const store = f.store();
+    const snapshot = await store.snapshot!(next, next.device, next.id);
+    let atCommit: string | undefined;
+    const write = f.files.write.bind(f.files);
+    f.files.write = (name, text) => {
+      write(name, text);
+      if (name === CREDENTIAL_FILE) atCommit = f.files.read("renewals.json");
+    };
+    await store.save(
+      next,
+      () => "created",
+      undefined,
+      () => true,
+      undefined,
+      false,
+      undefined,
+      false,
+      snapshot,
+    );
+    f.files.write = write;
+    write("renewals.json", atCommit!);
+    f.state.fault = "";
+    expect(Boolean(f.store().pending!(next))).toBe(true);
+    expect(
+      hash((await resolveCredential(f.store(), next, half)).token) ===
+        f.state.live,
+    ).toBe(true);
+  } finally {
+    f.close();
+  }
+}, 10000);
+
+async function connectCheckout(
+  f: Awaited<ReturnType<typeof fixture>>,
+  identity: string,
+) {
+  const root = join(dirname(f.root), "checkout-b");
+  mkdirSync(join(root, ".forge"), { recursive: true });
+  writeFileSync(
+    join(root, ".forge", "project.json"),
+    JSON.stringify({ schema: 1, id: identity }),
+  );
+  await createRemote({
+    root,
+    home: f.home,
+    deviceRoot: f.deviceRoot,
+    env: { FORGE_DEVICE_ID: f.initial.device },
+    signal: new AbortController().signal,
+    now: () => f.state.time,
+    healthCheck: () => Promise.resolve(true),
+    readStdin: () => Promise.resolve(f.initial.token),
+    handles: { kind: "unavailable", reason: "none", remedy: "none" },
+    fetch: f.fetch,
+  }).connect({
+    url: f.initial.origin,
+    project: f.initial.project,
+    tokenStdin: true,
+  });
+}
+
+test("two repositories connected to the same home share one renewal", async () => {
+  const f = await fixture({ origin: "http://127.0.0.1:4201" });
+  try {
+    await connectCheckout(f, OTHER_PROJECT_ID);
+    f.state.requests.length = 0;
+    await f.resolve();
+    for (const identity of [PROJECT_ID, OTHER_PROJECT_ID]) {
+      const current = await resolveCredential(
+        f.store(),
+        { ...f.initial, identity },
+        half,
+      );
+      expect(hash(current.token) === f.state.live).toBe(true);
+    }
+    expect(f.state.requests).toEqual(["renew"]);
+  } finally {
+    f.close();
+  }
+});
+
+for (const [kind, text] of Object.entries({
+  truncated: "{",
+  empty: "",
+  schema: '{"schema":2,"entries":{}}',
+}))
+  test(
+    "connect without expiry accepts " + kind + " renewal state",
+    async () => {
+      const f = await fixture({ origin: "http://127.0.0.1:4201" });
+      try {
+        f.files.write("renewals.json", text);
+        await connectCheckout(f, PROJECT_ID);
+        expect(Boolean(f.store().lookup(f.initial, half))).toBe(true);
+      } finally {
+        f.close();
+      }
+    },
+  );
+
+test("a transition larger than the renewal file limit still allows sign-in", async () => {
+  const f = await fixture({ origin: "http://127.0.0.1:4201" });
+  try {
+    const raw = f.files.read("renewals.json")!;
+    const padded = raw.replace(
+      '"since":',
+      '"padding":"' + "x".repeat(65510 - Buffer.byteLength(raw)) + '","since":',
+    );
+    f.files.write("renewals.json", padded);
+    await connectCheckout(f, PROJECT_ID);
+    expect(Boolean(f.store().lookup(f.initial, half))).toBe(true);
+  } finally {
+    f.close();
+  }
+});
+for (const mode of ["file", "handles"])
+  for (const linked of [true, false])
+    for (const from of [0, 1, 2])
+      test(`all saved addresses recover at each renewal write in ${mode}, ${linked ? "linked" : "independent"}, via ${from}`, async () => {
+        const secrets =
+          mode === "handles" ? new Map<string, string>() : undefined;
+        const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+        try {
+          const second = {
+            ...f.initial,
+            origin: "http://127.0.0.1:4202",
+            identity: linked ? PROJECT_ID : OTHER_PROJECT_ID,
+          };
+          const third = {
+            ...f.initial,
+            origin: linked ? second.origin : "http://127.0.0.1:4203",
+            identity: linked ? OTHER_PROJECT_ID : randomUUID(),
+          };
+          const entries = [f.initial, second, third];
+          await f.store().save(second);
+          await f.store().save(third);
+          const write = f.files.write.bind(f.files);
+          const capture = () => ({
+            credentials: f.files.read(CREDENTIAL_FILE)!,
+            renewals: f.files.read("renewals.json")!,
+            handles: new Map(secrets),
+            live: f.state.live,
+            requests: [...f.state.requests],
+          });
+          const snapshots: ReturnType<typeof capture>[] = [];
+          f.files.write = (name, text) => {
+            write(name, text);
+            snapshots.push(capture());
+          };
+          await resolveCredential(f.store(), entries[from]!, half);
+          f.files.write = write;
+          expect(snapshots).toHaveLength(3);
+          const verify = async () => {
+            for (const offset of [1, 2, 0]) {
+              const current = await resolveCredential(
+                f.store(),
+                entries[(from + offset) % 3]!,
+                half,
+              );
+              expect(hash(current.token) === f.state.live).toBe(true);
+            }
+            expect(
+              f.state.requests.filter((request) => request === "renew"),
+            ).toHaveLength(1);
+          };
+          await verify();
+          for (const snapshot of snapshots) {
+            write(CREDENTIAL_FILE, snapshot.credentials);
+            write("renewals.json", snapshot.renewals);
+            secrets?.clear();
+            for (const [key, value] of snapshot.handles)
+              secrets?.set(key, value);
+            f.state.live = snapshot.live;
+            f.state.requests = snapshot.requests;
+            await verify();
+          }
+        } finally {
+          f.close();
+        }
+      });
+
+test("one invalid renewal warns once and preserves the later login", async () => {
+  const f = await fixture();
+  try {
+    const other = { ...f.initial, identity: OTHER_PROJECT_ID };
+    await f.store().save(other);
+    const file = JSON.parse(f.files.read("renewals.json")!) as {
+      entries: Record<string, unknown>;
+    };
+    file.entries[Object.keys(file.entries)[0]!] = null;
+    f.files.write("renewals.json", JSON.stringify(file));
+    const store = f.store();
+    for (let i = 0; i < 2; i++)
+      expect(store.lookup(other, half)?.renewal?.since).toBe(start);
+    expect(f.warnings).toEqual(["Skipped an invalid device renewal entry."]);
+  } finally {
+    f.close();
+  }
+}, 10000);
+
+for (const action of ["disconnect", "remove identity", "sign in"])
+  test(
+    action + " retires the abandoned waiting handle",
+    async () => {
+      const secrets = new Map<string, string>();
+      const f = await fixture({}, secrets);
+      try {
+        f.state.fault = "busy before";
+        await f.resolve();
+        expect(secrets.size).toBe(2);
+        if (action === "sign in") await f.store().save(f.initial);
+        else if (action === "disconnect")
+          await f.store().remove(f.initial, {
+            checkActive: () => {},
+            checkBinding: () => {},
+            removeBinding: () => {},
+          });
+        else await f.store().removeByIdentity(f.initial.identity);
+        expect(secrets.size).toBe(action === "sign in" ? 1 : 0);
+      } finally {
+        f.close();
+      }
+    },
+    10000,
+  );
+
+for (const shift of [-10, 10])
+  test(
+    "clock displacement of " + shift + " days restores daily retry",
+    async () => {
+      const f = await fixture({
+        renewal: { since: start, retry: half + shift * DAY },
+      });
+      try {
+        f.state.fault = "404";
+        await f.resolve();
+        await f.resolve();
+        expect(f.state.requests).toEqual(["renew"]);
+      } finally {
+        f.close();
+      }
+    },
+    10000,
+  );

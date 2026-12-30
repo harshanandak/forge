@@ -2424,8 +2424,8 @@ for (const mode of ["file", "handles"] as const)
       expect(refused.error.code).toBe("INPUT_CONFLICT");
       expect(refused.error.message).toContain("renewed meanwhile");
       expect(refused.error.message).toContain("Nothing was changed");
-      expect(refused.error.repair).toContain("still works");
-      expect(refused.error.repair).not.toContain("connect again");
+      expect(refused.error.repair).toContain("forge remote connect");
+      expect(refused.error.repair).not.toContain("still works");
       expectNoToken(JSON.stringify(refused.error));
       expect(JSON.stringify(refused.error)).not.toContain(renewed);
       expect(existsSync(join(r.sb.root, LOCAL_BINDING_PATH))).toBe(false);
