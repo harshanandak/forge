@@ -47,7 +47,7 @@ FORGE_SESSION=main forge memory add marigold --level project      # A
 FORGE_SESSION=main forge memory search marigold --level project   # B gets one hit
 ```
 
-Stop H with Ctrl+C. On A run `FORGE_SESSION=main forge issue update demo-1 --title Revised --expect-revision 1`. It fails with a missing leaseGeneration error. Restart H and repeat B's show command. The title stays Shared. Check the claim and revision, repeat A's update while connected, then show again on B. Expect Revised at revision 2.
+Stop H with Ctrl+C. On A run `FORGE_SESSION=main forge issue update demo-1 --title Revised --expect-revision 1`. It says “The Home is unreachable. This action needs a live claim. Nothing was changed at the Home.” Run `forge remote status` to check the saved connection. Restart H and repeat B's show command. The title stays Shared. Check the claim and revision, repeat A's update while connected, then show again on B. Expect Revised at revision 2.
 
 ## Pair and call a small tool
 
