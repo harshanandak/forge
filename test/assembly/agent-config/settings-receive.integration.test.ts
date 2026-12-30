@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { pipeline } from "node:stream/promises";
 import { generateKeyPairSync } from "node:crypto";
 import {
   existsSync,
@@ -156,7 +158,7 @@ const bundleFrame = (meta: object, piece: Uint8Array = Buffer.alloc(0)) =>
     piece,
   ]);
 
-async function makeWorld() {
+async function makeWorld(folder = "") {
   const work = realpathSync.native(
     mkdtempSync(join(tmpdir(), "forge-settings-receive-")),
   );
@@ -166,8 +168,8 @@ async function makeWorld() {
   mkdirSync(gitHome);
   mkdirSync(seed);
   git(work, gitHome, ["init", "--bare", "-b", "main", bare]);
-  writeText(join(seed, "agent-config.yaml"), MANIFEST);
-  writeText(join(seed, BEHAVIOR), "Be direct.\n");
+  writeText(join(seed, folder, "agent-config.yaml"), MANIFEST);
+  writeText(join(seed, folder, BEHAVIOR), "Be direct.\n");
   git(seed, gitHome, ["init", "-b", "main"]);
   git(seed, gitHome, ["config", "user.name", "Seed"]);
   git(seed, gitHome, ["config", "user.email", "seed@example.test"]);
@@ -255,7 +257,7 @@ async function makeWorld() {
         },
         makeTarget(op),
         {
-          root: laptopRepo,
+          root: join(laptopRepo, folder),
           stateRoot: laptopRepo,
           manifestRoot: laptopRepo,
           deviceRoot: laptopDevice,
@@ -276,7 +278,7 @@ async function makeWorld() {
   };
 
   const commitDesk = (text: string, msg: string) => {
-    writeText(join(deskRepo, BEHAVIOR), text);
+    writeText(join(deskRepo, folder, BEHAVIOR), text);
     git(deskRepo, gitHome, ["add", "."]);
     git(deskRepo, gitHome, ["commit", "-m", msg]);
     return git(deskRepo, gitHome, ["rev-parse", "HEAD"]).trim();
@@ -959,6 +961,125 @@ test("killed run leftover dir and temp ref are cleaned up by next run, unrelated
     expect(refs).not.toContain(deadId);
     expect(refs).toContain(liveId);
     expect(refs).toContain(`${SETTINGS_PULL_REF_PREFIX}keep`);
+  } finally {
+    await stop();
+    w.cleanup();
+  }
+});
+
+async function importLargeFile(repo: string) {
+  const child = spawn("git", ["fast-import", "--quiet"], { cwd: repo });
+  const done = new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", resolve);
+  });
+  function* input() {
+    yield "commit refs/heads/main\ncommitter Test <test@example.test> 1700000000 +0000\ndata 4\nhuge\nfrom refs/heads/main^0\nM 100644 inline huge.bin\ndata 536870913\n";
+    const chunk = Buffer.alloc(1024 * 1024);
+    for (let i = 0; i < 512; i++) yield chunk;
+    yield "x\n\ndone\n";
+  }
+  await pipeline(input(), child.stdin);
+  expect(await done).toBe(0);
+}
+
+for (const name of ["huge.bin", ".gitattributes", "small.txt"]) {
+  test(`nested device preview checks outside file ${name} before checkout`, async () => {
+    const w = await makeWorld("settings");
+    using _home = spyOn(os, "homedir").mockReturnValue(w.laptopHome);
+    try {
+      expect((await w.runSetup("setup.init")).ok).toBe(true);
+      if (name === "huge.bin") await importLargeFile(w.deskRepo);
+      else {
+        w.commitDesk("Changed.\n", "settings");
+        writeText(
+          join(w.deskRepo, name),
+          name === ".gitattributes"
+            ? "*.md working-tree-encoding=BAD-ENCODING\n"
+            : "small\n",
+        );
+        git(w.deskRepo, w.gitHome, ["add", name]);
+        git(w.deskRepo, w.gitHome, ["commit", "-m", "outside"]);
+      }
+      const bundle = makeBundle(
+        w.deskRepo,
+        w.gitHome,
+        ["refs/heads/main", `^${w.seedSha}`],
+        join(w.work, "outside.bundle"),
+      );
+      expect(bundle.body.length).toBeLessThan(MESSAGE_BYTES - 1024);
+      const before = w.stateOf();
+      const stop = await w.startServer(() =>
+        Promise.resolve(
+          bundleFrame(
+            {
+              commit: bundle.commit,
+              branch: "refs/heads/main",
+              digest: bundle.digest,
+              size: bundle.body.length,
+            },
+            bundle.body,
+          ),
+        ),
+      );
+      try {
+        const result = await w.runSetup("setup.pull", { from: "desk" });
+        expect(existsSync(join(w.laptopRepo, name))).toBe(false);
+        expect(w.stateOf()).toEqual(before);
+        if (name === "small.txt") expect(result).toMatchObject({ ok: true });
+        else
+          expect(!result.ok && result.error.message).toContain(
+            name === "huge.bin" ? 'Oversized "huge.bin"' : '".gitattributes"',
+          );
+      } finally {
+        await stop();
+      }
+    } finally {
+      w.cleanup();
+    }
+  }, 120_000);
+}
+
+test("a held dead pull folder is retried on the next device preview", async () => {
+  const w = await makeWorld();
+  using _home = spyOn(os, "homedir").mockReturnValue(w.laptopHome);
+  const stop = await w.startServer();
+  try {
+    expect((await w.runSetup("setup.init")).ok).toBe(true);
+    const parent = join(w.laptopDevice, SETTINGS_PULL_DIR);
+    const held = join(parent, "pull-999999999-0123456789abcdef");
+    const other = join(parent, "pull-999999999-1123456789abcdef");
+    mkdirSync(held, { recursive: true });
+    mkdirSync(other);
+    const remove = io.removePrivateTreeNow;
+    const holder =
+      process.platform === "win32"
+        ? Bun.spawn([process.execPath, "-e", "setInterval(()=>{},1000)"], {
+            cwd: held,
+          })
+        : undefined;
+    const mock = holder
+      ? undefined
+      : spyOn(io, "removePrivateTreeNow").mockImplementation((path) => {
+          if (path === held)
+            throw Object.assign(new Error("held"), { code: "EPERM" });
+          remove(path);
+        });
+    try {
+      expect(await w.runSetup("setup.pull", { from: "desk" })).toMatchObject({
+        ok: true,
+      });
+      expect(existsSync(held)).toBe(true);
+      expect(existsSync(other)).toBe(false);
+    } finally {
+      mock?.mockRestore();
+      holder?.kill();
+      await holder?.exited;
+    }
+    expect(await w.runSetup("setup.pull", { from: "desk" })).toMatchObject({
+      ok: true,
+    });
+    expect(existsSync(held)).toBe(false);
   } finally {
     await stop();
     w.cleanup();
