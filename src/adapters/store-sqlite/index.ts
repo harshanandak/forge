@@ -267,11 +267,11 @@ export function restrictOwnedDirectory(
   expected: BigIntStats,
   verify: () => void,
 ): void {
-  const info = lstatSync(path);
+  const info = lstatSync(path, { bigint: true });
   if (
     !info.isDirectory() ||
-    BigInt(info.dev) !== expected.dev ||
-    BigInt(info.ino) !== expected.ino
+    info.dev !== expected.dev ||
+    info.ino !== expected.ino
   )
     throw new Error(deviceRecordOpenFailure);
   enforceDeviceMode(path, info, 0o700, false, verify);
@@ -279,35 +279,36 @@ export function restrictOwnedDirectory(
 
 function enforceDeviceMode(
   path: string,
-  info: Stats,
+  info: Stats | BigIntStats,
   mode: number,
   verifyOnly: boolean,
   verify?: () => void,
 ): void {
   const uid = process.geteuid?.();
   if (uid === undefined) return;
-  if (info.uid !== uid) throw new Error(deviceRecordOpenFailure);
-  if ((info.mode & 0o7777) === mode) return verify?.();
+  if (Number(info.uid) !== uid) throw new Error(deviceRecordOpenFailure);
+  if ((Number(info.mode) & 0o7777) === mode) return verify?.();
   if (verifyOnly) throw new Error(deviceRecordOpenFailure);
   const fd = acquireFile(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
   try {
-    const current = fstatSync(fd);
+    const options = { bigint: typeof info.ino === "bigint" };
+    const current = fstatSync(fd, options);
     if (
       current.dev !== info.dev ||
       current.ino !== info.ino ||
-      current.uid !== uid
+      Number(current.uid) !== uid
     )
       throw new Error(deviceRecordOpenFailure);
     fchmodSync(fd, mode);
     try {
-      if ((fstatSync(fd).mode & 0o7777) !== mode)
+      if ((Number(fstatSync(fd, options).mode) & 0o7777) !== mode)
         throw new Error(deviceRecordOpenFailure);
       verify?.();
     } catch (error) {
-      if (verify) fchmodSync(fd, current.mode & 0o7777);
+      if (verify) fchmodSync(fd, Number(current.mode) & 0o7777);
       throw error;
     }
   } finally {
