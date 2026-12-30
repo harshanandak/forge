@@ -6,7 +6,9 @@ import {
   attempt,
   createPrivateRunDirectory,
   errorCode,
+  inspect,
   readPrivateText,
+  replaceDurable,
   removePrivateTreeNow,
   writePrivateTextAtomic,
 } from "../../adapters/fs/durable-io.ts";
@@ -24,7 +26,7 @@ const killOnCloseReady = "ready:killOnClose";
 const log = "serve.log";
 const launch = process.env.FORGE_SERVE_LAUNCH;
 export const child: boolean = !!launch && /^run-[a-zA-Z0-9]{6}$/.test(launch);
-const channel = () => join(tmpdir(), launch!, "reply");
+const channel = (name = "reply") => join(tmpdir(), launch!, name);
 const readHome = (dir: string, name: string) =>
   readPrivateText(
     dir,
@@ -89,13 +91,13 @@ export async function serveUntilStopped(
       );
       for (
         let i = 0;
-        read(join(tmpdir(), launch!), "reply") !== "accepted";
+        read(join(tmpdir(), launch!), "accepted") !== "accepted";
         i++
       ) {
         if (i === 100) return;
         await delay(50);
       }
-      writePrivateTextAtomic(channel(), "confirmed");
+      replaceDurable(channel("accepted"), channel("confirmed"));
     }
     await wait(
       signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
@@ -197,13 +199,22 @@ export async function background(
       if (reply === "ready" || reply === killOnCloseReady) {
         const info = current(dir);
         if (info?.pid === pid && info.started === started) {
-          writePrivateTextAtomic(join(folder, "reply"), "accepted");
-          for (let n = 0; read(folder, "reply") !== "confirmed"; n++) {
-            if (n === 100)
+          const accepted = join(folder, "accepted");
+          const confirmed = join(folder, "confirmed");
+          writePrivateTextAtomic(accepted, "accepted");
+          for (let n = 0; !attempt(() => inspect(confirmed)); n++) {
+            if (n === 100) {
+              try {
+                replaceDurable(accepted, join(folder, "cancelled"));
+              } catch (error) {
+                if (errorCode(error) !== "ENOENT") throw error;
+                if (inspect(confirmed)) break;
+              }
               refuse(
                 "UNAVAILABLE",
                 "Startup confirmation failed. " + retry(noun),
               );
+            }
             await delay(50);
           }
           if (reply === killOnCloseReady)
