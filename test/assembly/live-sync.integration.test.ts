@@ -32,9 +32,21 @@ function refresherOwner(lock: string) {
 }
 
 async function stopRefresher(lock: string, owner: string | undefined) {
-  const marker = owner ?? refresherOwner(lock);
-  if (!marker && !existsSync(lock)) return;
-  if (!marker) throw new Error("Missing refresher owner");
+  const markers = new Set(
+    [owner, refresherOwner(lock)].filter((name) => name !== undefined),
+  );
+
+  if (!markers.size && existsSync(lock))
+    throw new Error("Missing refresher owner");
+  const results = await Promise.allSettled(
+    [...markers].map((marker) => stopOwner(lock, marker)),
+  );
+  for (const result of results) {
+    if (result.status === "rejected") throw result.reason;
+  }
+}
+
+async function stopOwner(lock: string, marker: string) {
   const pid = Number(marker.split("-")[1]);
   const gone = () => {
     try {
