@@ -2146,3 +2146,26 @@ test("routing refuses an installed policy through a directory link within home",
   linkDir(folder + "-moved", folder);
   await expect(recordingBlock(f).read()).rejects.toThrow("INPUT_CONFLICT");
 }, 60000);
+
+for (const mode of ["notes-question", "notes-agent"]) {
+  test(`project notes require attended permission with project and account disclosure (${mode})`, async () => {
+    using f = fixture("demo");
+    f.config(
+      ".forge/project.json",
+      JSON.stringify({ schema: 1, id: crypto.randomUUID() }),
+    );
+    const result = await recordingBlock(f).read(mode);
+    const { digest } = result as unknown as { digest: string };
+    if (mode === "notes-agent") {
+      expect(result).toMatchObject({
+        code: "APPROVAL_REQUIRED",
+        repair: `npx forge config grant --digest ${digest} --effects '["project-notes:write"]'`,
+      });
+    } else {
+      expect(result).toHaveProperty(
+        "question",
+        `Allow block "example.org/routing" at "${digest}" to handle notes for project "demo"? Its code runs with your account rights and receives the text of new notes and searches in this project.`,
+      );
+    }
+  }, 30000);
+}

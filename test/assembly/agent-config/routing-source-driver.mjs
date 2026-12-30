@@ -10,6 +10,7 @@ import { captureOutsideBlock } from "../../../dist/src/assembly/capture.js";
 import { LocalState } from "../../../dist/src/assembly/state.js";
 
 const { root, deviceRoot, home, replacement } = JSON.parse(process.argv[2]);
+const notes = replacement.startsWith("notes-");
 const folder = join(root, "recorder");
 mkdirSync(folder, { recursive: true });
 const json = (path, value) =>
@@ -101,6 +102,7 @@ const assembly = await createAssembly({
       if (operation === "config.grant") question = ask;
       if (
         operation === "config.grant" &&
+        !notes &&
         !ask.includes("routing settings and quota state")
       )
         throw Error(ask);
@@ -161,17 +163,19 @@ async function run() {
   if (replacement && replacement !== "legacy" && replacement !== "reuse") {
     const admission = await invoke("block.admit", { digest });
     if (!admission.ok) throw Error(JSON.stringify(admission));
-    if (replacement === "agent") process.env.CLAUDECODE = "1";
+    if (replacement === "agent" || replacement === "notes-agent")
+      process.env.CLAUDECODE = "1";
     const grant = await invoke("config.grant", {
       digest,
-      effects: ["files:read"],
+      effects: notes ? ["project-notes:write"] : ["files:read"],
     });
     if (!grant.ok) {
-      if (replacement !== "agent") throw Error(JSON.stringify(grant));
+      if (replacement !== "agent" && replacement !== "notes-agent")
+        throw Error(JSON.stringify(grant));
       process.stdout.write(JSON.stringify({ ...grant.error, digest }));
       return;
     }
-    if (replacement === "question") {
+    if (replacement === "question" || notes) {
       process.stdout.write(JSON.stringify({ question, digest }));
       return;
     }

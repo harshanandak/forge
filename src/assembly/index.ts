@@ -144,6 +144,7 @@ import {
 } from "./read-trace.ts";
 import {
   deviceProjectNamespace,
+  projectNoteScope,
   operationWritesNamespace,
   selectStateNamespace,
 } from "./state-namespace.ts";
@@ -708,6 +709,10 @@ function trustRecord(value: unknown): TrustRecord | undefined {
   return {
     admitted: record.admitted,
     effects: record.effects,
+    ...(Array.isArray(record.noteScopes) &&
+      record.noteScopes.every(
+        (scope: unknown) => typeof scope === "string",
+      ) && { noteScopes: record.noteScopes }),
     ...(Array.isArray(record.readScopes) &&
       record.readScopes.every(
         (scope: unknown) => typeof scope === "string",
@@ -924,6 +929,8 @@ async function assemble(
   );
   checkCancellation(options.signal);
   const manifestRoot = projectManifestRoot(root);
+  const noteScope = () =>
+    projectNoteScope(manifestRoot, root, realpathSync.native(root));
   const deviceState = LocalState.deviceRecords(deviceRoot, false, noteUpgrade);
   let observationsInitialized = false;
   const getObservations = lazy(async () => {
@@ -4306,9 +4313,26 @@ async function assemble(
             );
             if (request.op === "config.grant") {
               trust.check(digest, []);
-              if (effects.some((effect) => !declared.has(effect)))
+              if (
+                effects.some(
+                  (effect) =>
+                    effect !== "project-notes:write" && !declared.has(effect),
+                )
+              )
                 refuse("INPUT_INVALID", "Grant contains an undeclared effect");
             }
+            const noteGrant = effects.includes("project-notes:write")
+              ? noteScope()
+              : undefined;
+            if (
+              noteGrant &&
+              (effects.length !== 1 ||
+                candidates.some((block) => block.shipped))
+            )
+              refuse(
+                "INPUT_INVALID",
+                "Approve project notes separately for an outside block.",
+              );
             const routingGrant =
               effects.includes("files:read") && candidates.some(requiresRouting)
                 ? routingScope()
@@ -4324,19 +4348,24 @@ async function assemble(
                   candidates
                     .map((block) => externalNotice(block, format))
                     .join("")
-                : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.${routingGrant ? ` Its code runs with your account rights and can read routing settings and quota state for project ${format(basename(root))}.` : ""}`;
-            const approval = routingGrant
-              ? await attendedApproval(
-                  request,
-                  ask(String),
-                  ask(quoteDisplayText),
-                  signal,
-                )
-              : await approve(request, ask(String), ask(quoteDisplayText));
+                : noteGrant
+                  ? `Allow block ${blockIds.map(format).join(", ")} at ${format(digest)} to handle notes for project ${format(basename(root))}? Its code runs with your account rights and receives the text of new notes and searches in this project.`
+                  : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.${routingGrant ? ` Its code runs with your account rights and can read routing settings and quota state for project ${format(basename(root))}.` : ""}`;
+            const approval =
+              routingGrant || noteGrant
+                ? await attendedApproval(
+                    request,
+                    ask(String),
+                    ask(quoteDisplayText),
+                    signal,
+                  )
+                : await approve(request, ask(String), ask(quoteDisplayText));
             if (!approval)
               refuse(
                 "APPROVAL_REQUIRED",
-                "Routing access requires confirmation at an attended terminal.",
+                noteGrant
+                  ? "Project notes require confirmation at an attended terminal."
+                  : "Routing access requires confirmation at an attended terminal.",
                 {
                   repair: grantCommand(digest, effects),
                 },
@@ -4346,7 +4375,9 @@ async function assemble(
             try {
               if (request.op === "block.admit") trust.admit(approval, digest);
               else {
-                trust.grant(approval, digest, effects, routingGrant);
+                if (noteGrant && noteGrant !== noteScope())
+                  refuse("INPUT_CONFLICT", "Project changed during approval.");
+                trust.grant(approval, digest, effects, routingGrant, noteGrant);
               }
             } finally {
               trustActor = undefined;
