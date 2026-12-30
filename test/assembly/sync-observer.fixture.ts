@@ -6,6 +6,7 @@ import { runCloudReplyRefresherProcess } from "../../src/assembly/cloud-refreshe
 const at = Date.now();
 let drop: (() => void) | undefined;
 let resume: (() => void) | undefined;
+let resuming = false;
 const factory = createNodeSyncSocketFactory({
   createSocket(url, bearer) {
     const options = { headers: { authorization: "Bearer " + bearer } };
@@ -16,10 +17,23 @@ const factory = createNodeSyncSocketFactory({
 });
 createInterface({ input: process.stdin }).on("line", (line) => {
   if (line === "drop") drop?.();
-  if (line === "resume") resume?.();
+  if (line === "resume") {
+    resuming = true;
+    try {
+      resume?.();
+    } finally {
+      resuming = false;
+    }
+  }
 });
 const result = await runCloudReplyRefresherProcess(process.env, {
   now: () => at,
+  syncTimers: {
+    set(callback, delayMs) {
+      const timer = setTimeout(callback, resuming ? 0 : delayMs);
+      return { cancel: () => clearTimeout(timer) };
+    },
+  },
   fetch(url, init) {
     console.log("fetch");
     return defaultCloudFetch(url, init);
