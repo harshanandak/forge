@@ -10,6 +10,7 @@ export const BATCH_SIZE = 64;
 export const PAGE_BYTES = 256 * 1024;
 export const LIVE_KEYS = 1024;
 const DEVICE_REQUESTS = 1024;
+const RETAINED_DEVICE_REQUESTS = BATCH_SIZE;
 const RECLAIM_BATCHES = 512;
 export const streamChangeBudget = (portableBytes: number) =>
   Math.floor(portableBytes / 4);
@@ -253,8 +254,8 @@ export function forgetStreamRequests(db: SqlDatabase, device: string) {
   if (!present(db)) return;
   for (let removed = 0; removed < DEVICE_REQUESTS; removed += BATCH_SIZE) {
     const { changes } = db.run(
-      "DELETE FROM stream_requests WHERE rowid IN (SELECT rowid FROM stream_requests WHERE device=? LIMIT ?)",
-      [device, BATCH_SIZE],
+      "DELETE FROM stream_requests WHERE rowid IN (SELECT rowid FROM stream_requests WHERE device=? ORDER BY sequence DESC LIMIT ? OFFSET ?)",
+      [device, BATCH_SIZE, RETAINED_DEVICE_REQUESTS],
     );
     if (changes < BATCH_SIZE) break;
   }

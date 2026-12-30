@@ -1,4 +1,5 @@
-import { appendStreams } from "../../cloud/src/stream-store.ts";
+import { streamReply } from "../../cloud/src/stream-route.ts";
+import { appendStreams, BATCH_SIZE } from "../../cloud/src/stream-store.ts";
 import {
   createHash,
   createHmac,
@@ -4792,11 +4793,68 @@ v3test(
         { ...item, device, sequence },
       ]);
     const receipt = write("kept", 1);
-    for (let i = 1; i <= 65; i++) write("gone", i);
+    for (let i = 1; i <= 2 * BATCH_SIZE + 1; i++) write("gone", i);
     purgeExpiredTokens(db, f.seal(), now + 7 * DAY + HOUR + 1000);
-    expect(db.all("SELECT device FROM stream_requests")).toEqual([
-      { device: "kept" },
-    ]);
+    expect(
+      db.all(
+        "SELECT sequence FROM stream_requests WHERE device='gone' ORDER BY sequence",
+      ),
+    ).toEqual(
+      Array.from({ length: BATCH_SIZE }, (_, i) => ({
+        sequence: BATCH_SIZE + 2 + i,
+      })),
+    );
+    expect(
+      db.all("SELECT sequence FROM stream_requests WHERE device='kept'"),
+    ).toEqual([{ sequence: 1 }]);
     expect(write("kept", 1)).toEqual(receipt);
+  },
+);
+
+v3test(
+  "a reissued device recovers a lost full batch reply after token purge",
+  async (f) => {
+    const first = await issued(f, { ttlMs: HOUR });
+    const db = store(f);
+    const write = (token: Issued, start: number, length: number) =>
+      streamReply(
+        db,
+        "streams/append",
+        JSON.stringify({
+          items: Array.from({ length }, (_, i) => ({
+            scope: "project",
+            kind: "log",
+            block: "io.example/test",
+            name: "events",
+            sequence: start + i,
+            body: "null",
+          })),
+        }),
+        check(f, token),
+        false,
+      );
+    expect(write(first, 1, 1).status).toBe(200);
+    const lost = write(first, 2, BATCH_SIZE);
+    expect(lost.status).toBe(200);
+    const now = Date.now() + 7 * DAY + HOUR;
+    purgeExpiredTokens(db, f.seal(), now);
+    expect(tokenRows(f)).toHaveLength(0);
+    const retained = db.all("SELECT * FROM stream_requests ORDER BY sequence");
+    purgeExpiredTokens(db, f.seal(), now);
+    expect(db.all("SELECT * FROM stream_requests ORDER BY sequence")).toEqual(
+      retained,
+    );
+    const next = await issued(f, { session: "replacement" });
+    expect(write(next, 2, BATCH_SIZE)).toEqual(lost);
+    expect(db.all("SELECT txSeq FROM stream_changes")).toHaveLength(
+      BATCH_SIZE + 1,
+    );
+    expect(write(next, 1, 1).body).toMatchObject({
+      ok: false,
+      error: {
+        code: "INPUT_INVALID",
+        message: "Stream sequence must increase",
+      },
+    });
   },
 );
