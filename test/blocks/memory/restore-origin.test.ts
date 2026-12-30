@@ -614,3 +614,42 @@ for (const continued of [false, true])
       expect(notes[3]).not.toHaveProperty("validTo");
     },
   );
+
+test(
+  "151 large waiting edits survive page retries within the event limit",
+  { timeout },
+  async () => {
+    const b = fixture(targetId);
+    const put = b.project.putMany.bind(b.project);
+    b.project.putMany = (entries, options) => {
+      for (const entry of entries)
+        expect(Buffer.byteLength(JSON.stringify(entry))).toBeLessThan(
+          1_048_576,
+        );
+      return put(entries, options);
+    };
+    const page = await waitingBackup();
+    const note = page.notes[0]!;
+    note.proposal.text.text = "x".repeat(8000);
+    let restoreId: string | undefined;
+    for (const start of [1, 26, 51, 76, 101, 126, 151]) {
+      const notes = Array.from({ length: start === 151 ? 1 : 25 }, (_, i) => ({
+        ...note,
+        id: note.id.replace("note-1", "note-" + (start + i)),
+      }));
+      const input = { ...page, restoreId, truncated: start !== 151, notes };
+      const result = (await b.call("memory.restore", input)) as {
+        restoreId: string;
+      };
+      restoreId = result.restoreId;
+      expect(await b.call("memory.restore", input)).toMatchObject({ added: 0 });
+    }
+    expect(b.project.count("note/")).toBe(302);
+    expect(
+      b.project
+        .list("restore/")
+        .filter((r) => r.key.includes("waiting-edits"))
+        .every((r) => JSON.stringify(r.value) === "[]"),
+    ).toBe(true);
+  },
+);

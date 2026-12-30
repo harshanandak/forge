@@ -5189,11 +5189,21 @@ module.exports = {
       const counter = readCounter(state, NOTE_COUNTER);
       let nextNumber = Math.max(counter.last, highest);
       const editsKey = `${restoreKey}/waiting-edits`;
-      const priorEdits = continuation ? state.get(editsKey) : undefined;
+      const prefix = editsKey + "/";
       type WaitingEdit = { number: number; proposal: RestoredProposal };
-      const edits: WaitingEdit[] = priorEdits
-        ? [...(priorEdits.value as WaitingEdit[])]
-        : [];
+      const edits: WaitingEdit[] = [];
+      const pages = continuation ? state.count(prefix) : 0;
+      if (continuation && !input.truncated) {
+        for (let i = 0; i <= pages; i++) {
+          const key = i === 0 ? editsKey : numberKey(prefix, i);
+          const prior = state.get(key);
+          if (!prior) continue;
+          const pending = prior.value as WaitingEdit[];
+          if (!pending.length) continue;
+          edits.push(...pending);
+          entries.push({ key, value: [], expectRevision: prior.revision });
+        }
+      }
       let restoredEvidence = 0;
       for (const { key, note, source, number, replacements } of adding) {
         const sourceId = `${source}/note-${number}`;
@@ -5432,12 +5442,24 @@ module.exports = {
           });
         }
       }
-      if (priorEdits || (input.truncated && edits.length)) {
-        entries.push({
-          key: editsKey,
-          value: input.truncated ? edits : [],
-          expectRevision: priorEdits?.revision ?? 0,
-        });
+      if (input.truncated) {
+        let page = pages;
+        let chunk: WaitingEdit[] = [];
+        let size = 0;
+        for (const edit of edits) {
+          const length = JSON.stringify(edit).length;
+          if (!chunk.length || size + length > 300_000) {
+            chunk = [];
+            size = 0;
+            entries.push({
+              key: numberKey(prefix, ++page),
+              value: chunk,
+              expectRevision: 0,
+            });
+          }
+          chunk.push(edit);
+          size += length;
+        }
       }
       const added = adding.length + (input.truncated ? 0 : edits.length);
       if (added > 0 || counter.last < highest)
