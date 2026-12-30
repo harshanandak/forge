@@ -1266,7 +1266,12 @@ async function previewTree(
           !/^[\w./ -]+$/.test(path) ||
           path.split("/").some((p) => /[. ]$/.test(p) || /^\.git$/i.test(p))
         )
-          refuse("INPUT_INVALID", "Rename unsafe Git paths before preview.");
+          refuse(
+            "INPUT_INVALID",
+            from
+              ? `Rename unsafe Git path ${visible(path)} before preview.`
+              : "Rename unsafe Git paths before preview.",
+          );
         const [mode, , id, size] = row.slice(0, tab).split(/ +/);
         if (!/^100(644|755)$/.test(mode!))
           conflict(`Remove link or submodule ${visible(path)}.`);
@@ -1319,6 +1324,58 @@ async function previewTree(
       "Split or rewound history. Inspect git log --all and reconcile with the owner.",
     );
   const incoming = await tree(target);
+  if (from) {
+    const entries = new Map<string, string>();
+    const register = (path: string, check: boolean) => {
+      for (
+        let end = path.length;
+        end > 0;
+        end = path.lastIndexOf("/", end - 1)
+      ) {
+        const name = path.slice(0, end);
+        const key = name.toLowerCase();
+        const entry = end === path.length ? name : name + "/";
+        const previous = entries.get(key);
+        if (check && previous && previous !== entry)
+          conflict(
+            `Conflicting file or folder ${visible(path)} and ${visible(previous)}.`,
+          );
+        if (previous === entry) break;
+        entries.set(key, entry);
+      }
+    };
+    for (const path of local.keys()) register(path, false);
+    for (const [path, file] of incoming) {
+      if (
+        local.get(path)?.id === file.id &&
+        local.get(path)?.mode === file.mode
+      )
+        continue;
+      if (
+        path
+          .split("/")
+          .some((part) => /^\.git(attributes|ignore|modules)$/i.test(part))
+      )
+        refuse(
+          "INPUT_INVALID",
+          `Remove Git control file ${visible(path)} before preview.`,
+        );
+      if (
+        path
+          .split("/")
+          .some(
+            (part) =>
+              part.length > 255 ||
+              /^(con|prn|aux|nul|com[1-9]|lpt[1-9]) *(\.|$)/i.test(part),
+          )
+      )
+        refuse(
+          "INPUT_INVALID",
+          `Rename Windows-incompatible path ${visible(path)} before preview.`,
+        );
+      register(path, true);
+    }
+  }
   const removed = new Map<string, string[]>();
   for (const path of local.keys()) {
     if (incoming.has(path)) continue;
@@ -1380,7 +1437,8 @@ async function previewTree(
   await refuseFilteredPaths(git, paths, "pulling");
   const files = new Map<string, string>();
   for (const [path, { id, size }] of incoming) {
-    if (!path.startsWith(prefix)) continue;
+    if (!path.startsWith(prefix) && (!from || local.get(path)?.id === id))
+      continue;
     if (size > 65536)
       refuse(
         "LIMIT_EXCEEDED",
@@ -1398,7 +1456,7 @@ async function previewTree(
         "INPUT_INVALID",
         `Remove secret or invalid content in ${visible(path)}.`,
       );
-    files.set(path.slice(prefix.length), text);
+    if (path.startsWith(prefix)) files.set(path.slice(prefix.length), text);
   }
   const temp = createPrivateRunDirectory(tmpdir());
   try {
@@ -1829,7 +1887,7 @@ async function fastForward(
       "INPUT_CONFLICT",
       files
         ? `A local file is in the way${files.length ? `: ${visible(files)}` : " of the pull"}. Move or remove it before pulling.`
-        : "Configuration repository history has diverged from its upstream; fast-forward pull refused and HEAD is unchanged.",
+        : "Fast-forward merge failed. Inspect git status and git log before retrying.",
     );
   }
   const after = await completedHead(probe, settle);

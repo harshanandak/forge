@@ -672,7 +672,12 @@ const cleanDeadDirs = (parent: string, re: RegExp) => {
   if (!ops.pathIsDirectory(parent)) return;
   for (const n of ops.directoryEntries(parent)) {
     const t = join(parent, n);
-    if (dead(n, re) && ops.pathIsDirectory(t)) io.removePrivateTreeNow(t);
+    if (!dead(n, re) || !ops.pathIsDirectory(t)) continue;
+    try {
+      io.removePrivateTreeNow(t);
+    } catch {
+      continue;
+    }
   }
 };
 const F_OPTS = [

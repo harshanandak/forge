@@ -253,6 +253,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   UNSUPPORTED: ["never"],
   UNTRUSTED_BUNDLE: ["never"],
   UNTRUSTED_NOTES: ["never"],
+  UP_TO_DATE: ["never"],
   VALUE_EXPANDS: ["never"],
   VERIFY_FAILED: ["never"],
   TOOLS_REMOVED: ["never"],
