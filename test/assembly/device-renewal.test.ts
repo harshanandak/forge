@@ -2581,3 +2581,37 @@ test("snapshot follows a rolled back login reference", async () => {
     f.close();
   }
 });
+
+for (const operation of ["save", "saveProjects"] as const) {
+  test(
+    operation + " identifies unreadable renewals during migration",
+    async () => {
+      const f = await fixture();
+      try {
+        const store = f.store(true, new Map<string, string>());
+        const read = f.files.read.bind(f.files);
+        f.files.read = (name) => {
+          if (name === "renewals.json") throw Error();
+          return read(name);
+        };
+        const { project, id, device, token, expiresAt } = f.initial;
+        const result =
+          operation === "save"
+            ? store.save(f.initial)
+            : store.saveProjects(f.initial.origin, [
+                { project, id, device, token, expiresAt },
+              ]);
+        await expect(result).rejects.toMatchObject({
+          error: {
+            code: "ACCOUNT_INTEGRITY",
+            message: "Could not read renewals.json.",
+            repair:
+              "Restore read access to ~/.forge/cloud/renewals.json and retry.",
+          },
+        });
+      } finally {
+        f.close();
+      }
+    },
+  );
+}

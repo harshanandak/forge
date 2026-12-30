@@ -875,6 +875,14 @@ export function credentialStore(
           reportInvalid("Discarded damaged device renewal state.");
         return valid;
       }
+      if (strict && !read)
+        throw new ForgeFailure({
+          code: "ACCOUNT_INTEGRITY",
+          message: "Could not read renewals.json.",
+          retry: "never",
+          repair:
+            "Restore read access to ~/.forge/cloud/renewals.json and retry.",
+        });
       if (strict) throw integrity();
       reportInvalid(
         "Device renewal state unavailable. Reconnect with a keyed mint.",
