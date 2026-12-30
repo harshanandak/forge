@@ -8,8 +8,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { projectFolders, projectTemp } from "../../support/project-temp.ts";
+import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { daemonDeviceRoot } from "../../../src/assembly/daemon-protocol.ts";
 import { nodeFileCapture } from "../../../src/adapters/node-runtime/capture.ts";
 import { Catalog, captureBlock } from "../../../src/core/catalog/index.ts";
 import { Runtime } from "../../../src/core/runtime/index.ts";
@@ -40,9 +42,13 @@ test("integration: built CLI scope batches resume until all 100 notes move in is
   )) as { createAssembly: typeof AssemblyFactory };
   const node = Bun.which("node");
   if (!node) throw new Error("Node is required");
-  const root = mkdtempSync(join(tmpdir(), "forge-scope-move-"));
+  const {
+    work: root,
+    profile,
+    deviceRoot: device,
+    cleanup,
+  } = projectFolders("forge-scope-move-");
   const project = join(root, "project");
-  const device = join(root, "device");
   const env = {
     ...process.env,
     FORGE_DEVICE_ROOT: device,
@@ -82,8 +88,11 @@ test("integration: built CLI scope batches resume until all 100 notes move in is
     console.log(`FORGE_DEVICE_ROOT=${checked.stdout.trim()}`);
     expect(checked.status).toBe(0);
     expect(checked.stdout.trim()).toBe(device);
-    const under = relative(root, checked.stdout.trim());
-    expect(isAbsolute(under) || under.startsWith("..")).toBe(false);
+    expect(device).toBe(join(profile, "device"));
+    expect(relative(tmpdir(), device)).toMatch(
+      /^forge-scope-move-[^/\\]+[/\\]device$/,
+    );
+    expect(relative(daemonDeviceRoot(process.env), device)).not.toBe("");
     const seedStarted = performance.now();
     // Seed through the same API in one process; measured moves launch the CLI.
     assembly = await createAssembly({ root: project, deviceRoot: device });
@@ -260,7 +269,7 @@ test("integration: built CLI scope batches resume until all 100 notes move in is
     );
   } finally {
     await assembly?.close();
-    rmSync(root, { recursive: true, force: true });
+    cleanup();
   }
 }, 60_000);
 
@@ -352,7 +361,7 @@ for (const budget of [15_000, 30_000]) {
       }
       return putMany(...args);
     };
-    const root = mkdtempSync(join(tmpdir(), "move-deadline-"));
+    const root = mkdtempSync(join(projectTemp(), "move-deadline-"));
     try {
       const staged = stageBlock("memory", root);
       copyFileSync(
@@ -1853,7 +1862,10 @@ for (const value of [
     const h = await openHarness(["memory"]);
     try {
       console.log(`FORGE_DEVICE_ROOT=${h.deviceRoot}`);
-      expect(h.deviceRoot.startsWith(h.work)).toBe(true);
+      expect(relative(tmpdir(), h.deviceRoot)).toMatch(
+        /^forge-l8-[^/\\]+[/\\]device$/,
+      );
+      expect(relative(projectTemp(), h.work)).toMatch(/^forge-l8-[^/\\]+$/);
       done(
         await h.call("memory.add", {
           level: "device",

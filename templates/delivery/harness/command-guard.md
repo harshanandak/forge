@@ -11,6 +11,7 @@ Refusal reasons:
 - `secret-file`: inspect a redacted example instead of credential contents.
 - `provider-env`: use presence checks instead of listing provider secret values.
 - `rm-root`: choose a specific project directory instead of a root or home directory.
+- `unreadable`: split the command into smaller steps or reduce shell nesting.
 - `unsupported-payload`: the shell command must be a string.
 
 Ordinary commands pass: `git status`, `bun test`, `env FOO=1 bun test`, removal of `./dist`, `printenv HOME`, `echo $PATH`, and `cat .env.example`. Quoted commit messages that mention refused commands also pass.

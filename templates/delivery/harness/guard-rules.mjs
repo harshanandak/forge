@@ -1,4 +1,19 @@
-export function segments(text, body = false) {
+const heredocPattern = /<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|([^\s;&|<>()]+))/y;
+const maxHeredocDepth = 32;
+function createBudget(length) {
+  return { remaining: length * 16 + 10_000, exceeded: false };
+}
+function spend(budget, amount) {
+  if (!budget || amount <= 0) return true;
+  if (budget.exceeded || amount > budget.remaining) {
+    budget.remaining = 0;
+    budget.exceeded = true;
+    return false;
+  }
+  budget.remaining -= amount;
+  return true;
+}
+function readSegments(text, body = false, depth = 0, budget = undefined) {
   const result = [];
   let words = body ? [{ text: "echo", expanded: "" }] : [],
     word = "",
@@ -98,27 +113,66 @@ export function segments(text, body = false) {
       flush();
       if (c === "\n") {
         for (const [delimiter, tabs, quoted] of heredocs) {
-          let line,
-            lines = [];
+          if (!quoted && depth >= maxHeredocDepth) {
+            if (budget) budget.exceeded = true;
+            return result;
+          }
+          const bodyStart = i + 1;
+          let bodyEnd = bodyStart;
+          let line;
+          let hasCr = false;
+          let lines = !quoted && tabs ? [] : undefined;
+          let linesLen = 0;
           do {
             const end = text.indexOf("\n", i + 1);
-            line = text
-              .slice(i + 1, end < 0 ? text.length : end)
-              .replace(/\r$/, "");
-            i = end < 0 ? text.length : end;
+            const rawEnd = end < 0 ? text.length : end;
+            const cr = rawEnd > i + 1 && text[rawEnd - 1] === "\r";
+            const lineEnd = cr ? rawEnd - 1 : rawEnd;
+            if (cr) hasCr = true;
+            line = text.slice(i + 1, lineEnd);
+            i = rawEnd;
             if (tabs) line = line.replace(/^\t+/, "");
-            if (line !== delimiter) lines.push(line);
+            if (line !== delimiter) {
+              if (lines) {
+                linesLen += line.length + (lines.length ? 1 : 0);
+                if (budget && linesLen > budget.remaining) {
+                  budget.remaining = 0;
+                  budget.exceeded = true;
+                  return result;
+                }
+                lines.push(line);
+              }
+              bodyEnd = lineEnd;
+            }
           } while (line !== delimiter && i < text.length);
-          if (!quoted) result.push(...segments(lines.join("\n"), true));
+          if (!quoted) {
+            let bodyText;
+            if (lines) {
+              bodyText = lines.join("\n");
+            } else {
+              if (!spend(budget, bodyEnd - bodyStart)) return result;
+              bodyText = hasCr
+                ? text.slice(bodyStart, bodyEnd).replace(/\r\n/g, "\n")
+                : text.slice(bodyStart, bodyEnd);
+            }
+            if (lines && !spend(budget, bodyText.length)) return result;
+            for (const segment of readSegments(
+              bodyText,
+              true,
+              depth + 1,
+              budget,
+            ))
+              result.push(segment);
+            if (budget?.exceeded) return result;
+          }
         }
         heredocs.length = 0;
       }
       continue;
     }
     if (!quote && c === "<" && next === "<") {
-      const doc = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|([^\s;&|<>()]+))/.exec(
-        text.slice(i),
-      );
+      heredocPattern.lastIndex = i;
+      const doc = heredocPattern.exec(text);
       if (doc) {
         flushWord();
         heredocs.push([
@@ -151,6 +205,12 @@ export function segments(text, body = false) {
   flush();
   return result;
 }
+export function segments(text, body = false) {
+  const budget = createBudget(text.length);
+  const result = readSegments(text, body, 0, budget);
+  if (budget.exceeded) throw new Error("Command exceeded guard limits");
+  return result;
+}
 const basename = (word) => (word ?? "").split(/[\\/]/).pop().toLowerCase();
 const name = (word) => basename(word).replace(/\.exe$/, "");
 const assignment = (word) => /^[A-Za-z_][\w]*=/.test(word ?? "");
@@ -181,19 +241,27 @@ function secretPath(word) {
 }
 function normalized(path, platform) {
   path = path.replaceAll("\\", "/").replace(/^\/([a-z])(?=\/|$)/i, "$1:");
-  while (/\/(?:\*|\.)?$/.test(path)) path = path.replace(/\/(?:\*|\.)?$/, "");
+  let end = path.length;
+  while (end > 0) {
+    if (path[end - 1] === "/") end--;
+    else if (
+      end >= 2 &&
+      path[end - 2] === "/" &&
+      (path[end - 1] === "*" || path[end - 1] === ".")
+    )
+      end -= 2;
+    else break;
+  }
+  path = path.slice(0, end);
   return platform === "win32" ? path.toLowerCase() : path;
 }
-function rootOrHome(path, device) {
-  const value = normalized(path, device.platform);
+function rootOrHome(value, device) {
   return (
     value === "" ||
     /^[a-z]:$/i.test(value) ||
     /^~[^/]*$/.test(value) ||
     /^\$(?:HOME|\{HOME\})$/i.test(value) ||
-    device.homes.some(
-      (home) => home && value === normalized(home, device.platform),
-    )
+    device.homes.includes(value)
   );
 }
 function readerFiles(cmd, args, inputs) {
@@ -252,7 +320,9 @@ function readerFiles(cmd, args, inputs) {
 }
 
 const windowsShell = /^(cmd|pwsh|powershell)$/;
-function nestedWindows(cmd, text, device, depth) {
+function windowsRule(text, device, depth, budget, cmd) {
+  if (!spend(budget, 2 * (text.length + 1))) return "unreadable";
+  if (!cmd) return scanWindows(text, device, depth, budget);
   const args = text.trim();
   const prefix =
     cmd === "cmd"
@@ -266,13 +336,19 @@ function nestedWindows(cmd, text, device, depth) {
     /^"[\s\S]*"$/.test(rest) &&
     !(cmd === "cmd" && /^"[^"]+(?<!\\)"\s+/.test(rest))
   )
-    return windowsRule(
+    return scanWindows(
       rest.slice(1, -1).replaceAll('\\"', '"'),
       device,
       depth + 1,
+      budget,
     );
   const quoted = /^'[^']*'$/.test(rest);
-  return windowsRule(quoted ? rest.slice(1, -1) : rest, device, depth + 1);
+  return scanWindows(
+    quoted ? rest.slice(1, -1) : rest,
+    device,
+    depth + 1,
+    budget,
+  );
 }
 function windowsPaths(args, search) {
   const paths = [];
@@ -294,15 +370,18 @@ function windowsPaths(args, search) {
   return paths.filter(Boolean);
 }
 function windowsRoot(path, device) {
-  const value = path.replaceAll("\\", "/").replace(/\/\*\.\*$/, "/*");
+  const value = normalized(
+    path.replaceAll("\\", "/").replace(/\/\*\.\*$/, "/*"),
+    device.platform,
+  );
   return (
     rootOrHome(value, device) ||
     /^(?:%(?:userprofile|homepath)%|\$env:(?:userprofile|home)|[a-z]:\/users\/[^/]+)$/i.test(
-      normalized(value, device.platform),
+      value,
     )
   );
 }
-function windowsCommand(words, text, device, depth) {
+function windowsCommand(words, text, device, depth, budget) {
   let i = 0;
   if (/^\$\w+$/.test(words[0]?.value) && words[1]?.value === "=") i = 2;
   while (/^(if|else|not|exist)$/i.test(words[i]?.value))
@@ -310,8 +389,9 @@ function windowsCommand(words, text, device, depth) {
   const token = words[i];
   if (!token) return;
   const cmd = name(token.value);
-  if (windowsShell.test(cmd))
-    return nestedWindows(cmd, text.slice(token.end), device, depth);
+  if (windowsShell.test(cmd)) {
+    return windowsRule(text.slice(token.end), device, depth, budget, cmd);
+  }
   const args = words.slice(i + 1).map((w) => w.value);
   if (cmd === "set" && !args.length) return "env-dump";
   const search = /^(select-string|sls|findstr)$/.test(cmd);
@@ -331,15 +411,14 @@ function windowsCommand(words, text, device, depth) {
     args.some(
       (a) =>
         (cmd === "rm" && /^-f*rf*$/i.test(a)) ||
-        /^(?:-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?(?::\$true)?|(?:\/[a-z])*\/s(?:\/[a-z])*)$/i.test(
-          a,
-        ),
+        /^-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?(?::\$true)?$/i.test(a) ||
+        (/^(?:\/[a-z])+$/i.test(a) && /\/s/i.test(a)),
     ) &&
-    paths.some((p) => windowsRoot(p, device))
+    paths.some((p, index) => p !== paths[index - 1] && windowsRoot(p, device))
   )
     return "rm-root";
 }
-function windowsRule(text, device, depth = 0) {
+function scanWindows(text, device, depth, budget) {
   let words = [];
   const parts =
     /\$\w+(?==)|=|[;|&\n(){}]|(?:[^\s;|&(){}"']+|"[^"]*(?:(?<=\\)"[^"]*\\"[^"]*)*"|'[^']*')+/g;
@@ -347,17 +426,40 @@ function windowsRule(text, device, depth = 0) {
     const raw = match[0];
     if (/^[;|&\n(){}]$/.test(raw)) {
       const body = text.slice(0, match.index);
-      const rule = windowsCommand(words, body, device, depth);
+      const rule = windowsCommand(words, body, device, depth, budget);
       if (rule) return rule;
       words = [];
     } else {
-      const value = raw.replace(/"([^"]*)"|'([^']*)'/g, "$1$2");
+      const value = /["']/.test(raw)
+        ? raw.replace(/"([^"]*)"|'([^']*)'/g, "$1$2")
+        : raw;
       words.push({ value, end: match.index + raw.length });
     }
   }
-  return windowsCommand(words, text, device, depth);
+  return windowsCommand(words, text, device, depth, budget);
 }
-function check(tokens, depth, text, device) {
+function rawNameOf(text, token, budget) {
+  const limit = budget
+    ? Math.max(token.start, token.end - budget.remaining)
+    : token.start;
+  let i = token.end;
+  while (i > limit) {
+    const c = text[i - 1];
+    if (c === "/" || c === "\\") break;
+    i--;
+  }
+  if (!spend(budget, token.end - i)) return null;
+  if (i > token.start && text[i - 1] !== "/" && text[i - 1] !== "\\") {
+    budget.exceeded = true;
+    return null;
+  }
+  return text
+    .slice(i, token.end)
+    .replaceAll(/["']/g, "")
+    .toLowerCase()
+    .replace(/\.exe$/, "");
+}
+function check(tokens, depth, text, device, budget, heredocRule) {
   const raw = tokens.map((token) => token.text);
   const inputs = raw.flatMap((word, index) =>
     word === "<" && raw[index + 1] !== undefined ? [raw[index + 1]] : [],
@@ -420,18 +522,23 @@ function check(tokens, depth, text, device) {
     args = words.slice(i);
   const token = tokens[i - 1];
   if (!token) return;
-  const rawName = name(
-    text.slice(token.start, token.end).replaceAll(/["']/g, ""),
-  );
-  const shell = windowsShell.test(cmd) ? cmd : rawName;
-  if (windowsShell.test(shell)) {
-    const rest = text.slice(token.end, tokens.at(-1).end);
-    return nestedWindows(shell, rest, device, depth);
+  if (token.start === undefined) {
+    const rule = heredocRule();
+    if (rule) return rule;
+  } else {
+    const shell = windowsShell.test(cmd) ? cmd : rawNameOf(text, token, budget);
+    if (shell === null) return "unreadable";
+    if (windowsShell.test(shell)) {
+      const rest = text.slice(token.end, tokens.at(-1).end);
+      return windowsRule(rest, device, depth, budget, shell);
+    }
   }
   if (/^(sh|bash|zsh|dash)$/.test(cmd) && depth < 3) {
     const option = args.findIndex((arg) => /^-[^-]*c/.test(arg));
-    if (option >= 0 && args[option + 1] !== undefined)
-      return inspect(args[option + 1], device, depth + 1);
+    if (option >= 0 && args[option + 1] !== undefined) {
+      if (!spend(budget, args[option + 1].length)) return "unreadable";
+      return inspect(args[option + 1], device, depth + 1, budget);
+    }
   }
   const operands = args.filter((arg) => !arg.startsWith("-"));
   if (
@@ -481,28 +588,45 @@ function check(tokens, depth, text, device) {
       (options.some(
         (arg) => arg === "--recursive" || /^-[^-]*[rR]/.test(arg),
       ) &&
-        targets.some((path) => rootOrHome(path, device)))
+        targets.some((path) =>
+          rootOrHome(normalized(path, device.platform), device),
+        ))
     )
       return "rm-root";
   }
 }
-function inspect(text, device, depth = 0) {
-  for (const words of segments(text)) {
-    const rule = check(words, depth, text, device);
+function inspect(text, device, depth = 0, budget = createBudget(text.length)) {
+  let checkedHeredoc = false;
+  const heredocRule = () => {
+    if (checkedHeredoc) return;
+    checkedHeredoc = true;
+    const shell = rawNameOf(text, { start: 0, end: text.length }, budget);
+    if (shell === null) return "unreadable";
+    if (windowsShell.test(shell))
+      return windowsRule(text, device, depth, budget, shell);
+  };
+  for (const words of readSegments(text, false, 0, budget)) {
+    const rule = check(words, depth, text, device, budget, heredocRule);
     if (rule) return rule;
   }
+  if (budget.exceeded) return "unreadable";
 }
 
 export function commandRule(command, location) {
-  const device = location
-    ? { platform: location.platform, homes: [location.homeDir] }
-    : {
-        platform: process.platform,
-        homes: [process.env.HOME, process.env.USERPROFILE],
-      };
+  const platform = location ? location.platform : process.platform;
+  const homes = location
+    ? [location.homeDir]
+    : [process.env.HOME, process.env.USERPROFILE];
+  const device = {
+    platform,
+    homes: homes.filter(Boolean).map((home) => normalized(home, platform)),
+  };
+  const budget = createBudget(command.length);
   return (
-    inspect(command, device) ??
-    (location?.platform === "win32" ? windowsRule(command, device) : undefined)
+    inspect(command, device, 0, budget) ??
+    (location?.platform === "win32"
+      ? windowsRule(command, device, 0, budget)
+      : undefined)
   );
 }
 

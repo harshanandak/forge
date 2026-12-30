@@ -6,14 +6,13 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { projectFolders } from "../../support/project-temp.ts";
 import { delimiter, join, resolve } from "node:path";
 import { parse } from "yaml";
 import { createProcessPort } from "../../../src/adapters/process/index.ts";
@@ -62,12 +61,13 @@ async function git(cwd: string, ...args: string[]): Promise<void> {
 }
 
 let work: string;
+let folders: ReturnType<typeof projectFolders>;
 let seq = 0;
 const opened: Assembly[] = [];
 async function open(root: string, childEnv?: Readonly<Record<string, string>>) {
   const assembly = await createAssembly({
     root,
-    deviceRoot: join(work, "device"),
+    deviceRoot: folders.deviceRoot,
     ...(childEnv ? { providers: { env: childEnv } } : {}),
   });
   opened.push(assembly);
@@ -130,7 +130,8 @@ let main: string;
 let linked: string;
 const releases: (() => void)[] = [];
 beforeAll(async () => {
-  work = realpathSync(mkdtempSync(join(tmpdir(), "forge-shared-")));
+  folders = projectFolders("forge-shared-");
+  work = realpathSync(folders.work);
   // Source assemblies need the compiled builtin that the installed package already ships.
   const builtins = join(work, "builtins");
   releases.push(
@@ -151,7 +152,7 @@ beforeAll(async () => {
 afterAll(async () => {
   for (const assembly of opened) await assembly.close();
   for (const release of releases) release();
-  rmSync(work, { recursive: true, force: true });
+  folders.cleanup();
 }, 60_000);
 
 test("an issue made in the main checkout is visible and claimable from a linked worktree", async () => {
@@ -262,7 +263,7 @@ test("linked worktree memory pointer scope uses the normalized shared checkout n
   expect(loaded.text.text).not.toContain("scoped-lane");
   expect(loaded.text.text).not.toContain("Device rule for");
   expect(existsSync(join(lane, ".forge/state.sqlite"))).toBe(false);
-  const aliases = join(work, "device", "memory-scopes.json");
+  const aliases = join(folders.deviceRoot, "memory-scopes.json");
   writeFileSync(
     aliases,
     JSON.stringify({

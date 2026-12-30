@@ -29,6 +29,8 @@ import {
 } from "../../src/assembly/stream-outbox.ts";
 
 setDefaultTimeout(90000);
+const { origin, project } = entry(Date.now());
+const destination = { origin, project };
 const log = {
   scope: "project",
   block: "io.example/test",
@@ -66,12 +68,13 @@ function fixture() {
     { ...record, device: "other", sequence: 1, body: '"winner"' },
   ])[0]!.epoch;
   const open = async (known = epoch) => {
-    const box = await openStreamOutbox(root, "me", known);
+    const box = await openStreamOutbox(root, "me", known, destination);
     handles.push(box);
     return box;
   };
   const batches: number[][] = [];
   const send = {
+    ...destination,
     epoch: () => Promise.resolve(epoch),
     appendIfEpoch(expected: string, items: readonly StreamItem[]) {
       expect(expected).toBe(epoch);
@@ -234,9 +237,9 @@ test("restored epoch stops before append and cannot replace the persisted bindin
   ).rejects.toThrow("epoch");
   expect(batches).toEqual([]);
   await box.close();
-  await expect(openStreamOutbox(root, "me", "restored")).rejects.toThrow(
-    "epoch",
-  );
+  await expect(
+    openStreamOutbox(root, "me", "restored", destination),
+  ).rejects.toThrow("epoch");
   expect((await open()).waiting()).toHaveLength(1);
 });
 
@@ -295,10 +298,10 @@ for (const draining of [false, true])
           "-e",
           `
     import {openStreamOutbox} from "./src/assembly/stream-outbox.ts";
-    const box=await openStreamOutbox(${JSON.stringify(root)},"me","${epoch}");
+    const box=await openStreamOutbox(${JSON.stringify(root)},"me","${epoch}",${JSON.stringify(destination)});
     box.enqueue("queue",${JSON.stringify(log)});
     const hold=()=>{console.log("ready"); setInterval(()=>{},1000); return new Promise(()=>{})};
-    if(${draining})await box.drain({epoch:async()=>"${epoch}",appendIfEpoch:hold});
+    if(${draining})await box.drain({...${JSON.stringify(destination)},epoch:async()=>"${epoch}",appendIfEpoch:hold});
     else hold();
   `,
         ],
@@ -560,7 +563,7 @@ function freshFixture() {
   homes.push(sql);
   const db = writableStore(storageOf(sql).storage);
   const open = async (device = "me", epoch = "") => {
-    const box = await openStreamOutbox(root, device, epoch);
+    const box = await openStreamOutbox(root, device, epoch, destination);
     handles.push(box);
     return box;
   };
@@ -989,7 +992,7 @@ test("two unbound devices starting together both succeed under one epoch", async
   const rootB = mkdtempSync(join(tmpdir(), "forge-outbox-fresh-b-"));
   roots.push(rootB);
   const boxA = await f.open("dev-a", "");
-  const boxB = await openStreamOutbox(rootB, "dev-b", "");
+  const boxB = await openStreamOutbox(rootB, "dev-b", "", destination);
   handles.push(boxB);
   boxA.enqueue("queue", { ...log, body: '"from-a"' });
   boxB.enqueue("queue", { ...log, body: '"from-b"' });
@@ -1001,6 +1004,7 @@ test("two unbound devices starting together both succeed under one epoch", async
   const createdEpoch = String(f.db.get("SELECT epoch FROM stream_home")?.epoch);
   await expect(
     boxB.drain({
+      ...destination,
       epoch: () => Promise.resolve(""),
       appendIfEpoch: (expected, items) =>
         senderB.appendIfEpoch(expected, items),
@@ -1040,6 +1044,7 @@ test("restore between read and append refuses unbound first write and never rebi
   expect(await box.drain(f.connect("me"))).toBe(2);
   await expect(
     box.drain({
+      ...destination,
       epoch: () => Promise.resolve(""),
       appendIfEpoch: (expected, items) =>
         f.connect("me").appendIfEpoch(expected, items),
@@ -1059,9 +1064,10 @@ test("killed program after server commit and before local save recovers idempote
       "-e",
       `
     import {openStreamOutbox} from "./src/assembly/stream-outbox.ts";
-    const box=await openStreamOutbox(${JSON.stringify(f.root)},"me","");
+    const box=await openStreamOutbox(${JSON.stringify(f.root)},"me","",${JSON.stringify(destination)});
     box.enqueue("queue",${JSON.stringify({ ...log, body: '"saved"' })});
     await box.drain({
+      ...${JSON.stringify(destination)},
       epoch: async () => "",
       appendIfEpoch: async () => {
         console.log("committed");
@@ -1302,6 +1308,7 @@ test("local write failure when recording a conflict reports OutboxRecordFailure 
   const sender = connect("me");
   const failure = await captureFailure(() =>
     box.drain({
+      ...destination,
       epoch: () => sender.epoch(),
       async appendIfEpoch(expected, items) {
         withOutboxDb(root, (local) =>
@@ -1440,4 +1447,75 @@ test("a secret winner leaves only its revision alongside the pending edit", asyn
   box.enqueue("queue", record);
   await box.drain(send);
   expect(box.waiting()[0]?.conflict).toEqual({ revision: 2, body: null });
+});
+
+for (const literal of ["1234567890123456.1", "1e-400"])
+  test(`offline amount ${literal} reaches the home exactly as online`, async () => {
+    const f = fixture();
+    const body = `{"amount":${literal}}`;
+    const sender = connected(f);
+    await connected(f, "", "online").appendIfEpoch(f.epoch, [
+      { ...log, body, device: "online", sequence: 1 },
+    ]);
+    expect(f.changes().at(-1)?.body).toBe(body);
+    const box = await f.open();
+    box.enqueue("queue", { ...log, body });
+    expect(box.waiting()[0]?.item.body).toBe(body);
+    await box.drain(sender);
+    expect(f.changes().at(-1)?.body).toBe(body);
+  });
+
+test("a busy queue gives retry guidance without consuming a sequence", async () => {
+  const { root, open } = fixture();
+  const box = await open();
+  withOutboxDb(root, (db) => {
+    db.exec(
+      "CREATE TRIGGER busy BEFORE INSERT ON pending BEGIN SELECT RAISE(FAIL, 'database is locked'); END",
+    );
+    expect(() => box.enqueue("queue", log)).toThrow(/UNAVAILABLE.*try again/u);
+    db.exec("DROP TRIGGER busy");
+  });
+  expect(box.enqueue("queue", log)).toBe(1);
+});
+
+test("offline destination survives restart and refuses a different project or origin before reading", async () => {
+  const f = fixture();
+  const box = await f.open("");
+  box.enqueue("queue", log);
+  await box.close();
+  const reopened = await f.open("");
+  for (const wrong of [
+    { ...destination, project: "other" },
+    { ...destination, origin: "https://other.example" },
+  ]) {
+    let reads = 0;
+    await expect(
+      reopened.drain({
+        ...f.send,
+        ...wrong,
+        epoch: () => {
+          reads++;
+          return Promise.resolve(f.epoch);
+        },
+      }),
+    ).rejects.toThrow("project");
+    expect(reads).toBe(0);
+    await expect(openStreamOutbox(f.root, "me", "", wrong)).rejects.toThrow(
+      "project",
+    );
+  }
+  expect(reopened.waiting()).toHaveLength(1);
+  expect(await reopened.drain(connected(f))).toBe(2);
+});
+
+test("legacy pending edits without a destination cannot be claimed by a project", async () => {
+  const f = fixture();
+  const box = await f.open("");
+  box.enqueue("queue", log);
+  await box.close();
+  withOutboxDb(f.root, (db) => db.exec("DROP TABLE destination"));
+  await expect(f.open("")).rejects.toThrow("no recorded project");
+  withOutboxDb(f.root, (db) => {
+    expect(db.query("SELECT seq FROM pending").all()).toEqual([{ seq: 1 }]);
+  });
 });

@@ -176,9 +176,12 @@ attended(
       expect(await side.done).toBe(0);
     await refusesConnections(repair.port);
     const repaired = readMeshNodeConfig(a.root);
-    expect(repaired.enabled).toBe(true);
-    expect(repaired.transports.lan.enabled).toBe(true);
+    expect(repaired.enabled).toBe(false);
+    expect(repaired.transports.lan.enabled).toBe(false);
     expect(repaired.files).toBe(true);
+    expect(repair.server.output()).toContain(
+      "Kept device access and local-network search off.",
+    );
     const listenPort = Number(
       /listen --port (\d+)/.exec(repair.client.output())![1],
     );

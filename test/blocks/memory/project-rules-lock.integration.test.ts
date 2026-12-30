@@ -8,7 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { projectTemp } from "../../support/project-temp.ts";
 import { join } from "node:path";
 import { lockDirectory } from "../../../src/adapters/fs/clone-files.ts";
 import { memoryUpgrade } from "../../../src/assembly/index.ts";
@@ -43,7 +43,7 @@ async function waitForFile(path: string) {
 }
 
 test("two processes confirming different rules wait on the lock and both load", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "forge-rules-lock-"));
+  const dir = mkdtempSync(join(projectTemp(), "forge-rules-lock-"));
   const id = "0123456789abcdef";
   const file = join(dir, "memory-rules-" + id);
   const ready = join(dir, "ready");
@@ -78,7 +78,7 @@ test("two processes confirming different rules wait on the lock and both load", 
 }, 15000);
 
 test("a confirmation written while convert seals survives and left-out baseline rules stay refused", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "forge-rules-seal-"));
+  const dir = mkdtempSync(join(projectTemp(), "forge-rules-seal-"));
   const id = "0123456789abcdef";
   const file = join(dir, "memory-rules-" + id);
   const ready = join(dir, "ready");
@@ -122,7 +122,7 @@ test("a confirmation written while convert seals survives and left-out baseline 
 }, 15000);
 
 test("seal runs its check callback inside the lock and refuses without sealing when it throws", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "forge-rules-seal-check-"));
+  const dir = mkdtempSync(join(projectTemp(), "forge-rules-seal-check-"));
   const id = "0123456789abcdef";
   const file = join(dir, "memory-rules-" + id);
   const ready = join(dir, "ready");
@@ -154,7 +154,7 @@ test("seal runs its check callback inside the lock and refuses without sealing w
 }, 15000);
 
 test("two first registrations together keep the rule the first process confirmed", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "forge-rules-register-"));
+  const dir = mkdtempSync(join(projectTemp(), "forge-rules-register-"));
   const root = join(dir, "project");
   const deviceRoot = join(dir, "device");
   const id = "0123456789abcdef";

@@ -4,6 +4,7 @@ import { digest as digestOf, refuse } from "../../core/trust/index.ts";
 import { BlobError, type ArtifactStore } from "../../ports/artifact-store.ts";
 import {
   ARTIFACT_BYTES,
+  PIECE_BYTES,
   readReply,
   readRequest,
   REFUSALS,
@@ -103,7 +104,7 @@ async function download(asked: ArtifactFetch, signal: AbortSignal) {
         "VERIFY_FAILED",
         "The other device sent more bytes than it announced.",
       );
-    if (piece.length === 0 && at < size)
+    if (piece.length < PIECE_BYTES && at < size)
       fail("VERIFY_FAILED", "The other device stopped sending partway.");
     pieces.push(piece);
     if (at < size) continue;

@@ -4,6 +4,7 @@ import {
   chmodSync,
   closeSync,
   constants,
+  copyFileSync,
   existsSync,
   fchmodSync,
   fsyncSync,
@@ -106,6 +107,18 @@ export function publishExclusive(
 
 export function publishExclusiveVisible(from: string, to: string): void {
   publishExclusive(from, to, () => undefined);
+}
+
+export function copyPrivateExclusive(from: string, to: string): void {
+  copyFileSync(from, to, constants.COPYFILE_EXCL);
+  if (process.platform !== "win32") chmodSync(to, 0o600);
+  const fd = openSync(to, "r+");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  syncParentDirectory(to);
 }
 
 export function removePrivateDirectory(path: string): void {
@@ -448,6 +461,9 @@ const incomplete = (detail: string) =>
   );
 function matchesContents(fd: number, size: number, digest: string): boolean {
   if (fstatSync(fd, { bigint: true }).size !== BigInt(size)) return false;
+  return digestContents(fd, size) === digest;
+}
+function digestContents(fd: number, size: number) {
   const hash = createHash("sha256");
   const chunk = Buffer.alloc(Math.min(size, 64 * 1024));
   for (let offset = 0; offset < size;) {
@@ -462,7 +478,7 @@ function matchesContents(fd: number, size: number, digest: string): boolean {
     hash.update(chunk.subarray(0, count));
     offset += count;
   }
-  return hash.digest("hex") === digest;
+  return hash.digest("hex");
 }
 
 const holdsFile = (path: string, fd: number) =>
@@ -692,7 +708,7 @@ const privateReadFlags =
 export function readPrivateText(
   directory: string,
   path: string,
-  limit: number,
+  limit: number | "sha256",
   held?: BigIntStats,
   onOpened?: (opened: BigIntStats) => void,
   strictUtf8 = false,
@@ -716,7 +732,8 @@ export function readPrivateText(
     if (
       !opened.isFile() ||
       (opened.nlink !== 1n && !(allowReplaced && opened.nlink === 0n)) ||
-      opened.size > BigInt(limit) ||
+      opened.size >
+        BigInt(limit === "sha256" ? Number.MAX_SAFE_INTEGER : limit) ||
       (posix &&
         (uid === undefined ||
           opened.uid !== BigInt(uid) ||
@@ -725,6 +742,19 @@ export function readPrivateText(
     )
       throw privateFileRefused();
     onOpened?.(opened);
+    if (limit === "sha256") {
+      const digest = digestContents(fd, Number(opened.size));
+      const current = inspect(path);
+      if (
+        !digest ||
+        !current ||
+        !sameEntry(current, opened) ||
+        current.ctimeNs !== held?.ctimeNs ||
+        current.size !== opened.size
+      )
+        throw privateFileRefused();
+      return digest;
+    }
     const buffer = Buffer.alloc(Number(opened.size));
     let filled = 0;
     while (filled < buffer.length) {

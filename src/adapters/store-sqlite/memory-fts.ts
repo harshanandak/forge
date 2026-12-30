@@ -272,7 +272,7 @@ export function createMemorySearchIndex(
         options.security?.file(tmp);
         db = (await loadBinding())(tmp, false);
         db.exec(
-          `PRAGMA journal_mode=DELETE; ${FTS_DDL}; CREATE TABLE meta (name TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)`,
+          `PRAGMA journal_mode=DELETE; BEGIN; ${FTS_DDL}; CREATE TABLE meta (name TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)`,
         );
         const insert = db.prepare(
           "INSERT INTO notes_fts (note_number, text, tags, proposal_text, proposal_tags) VALUES (?, ?, ?, ?, ?)",
@@ -280,7 +280,6 @@ export function createMemorySearchIndex(
         let live = 0;
         let maxNumber = 0;
         let after = 0;
-        db.exec("BEGIN");
         try {
           for (;;) {
             options.checkActive?.();

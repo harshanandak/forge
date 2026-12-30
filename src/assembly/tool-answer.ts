@@ -115,7 +115,7 @@ function save(input: string, json: string, bytes: number) {
       : undefined;
   const folder = join(resolve(input), "tool-answers");
   const held = guard
-    ? prepareWindowsDevicePath(folder, guard, false)
+    ? prepareWindowsDevicePath(folder, guard, false, undefined, dirname(folder))
     : undefined;
   try {
     let directory = held?.root;
@@ -183,10 +183,11 @@ export function toolAnswer(result: Fields, root: string): Fields {
   let path: string | undefined;
   let reason = "";
   try {
+    if (bytes > 67108864) throw new NoRoom();
     path = save(root, json, bytes);
   } catch (error) {
     if (error instanceof NoRoom)
-      reason = " Not enough room in the 64 MiB answer folder.";
+      reason = ` Received ${bytes} bytes. Not enough room in the 64 MiB answer folder.`;
     if (error instanceof UnsafeDeviceAncestor)
       reason = " " + error.description();
     if (error instanceof UnsafeParent)

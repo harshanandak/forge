@@ -1,3 +1,5 @@
+import { streamReply } from "../../cloud/src/stream-route.ts";
+import { appendStreams, BATCH_SIZE } from "../../cloud/src/stream-store.ts";
 import {
   createHash,
   createHmac,
@@ -24,6 +26,7 @@ import { readV3Root } from "../../cloud/src/v3-store.ts";
 import {
   authorizeV3Token,
   issueV3Token,
+  purgeExpiredTokens,
   revokeV3Token,
   revokeV3TokensByApprover,
   TOKEN_READ,
@@ -4766,3 +4769,92 @@ test("v3 approve refuses deviceHash swap onto victim pending row and attacker po
   expect(polled.body).toEqual({ ok: false, error: "authorization_pending" });
   expect(tokenInventory(store(f), f.seal())).toHaveLength(before);
 }, 30_000);
+
+v3test(
+  "token purge releases retired devices in batches and keeps sibling receipts",
+  async (f) => {
+    const now = Date.now();
+    await issued(f, { device: "gone", ttlMs: HOUR });
+    await issued(f, { device: "kept", ttlMs: HOUR });
+    await issued(f, { device: "kept", session: "other", ttlMs: 2 * HOUR });
+    const db = store(f);
+    const item = {
+      scope: "project",
+      kind: "log",
+      device: "kept",
+      author: "owner",
+      block: "io.example/test",
+      name: "events",
+      sequence: 1,
+      body: "null",
+    } as const;
+    const write = (device: string, sequence: number) =>
+      appendStreams(db, { FORGE_HOME_STREAMS: "1" }, [
+        { ...item, device, sequence },
+      ]);
+    const receipt = write("kept", 1);
+    for (let i = 1; i <= 2 * BATCH_SIZE + 1; i++) write("gone", i);
+    purgeExpiredTokens(db, f.seal(), now + 7 * DAY + HOUR + 1000);
+    expect(
+      db.all(
+        "SELECT sequence FROM stream_requests WHERE device='gone' ORDER BY sequence",
+      ),
+    ).toEqual(
+      Array.from({ length: BATCH_SIZE }, (_, i) => ({
+        sequence: BATCH_SIZE + 2 + i,
+      })),
+    );
+    expect(
+      db.all("SELECT sequence FROM stream_requests WHERE device='kept'"),
+    ).toEqual([{ sequence: 1 }]);
+    expect(write("kept", 1)).toEqual(receipt);
+  },
+);
+
+v3test(
+  "a reissued device recovers a lost full batch reply after token purge",
+  async (f) => {
+    const first = await issued(f, { ttlMs: HOUR });
+    const db = store(f);
+    const write = (token: Issued, start: number, length: number) =>
+      streamReply(
+        db,
+        "streams/append",
+        JSON.stringify({
+          items: Array.from({ length }, (_, i) => ({
+            scope: "project",
+            kind: "log",
+            block: "io.example/test",
+            name: "events",
+            sequence: start + i,
+            body: "null",
+          })),
+        }),
+        check(f, token),
+        false,
+      );
+    expect(write(first, 1, 1).status).toBe(200);
+    const lost = write(first, 2, BATCH_SIZE);
+    expect(lost.status).toBe(200);
+    const now = Date.now() + 7 * DAY + HOUR;
+    purgeExpiredTokens(db, f.seal(), now);
+    expect(tokenRows(f)).toHaveLength(0);
+    const retained = db.all("SELECT * FROM stream_requests ORDER BY sequence");
+    purgeExpiredTokens(db, f.seal(), now);
+    expect(db.all("SELECT * FROM stream_requests ORDER BY sequence")).toEqual(
+      retained,
+    );
+    const next = await issued(f, { session: "replacement" });
+    expect(write(next, 2, BATCH_SIZE)).toEqual(lost);
+    expect(db.all("SELECT txSeq FROM stream_changes")).toHaveLength(
+      BATCH_SIZE + 1,
+    );
+    expect(write(next, 1, 1).body).toMatchObject({
+      ok: false,
+      error: {
+        code: "INPUT_INVALID",
+        message: "Stream sequence must increase",
+      },
+    });
+  },
+);

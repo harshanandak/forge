@@ -12,6 +12,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   readSync,
   realpathSync,
   renameSync,
@@ -35,6 +36,7 @@ import {
 import type { PrivateFileGuard } from "./private-files.ts";
 
 export const deviceDirectoryFs: {
+  readlink?(path: string): string;
   stat(
     path: string,
   ):
@@ -44,6 +46,7 @@ export const deviceDirectoryFs: {
 } = {
   stat: (path) => lstatSync(path, { bigint: true, throwIfNoEntry: false }),
   mkdir: mkdirSync,
+  readlink: readlinkSync,
 };
 
 export interface DirectorySyncPort {

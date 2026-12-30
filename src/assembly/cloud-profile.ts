@@ -141,6 +141,7 @@ export interface CredentialStore {
     onPinCheck?: (result: PinCheckResult) => void,
     attended?: boolean,
     expected?: CredentialSnapshot,
+    boundHere?: boolean,
   ): Promise<ReturnType<BindingWrite>>;
   replace(
     entry: CredentialEntry,
@@ -796,7 +797,31 @@ export function credentialStore(
   const side = "renewals.json",
     warn = options.renewal?.warn ?? console.warn;
   let warned = false;
-  function renewals(all: Entries, strict = false, heal = false): States {
+  type Transition = {
+    name: string;
+    fingerprint: string;
+    state: States[string] | null;
+  };
+  const fingerprint = (e: CredentialEntry) =>
+    crypto.hash(
+      "sha256",
+      JSON.stringify([
+        e.id,
+        e.device,
+        e.token,
+        e.expiresAt ?? UNKNOWN_EXPIRY_OLDER_FORGE_READS,
+      ]),
+    );
+  function reportInvalid(message = "Skipped an invalid device renewal entry.") {
+    if (!warned) warn(message);
+    warned = true;
+  }
+  function renewals(
+    all: Entries,
+    strict = false,
+    heal = false,
+    warnOnRepair = false,
+  ): States {
     const valid: States = {};
     let read = false;
     try {
@@ -804,12 +829,29 @@ export function credentialStore(
       read = true;
       if (text === undefined) return valid;
       if (!text || Buffer.byteLength(text) > 65536) throw integrity();
-      const file = JSON.parse(text) as { schema: number; entries: States };
+      const file = JSON.parse(text) as {
+        schema: number;
+        entries: States;
+        transition?: Transition;
+      };
       if (file.schema !== 1 || !record(file.entries)) throw integrity();
+      const change = file.transition;
+      if (
+        change &&
+        typeof change.name === "string" &&
+        Object.hasOwn(all, change.name) &&
+        fingerprint(all[change.name]!) === change.fingerprint
+      ) {
+        if (change.state === null) delete file.entries[change.name];
+        else file.entries[change.name] = change.state;
+      }
       for (const [name, r] of Object.entries(file.entries)) {
         const e = all[name];
         if (!e || e.enrollment) continue;
-        if (typeof r.id !== "string") throw integrity();
+        if (!record(r) || typeof r.id !== "string") {
+          reportInvalid();
+          continue;
+        }
         if (e.id !== r.id) continue;
         if (
           !Number.isSafeInteger(r.since) ||
@@ -818,17 +860,23 @@ export function credentialStore(
             (typeof r.pending !== "string" ||
               !storedCloudToken(r.pending, e.id) ||
               !Number.isSafeInteger(r.sent)))
-        )
-          throw integrity();
+        ) {
+          reportInvalid();
+          continue;
+        }
         valid[name] = r.pending === e.token ? { id: e.id, since: r.sent! } : r;
       }
       return valid;
     } catch {
-      if (heal && read) return valid;
+      if (heal && read) {
+        if (warnOnRepair)
+          reportInvalid("Discarded damaged device renewal state.");
+        return valid;
+      }
       if (strict) throw integrity();
-      if (!warned)
-        warn("Device renewal state unavailable. Reconnect with a keyed mint.");
-      warned = true;
+      reportInvalid(
+        "Device renewal state unavailable. Reconnect with a keyed mint.",
+      );
       return {};
     }
   }
@@ -872,8 +920,17 @@ export function credentialStore(
           ...(pending && { pending: pending[key]! }),
         };
     else delete entries[name];
-    const text = JSON.stringify({ schema: 1, entries });
-    if (Buffer.byteLength(text) > 65536) throw integrity();
+    writeStates(entries);
+  }
+  function writeStates(entries: States, transition?: Transition) {
+    const text = JSON.stringify({ schema: 1, entries, transition });
+    if (Buffer.byteLength(text) > 65536) {
+      if (transition) {
+        warn("Could not save device renewal state.");
+        return;
+      }
+      throw integrity();
+    }
     files.write(side, text);
     if (files.read(side) !== text) throw integrity();
   }
@@ -981,6 +1038,14 @@ export function credentialStore(
     if (plain && !onlyCopy) files.remove(BACKUP_FILE);
   }
 
+  function waitingHandles(states: States, names: readonly string[]) {
+    return names.flatMap((name) => {
+      const state = states[name];
+      return state?.pending
+        ? (credentialTokenHandle(state.pending, state.id) ?? [])
+        : [];
+    });
+  }
   async function bestEffortCleanup(
     names: readonly string[],
     removed: readonly string[] = [],
@@ -1067,7 +1132,13 @@ export function credentialStore(
         if (r.pending) return r;
         if (!e.expiresAt) return;
         const end = Date.parse(e.expiresAt);
-        if (now >= (r.retry ?? 0) && now * 2 >= end + r.since && now < end)
+        if (
+          (r.retry === undefined ||
+            now >= r.retry ||
+            r.retry - now > 86400000) &&
+          now * 2 >= end + r.since &&
+          now < end
+        )
           return r;
       };
       if (!due(load())) return;
@@ -1411,9 +1482,12 @@ export function credentialStore(
             key.origin,
             ...names.map((other) => saved[other]!.origin),
           ]);
-          const droppedHandles = names.map((other) =>
-            credentialTokenHandle(saved[other]!.token, saved[other]!.id),
-          );
+          const droppedHandles = [
+            ...waitingHandles(renewals(saved), names),
+            ...names.map((other) =>
+              credentialTokenHandle(saved[other]!.token, saved[other]!.id),
+            ),
+          ];
           const projectsText = files.read(PROJECT_CREDENTIAL_FILE);
           const projectHandles =
             projectsText === undefined
@@ -1472,6 +1546,7 @@ export function credentialStore(
           const origins = new Set(names.map((name) => saved[name]!.origin));
           const projectsText = files.read(PROJECT_CREDENTIAL_FILE);
           const removedHandles = [
+            ...waitingHandles(renewals(saved), names),
             ...names.map((name) =>
               credentialTokenHandle(saved[name]!.token, saved[name]!.id),
             ),
@@ -1513,6 +1588,7 @@ export function credentialStore(
     onPinCheck?: (result: PinCheckResult) => void,
     attended?: boolean,
     expected?: CredentialSnapshot,
+    boundHere?: boolean,
   ): Promise<ReturnType<BindingWrite>>;
   function save(
     entry: CredentialEntry,
@@ -1524,6 +1600,7 @@ export function credentialStore(
     onPinCheck?: (result: PinCheckResult) => void,
     attended = false,
     expected?: CredentialSnapshot,
+    boundHere?: boolean,
   ): Promise<ReturnType<BindingWrite> | void> {
     return underLock("saved", async () => {
       const previous = files.read(CREDENTIAL_FILE);
@@ -1551,7 +1628,9 @@ export function credentialStore(
           )
             throw conflict(
               "The device token was renewed meanwhile. Nothing was changed.",
-              resolved !== undefined && Object.hasOwn(saved, keyOf(entry))
+              resolved !== undefined &&
+                boundHere !== false &&
+                Object.hasOwn(saved, keyOf(entry))
                 ? "The saved connection for this checkout still works."
                 : "A new token is needed from the home; mint one and run forge remote connect again.",
             );
@@ -1647,6 +1726,58 @@ export function credentialStore(
             throw integrity();
           }
         };
+        const credentials = prepared?.credentials ?? next;
+        let savedRenewal = renewal;
+        let states: States | undefined;
+        let abandoned: string[] = [];
+        try {
+          states = renewals(
+            saved,
+            true,
+            renewal !== undefined || expected !== undefined,
+            renewal === undefined,
+          );
+        } catch {
+          if (expected !== undefined) throw integrity();
+          warn("Could not save device renewal state.");
+        }
+        if (states) {
+          const name = keyOf(entry);
+          abandoned = waitingHandles(
+            states,
+            Object.keys(saved).filter(
+              (k) => k === name || !Object.hasOwn(next, k),
+            ),
+          );
+          if (expected !== undefined) {
+            const self = keyOf(entry);
+            let best = -Infinity;
+            for (const [name] of matching(saved, entry)) {
+              const s = states[name];
+              if (s?.pending === undefined || s.sent === undefined) continue;
+              const rank = name === self ? Infinity : s.sent;
+              if (rank <= best) continue;
+              best = rank;
+              savedRenewal = {
+                ...(renewal ?? { since: s.since }),
+                pending: s.pending,
+                sent: s.sent,
+              };
+            }
+          }
+
+          if (
+            (savedRenewal || states[name]) &&
+            (!saved[name] ||
+              fingerprint(saved[name]) !== fingerprint(credentials[name]!))
+          ) {
+            writeStates(states, {
+              name,
+              fingerprint: fingerprint(credentials[name]!),
+              state: savedRenewal ? { ...savedRenewal, id: entry.id } : null,
+            });
+          }
+        }
         const exit = guard?.();
         let pinWritten = false;
         let persisted = false;
@@ -1691,35 +1822,19 @@ export function credentialStore(
         }
         committed = prepared !== undefined;
         try {
-          let savedRenewal = renewal;
-          if (expected !== undefined) {
-            const states = renewals(saved, true, renewal !== undefined);
-            const self = keyOf(entry);
-            let best = -Infinity;
-            for (const [name] of matching(saved, entry)) {
-              const s = states[name];
-              if (s?.pending === undefined || s.sent === undefined) continue;
-              const rank = name === self ? Infinity : s.sent;
-              if (rank <= best) continue;
-              best = rank;
-              savedRenewal = {
-                ...(renewal ?? { since: s.since }),
-                pending: s.pending,
-                sent: s.sent,
-              };
-            }
-          }
-          writeRenewal(
-            next,
-            keyOf(entry),
-            savedRenewal,
-            undefined,
-            undefined,
-            renewal !== undefined,
-          );
+          if (states)
+            writeRenewal(
+              credentials,
+              keyOf(entry),
+              savedRenewal,
+              undefined,
+              undefined,
+              renewal !== undefined || expected !== undefined,
+            );
         } catch {
           warn("Could not save device renewal state.");
         }
+        await dropStaged(abandoned);
         onPinCheck?.(pinCheck);
         if (prepared !== undefined)
           await bestEffortCleanup(prepared.superseded);

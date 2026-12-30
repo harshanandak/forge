@@ -60,6 +60,17 @@ function withFile(run: (file: string) => Promise<void>): Promise<void> {
   return run(file).finally(() => rmSync(dir, { recursive: true, force: true }));
 }
 
+test("missing SystemRoot identifies the failed private ACL operation", () =>
+  withFile(async (file) => {
+    const { port } = fakePort(() => ({}));
+    await expect(
+      hardenPrivatePaths([file], port, {}, "win32"),
+    ).rejects.toMatchObject({
+      message:
+        "Private ACL application or verification failed (SystemRoot is not set)",
+    });
+  }));
+
 test("Windows ACLs start only System32 whoami and icacls, never PowerShell", () =>
   withFile(async (file) => {
     const { port, started } = fakePort((args) => {

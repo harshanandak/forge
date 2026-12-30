@@ -170,7 +170,7 @@ const replaceApproval = (f: Fixture, row: ApprovalRow, patch: object) => {
   return stored;
 };
 
-async function activated(f: Fixture) {
+async function activated(f: Fixture, streams = false) {
   const source = guardFixture(env);
   expect((await source.send(probe, {})).status).toBe(200);
   expect(
@@ -183,8 +183,21 @@ async function activated(f: Fixture) {
       ? { ...page, body: canonicalJson([{ sequence: 1 }]) }
       : page,
   );
-  const upload = portableUpload(f, { ...portable, pages });
-  for (const page of [0, 1, 2]) expect((await upload(page)).status).toBe(200);
+  if (streams)
+    pages.push({
+      id: "stream:0",
+      body: JSON.stringify([
+        [0, "old", 0, 0, null, 0],
+        [5, 1, 0, 0, 0, 0],
+      ]),
+    });
+  const upload = portableUpload(
+    f,
+    { ...portable, pages },
+    streams ? "forge-cloud-portable/5" : undefined,
+  );
+  for (const page of pages.keys())
+    expect((await upload(page)).status).toBe(200);
   source.db.close();
 }
 
@@ -316,9 +329,9 @@ async function decideApproval(
   return row;
 }
 
-async function awaiting() {
+async function awaiting(streams = false) {
   const f = guardFixture(ownerEnv);
-  await activated(f);
+  await activated(f, streams);
   const browser = ports();
   const client = clientOf(f, browser);
   const token = await issued(f);
@@ -326,8 +339,8 @@ async function awaiting() {
   return { f, browser, client, token, approval };
 }
 
-async function approved() {
-  const ready = await awaiting();
+async function approved(streams = false) {
+  const ready = await awaiting(streams);
   const row = await decideApproval(
     ready.client,
     ready.f,
@@ -851,4 +864,16 @@ test("the promote and resume routes ship without testV3", async () => {
   expect(approvalRows(f).find(({ id }) => id === decided.id)!.status).toBe(
     "spent",
   );
+});
+
+test("promotion releases stream bodies only after activation", async () => {
+  const { f, token, approval } = await approved(true);
+  using _db = f.db;
+  const body = () =>
+    writableStore(f.storage).get(
+      "SELECT body FROM cloud_v3_restore WHERE id='stream:0'",
+    )?.body;
+  expect(body()).toBeTruthy();
+  expect((await promote(f, token.token, approval.id)).status).toBe(200);
+  expect(body()).toBe("");
 });

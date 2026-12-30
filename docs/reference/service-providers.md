@@ -246,9 +246,13 @@ Compared against the finalized consumer brief (2026-10-19 15:41):
 
 ## Routing input
 
-Only the shipped `forge/routing` block can bind `forge.routing-source@1`.
-Replacement routers receive `PROVIDER_MISSING`. Opening the service to other
-blocks requires a separate owner decision.
+The shipped `forge/routing` block and owner-approved replacements can bind
+`forge.routing-source@1`. Admit the replacement with `forge block admit <digest>`,
+then run `forge config grant <digest> --effects '["files:read"]'` at an attended
+terminal in this project. The prompt names routing settings and quota state.
+An earlier file grant alone does not count. Approval applies to this device,
+project directory and exact block digest. Changing code or the manifest requires
+fresh approval. Forge does not check a replacement router's answer.
 
 With the `files:read` effect, `await services.routing.read()` returns verified
 routing input for the invocation's project directory name. The host selects

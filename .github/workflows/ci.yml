@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'ci-main' || (github.event.action == 'edited' && github.event.changes.base.ref.from == '') && format('ci-edit-{0}', github.run_id) || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}
+  group: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'ci-main' || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}
   cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 env:
@@ -53,12 +53,12 @@ jobs:
   # Add ci:main-jobs to a ready PR to run the non-macOS main matrices and Windows Speed.
   changes:
     name: Changes
-    if: github.event.action != 'edited' || github.event.changes.base.ref.from != ''
     permissions:
       contents: read
       actions: read
     runs-on: ubuntu-latest
     outputs:
+      reuse: ${{ steps.previous.outputs.reuse }}
       scope: ${{ steps.diff.outputs.scope }}
       windows: ${{ steps.diff.outputs.windows }}
       comment_guard: ${{ steps.diff.outputs.comment_guard }}
@@ -85,14 +85,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
         run: bun tools/ci/green-base.ts >> "$GITHUB_OUTPUT"
+      - id: previous
+        if: github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null && (github.event.changes.title != null || github.event.changes.body != null) && github.event.pull_request.draft == false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.id }}
+          PR: ${{ github.event.pull_request.number }}
+        run: bun tools/ci/reuse-gate.ts >> "$GITHUB_OUTPUT"
       - id: diff
         env:
+          REUSE: ${{ steps.previous.outputs.reuse }}
           VERIFIED_BEFORE: ${{ steps.predecessor.outputs.verified }}
           EVENT: ${{ github.event_name }}
           SCHEDULED_RUN: ${{ inputs.run }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
+          if [[ "$REUSE" == true ]]; then
+            echo "scope=none" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$EVENT" == push ]]; then
             export BASE_SHA="${VERIFIED_BEFORE:-${{ github.event.before }}}" HEAD_SHA="$CI_BUILD_SHA"
             COMMENT_GUARD_PATHS+=" tools/check-admit.ts test/structure/fixtures/no-comments-break.patch"
@@ -102,7 +114,7 @@ jobs:
           fi
           bun tools/ci/change-scope.ts | tee -a "$GITHUB_OUTPUT"
       - id: manifest-precheck
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.previous.outputs.reuse != 'true'
         env:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -110,7 +122,7 @@ jobs:
         run: bun tools/ci/change-scope.ts --precheck
       - id: merge-check
         name: Check merges from main
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.previous.outputs.reuse != 'true'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -125,7 +137,7 @@ jobs:
           echo "Running base merge checker at $base_commit: $checker"
           bun "$checker"
       - id: main-jobs
-        if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+        if: github.event_name == 'pull_request' && !github.event.pull_request.draft && steps.previous.outputs.reuse != 'true'
         env:
           LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'ci:main-jobs') }}
         run: |
@@ -169,7 +181,7 @@ jobs:
   pr-title:
     name: PR title
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.tier != 'quick'
+    if: github.event_name == 'pull_request' && needs.changes.outputs.reuse != 'true' && needs.changes.outputs.tier != 'quick'
     runs-on: ubuntu-latest
     steps:
       - env:
@@ -941,7 +953,7 @@ jobs:
           if-no-files-found: error
 
   ci-gate:
-    name: ${{ github.event.action == 'edited' && github.event.changes.base.ref.from == '' && 'Edited PR title' || 'CI Gate' }}
+    name: CI Gate
     if: always()
     needs:
       [
@@ -968,7 +980,7 @@ jobs:
       ]
     runs-on: ubuntu-latest
     steps:
-      - if: github.event.action != 'edited' || github.event.changes.base.ref.from != ''
+      - if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null && (github.event.changes.title != null || github.event.changes.body != null) && github.event.pull_request.draft == false && needs.changes.outputs.reuse == 'true' && needs.changes.result == 'success') }}
         env:
           EVENT: ${{ github.event_name }}
           DRAFT: ${{ github.event.pull_request.draft }}
@@ -1112,7 +1124,7 @@ jobs:
           require "native-packages" "$NATIVE_PACKAGES" "$packages"
           require "comment-guard" "$COMMENT_GUARD" "$admission"
           [ "$ok" = "1" ]
-      - if: github.event.action == 'edited' && github.event.changes.base.ref.from == ''
+      - if: github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null && (github.event.changes.title != null || github.event.changes.body != null) && github.event.pull_request.draft == false && needs.changes.outputs.reuse == 'true' && needs.changes.result == 'success'
         env:
           TITLE: ${{ github.event.pull_request.title }}
         run: *check-title

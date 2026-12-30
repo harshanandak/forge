@@ -1669,6 +1669,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
           undefined,
           attendedSession(deps),
           before,
+          bindingBefore !== undefined,
         );
       } finally {
         authority.close();

@@ -1,15 +1,8 @@
 import { LocalState } from "../../../src/assembly/state.ts";
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmdirSync,
-  rmSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmdirSync } from "node:fs";
+import { projectFolders } from "../../support/project-temp.ts";
 import { join } from "node:path";
 import { createAssembly } from "../../../src/assembly/index.ts";
 import { memoryFtsPath } from "../../../src/adapters/store-sqlite/memory-fts.ts";
@@ -24,11 +17,10 @@ import {
 } from "./lib.ts";
 
 const open: Harness[] = [];
-const temps: string[] = [];
+const cleanups: (() => void)[] = [];
 afterEach(async () => {
   for (const harness of open.splice(0).reverse()) await harness.close();
-  for (const dir of temps.splice(0).reverse())
-    rmSync(dir, { recursive: true, force: true });
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
 async function seedPendingEdit(
@@ -324,10 +316,9 @@ test("integration: search after out-of-band forget detects stale generation, ret
 }, 60_000);
 
 test("integration: search on an empty non-existent project creates no store and no cache directory", async () => {
-  const work = mkdtempSync(join(tmpdir(), "forge-fts-empty-"));
-  temps.push(work);
+  const { work, deviceRoot, cleanup } = projectFolders("forge-fts-empty-");
+  cleanups.push(cleanup);
   const root = join(work, "project");
-  const deviceRoot = join(work, "device");
   mkdirSync(root);
   const release = serveShipped({
     "forge/memory": stageBlock("memory", join(work, "builtins")),

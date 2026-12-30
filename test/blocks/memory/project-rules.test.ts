@@ -8,7 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { projectTemp } from "../../support/project-temp.ts";
 import { join } from "node:path";
 import { lockDirectory } from "../../../src/adapters/fs/clone-files.ts";
 import { writePrivateTextIfAbsent } from "../../../src/adapters/fs/durable-io.ts";
@@ -181,7 +181,7 @@ for (const path of [
 }
 
 test("a lock held past the wait reports that the rule waits for confirmation and does not seal", () => {
-  const dir = mkdtempSync(join(tmpdir(), "forge-rules-held-"));
+  const dir = mkdtempSync(join(projectTemp(), "forge-rules-held-"));
   const id = "0123456789abcdef";
   const file = join(dir, "memory-rules-" + id);
   const stamp = JSON.stringify(["blocked", ["rule"], "general", undefined]);
@@ -207,7 +207,7 @@ test("a lock held past the wait reports that the rule waits for confirmation and
 }, 15000);
 
 test("memorySnapshot returns manual restore instructions for a backslash path on POSIX", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "forge-snap-"));
+  const dir = mkdtempSync(join(projectTemp(), "forge-snap-"));
   const desc = Object.getOwnPropertyDescriptor(process, "platform")!;
   try {
     Object.defineProperty(process, "platform", {
@@ -231,7 +231,7 @@ test("memorySnapshot returns manual restore instructions for a backslash path on
 }, 15000);
 
 test("a damaged project rule list refuses remember with the repair command and seal repairs it", () => {
-  const dir = mkdtempSync(join(tmpdir(), "forge-rules-damaged-"));
+  const dir = mkdtempSync(join(projectTemp(), "forge-rules-damaged-"));
   const id = "0123456789abcdef";
   const file = join(dir, "memory-rules-" + id);
   const stamp = JSON.stringify(["rule", ["rule"], "general", undefined]);
@@ -255,7 +255,7 @@ test("a damaged project rule list refuses remember with the repair command and s
 }, 15000);
 
 test("an unreadable project rule list folder refuses both remember and seal", () => {
-  const dir = mkdtempSync(join(tmpdir(), "forge-rules-dir-"));
+  const dir = mkdtempSync(join(projectTemp(), "forge-rules-dir-"));
   const id = "0123456789abcdef";
   const file = join(dir, "memory-rules-" + id);
   const stamp = JSON.stringify(["rule", ["rule"], "general", undefined]);
@@ -272,7 +272,7 @@ test("an unreadable project rule list folder refuses both remember and seal", ()
 }, 15000);
 
 test("an unpublished lock warns once while the rule list write waits", () => {
-  const dir = mkdtempSync(join(tmpdir(), "forge-rules-warn-"));
+  const dir = mkdtempSync(join(projectTemp(), "forge-rules-warn-"));
   const id = "0123456789abcdef";
   const file = join(dir, "memory-rules-" + id);
   const stamp = JSON.stringify(["blocked", ["rule"], "general", undefined]);
@@ -306,7 +306,7 @@ test("an unpublished lock warns once while the rule list write waits", () => {
 }, 15000);
 
 test("an unreadable project rule list says the note was saved and how to repair it", () => {
-  const dir = mkdtempSync(join(tmpdir(), "forge-rules-unreadable-"));
+  const dir = mkdtempSync(join(projectTemp(), "forge-rules-unreadable-"));
   const id = "0123456789abcdef";
   const file = join(dir, "memory-rules-" + id);
   const stamp = JSON.stringify(["blocked", ["rule"], "general", undefined]);

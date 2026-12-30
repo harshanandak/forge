@@ -33,7 +33,8 @@ import {
   type RemoveBlockResult,
   type ShowResult,
 } from "../core/config/index.ts";
-import { nodeConfigFiles } from "../adapters/fs/index.ts";
+import { isDeepStrictEqual } from "node:util";
+import { pathRecord, nodeConfigFiles } from "../adapters/fs/index.ts";
 import { lockDirectory } from "../adapters/fs/clone-files.ts";
 import {
   inspect as inspectPolicy,
@@ -648,6 +649,7 @@ export interface AssemblyOptions {
   readonly reportSender?: ReportSenderHookOptions;
   readonly connectDevice?: DeviceConnection;
   readonly singleFlight?: boolean;
+  readonly signal?: AbortSignal;
   /** The terminal a person types on; left out, the process's own stdin and stderr. */
   readonly terminal?: {
     readonly tty: () => { readonly stdin: boolean; readonly stderr: boolean };
@@ -704,7 +706,14 @@ function trustRecord(value: unknown): TrustRecord | undefined {
     !record.effects.every((effect: unknown) => typeof effect === "string")
   )
     refuse("INPUT_INVALID", "Invalid persisted trust record");
-  return { admitted: record.admitted, effects: record.effects };
+  return {
+    admitted: record.admitted,
+    effects: record.effects,
+    ...(Array.isArray(record.readScopes) &&
+      record.readScopes.every(
+        (scope: unknown) => typeof scope === "string",
+      ) && { readScopes: record.readScopes }),
+  };
 }
 function failure(op: string, error: unknown): ResultEnvelope {
   return {
@@ -806,6 +815,14 @@ async function assemble(
   outerNotice?: (warning: ResultEnvelope["warnings"][number]) => void,
 ): Promise<Assembly> {
   const root = resolve(options.root);
+  const routingScope = () =>
+    digest(
+      JSON.stringify([
+        "forge.routing-source@1",
+        root,
+        realpathSync.native(root),
+      ]),
+    );
   const deviceRoot = resolve(options.deviceRoot);
   const tty = () =>
     options.terminal?.tty() ?? {
@@ -894,8 +911,19 @@ async function assemble(
     });
   }
   // Every git worktree of one repository shares one store; config and files stay at `root`.
-  const stateRoot = await projectStateRoot(root, options.providers);
-  const scopeRoot = await checkoutScopeRoot(root, options.providers);
+  checkCancellation(options.signal);
+  const stateRoot = await projectStateRoot(
+    root,
+    options.providers,
+    options.signal,
+  );
+  checkCancellation(options.signal);
+  const scopeRoot = await checkoutScopeRoot(
+    root,
+    options.providers,
+    options.signal,
+  );
+  checkCancellation(options.signal);
   const manifestRoot = projectManifestRoot(root);
   const deviceState = LocalState.deviceRecords(deviceRoot, false, noteUpgrade);
   let observationsInitialized = false;
@@ -1239,6 +1267,7 @@ async function assemble(
     | {
         detected?: ReturnType<typeof detectProject>["observations"];
         detectedRecorder?: SetupFileRecorder;
+        readonly current: () => boolean;
         readonly shows: Map<string, ShowResult>;
       }
     | undefined;
@@ -1254,7 +1283,7 @@ async function assemble(
     deviceSnapshotWarnings: readonly SetupWarning[];
   };
   type WarmSetup = {
-    readonly pathRecord: ReadPathRecord;
+    pathRecord: ReadPathRecord;
     readonly paths: Map<
       string,
       { readonly generation: number; readonly capturedAtNs: bigint }
@@ -1454,6 +1483,7 @@ async function assemble(
         const run = () => catalog.invoke(request, signal, invoked);
         try {
           if (nested) return await run();
+          beforeExecution?.current();
           const result = await outermostCall
             .run(notices, run)
             .catch((error: unknown) => {
@@ -2759,10 +2789,26 @@ async function assemble(
       };
     }
   }
+  function settingsCheck() {
+    const file = join(root, ".forge", "config.yaml");
+    const first = pathRecord(file);
+    return () => {
+      if (isDeepStrictEqual(first, pathRecord(file))) return true;
+      beforeExecution = undefined;
+      clearSetupCache();
+      const warm = warmSetup.getStore();
+      if (warm) {
+        warm.paths.clear();
+        warm.pathRecord = rememberedPathRecords();
+      }
+      return false;
+    };
+  }
   const createCatalog = (
     mcp: boolean,
     diagnostic?: { call: CallScope; current: ReturnType<typeof snapshot> },
   ): Assembly["catalog"] => ({
+    settingsCheck,
     admit(blockId, declaredOp, dryRun, input) {
       if (cloudAuthorityMod !== undefined) {
         cloudAuthorityMod.admitCloud(
@@ -2982,7 +3028,7 @@ async function assemble(
       : {}),
     list(requestedOp) {
       if (options.singleFlight && invoking === 0)
-        beforeExecution = { shows: new Map() };
+        beforeExecution = { current: settingsCheck(), shows: new Map() };
       const call = callScope();
       if (mcp) {
         const current = mcpSnapshot(call);
@@ -4242,6 +4288,20 @@ async function assemble(
               if (effects.some((effect) => !declared.has(effect)))
                 refuse("INPUT_INVALID", "Grant contains an undeclared effect");
             }
+            const routingGrant =
+              effects.includes("files:read") &&
+              candidates.some(
+                (block) =>
+                  !block.shipped &&
+                  block.manifest.requires?.some((binding) =>
+                    interfaceSatisfies(
+                      "forge.routing-source@1.0.0",
+                      binding.interface,
+                    ),
+                  ),
+              )
+                ? routingScope()
+                : undefined;
             const blockIds = candidates.map((block) => block.manifest.id);
             const ask = (format: (text: string) => string) =>
               request.op === "block.admit"
@@ -4253,18 +4313,26 @@ async function assemble(
                   candidates
                     .map((block) => externalNotice(block, format))
                     .join("")
-                : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.`;
-            const approval = await approve(
-              request,
-              ask(String),
-              ask(quoteDisplayText),
-            );
+                : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.${routingGrant ? " It can read this project's routing settings and quota state." : ""}`;
+            const approval = routingGrant
+              ? await attendedApproval(
+                  request,
+                  ask(String),
+                  ask(quoteDisplayText),
+                  signal,
+                )
+              : await approve(request, ask(String), ask(quoteDisplayText));
+            if (!approval)
+              refuse(
+                "APPROVAL_REQUIRED",
+                "Routing access requires confirmation at an attended terminal.",
+              );
             checkCancellation(signal);
             trustActor = request.context.actor;
             try {
               if (request.op === "block.admit") trust.admit(approval, digest);
               else {
-                trust.grant(approval, digest, effects);
+                trust.grant(approval, digest, effects, routingGrant);
               }
             } finally {
               trustActor = undefined;
@@ -5382,10 +5450,23 @@ async function assemble(
                   )
                 ) {
                   const block = current.blocks.get(instance);
-                  if (!block?.shipped || block.manifest.id !== "forge/routing")
+                  if (
+                    !block ||
+                    (block.shipped && block.manifest.id !== "forge/routing")
+                  )
+                    refuse("PROVIDER_MISSING", "Routing input unavailable");
+                  if (
+                    !block.shipped &&
+                    !readTrust(block.digest)?.readScopes?.includes(
+                      routingScope(),
+                    )
+                  )
                     refuse(
-                      "PROVIDER_MISSING",
-                      "Routing input is reserved for the shipped forge/routing block.",
+                      "GRANT_REQUIRED",
+                      "Approve routing access for this project.",
+                      {
+                        repair: `forge config grant ${block.digest} --effects '["files:read"]'`,
+                      },
                     );
                   if (!providers.routingSource)
                     refuse("PROVIDER_MISSING", "Routing input unavailable");

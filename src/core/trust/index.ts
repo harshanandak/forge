@@ -21,6 +21,7 @@ export const TRUST_NAMESPACE = "forge/core-trust";
 
 export interface TrustRecord {
   readonly admitted: boolean;
+  readonly readScopes?: readonly string[];
   readonly effects: readonly string[];
 }
 
@@ -62,7 +63,11 @@ export class TrustStore {
     const previous = this.#records.get(capturedDigest);
     this.#records.set(
       capturedDigest,
-      { admitted: true, effects: previous?.effects ?? [] },
+      {
+        admitted: true,
+        effects: previous?.effects ?? [],
+        ...(previous?.readScopes && { readScopes: previous.readScopes }),
+      },
       previous?.revision ?? 0,
     );
   }
@@ -97,7 +102,12 @@ export class TrustStore {
     if (remaining.length === record.effects.length) return false;
     this.#records.set(
       digest,
-      { admitted: record.admitted, effects: remaining },
+      {
+        admitted: record.admitted,
+        effects: remaining,
+        ...(remaining.includes("files:read") &&
+          record.readScopes && { readScopes: record.readScopes }),
+      },
       record.revision ?? 0,
     );
     return true;
@@ -107,6 +117,7 @@ export class TrustStore {
     approval: OwnerApproval,
     capturedDigest: string,
     effects: readonly string[],
+    readScope?: string,
   ): void {
     if (
       !this.#approve(approval, "config.grant", {
@@ -120,6 +131,13 @@ export class TrustStore {
       capturedDigest,
       {
         admitted: previous?.admitted ?? false,
+        ...(readScope && effects.includes("files:read")
+          ? {
+              readScopes: [
+                ...new Set([...(previous?.readScopes ?? []), readScope]),
+              ],
+            }
+          : previous?.readScopes && { readScopes: previous.readScopes }),
         effects: [...new Set([...(previous?.effects ?? []), ...effects])],
       },
       previous?.revision ?? 0,

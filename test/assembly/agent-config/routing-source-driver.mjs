@@ -51,9 +51,11 @@ writeFileSync(
   'module.exports={"routing.record":async ({services})=>({raw:JSON.stringify(await services.routing.read("other"))})};',
 );
 const source = replacement ? { path: "./recorder" } : { builtin: id };
-if (replacement) {
+const digest = replacement
+  ? captureOutsideBlock(root, source).digest
+  : undefined;
+if (replacement === "legacy") {
   mkdirSync(deviceRoot, { recursive: true });
-  const { digest } = captureOutsideBlock(root, source);
   const state = new LocalState(join(deviceRoot, "trust.sqlite"));
   try {
     const db = await state.open(true);
@@ -67,7 +69,7 @@ if (replacement) {
   } finally {
     await state.close();
   }
-} else firstPartyBlocks[id] = pathToFileURL(folder + "/");
+} else if (!replacement) firstPartyBlocks[id] = pathToFileURL(folder + "/");
 const config = join(root, ".forge/config.yaml");
 const original = readFileSync(config);
 writeFileSync(
@@ -77,24 +79,84 @@ writeFileSync(
     blocks: { routing: { source, enabled: true } },
   }),
 );
+const snapshot = join(home, "private-account.json");
+writeFileSync(
+  snapshot,
+  JSON.stringify({
+    schemaVersion: "forge.quota-snapshot/1",
+    observedAt: new Date().toISOString(),
+    pools: { "private-account": { usedPct: 10, windowElapsedPct: 20 } },
+  }),
+);
 const assembly = await createAssembly({
   root,
   deviceRoot,
-  providers: { env: { HOME: home, USERPROFILE: home } },
+  terminal: {
+    tty: () => ({ stdin: true, stderr: true }),
+    confirm: async (operation, ask) => {
+      if (
+        operation === "config.grant" &&
+        !ask.includes("routing settings and quota state")
+      )
+        throw Error(ask);
+      return true;
+    },
+  },
+  providers: {
+    env: {
+      FORGE_QUOTA_SNAPSHOT: snapshot,
+      API_TOKEN: "private-token",
+      HOME: home,
+      USERPROFILE: home,
+    },
+  },
 });
-try {
-  const reply = await assembly.catalog.invoke({
-    schemaVersion: "forge.invocation/1",
-    requestId: crypto.randomUUID(),
-    op: "routing.record",
-    input: {},
-    caller: "human",
-    context: localContext(assembly, { kind: "human", id: "test" }),
-  });
+async function run() {
+  const invoke = (op, input) =>
+    assembly.catalog.invoke({
+      schemaVersion: "forge.invocation/1",
+      requestId: crypto.randomUUID(),
+      op,
+      input,
+      caller: "human",
+      context: localContext(assembly, { kind: "human", id: "test" }),
+    });
+  if (replacement && replacement !== "legacy" && replacement !== "reuse") {
+    const admission = await invoke("block.admit", { digest });
+    if (!admission.ok) throw Error(JSON.stringify(admission));
+    if (replacement === "agent") process.env.CLAUDECODE = "1";
+    const grant = await invoke("config.grant", {
+      digest,
+      effects: ["files:read"],
+    });
+    if (!grant.ok) {
+      if (replacement !== "agent") throw Error(JSON.stringify(grant));
+      process.stdout.write(JSON.stringify(grant.error));
+      return;
+    }
+    if (replacement === "revoked") {
+      const revoked = await invoke("block.revoke", {
+        digest,
+        effects: ["files:read"],
+      });
+      if (!revoked.ok) throw Error(JSON.stringify(revoked));
+    }
+    if (replacement === "entry" || replacement === "manifest") {
+      const file = join(
+        folder,
+        replacement === "entry" ? "index.cjs" : "forge.block.json",
+      );
+      writeFileSync(file, readFileSync(file, "utf8") + " ");
+    }
+  }
+  const reply = await invoke("routing.record", {});
   if (!reply.ok && !replacement) throw new Error(JSON.stringify(reply));
   process.stdout.write(
     reply.ok ? reply.result.raw : JSON.stringify(reply.error),
   );
+}
+try {
+  await run();
 } finally {
   writeFileSync(config, original);
   await assembly.close();

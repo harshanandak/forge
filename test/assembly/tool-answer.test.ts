@@ -267,3 +267,26 @@ test("an expired answer held open does not prevent saving", () => {
     closeSync(fd);
   }
 });
+test.skipIf(process.platform !== "win32")(
+  "an owned device junction saves through the private target",
+  () => {
+    const parent = device(),
+      target = device(),
+      link = join(parent, "device");
+    symlinkSync(target, link, "junction");
+    const info = saved(link);
+    expect(info.path).toBeDefined();
+    expect(
+      existsSync(
+        join(target, "tool-answers", info.path.split(/[\\/]/).at(-1)!),
+      ),
+    ).toBe(true);
+  },
+);
+test("an answer larger than the folder cap reports bytes and preserves previous answers", () => {
+  const root = device(),
+    previous = saved(root).path;
+  const info = saved(root, sized(67108865));
+  expect(info.message).toContain("67108865 bytes");
+  expect(existsSync(previous)).toBe(true);
+});

@@ -52,9 +52,17 @@ function terminal(parent: AbortSignal) {
   const { isRaw, readableFlowing } = input;
   const ends = ["end", "close", "error"] as const;
   let pending: PromiseWithResolvers<string> | undefined;
+  let closed = false;
   signal.onabort = () => pending?.reject(signal.reason);
   let value = "";
   const cancel = () => stop.abort();
+  const restoreMode = () => {
+    try {
+      if (!input.destroyed) input.setRawMode(Boolean(isRaw));
+    } catch {
+      return;
+    }
+  };
   function data(chunk: Buffer) {
     for (const c of chunk.toString()) {
       if (c === "\x03" || c === "\x04") return cancel();
@@ -68,9 +76,27 @@ function terminal(parent: AbortSignal) {
       else value += c;
     }
   }
-  input.setRawMode(true);
-  input.on("data", data);
-  for (const event of ends) input.once(event, cancel);
+  function close() {
+    if (closed) return;
+    closed = true;
+    process.off("exit", restoreMode);
+    cancel();
+    signal.onabort = null;
+    value = "";
+    for (const event of ends) input.off(event, cancel);
+    input.off("data", data);
+    if (!readableFlowing) input.pause();
+    restoreMode();
+  }
+  try {
+    process.once("exit", restoreMode);
+    input.setRawMode(true);
+    input.on("data", data);
+    for (const event of ends) input.once(event, cancel);
+  } catch (error) {
+    close();
+    throw error;
+  }
   return {
     signal,
     stop,
@@ -80,14 +106,7 @@ function terminal(parent: AbortSignal) {
       pending = Promise.withResolvers<string>();
       return pending.promise;
     },
-    close() {
-      cancel();
-      value = "";
-      for (const event of ends) input.off(event, cancel);
-      input.off("data", data);
-      if (!readableFlowing) input.pause();
-      if (!input.destroyed) input.setRawMode(isRaw);
-    },
+    close,
   };
 }
 
@@ -139,8 +158,15 @@ async function invite(
     await save(result);
     return result;
   } finally {
-    say("Closing pairing connections...");
-    await closeServer();
+    const notice = setTimeout(
+      () => say("Closing pairing connections..."),
+      1000,
+    );
+    try {
+      await closeServer();
+    } finally {
+      clearTimeout(notice);
+    }
     lock.release();
   }
 }
@@ -237,6 +263,7 @@ export async function pair(
     };
     async function saveTrust({ peer, repair, grant }: InviteResult) {
       if (!inviting) say("Accepted by " + describePeer(peer, grant.role));
+      let keptOff: { label: string; setting: string }[] = [];
       await withMeshLock(root, () => {
         signal.throwIfAborted();
         const cfg = mesh.readMeshNodeConfig(root);
@@ -247,8 +274,19 @@ export async function pair(
           refuse("INPUT_CONFLICT", "Trust changed during pairing.");
         if (known) {
           known.lan = lan;
-          cfg.enabled = true;
-          cfg.transports.lan.enabled = true;
+          keptOff = [
+            ...(!cfg.enabled
+              ? [{ label: "device access", setting: '"enabled": true' }]
+              : []),
+            ...(!cfg.transports.lan.enabled
+              ? [
+                  {
+                    label: "local-network search",
+                    setting: '"transports": { "lan": { "enabled": true } }',
+                  },
+                ]
+              : []),
+          ];
           return mesh.writeMeshNodeConfig(root, cfg);
         }
         mesh.writeMeshNodeConfig(root, {
@@ -265,6 +303,13 @@ export async function pair(
           `Pairing confirmed with ${safeText(peer.nodeId)}. Local trust could not be saved reliably. The other device may already trust you. Check local settings and retry with a new invite.`,
         );
       });
+      if (keptOff.length) {
+        const labels = keptOff.map((entry) => entry.label).join(" and ");
+        const settings = keptOff.map((entry) => entry.setting).join(" and ");
+        say(
+          `Kept ${labels} off. To turn it on, set ${settings} in mesh-node.json.`,
+        );
+      }
     }
     if (!inviting) device.own.lan = { host, port: await pickFreePort() };
     if (inviting) await invite(root, device, ask, saveTrust);

@@ -1914,7 +1914,7 @@ function recordingBlock(f: ReturnType<typeof fixture>) {
   const recorded: unknown[] = [];
   return {
     recorded,
-    async read(replacement = false) {
+    async read(replacement = "") {
       const { stdout } = await promisify(execFile)(
         node,
         [
@@ -1928,7 +1928,7 @@ function recordingBlock(f: ReturnType<typeof fixture>) {
         ],
         {
           cwd: f.root,
-          env: { ...process.env, HOME: f.root, USERPROFILE: f.root },
+          env: { PATH: process.env.PATH, HOME: f.root, USERPROFILE: f.root },
           encoding: "utf8",
           windowsHide: true,
         },
@@ -2020,7 +2020,7 @@ for (const legacy of [true, false]) {
         f.cli(["setup", "apply", "--non-interactive", "--json"]).exitCode,
       ).toBe(0);
       const block = recordingBlock(f);
-      const raw = await block.read();
+      const raw = await block.read("approved");
       if (typeof raw === "string") throw new Error(raw);
       expect<unknown>(raw.scope).toEqual({
         user,
@@ -2030,8 +2030,10 @@ for (const legacy of [true, false]) {
         restrictions: { user: {}, zoneOrOrg: {}, project: {} },
       });
       expect(Object.keys(raw.policy.roles).sort()).toEqual(["build"]);
+      expect(JSON.stringify(raw)).not.toContain(f.work);
+      expect(raw.quota?.pools).toEqual({});
       expect(JSON.stringify(raw)).not.toMatch(
-        /other|second|beta|foreign|gamma/,
+        /other|second|beta|foreign|gamma|opencode|hidden|account|token|private|\\/i,
       );
       expect(block.recorded).toEqual([raw]);
     },
@@ -2039,13 +2041,36 @@ for (const legacy of [true, false]) {
   );
 }
 
-test("an admitted replacement cannot bind the shipped routing source", async () => {
-  using f = fixture("demo");
-  expect(await recordingBlock(f).read(true)).toMatchObject({
-    code: "PROVIDER_MISSING",
-    message: "Routing input is reserved for the shipped forge/routing block.",
-  });
+test("routing grants stay in the approving project even for identical bytes and project names", async () => {
+  using first = fixture("demo");
+  using second = fixture("demo");
+  await appliedRoute(first);
+  expect(await recordingBlock(first).read("approved")).toBe("untrusted");
+  expect(
+    await recordingBlock({ ...second, deviceRoot: first.deviceRoot }).read(
+      "reuse",
+    ),
+  ).toMatchObject({ code: "GRANT_REQUIRED" });
 }, 30000);
+
+for (const [mode, code] of Object.entries({
+  legacy: "GRANT_REQUIRED",
+  revoked: "GRANT_REQUIRED",
+  entry: "ADMISSION_REQUIRED",
+  manifest: "ADMISSION_REQUIRED",
+  agent: "APPROVAL_REQUIRED",
+})) {
+  test(`routing approval refuses ${mode}`, async () => {
+    using f = fixture("demo");
+    const result = await recordingBlock(f).read(mode);
+    expect(result).toMatchObject({ code });
+    if (mode === "legacy")
+      expect(result).toHaveProperty(
+        "repair",
+        expect.stringContaining("forge config grant"),
+      );
+  }, 30000);
+}
 
 test("routing refuses an installed policy through a directory link within home", async () => {
   using f = fixture("demo");

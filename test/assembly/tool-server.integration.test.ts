@@ -152,6 +152,7 @@ for (const [name, limit] of [
         error: { code: "LIMIT_EXCEEDED" },
       });
       await expect(result).rejects.toThrow(limit);
+      await expect(call("count")).rejects.toThrow("server ended");
     }),
   );
 for (const name of ["crash", "overflow"])
@@ -531,6 +532,16 @@ test("local rules refuse approval and malformed rules before a tool sees input",
     expect((await d.ask("count", { text: "hold" })).error).toContain(
       "require_approval",
     );
+    for (const damage of [
+      '{"/private/token_SECRET":1}',
+      "/private/token_SECRET",
+      '[{"/private/token_SECRET":true}]',
+    ]) {
+      writeFileSync(path, damage);
+      const reply = await d.ask("count");
+      expect(reply.error).toContain("mesh-guard.json");
+      expect(JSON.stringify(reply)).not.toMatch(/private|token_SECRET/);
+    }
     writeFileSync(path, "{");
     expect((await d.ask("count")).error).toContain("mesh-guard.json");
     writeFileSync(
@@ -613,10 +624,21 @@ async function waitForPids(file: string, processState?: { exit?: string }) {
 
 test("slow start returns still starting and the second call reuses the same process", async () => {
   const pidFile = join(root, randomUUID() + ".pids");
-  const d = answering("fixture", "fixture", undefined, {
-    args: ["350", pidFile],
-    callMs: 100,
-    startupMs: 3000,
+  const release = Promise.withResolvers<void>();
+  const callMs = 10000;
+  let now = 0;
+  const realOpen = toolServer.open;
+  const spy = spyOn(toolServer, "open").mockImplementationOnce(
+    async (...args) => {
+      now += callMs;
+      const server = await realOpen(...args);
+      await release.promise;
+      return server;
+    },
+  );
+  const d = answering("fixture", "fixture", () => now, {
+    args: ["0", pidFile],
+    callMs,
   });
   try {
     d.access(true);
@@ -627,15 +649,16 @@ test("slow start returns still starting and the second call reuses the same proc
     expect(first.error).not.toContain("result unknown");
     const pids = await waitForPids(pidFile);
     expect(pids).toHaveLength(1);
-    let second = await d.ask("count");
-    for (let i = 0; i < 40 && second.error?.includes("still starting"); i++)
-      second = await d.ask("count");
+    release.resolve();
+    const second = await d.ask("count");
     expect(second.result?.count).toBe(1);
     expect(second.result?.pid).toBe(pids[0]);
     expect(await waitForPids(pidFile)).toEqual(pids);
     await d.close();
     expect(await waitUntilGone(pids)).toBe(true);
   } finally {
+    release.resolve();
+    spy.mockRestore();
     await d.close();
   }
 });
@@ -1485,6 +1508,27 @@ test("revoking access right after pre-launch check stops the server before answe
     configSpy.mockRestore();
     intervalSpy.mockRestore();
     openSpy.mockRestore();
+    await d.close();
+  }
+}, 20000);
+
+test("an unchanged save with one failed settings read preserves the running program", async () => {
+  const d = answering();
+  const read = meshConfig.readMeshTools;
+  const spy = spyOn(meshConfig, "readMeshTools");
+  try {
+    d.access(true);
+    expect((await d.ask("count")).result?.count).toBe(1);
+    spy
+      .mockImplementationOnce(() => {
+        const file = join(d.folder, "mesh-tools.json");
+        writeFileSync(file, readFileSync(file));
+        throw Error("replaced");
+      })
+      .mockImplementation(read);
+    expect((await d.ask("count")).result?.count).toBe(2);
+  } finally {
+    spy.mockRestore();
     await d.close();
   }
 }, 20000);

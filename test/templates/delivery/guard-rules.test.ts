@@ -4,7 +4,7 @@ import {
   powerShellArgs,
   powerShellGuardCases,
 } from "../../powershell.ts";
-import { commandRule, pathRule } from "#guard-rules";
+import { commandRule, pathRule, segments } from "#guard-rules";
 
 test("command and path guards agree on credential files", () => {
   expect(pathRule("fixture.pem")).toBe("secret-file");
@@ -147,4 +147,220 @@ for (const [label, location] of [
       ),
     ).toBe("secret-file");
   }, 5000);
+}
+
+for (const [label, command] of [
+  ["repeated unquoted heredocs with newline", "<<E ".repeat(62_500) + "\n"],
+  [
+    "repeated tab-stripped heredocs with newline",
+    "<<-E ".repeat(50_000) + "\n",
+  ],
+  ["repeated closed heredocs", "<<E\nE\n".repeat(41_667)],
+  [
+    "cmd invoking repeated unquoted heredocs",
+    "cmd /c " + "<<E ".repeat(62_500) + "\n",
+  ],
+] as const) {
+  test(`checks ${label} within 1.5s`, () => {
+    const start = performance.now();
+    expect(commandRule(command)).toBeUndefined();
+    expect(performance.now() - start).toBeLessThan(1_500);
+  }, 30_000);
+}
+
+test("checks unquoted heredoc bodies even when the command ends with a Windows shell path", () => {
+  expect(commandRule("echo ok <<E\n$API_KEY\nE | /powershell")).toBe(
+    "secret-variable",
+  );
+  expect(commandRule("echo ok <<E\n$API_KEY\nE | /cmd")).toBe(
+    "secret-variable",
+  );
+  expect(
+    commandRule("cat .env.example << E\n\tE\nE \\pwsh.exe"),
+  ).toBeUndefined();
+}, 5000);
+
+for (const [label, command, expected, location] of [
+  [
+    "deeply nested unquoted heredocs",
+    "true\n" + "$(cat <<E\n".repeat(6_000),
+    "unreadable",
+  ],
+  [
+    "dangerous line followed by deeply nested heredocs",
+    "env\n" + "$(cat <<E\n".repeat(6_000),
+    "env-dump",
+  ],
+  [
+    "repeated /s switches after pwsh del",
+    "pwsh -c del " + "/s".repeat(124_000) + "!",
+    undefined,
+  ],
+  [
+    "repeated /s switches after pwsh del on win32",
+    "pwsh -c del " + "/s".repeat(124_000) + "!",
+    undefined,
+    { platform: "win32", homeDir: "D:/owner" },
+  ],
+  [
+    "repeated /s switches with root target",
+    "pwsh -c del " + "/s".repeat(124_000) + " C:\\",
+    "rm-root",
+  ],
+  [
+    "heredocs nested through backticks",
+    "<<E\n`".repeat(5_000) + "\ncat .env",
+    "unreadable",
+  ],
+  [
+    "heredocs nested through command substitution",
+    "<<E\n$(".repeat(5_000) + "cat .env" + "\nE)".repeat(5_000),
+    "unreadable",
+  ],
+  [
+    "heredocs nested through backticks with large tail",
+    "<<E\n`".repeat(3_500) + "a".repeat(238_000),
+    "unreadable",
+  ],
+  [
+    "32000 nested parentheses",
+    "(".repeat(32_000) + "echo ok" + ")".repeat(32_000),
+    "unreadable",
+  ],
+  [
+    "125000 nested parentheses",
+    "(".repeat(125_000) + "echo ok" + ")".repeat(125_000),
+    "unreadable",
+  ],
+  [
+    "nested pwsh command substitutions",
+    "$(pwsh -".repeat(5_000) + "x" + ")".repeat(5_000),
+    "unreadable",
+  ],
+  [
+    "15000 nested cmd command substitutions",
+    "$(cmd /".repeat(15_000) + "x" + ")".repeat(15_000),
+    "unreadable",
+  ],
+  [
+    "28000 nested cmd command substitutions",
+    "$(cmd /".repeat(28_000) + "x" + ")".repeat(28_000),
+    "unreadable",
+  ],
+] as const) {
+  test(`handles ${label} within 1.5s`, () => {
+    const start = performance.now();
+    expect(commandRule(command, location)).toBe(expected);
+    expect(performance.now() - start).toBeLessThan(1_500);
+  }, 30_000);
+}
+
+test("nested unquoted heredoc bodies stop after 32 levels", () => {
+  expect(commandRule("$(cat <<E\n".repeat(32) + "echo ok")).toBeUndefined();
+  expect(commandRule("$(cat <<E\n".repeat(32) + "echo $API_KEY")).toBe(
+    "secret-variable",
+  );
+  expect(commandRule("$(cat <<E\n".repeat(33) + "echo ok")).toBe("unreadable");
+}, 5000);
+
+test("segments throws when nesting or work limits are exceeded", () => {
+  expect(() => segments("$(cat <<E\n".repeat(33) + "echo ok")).toThrow();
+  expect(() =>
+    segments("$(cat <<E\n".repeat(20) + "a".repeat(10_000) + "\necho ok"),
+  ).toThrow();
+  expect(
+    segments("$(cat <<E\n".repeat(32) + "$(echo ok)").some((tokens) =>
+      tokens.some((token) => token.text === "echo"),
+    ),
+  ).toBe(true);
+}, 5000);
+
+test("ordinary 250 KB script with quotes, heredocs and 5 levels is allowed", () => {
+  const body = Array.from(
+    { length: 4_000 },
+    (_, i) => `/usr/bin/echo "item ${i} $(printf %s ok)"`,
+  ).join("\n");
+  const script =
+    "cat <<L1\n$(cat <<L2\n$(cat <<L3\n$(cat <<L4\n$(cat <<L5\n" +
+    body +
+    "\nL5\n)\nL4\n)\nL3\n)\nL2\n)\nL1\n";
+  expect(commandRule(script)).toBeUndefined();
+}, 5000);
+
+for (const [prefix, body, depth] of [
+  ["$(! pwsh ", "}rm " + "=".repeat(261981) + " -r", 16],
+  ["$(x=1 pwsh ", "}rm " + "=".repeat(261981) + " -r", 16],
+  ["$(pwsh ", "rd /s a{".repeat(31900), 16],
+  ["$(cmd /c ", "rd /s a{".repeat(31900), 16],
+  ["$(cmd /c ", "a{".repeat(127900), 16],
+  ["$(pwsh ", "a", 32000],
+] as const) {
+  test(`bounds Windows tokenization for ${depth} levels of ${prefix} with ${body.length} characters`, () => {
+    const command = prefix.repeat(depth) + body + ")".repeat(depth);
+    const limit = command.length * 8 + 5000;
+    const original = Reflect.get(String.prototype, "matchAll");
+    let work = 0;
+    try {
+      String.prototype.matchAll = new Proxy(original, {
+        apply(target, input: string, args: [RegExp]) {
+          if (args[0].source.includes("(?==)")) {
+            work += input.length + 1;
+            if (work > limit) throw new Error("Windows scan budget exceeded");
+          }
+          return target.call(input, args[0]);
+        },
+      });
+      expect(
+        commandRule(command, { platform: "win32", homeDir: "D:/owner" }),
+      ).toBe("unreadable");
+    } finally {
+      String.prototype.matchAll = original;
+    }
+    expect(work).toBeGreaterThan(0);
+    expect(work).toBeLessThanOrEqual(limit);
+  }, 30000);
+}
+
+function copyScript(size: number) {
+  let script = "";
+  for (let index = 0; script.length < size; index++)
+    script += String.raw`Copy-Item .\src\f${index}.txt .\out; `;
+  return script;
+}
+
+for (const location of [
+  { platform: "win32", homeDir: "D:/owner" },
+  { platform: "linux", homeDir: "/home/owner" },
+  undefined,
+] as const) {
+  for (const [shell, sizes] of [
+    [
+      ["cmd /c powershell", ...powerShellArgs("").slice(0, -1)].join(" "),
+      [2600, 4000, 8000, 32000, 250000],
+    ],
+    [
+      ["cmd /c cmd /c powershell", ...powerShellArgs("").slice(0, -1)].join(
+        " ",
+      ),
+      [2600, 4000, 8000, 32000, 250000],
+    ],
+    ["cmd /c pwsh -c powershell -c", [4000]],
+    ["cmd /c pwsh -c", [3000, 8000, 32000]],
+  ] as const) {
+    for (const size of sizes) {
+      test(`${location?.platform ?? "default"} checks the end of ${size} bytes through ${shell}`, () => {
+        const lines = shell === "cmd /c pwsh -c";
+        const script = copyScript(lines ? 1 : size);
+        const line = `${shell} "${script}"\n`;
+        const prefix = lines ? line.repeat(Math.floor(size / line.length)) : "";
+        expect(commandRule(prefix + line, location)).toBeUndefined();
+        expect(
+          commandRule(
+            `${prefix}${shell} "${script}Get-Content .env"`,
+            location,
+          ),
+        ).toBe("secret-file");
+      }, 5000);
+    }
+  }
 }

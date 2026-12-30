@@ -71,6 +71,7 @@ function deniedRight(rights: string): keyof typeof accessReasons {
 }
 
 export interface DeviceDirectory {
+  readonly owned?: boolean;
   readonly dev?: bigint;
   readonly ino?: bigint;
   readonly realPath: string;
@@ -79,7 +80,7 @@ export interface DeviceDirectory {
 }
 
 export interface PrivateFileGuard {
-  inspectDeviceDirectory?(path: string): DeviceDirectory;
+  inspectDeviceDirectory?(path: string, junction?: boolean): DeviceDirectory;
   directory(path: string, created?: boolean): void;
   file(path: string): void;
   holdDirectory?(path: string): () => void;
@@ -197,10 +198,21 @@ interface DeviceFolderGuard extends PrivateFileGuard {
   parent(path: string, childExists: boolean): string | undefined;
 }
 
-function refusePrivateAcl(path: string): never {
-  throw new Error(
+export class MissingSystemRoot extends Error {}
+
+export class PrivateAccessFailure extends Error {
+  kind: "owner" | "link" | "shared" | "disk" = "shared";
+}
+
+function refusePrivateAcl(
+  path: string,
+  kind: PrivateAccessFailure["kind"] = "shared",
+): never {
+  const failure = new PrivateAccessFailure(
     `Private ACL refused: ${path}; remove unexpected ACL entries and grant only the current user full control before retrying`,
   );
+  failure.kind = kind;
+  throw failure;
 }
 
 export function requirePrivateEntry(
@@ -215,7 +227,7 @@ export function requirePrivateEntry(
     (directory ? !info.isDirectory() : !info.isFile()) ||
     (!directory && info.nlink !== 1n)
   )
-    refusePrivateAcl(path);
+    refusePrivateAcl(path, "link");
   if (requireOwner) {
     let owner: string | undefined;
     try {
@@ -226,7 +238,7 @@ export function requirePrivateEntry(
     const group =
       requireOwner === "device" ? native.defaultOwnerGroup : ADMINISTRATORS;
     if (owner === undefined || (owner !== native.sid && owner !== group))
-      refusePrivateAcl(path);
+      refusePrivateAcl(path, owner === undefined ? "disk" : "owner");
   }
   return info;
 }
@@ -319,9 +331,10 @@ export function privateFileGuard(
   }
   return {
     ...(native.inspectDirectory && {
-      inspectDeviceDirectory(path: string) {
-        const folder = native.inspectDirectory!(path);
+      inspectDeviceDirectory(path: string, junction?: boolean) {
+        const folder = native.inspectDirectory!(path, junction);
         return {
+          owned: folder.owner === native.sid,
           dev: folder.dev,
           ino: folder.ino,
           realPath: folder.realPath,

@@ -8,6 +8,7 @@ import { archivedCheck } from "./v3-checkpoint.ts";
 import {
   hasRetainedV3Restore,
   hasV3Restore,
+  PORTABLE_MAX_BYTES,
   portableBytes,
   verifyV3Portable,
   type PortablePage,
@@ -31,7 +32,7 @@ import {
   type V3Image,
 } from "./v3-store.ts";
 
-export const EXPORT_BYTES = 256 * 1024 * 1024;
+export const EXPORT_BYTES = PORTABLE_MAX_BYTES;
 
 function conflict(reason: string): never {
   throw new ForgeFailure({

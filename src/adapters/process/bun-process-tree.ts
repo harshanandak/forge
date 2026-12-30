@@ -1,4 +1,8 @@
-import type { ProcessResult, SpawnOptions } from "../../ports/process.ts";
+import type {
+  ProcessInput,
+  ProcessResult,
+  SpawnOptions,
+} from "../../ports/process.ts";
 import { constants } from "node:os";
 import { captureStreams } from "./capture.ts";
 import { ProcessSpawnError } from "./errors.ts";
@@ -111,30 +115,8 @@ export async function runBunProcessTree(
   );
   const { stdin } = child;
   if (options.converse && stdin && typeof stdin === "object") {
-    const send = async (step: () => unknown): Promise<void> => {
-      try {
-        await step();
-      } catch {
-        return;
-      }
-    };
     try {
-      options.converse({
-        write(text, done) {
-          if (!done) {
-            void send(() => stdin.write(text));
-            void send(() => stdin.flush());
-            return;
-          }
-          void Promise.resolve(stdin.write(text))
-            .then(() => stdin.flush())
-            .then(
-              () => done(),
-              () => done(new Error("Input closed")),
-            );
-        },
-        end: () => void send(() => stdin.end()),
-      });
+      options.converse(processInput(stdin, options.signal));
     } catch (cause) {
       fail(cause);
     }
@@ -224,5 +206,36 @@ export async function runBunProcessTree(
       supervisorResidentBytes: 0,
     },
     ...(outputEvidence ? { outputEvidence } : {}),
+  };
+}
+
+export function processInput(
+  stdin: Pick<import("bun").FileSink, "write" | "flush" | "end">,
+  signal?: AbortSignal,
+): ProcessInput {
+  let pending = Promise.resolve();
+  let closed = false;
+  return {
+    write(text, done) {
+      pending = pending.then(async () => {
+        if (closed || signal?.aborted) return done?.(new Error("Input closed"));
+        try {
+          if ((await stdin.write(text)) !== Buffer.byteLength(text)) {
+            closed = true;
+            done?.(new Error("partial input write"));
+            return;
+          }
+          await stdin.flush();
+        } catch {
+          closed = true;
+          done?.(new Error("Input closed"));
+          return;
+        }
+        done?.();
+      });
+    },
+    end() {
+      void pending.then(() => stdin.end()).catch(() => undefined);
+    },
   };
 }
