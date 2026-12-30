@@ -30,7 +30,7 @@ function normalized<T extends object>(fields: T, create = false) {
   return result.ok ? { ...fields, ...result.patch } : result.message;
 }
 import { defineHostedFamily } from "../../contract/hosted-records.ts";
-import { validateTrackerItem } from "../../generated/validators.ts";
+import { storedIssues } from "../../hosted/issues.ts";
 import {
   MCP_TOOLS,
   PROJECT_PREFLIGHT_TOOL,
@@ -44,8 +44,6 @@ function leaseInput(input: unknown) {
   const { id, ttlSeconds = 3600 } = checked.value;
   return { id, ttlMs: ttlSeconds * 1000 };
 }
-const shownId = (stored: string, prefix: string) =>
-  /^work-\d+$/.test(stored) ? prefix + "-" + stored.slice(5) : stored;
 const EXPOSED: readonly string[] = [
   "issue.show",
   "issue.orient",
@@ -82,12 +80,46 @@ if (
 )
   throw new Error("Lane control schemas changed");
 
+import { packProjectPreflight } from "./project-preflight.ts";
+import {
+  activeOrderedDecisions,
+  computeSnapshotRev,
+  type PreflightDecisionInput,
+} from "./project-preflight-rev.ts";
+import { preflightRows } from "./project-preflight-rows.ts";
+
 export const hostedWork: WorkFamily = defineHostedFamily({
   operations,
   commands: EXPOSED,
   tools: MCP_TOOLS,
   preflight: PROJECT_PREFLIGHT_TOOL,
+  ...storedIssues,
   actions: {},
+
+  snapshot(incarnation: string, rows: readonly PreflightDecisionInput[]) {
+    const active = activeOrderedDecisions(rows);
+    return {
+      snapshotRev: computeSnapshotRev(incarnation, "cloud", active),
+      activeDecisionIds: active.map((decision) => decision.id),
+    };
+  },
+  pack(
+    project: string,
+    incarnation: string,
+    rows: Parameters<typeof preflightRows>[0],
+  ) {
+    const { decisions, docDrift, notes, priorities } = preflightRows(rows);
+    return packProjectPreflight({
+      project,
+      incarnation,
+      visibility: "cloud",
+      decisions,
+      notes,
+      priorities,
+      doc_drift: docDrift,
+      mandatoryRules: [],
+    });
+  },
   lanes: {
     read: readLaneControl,
     transition: transitionLaneControl,
@@ -99,8 +131,12 @@ export const hostedWork: WorkFamily = defineHostedFamily({
             ? ResumeInput
             : op === "lane.dispatch"
               ? Input
-              : StopInput;
-      return validateWithSchema(schema, value).length === 0;
+              : op === "lane.stop"
+                ? StopInput
+                : undefined;
+      return (
+        schema !== undefined && validateWithSchema(schema, value).length === 0
+      );
     },
     resultValid(
       kind: "control" | "resume" | "approval" | "dispatch",
@@ -116,13 +152,6 @@ export const hostedWork: WorkFamily = defineHostedFamily({
               : Output;
       return validateWithSchema(schema, value).length === 0;
     },
-  },
-  shownId,
-  storedId(id: string) {
-    const match = /^([a-z0-9]+(?:-[a-z0-9]+)*)-(\d+)$/i.exec(id);
-    return match
-      ? { prefix: match[1]!.toLowerCase(), id: "work-" + match[2] }
-      : undefined;
   },
   leases: {
     exclusive(input: unknown) {
@@ -163,34 +192,6 @@ export const hostedWork: WorkFamily = defineHostedFamily({
     validateWithSchema(config.properties.idPrefix, value).length === 0,
   validateClose: (value: unknown) => validateWithSchema(closeSchema, value),
   refValid: (value: unknown) => validate.validateItemRef(value).ok,
-  project(
-    record: Record<string, unknown>,
-    value: Record<string, unknown> & { dependsOn: string[] },
-    id: string,
-    prefix: string,
-    lease: unknown,
-  ) {
-    const shown = (stored: string) => shownId(stored, prefix);
-    const {
-      closeReason: _reason,
-      prefix: _minted,
-      lease: _forged,
-      ...rest
-    } = value;
-    const item = {
-      ...rest,
-      id: shown(id),
-      dependsOn: value.dependsOn.map(shown),
-      ...(typeof value.parent !== "string"
-        ? {}
-        : { parent: shown(value.parent) }),
-      updatedAt: record.updatedAt,
-      revision: record.revision,
-      ...(lease !== undefined ? { lease } : {}),
-    };
-    const checked = validateTrackerItem(item);
-    return checked.ok ? checked.value : undefined;
-  },
   listValid: validRoot(ListItemsInput),
   commentsValid: validRoot(CommentsInput),
   commentsResultValid: validRoot(CommentsOutput),
@@ -264,25 +265,6 @@ export const hostedWork: WorkFamily = defineHostedFamily({
     urlValid: (url: string) => /^https?:\/\/[^\s/]+(?:\/[^\s]*)?$/.test(url),
     recordValid: (value: unknown) => validate.validateStateRecord(value).ok,
     commentValid: (value: unknown) => validate.validateCommentInput(value).ok,
-  },
-  slotValid(
-    key: string,
-    value: unknown,
-  ): value is Record<string, unknown> & { dependsOn: string[] } {
-    return (
-      typeof value === "object" &&
-      value !== null &&
-      !Array.isArray(value) &&
-      "id" in value &&
-      typeof value.id === "string" &&
-      key === "issue:" + value.id &&
-      "dependsOn" in value &&
-      Array.isArray(value.dependsOn) &&
-      value.dependsOn.every((dep: unknown) => typeof dep === "string") &&
-      (!("parent" in value) ||
-        value.parent === undefined ||
-        typeof value.parent === "string")
-    );
   },
 });
 function schema(op: string, input: string, output: string) {

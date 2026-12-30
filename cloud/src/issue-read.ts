@@ -9,6 +9,8 @@ import { parseUntrustedJson } from "../../src/contract/untrusted.ts";
 import type { TrackerItem } from "../../src/generated/types.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { INDEX_PAGE, INDEX_STATUS, MAX_RECORD_BYTES } from "./issue-index.ts";
+import { storedIssues } from "../../src/hosted/issues.ts";
+const records = () => hosted.workRecords ?? storedIssues;
 const NAMESPACE = "forge/work";
 export { MAX_RECORD_BYTES };
 export const MAX_LEASE_BYTES = 16 * 1024;
@@ -68,7 +70,7 @@ const object = (value: unknown): value is Json =>
 
 /** The server's own prefix setting, checked with the work block's idPrefix rule before any input. */
 export function configured(prefix: unknown): void {
-  if (!hosted.records("work").prefixValid(prefix))
+  if (!records().prefixValid(prefix))
     throw fail("UNAVAILABLE", "Server configuration is not valid");
 }
 
@@ -113,7 +115,7 @@ export function storedId(
   prefix: string,
   minted: (given: string) => boolean,
 ): string {
-  const match = hosted.records("work").storedId(id);
+  const match = records().storedId(id);
   if (!match) throw fail("INPUT_INVALID", INVALID_ID);
   const given = match.prefix;
   if (given !== prefix && !minted(given))
@@ -135,7 +137,7 @@ export const minted =
 
 /** The shown id for a stored `work-<digits>`: the current prefix in place of `work`. Any other id is kept. */
 export const shownId = (stored: string, prefix: string): string =>
-  hosted.records("work").shownId(stored, prefix);
+  records().shownId(stored, prefix);
 
 /** A lease that holds its issue at `now`: not released and not yet expired. */
 export const holds = (lease: Json | undefined, now: number): boolean =>
@@ -190,7 +192,7 @@ export function checkedValue(record: Json, id: string): Checked {
   if (
     record.namespace !== NAMESPACE ||
     record.key !== `issue:${id}` ||
-    !hosted.records("work").slotValid(record.key, value)
+    !records().slotValid(record.key, value)
   )
     throw invalid();
   return value;
@@ -212,9 +214,13 @@ export function shownItem(
   prefix: string,
 ): TrackerItem {
   const value = checkedValue(record, id);
-  const item = hosted
-    .records("work")
-    .project(record, value, id, prefix, holds(lease, now) ? lease : undefined);
+  const item = records().project(
+    record,
+    value,
+    id,
+    prefix,
+    holds(lease, now) ? lease : undefined,
+  );
   if (!item) throw invalid();
   return item;
 }

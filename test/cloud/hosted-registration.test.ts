@@ -418,3 +418,135 @@ test("direct hosted lease decisions preserve dependency revisions and reject mal
     ttlMs: 0,
   });
 }, 5000);
+
+test("only lane.stop accepts stop operations", () => {
+  const lanes = hosted.records("work").lanes;
+  for (const input of [{ all: true }, { id: "work-1" }]) {
+    expect(lanes.inputValid("lane.stop", input)).toBe(true);
+    for (const op of ["", "lane.Stop", "lane.stop.extra", "stop"])
+      expect(lanes.inputValid(op, input)).toBe(false);
+  }
+}, 5000);
+
+import {
+  configured,
+  storedId,
+  shownItem,
+  checkedValue,
+  shownId,
+} from "../../cloud/src/issue-read.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
+
+function withoutWork() {
+  const original = { ...hosted };
+  hosted.workRecords = undefined;
+  hosted.records = (key) => {
+    if (key === "work") throw new Error("Unavailable record family");
+    return original.records(key);
+  };
+  return {
+    [Symbol.dispose]() {
+      Object.assign(hosted, original);
+    },
+  };
+}
+
+function outcome(read: () => unknown) {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof ForgeFailure) return error.error;
+    throw error;
+  }
+}
+
+type Row = Record<string, unknown>;
+function variants(row: Row): Row[] {
+  const rows = [row, { ...row, extra: true }];
+  for (const key of Object.keys(row)) {
+    const missing = { ...row };
+    delete missing[key];
+    rows.push(missing, { ...row, [key]: null });
+  }
+  return rows;
+}
+
+const storedIssue = {
+  id: "work-1",
+  title: "Task",
+  status: "open",
+  labels: ["ci"],
+  dependsOn: ["work-2"],
+  parent: "work-3",
+  createdAt: "2026-01-01T00:00:00Z",
+};
+
+test("stored preflight issues agree with work during replay", () => {
+  const record = {
+    namespace: "forge/work",
+    key: "issue:work-1",
+    revision: 1,
+    updatedAt: storedIssue.createdAt,
+    value: storedIssue,
+  };
+  const rows = [
+    ...variants(record),
+    ...[
+      ...variants({
+        ...storedIssue,
+        prefix: "old",
+        closeReason: "done",
+        lease: "forged",
+      }),
+      ...[[], [1], Array.from({ length: 257 }, (_, i) => "work-" + i)].map(
+        (dependsOn) => ({ ...storedIssue, dependsOn }),
+      ),
+    ].map((value) => ({ ...record, value })),
+  ];
+  const read = () => [
+    ...rows.map((row) => [
+      outcome(() => checkedValue(row, "work-1")),
+      outcome(() => shownItem(row, "work-1", undefined, 0, "app")),
+    ]),
+    ...[
+      "app",
+      "a-b",
+      "A",
+      "a--b",
+      "",
+      "é",
+      "a".repeat(32),
+      "a".repeat(33),
+      null,
+    ].map((prefix) => outcome(() => configured(prefix))),
+    ...[
+      "app-1",
+      "APP-02",
+      "old-3",
+      "a-b-4",
+      "app-",
+      "é-1",
+      "work-1",
+      "work-x",
+    ].map((id) => [
+      outcome(() => storedId(id, "app", (p) => p === "old")),
+      shownId(id, "app"),
+    ]),
+  ];
+  expect(shownItem(record, "work-1", undefined, 0, "app")).toMatchObject({
+    id: "app-1",
+    parent: "app-3",
+    dependsOn: ["app-2"],
+  });
+  expect(() => configured("a".repeat(33))).toThrow(ForgeFailure);
+  expect(storedId("APP-02", "app", () => false)).toBe("work-02");
+  expect(() =>
+    checkedValue(
+      { ...record, value: { ...storedIssue, dependsOn: [1] } },
+      "work-1",
+    ),
+  ).toThrow(ForgeFailure);
+  const expected = read();
+  using _work = withoutWork();
+  expect(read()).toEqual(expected);
+}, 5000);

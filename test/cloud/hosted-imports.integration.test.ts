@@ -16,6 +16,7 @@ test.each([
   "issue-lease",
   "lane-commands",
   "v3-control-record",
+  "v3-preflight",
   "v3-store",
   "v3-authority",
   "hosted-registration",

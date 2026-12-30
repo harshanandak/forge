@@ -180,7 +180,55 @@ export interface LaneControlCandidate {
 }
 type LaneResult<T> =
   FailureEnvelope | (SuccessEnvelope & { readonly result: T });
+import type { UntrustedContent } from "../../src/generated/types.ts";
+export type PreflightDecisionInput = {
+  id: string;
+  revision: number;
+  status: "adopted";
+  title: string;
+  summary: string;
+  updatedAt: string;
+};
+type Packet = {
+  project: string;
+  incarnation: string;
+  visibility: string;
+  snapshot_rev: string;
+  decisions: readonly { id: string; title: UntrustedContent }[];
+  notes: readonly { id: string; text: UntrustedContent }[];
+  priorities: readonly {
+    id: string;
+    priority: number;
+    title: UntrustedContent;
+  }[];
+  doc_drift: readonly unknown[];
+  mandatoryRules: readonly string[];
+  reorient: boolean;
+  omissions: readonly {
+    section: string;
+    count: number;
+    reason: string;
+    bytes: number;
+  }[];
+  pack: string;
+};
 export interface WorkFamily extends HostedRecordFamily {
+  snapshot(
+    incarnation: string,
+    rows: readonly PreflightDecisionInput[],
+  ): { snapshotRev: string; activeDecisionIds: readonly string[] };
+  pack(
+    project: string,
+    incarnation: string,
+    rows: {
+      decisionRows: unknown[];
+      noteRows: unknown[];
+      issueRows: unknown[];
+    },
+  ):
+    | { ok: true; packet: Packet }
+    | { ok: false; refusal: { code: string; message: string } };
+
   lanes: {
     read(
       global: unknown,

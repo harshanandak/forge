@@ -21,9 +21,6 @@
   "cloud/src/v3-inventory.ts": {
     "work": 1
   },
-  "cloud/src/v3-preflight.ts": {
-    "work": 3
-  },
   "cloud/src/v3-record-transitions.ts": {
     "work": 1
   },
