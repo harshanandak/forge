@@ -79,8 +79,8 @@ test("a workerd crash records the signal or exit code, excluding intentional sto
         const stopped = run();
         stopped.kill();
         stopped.once("exit", () => {
-          const crashed = run();
-          process.kill(crashed.pid, "SIGKILL");
+          writeFileSync("serve", 'process.kill(process.pid, "SIGKILL")');
+          run();
         });
       });
     `,

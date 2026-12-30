@@ -25,6 +25,7 @@ import { FixtureChildren } from "../fixture-children.ts";
 import { cleanupAttribution } from "./cleanup-attribution.ts";
 import { executablesUnder } from "./fixture-executables.ts";
 import {
+  killWindowsTree,
   own,
   processStartTime,
   stillOwned,
@@ -794,15 +795,22 @@ ${["builder", "fixer", "tester", "reviewer"]
     return roots.some((root) => stillOwned(root, pid));
   }
   function killFixture(pid: number, group = false) {
-    if (!isOwned(pid)) return;
     if (process.platform === "win32") {
-      childLaunches++;
-      spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], {
-        windowsHide: true,
-        stdio: "ignore",
-        timeout: 10_000,
+      killWindowsTree(pid, isOwned, () => {
+        childLaunches++;
+        const result = spawnSync(
+          "taskkill",
+          ["/T", "/F", "/PID", String(pid)],
+          {
+            windowsHide: true,
+            stdio: "ignore",
+            timeout: 10_000,
+          },
+        );
+        return result.status === 0;
       });
     } else {
+      if (!isOwned(pid)) return;
       try {
         process.kill(group ? -pid : pid, "SIGKILL");
       } catch (error) {
