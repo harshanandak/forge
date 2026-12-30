@@ -1,0 +1,78 @@
+import { validateBlockId } from "../generated/validators.ts";
+export const BODY_BYTES: number = 32 * 1024;
+export const BATCH_SIZE = 64;
+const segment = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+
+export type StreamItem = {
+  scope: "project" | "user";
+  block: string;
+  name: string;
+  device: string;
+  sequence: number;
+  author: string;
+  body: string;
+} & (
+  | { kind: "log" }
+  | { kind: "record"; key: string; base: number; deleted?: boolean }
+);
+
+const label = (s: string) =>
+  typeof s === "string" && s.length > 0 && s.length <= 256 && s.isWellFormed();
+
+export class StreamInputError extends Error {}
+export class StreamBehind extends Error {}
+
+const logKeys = new Set(
+  "scope block name device sequence author body kind".split(" "),
+);
+const recordKeys = new Set([...logKeys, "key", "base", "deleted"]);
+
+export function validateStreamItem(item: StreamItem): StreamItem {
+  if (!item || typeof item !== "object" || Array.isArray(item))
+    throw new StreamInputError("Invalid stream item");
+  const allowed = item.kind === "record" ? recordKeys : logKeys;
+  for (const key of Object.keys(item))
+    if (!allowed.has(key)) throw new StreamInputError("Invalid stream item");
+  if (
+    !["user", "project"].includes(item.scope) ||
+    !validateBlockId(item.block).ok ||
+    !label(item.name) ||
+    !segment.test(item.name) ||
+    !label(item.device) ||
+    !label(item.author) ||
+    !Number.isSafeInteger(item.sequence) ||
+    item.sequence < 1 ||
+    (item.kind !== "log" &&
+      (item.kind !== "record" ||
+        !label(item.key) ||
+        !Number.isSafeInteger(item.base) ||
+        item.base < 0 ||
+        (item.deleted !== undefined && typeof item.deleted !== "boolean")))
+  )
+    throw new StreamInputError("Invalid stream item");
+  if (
+    typeof item.body !== "string" ||
+    Buffer.byteLength(item.body) > BODY_BYTES
+  )
+    throw new StreamInputError("Stream body byte limit");
+  if (item.kind === "record" && item.deleted && item.body !== "null")
+    throw new StreamInputError("Deleted stream item cannot carry a body");
+  try {
+    JSON.parse(item.body);
+  } catch {
+    throw new StreamInputError("Invalid stream JSON");
+  }
+  const out = { ...item };
+  if (out.kind === "record" && out.deleted === undefined) delete out.deleted;
+  return out;
+}
+
+export class RevisionConflict extends Error {
+  constructor(revision: number, body: string | null) {
+    super("Stream revision conflict");
+    this.revision = revision;
+    this.body = body;
+  }
+  readonly revision: number;
+  readonly body: string | null;
+}
