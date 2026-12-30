@@ -527,7 +527,8 @@ export function homeDetail(error: unknown, root: string): string {
     const { code, path } = error as NodeJS.ErrnoException;
     const file = path && dirname(path) === root ? basename(path) : "";
     if (isServeHomeDatabaseFile(file)) name = file;
-    if (file === "admin.token" || ADMIN_TOKEN_TEMP_FILE.test(file)) name = file;
+    const key = serveHomeEntryName(file);
+    if (key === "admin.token" || ADMIN_TOKEN_TEMP_FILE.test(key)) name = file;
     const api = /^Windows security API failed \((\d+)\)$/.exec(error.message);
     const tool =
       /^Private ACL application or verification failed \(((?:icacls|whoami)\.exe exit -?\d+):/;
@@ -567,13 +568,13 @@ function checkServeHomeFiles(
   return { hasToken, toHarden };
 }
 
-function hasServeLock(dataDir: string): boolean {
+export function hasServeLock(dataDir: string): boolean {
   try {
     const lock = join(dataDir, "serve.lock.sqlite");
     if (!inspect(lock)) return false;
     const native = windowsPrivateFiles();
     requirePrivateEntry(native, dataDir, true, true);
-    requirePrivateEntry(native, lock, false, true);
+    checkedEntry(lock, () => requirePrivateEntry(native, lock, false, true));
     for (const suffix of SQLITE_SIDE_SUFFIXES) {
       const side = lock + suffix;
       if (inspect(side))
@@ -583,7 +584,8 @@ function hasServeLock(dataDir: string): boolean {
     }
     return true;
   } catch (error) {
-    refuse("UNAVAILABLE", homeFailure(accessKind(error)));
+    const reason = homeFailure(accessKind(error));
+    refuse("UNAVAILABLE", reason + homeDetail(error, dataDir));
   }
 }
 

@@ -3,6 +3,7 @@ import { requirePrivateEntry } from "../../src/adapters/store-sqlite/private-fil
 import { expect, test } from "bun:test";
 import {
   closeSync,
+  linkSync,
   openSync,
   readdirSync,
   mkdtempSync,
@@ -99,6 +100,32 @@ test.skipIf(process.platform !== "win32")(
       expect(commands.checkedEntry(file, check)).toBeUndefined();
     } finally {
       closeSync(held);
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  3000,
+);
+
+test("home details name a token file in any case the system accepts", () => {
+  const root = join(tmpdir(), "account");
+  const error = Object.assign(new Error("Windows security API failed (5)"), {
+    path: join(root, "ADMIN.TOKEN"),
+  });
+  expect(commands.homeDetail(error, root)).toBe(
+    process.platform === "win32" ? " (ADMIN.TOKEN Windows 5)" : " (Windows 5)",
+  );
+}, 3000);
+
+test.skipIf(process.platform !== "win32")(
+  "a refused lock is named before the Home is opened",
+  () => {
+    const root = mkdtempSync(join(tmpdir(), "lock-"));
+    try {
+      const lock = join(root, "serve.lock.sqlite");
+      writeFileSync(lock, "");
+      linkSync(lock, join(root, "second"));
+      expect(() => commands.hasServeLock(root)).toThrow("(serve.lock.sqlite)");
+    } finally {
       rmSync(root, { recursive: true, force: true });
     }
   },
