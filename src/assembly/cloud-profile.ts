@@ -1362,24 +1362,36 @@ export function credentialStore(
     },
     async snapshot(key, device, id) {
       const all = load();
-      const { resolveStoredCredential } = await import("./cloud-credential.ts");
+      const { resolveChangingCredential } =
+        await import("./cloud-credential.ts");
       const entries: CredentialSnapshotEntry[] = [];
-      for (const [name, entry] of matching(all, {
+      const target = {
         identity: key.identity,
         project: key.project,
         device,
         id,
-      })) {
+      };
+      for (const [name, entry] of matching(all, target)) {
         let resolved: string | undefined;
+        let stored = entry;
+        let first = true;
         try {
-          resolved = (await resolveStoredCredential(entry, options.handles))
-            .token;
+          resolved = (
+            await resolveChangingCredential(() => {
+              const next = first
+                ? entry
+                : matching(load(), target).find(([k]) => k === name)?.[1];
+              first = false;
+              if (next) stored = next;
+              return next;
+            }, options.handles)
+          ).token;
         } catch {
           resolved = undefined;
         }
         entries.push({
           key: name,
-          token: entry.token,
+          token: stored.token,
           ...(resolved === undefined ? {} : { resolved }),
         });
       }

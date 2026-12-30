@@ -2492,10 +2492,10 @@ test("project reader retries after rollback removes the migrated entry", async (
     const secrets = new Map<string, string>();
     const store = f.store(true, secrets);
     const write = f.files.write.bind(f.files);
-    let captured: ReturnType<typeof store.lookupProject>;
+    const captured: ReturnType<typeof store.lookupProject>[] = [];
     f.files.write = (name, text) => {
       if (name === CREDENTIAL_FILE) {
-        captured = store.lookupProject(f.initial, half);
+        captured.push(store.lookupProject(f.initial, half));
         throw Error();
       }
       write(name, text);
@@ -2507,11 +2507,13 @@ test("project reader retries after rollback removes the migrated entry", async (
       ),
     ).toBe(true);
     expect(secrets.size).toBe(0);
+    await store.saveProjects(origin, grants).catch(() => {});
+    expect(captured).toHaveLength(2);
     let reads = 0;
     const reader = {
       ...store,
       lookupProject: () =>
-        ++reads === 1 ? captured : store.lookupProject(f.initial, half),
+        captured[reads++] ?? store.lookupProject(f.initial, half),
     };
     expect(
       await resolveProjectCredential(reader, f.initial, half).then(
@@ -2519,7 +2521,7 @@ test("project reader retries after rollback removes the migrated entry", async (
         () => false,
       ),
     ).toBe(true);
-    expect(reads).toBe(2);
+    expect(reads).toBe(3);
   } finally {
     f.close();
   }
@@ -2549,6 +2551,31 @@ test("same id rollback with damaged renewals leaves nothing after disconnect", a
 
     await f.store().removeByIdentity(f.initial.identity);
     expect(secrets.size).toBe(0);
+  } finally {
+    f.close();
+  }
+});
+
+test("snapshot follows a rolled back login reference", async () => {
+  const secrets = new Map<string, string>();
+  const f = await fixture({}, secrets);
+  try {
+    const stale = f.files.read(CREDENTIAL_FILE);
+    secrets.clear();
+    await f.store().save(f.initial);
+    const current = f.legacy().token;
+    const read = f.files.read.bind(f.files);
+    let first = true;
+    f.files.read = (name) => {
+      if (name === CREDENTIAL_FILE && first) {
+        first = false;
+        return stale;
+      }
+      return read(name);
+    };
+    const { device, id, token } = f.initial;
+    const [saved] = await f.store().snapshot!(f.initial, device, id);
+    expect(saved?.resolved === token && saved.token === current).toBe(true);
   } finally {
     f.close();
   }
