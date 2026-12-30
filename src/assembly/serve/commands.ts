@@ -24,7 +24,6 @@ import {
 } from "../../adapters/store-sqlite/file-ops.ts";
 import {
   loadBinding,
-  restrictOwnedDirectory,
   statementColumnCount,
 } from "../../adapters/store-sqlite/index.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
@@ -575,26 +574,12 @@ function requireServeHomeFolder(dataDir: string): void {
     refuse("UNAVAILABLE", homeFailure("link"));
   if (process.platform !== "win32" && folder.uid !== BigInt(process.geteuid!()))
     refuse("UNAVAILABLE", homeFailure("owner"));
+  if (process.platform !== "win32" && folder.mode & 0o022n)
+    refuse(
+      "UNAVAILABLE",
+      "Other accounts can write in this folder. Use a new folder name and Forge will create it privately. If this folder is empty, run chmod 700 on it. If it contains files, check who owns them first.",
+    );
   const entries = directoryEntries(dataDir);
-  if (process.platform !== "win32" && folder.mode & 0o022n) {
-    const requireEmpty = (names: string[]) => {
-      if (names.length)
-        refuse(
-          "UNAVAILABLE",
-          "Other accounts could write in this folder, so its files cannot be trusted. Check who owns them, then make the folder private (chmod 700) and start again.",
-        );
-    };
-    requireEmpty(entries);
-    try {
-      restrictOwnedDirectory(dataDir, folder, () =>
-        requireEmpty(directoryEntries(dataDir)),
-      );
-    } catch (error) {
-      if (error instanceof ForgeFailure) throw error;
-      refuse("UNAVAILABLE", homeFailure("shared"));
-    }
-    return;
-  }
   if (
     entries.length === 0 ||
     entries.some((name) => {

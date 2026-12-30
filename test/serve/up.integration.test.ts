@@ -3,8 +3,6 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
-  linkSync,
-  symlinkSync,
   readdirSync,
   existsSync,
   mkdirSync,
@@ -26,10 +24,10 @@ const cli = resolve(import.meta.dirname, "../../dist/bin/forge.js");
 const registry = new URL("../../dist/src/serve/registry.js", import.meta.url)
   .href;
 
-function fixture() {
+function fixture(nested = false) {
   const root = mkdtempSync(join(tmpdir(), "forge-serve-up-"));
   const home = join(root, "home");
-  const data = join(root, "data");
+  const data = join(root, nested ? "parent" : ".", "data");
   const file = join(data, "admin.token");
   mkdirSync(join(root, ".forge"));
   writeFileSync(
@@ -46,16 +44,15 @@ function fixture() {
     const registry = "${registry}";
     const { Registry } = await import(registry);
     const step = process.env.INTERRUPT;
-    if (step === "entry") {
-      const { default: fs } = await import("node:fs");
-      const { syncBuiltinESMExports } = await import("node:module");
-      const original = fs.fchmodSync;
-      fs.fchmodSync = (fd, mode) => {
-        original(fd, mode);
-        if (mode === 0o700 && fs.fstatSync(fd).ino === fs.statSync("data").ino)
-          fs.writeFileSync("data/late", "");
-      };
-      syncBuiltinESMExports();
+    if (step === "parallel") {
+      process.umask(0);
+      const { foreground } = await import(new URL("../assembly/serve/commands.js", registry));
+      const up = foreground.get("serve.up");
+      foreground.set("serve.up", async (...args) => {
+        const first = up(...args);
+        await up(...args).catch(error => process.stderr.write(error.error.message));
+        return first;
+      });
     } else if (step) {
       const original = Registry.prototype[step];
       Registry.prototype[step] = function (...args) {
@@ -369,66 +366,54 @@ test("invalid project leaves no home", async () => {
   }
 }, 30000);
 
-const untrusted =
-  "Other accounts could write in this folder, so its files cannot be trusted. Check who owns them, then make the folder private (chmod 700) and start again.";
-
-for (const kind of ["symlink", "hard link", "late entry"])
-  test.skipIf(process.platform === "win32")(
-    "up refuses a writable folder with a " + kind,
-    async () => {
-      const f = fixture();
-      try {
-        mkdirSync(f.data);
-        chmodSync(f.data, 0o775);
-        const target = join(f.root, "target");
-        writeFileSync(target, "unchanged");
-        const name = "serve-meta.sqlite";
-        if (kind !== "late entry")
-          (kind === "symlink" ? symlinkSync : linkSync)(
-            target,
-            join(f.data, name),
-          );
-        for (let attempt = 0; attempt < 2; attempt++) {
-          const result = await f.run(
-            0,
-            "proj",
-            kind === "late entry" && !attempt ? "entry" : "",
-          ).closed;
+for (const mode of [0o775, 0o777])
+  for (const filled of [false, true])
+    test.skipIf(process.platform === "win32")(
+      `up refuses an unchanged ${mode.toString(8)} folder, filled=${filled}`,
+      async () => {
+        const f = fixture();
+        try {
+          mkdirSync(f.data);
+          chmodSync(f.data, mode);
+          const name = "serve-meta.sqlite";
+          const path = join(f.data, name);
+          if (filled) writeFileSync(path, "unchanged");
+          const result = await f.run(0).closed;
+          expect(result.output).toContain("UNAVAILABLE");
           expect(result.code).toBe(1);
-          expect(result.output).toContain(untrusted);
-          expect(statSync(f.data).mode & 0o777).toBe(0o775);
-          expect(readdirSync(f.data)).toEqual([
-            kind === "late entry" ? "late" : name,
-          ]);
-          expect(readFileSync(target, "utf8")).toBe("unchanged");
+          expect(result.output).toContain(
+            "Other accounts can write in this folder",
+          );
+          expect(result.output).toContain("new folder name");
+          expect(result.output).toContain("chmod 700");
+          expect(result.output).toContain("check who owns");
+          expect(statSync(f.data).mode & 0o777).toBe(mode);
+          expect(readdirSync(f.data)).toEqual(filled ? [name] : []);
+          if (filled) expect(readFileSync(path, "utf8")).toBe("unchanged");
+          else {
+            chmodSync(f.data, 0o700);
+            const retry = f.run(0);
+            await retry.wait();
+            await retry.stop();
+          }
+        } finally {
+          await f.cleanup();
         }
-      } finally {
-        await f.cleanup();
-      }
-    },
-    30000,
-  );
+      },
+      30000,
+    );
 
 test.skipIf(process.platform === "win32")(
-  "up repairs an empty writable folder and requires manual protection on restart",
+  "simultaneous starts create a private home and missing parent with umask zero",
   async () => {
-    const f = fixture();
+    const f = fixture(true);
     try {
-      mkdirSync(f.data);
-      chmodSync(f.data, 0o775);
-      const server = f.run(0);
+      const server = f.run(0, "proj", "parallel");
       await server.wait();
-      expect(statSync(f.data).mode & 0o777).toBe(0o700);
+      for (const path of [f.data, join(f.root, "parent")])
+        expect(statSync(path).mode & 0o777).toBe(0o700);
       await server.stop();
-      chmodSync(f.data, 0o775);
-      const result = await f.run(0).closed;
-      expect(result.code).toBe(1);
-      expect(result.output).toContain(untrusted);
-      expect(statSync(f.data).mode & 0o777).toBe(0o775);
-      chmodSync(f.data, 0o700);
-      const restart = f.run(0);
-      await restart.wait();
-      await restart.stop();
+      expect((await server.closed).output).toContain("already in progress");
     } finally {
       await f.cleanup();
     }

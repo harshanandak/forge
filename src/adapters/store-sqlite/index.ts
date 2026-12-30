@@ -262,55 +262,32 @@ function realStorePath(path: string): string {
 
 const deviceRecordOpenFailure = "Device record store could not be opened";
 
-export function restrictOwnedDirectory(
-  path: string,
-  expected: BigIntStats,
-  verify: () => void,
-): void {
-  const info = lstatSync(path, { bigint: true });
-  if (
-    !info.isDirectory() ||
-    info.dev !== expected.dev ||
-    info.ino !== expected.ino
-  )
-    throw new Error(deviceRecordOpenFailure);
-  enforceDeviceMode(path, info, 0o700, false, verify);
-}
-
 function enforceDeviceMode(
   path: string,
-  info: Stats | BigIntStats,
+  info: Stats,
   mode: number,
   verifyOnly: boolean,
-  verify?: () => void,
 ): void {
   const uid = process.geteuid?.();
   if (uid === undefined) return;
-  if (Number(info.uid) !== uid) throw new Error(deviceRecordOpenFailure);
-  if ((Number(info.mode) & 0o7777) === mode) return verify?.();
+  if (info.uid !== uid) throw new Error(deviceRecordOpenFailure);
+  if ((info.mode & 0o7777) === mode) return;
   if (verifyOnly) throw new Error(deviceRecordOpenFailure);
   const fd = acquireFile(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
   try {
-    const options = { bigint: typeof info.ino === "bigint" };
-    const current = fstatSync(fd, options);
+    const current = fstatSync(fd);
     if (
       current.dev !== info.dev ||
       current.ino !== info.ino ||
-      Number(current.uid) !== uid
+      current.uid !== uid
     )
       throw new Error(deviceRecordOpenFailure);
     fchmodSync(fd, mode);
-    try {
-      if ((Number(fstatSync(fd, options).mode) & 0o7777) !== mode)
-        throw new Error(deviceRecordOpenFailure);
-      verify?.();
-    } catch (error) {
-      if (verify) fchmodSync(fd, Number(current.mode) & 0o7777);
-      throw error;
-    }
+    if ((fstatSync(fd).mode & 0o7777) !== mode)
+      throw new Error(deviceRecordOpenFailure);
   } finally {
     releaseFile(fd);
   }
