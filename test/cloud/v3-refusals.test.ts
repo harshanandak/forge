@@ -303,6 +303,9 @@ test(
         "input must be { text, kind?, date?, scope?, tags?, links?, rawTrail? } with a valid note",
         "Cloud memory belongs to the project, so level can only be project",
       ),
+      "memory.propose-forget": list(
+        "input must be { id, withdraw? } with a valid note id",
+      ),
       "decision.propose": list(
         "input must be { title, text, consequences?, premises?, assumptions?, evidence?, rejectedAlternatives?, revisitTrigger?, rawTrail? } with a valid decision",
       ),

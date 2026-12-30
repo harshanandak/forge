@@ -486,3 +486,66 @@ test("decision.list pages by response bytes and continues with next", () => {
   );
   expect(numbers).toEqual(Array.from({ length: 14 }, (_v, i) => i + 1));
 }, 30_000);
+
+test("old forget receipts replay all outcomes after restart", async () => {
+  const { f, run } = await open();
+  using _db = f.db;
+  const { revision: _revision, ...note } = result(
+    await run(addNote("seed", { text: "Seed" })),
+  );
+  for (const status of [
+    "not_found",
+    "not_proposed",
+    "proposed",
+    "already_proposed",
+    "withdrawn",
+    "INPUT_INVALID",
+  ]) {
+    const invalid = status === "INPUT_INVALID";
+    expect(
+      (await run(addNote("receipt-" + status, { text: invalid ? "" : status })))
+        .status,
+    ).toBe(invalid ? 400 : 200);
+    const row = f.db
+      .query<{ body: string }, []>(
+        "SELECT body FROM cloud_v3_commits ORDER BY sequence DESC LIMIT 1",
+      )
+      .get()!;
+    const frame = JSON.parse(row.body) as {
+      sequence: number;
+      operation: string;
+      events: Json[];
+      outcome: { result: Json };
+    };
+    frame.operation = "memory.propose-forget";
+    if (invalid)
+      frame.outcome.result.message =
+        "input must be { id, withdraw? } with a valid note id";
+    else {
+      const missing = status === "not_found";
+      const id = missing ? "note-2" : "note-1";
+      const withdraw = status === "not_proposed" || status === "withdrawn";
+      frame.events = [{ key: missing ? "forget:2" : "forget:1", id, withdraw }];
+      frame.outcome.result = {
+        status,
+        id,
+        ...(missing
+          ? {}
+          : {
+              note: { ...note, ...(withdraw ? {} : { proposedForget: true }) },
+            }),
+      };
+    }
+    const body = canonicalJson(frame);
+    f.db.run("UPDATE cloud_v3_commits SET body=?, mac=? WHERE sequence=?", [
+      body,
+      f.sign(frame.sequence, body),
+      frame.sequence,
+    ]);
+    f.restart(true);
+    expect(
+      (await run(showNote("show-" + status, "note-1"))).status,
+      status,
+    ).toBe(200);
+  }
+});
