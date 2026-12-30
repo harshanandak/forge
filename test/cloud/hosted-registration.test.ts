@@ -418,3 +418,12 @@ test("direct hosted lease decisions preserve dependency revisions and reject mal
     ttlMs: 0,
   });
 }, 5000);
+
+test("only lane.stop accepts stop operations", () => {
+  const lanes = hosted.records("work").lanes;
+  for (const input of [{ all: true }, { id: "work-1" }]) {
+    expect(lanes.inputValid("lane.stop", input)).toBe(true);
+    for (const op of ["", "lane.Stop", "lane.stop.extra", "stop"])
+      expect(lanes.inputValid(op, input)).toBe(false);
+  }
+}, 5000);

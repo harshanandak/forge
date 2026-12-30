@@ -99,8 +99,12 @@ export const hostedWork: WorkFamily = defineHostedFamily({
             ? ResumeInput
             : op === "lane.dispatch"
               ? Input
-              : StopInput;
-      return validateWithSchema(schema, value).length === 0;
+              : op === "lane.stop"
+                ? StopInput
+                : undefined;
+      return (
+        schema !== undefined && validateWithSchema(schema, value).length === 0
+      );
     },
     resultValid(
       kind: "control" | "resume" | "approval" | "dispatch",
