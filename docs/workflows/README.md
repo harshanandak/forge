@@ -8,6 +8,10 @@ Run `bun tools/workflows/review-ready.ts <pr> --head <40 hex> --brief <file>` fo
 
 This does not replace CI or the merge gate, count rounds or authorize a reviewer. The dispatch guard still requires `Review fallback: codex-quota-exhausted <evidence>` for quota fallback.
 
+## Collect review findings
+
+Use the [shared brief](review-brief.md). Run `bun tools/workflows/review-findings.ts <pr> --head <40 hex> --answer <name>=<file> [--answer ...] [--ci-log <file> ...]` for one read-only JSON report. Ranges use the first line. Entries within three lines reference each other by one-based number. Missing locations in answers go to `unparsed`. Unresolved threads and failed tests count as blocking. Exit 2 means no report.
+
 ## Before a push: `pr-preflight`
 
 ```sh
