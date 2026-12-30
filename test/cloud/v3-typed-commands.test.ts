@@ -3165,3 +3165,40 @@ test(
   },
   timeout,
 );
+
+test(
+  "hosted reopen retries after restart never reopen twice",
+  async () => {
+    const f = guardFixture(reopenEnv);
+    await closedFixture(f, "owner");
+    const owner = "oauth-owner:first";
+    const retry = () =>
+      f.send(
+        "mcp",
+        {
+          ...reopenCall,
+          context: {
+            actor: { kind: "agent", id: owner },
+            session: { id: owner },
+          },
+        },
+        {
+          "X-Forge-Owner": owner,
+          "X-Forge-Owner-Expires": String(Date.now() + 60000),
+        },
+      );
+    const first = await retry();
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    f.restart();
+    expect(await retry()).toEqual(first);
+    setSystemTime(time + 7 * 86400000);
+    f.restart();
+    expect((await retry()).body).toMatchObject({
+      error: { code: "INPUT_CONFLICT" },
+    });
+    expect(
+      frames(f).filter((row) => row.operation === "issue.reopen"),
+    ).toHaveLength(1);
+  },
+  timeout,
+);

@@ -506,9 +506,12 @@ function hostEnv(options: ProviderOptions): Readonly<Record<string, string>> {
   });
 }
 
-// Discovery calls share the host's single supervisor; each lookup is launched once in order.
-let gitDiscovery = Promise.resolve();
-function gitOptions(options: ProviderOptions) {
+const gitDiscovery = new Map<string, Promise<void>>();
+function gitOptions(
+  options: ProviderOptions,
+  key: string,
+  opening?: AbortSignal,
+) {
   const port =
     options.processPort ??
     createProcessPort({
@@ -518,11 +521,21 @@ function gitOptions(options: ProviderOptions) {
     process: {
       ...port,
       async run(...args: Parameters<ProcessPort["run"]>) {
-        const pending = gitDiscovery.then(() => port.run(...args));
-        gitDiscovery = pending.then(
+        const [exe, argv, spawn] = args;
+        const previous = gitDiscovery.get(key) ?? Promise.resolve();
+        const pending = previous.then(() => {
+          opening?.throwIfAborted();
+          return port.run(
+            exe,
+            argv,
+            opening ? { ...spawn, signal: opening } : spawn,
+          );
+        });
+        const tail = pending.then(
           () => undefined,
           () => undefined,
         );
+        gitDiscovery.set(key, tail);
         try {
           return await pending;
         } catch (error) {
@@ -537,6 +550,8 @@ function gitOptions(options: ProviderOptions) {
               retry: "never",
             });
           throw error;
+        } finally {
+          if (gitDiscovery.get(key) === tail) gitDiscovery.delete(key);
         }
       },
     },
@@ -550,8 +565,9 @@ function gitOptions(options: ProviderOptions) {
 export function projectStateRoot(
   root: string,
   options: ProviderOptions = {},
+  signal?: AbortSignal,
 ): Promise<string> {
-  return mainCheckoutPath(root, gitOptions(options));
+  return mainCheckoutPath(root, gitOptions(options, root, signal));
 }
 
 /**
@@ -600,8 +616,9 @@ export function projectAuthorityRoots(
 export function checkoutScopeRoot(
   root: string,
   options: ProviderOptions = {},
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
-  return gitCheckoutScopeRoot(root, gitOptions(options));
+  return gitCheckoutScopeRoot(root, gitOptions(options, root, signal));
 }
 
 /** A name as an issue id prefix: lowercase letters, digits and single hyphens; undefined when none remain. */
@@ -628,7 +645,7 @@ export async function idPrefixObservation(
 ): Promise<readonly DetectionObservation[]> {
   const repository = await originRepositoryName(
     root,
-    gitOptions(options),
+    gitOptions(options, stateRoot),
     signal,
   );
   const value = idPrefix(repository ?? basename(stateRoot));
