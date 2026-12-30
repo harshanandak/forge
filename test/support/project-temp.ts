@@ -27,6 +27,7 @@ export function projectFolders(prefix: string, existingDevice?: string) {
   }
   return {
     work,
+    profile,
     deviceRoot: existingDevice ?? join(profile, "device"),
     cleanup,
   };

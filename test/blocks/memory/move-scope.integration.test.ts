@@ -9,8 +9,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { projectFolders, projectTemp } from "../../support/project-temp.ts";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { daemonDeviceRoot } from "../../../src/assembly/daemon-protocol.ts";
 import { nodeFileCapture } from "../../../src/adapters/node-runtime/capture.ts";
 import { Catalog, captureBlock } from "../../../src/core/catalog/index.ts";
 import { Runtime } from "../../../src/core/runtime/index.ts";
@@ -43,6 +44,7 @@ test("integration: built CLI scope batches resume until all 100 notes move in is
   if (!node) throw new Error("Node is required");
   const {
     work: root,
+    profile,
     deviceRoot: device,
     cleanup,
   } = projectFolders("forge-scope-move-");
@@ -86,8 +88,11 @@ test("integration: built CLI scope batches resume until all 100 notes move in is
     console.log(`FORGE_DEVICE_ROOT=${checked.stdout.trim()}`);
     expect(checked.status).toBe(0);
     expect(checked.stdout.trim()).toBe(device);
-    const under = relative(root, checked.stdout.trim());
-    expect(isAbsolute(under) || under.startsWith("..")).toBe(false);
+    expect(device).toBe(join(profile, "device"));
+    expect(relative(tmpdir(), device)).toMatch(
+      /^forge-scope-move-[^/\\]+[/\\]device$/,
+    );
+    expect(relative(daemonDeviceRoot(process.env), device)).not.toBe("");
     const seedStarted = performance.now();
     // Seed through the same API in one process; measured moves launch the CLI.
     assembly = await createAssembly({ root: project, deviceRoot: device });
