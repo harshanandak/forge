@@ -100,6 +100,7 @@ const registeredBlocks = [
   "agent",
   "mesh",
   "routing",
+  "agent-config",
 ];
 
 for (const block of registeredBlocks) {

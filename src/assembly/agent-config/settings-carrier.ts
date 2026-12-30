@@ -1,9 +1,9 @@
+import { requireAgentConfig } from "../../registration.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as io from "../../adapters/fs/durable-io.ts";
 import { nodeConfigFiles } from "../../adapters/fs/index.ts";
 import * as sec from "../../contract/secrets.ts";
-import { PIN_PATH, scanFileBytes } from "../../blocks/agent-config/source.ts";
 import { digest } from "../../core/trust/index.ts";
 import { MESSAGE_BYTES } from "../artifact-transfer/format.ts";
 import { readLiveMeshNodeConfig } from "../mesh-config.ts";
@@ -523,7 +523,8 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
             } else if (
               mode !== "160000" &&
               (!blobs.has(id) ||
-                (path !== PIN_PATH && blobs.get(id) === PIN_PATH))
+                (path !== requireAgentConfig().PIN_PATH &&
+                  blobs.get(id) === requireAgentConfig().PIN_PATH))
             ) {
               if ((retained -= Buffer.byteLength(path) + 128) < 0)
                 return limit();
@@ -542,7 +543,12 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     const blobError = await batch("blob", ordered, (oid, body) => {
       const path = blobs.get(oid)!;
       if (
-        scanFileBytes(path === PIN_PATH ? PIN_PATH : "/" + path, body).length &&
+        requireAgentConfig().scanFileBytes(
+          path === requireAgentConfig().PIN_PATH
+            ? requireAgentConfig().PIN_PATH
+            : "/" + path,
+          body,
+        ).length &&
         hits.size < 10
       )
         hits.add(sec.redactPathSecrets(path));

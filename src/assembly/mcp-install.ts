@@ -1,11 +1,8 @@
+import { requireAgentConfig } from "../registration.ts";
 import { fileURLToPath } from "node:url";
 import { join, isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parseJsonWithUniqueNames } from "../contract/json-unique-names.ts";
-import {
-  isPlainObject,
-  writeNestedKey,
-} from "../blocks/agent-config/settings.ts";
 import {
   createPrivateDirectory,
   inspect,
@@ -55,9 +52,10 @@ function member(text: string, start: number, key: string) {
 
 function patch(text: string, entry: object) {
   const root = parseJsonWithUniqueNames(text);
-  if (!isPlainObject(root)) throw new Error();
+  if (!requireAgentConfig().isPlainObject(root)) throw new Error();
   const servers = root.mcpServers;
-  if (servers !== undefined && !isPlainObject(servers)) throw new Error();
+  if (servers !== undefined && !requireAgentConfig().isPlainObject(servers))
+    throw new Error();
   const container = member(text, text.indexOf("{"), "mcpServers").value;
   const start = container < 0 ? text.indexOf("{") : container;
   const key = container < 0 ? "mcpServers" : "forge";
@@ -83,7 +81,7 @@ function patch(text: string, entry: object) {
   if (
     !isDeepStrictEqual(
       parseJsonWithUniqueNames(next),
-      writeNestedKey(root, ["mcpServers", "forge"], entry),
+      requireAgentConfig().writeNestedKey(root, ["mcpServers", "forge"], entry),
     )
   )
     throw new Error();
@@ -126,6 +124,7 @@ export function installMcp(
     "Close Cursor before applying, then restart it. Undo by removing mcpServers.forge.";
   const manual =
     " To add the entry by hand, use the command and arguments from forge mcp install --client t3-code.";
+  requireAgentConfig();
   let plan;
   let before;
   try {

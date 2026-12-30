@@ -155,3 +155,22 @@ export const requireRouting: () => typeof Routing = registration(
 );
 export type CheckedRouting = Routing.CheckedRouting;
 export type SnapshotParse = Routing.SnapshotParse;
+
+import type * as AgentConfig from "./blocks/agent-config/host.ts";
+export const requireAgentConfig: () => typeof AgentConfig = registration(
+  "forge/agent-config",
+  new URL("./blocks/agent-config/host.ts", import.meta.url),
+);
+export type AppliedStateRecord = AgentConfig.AppliedStateRecord;
+export type ApplyJournalRecord = AgentConfig.ApplyJournalRecord;
+export type ApplyNotice = AgentConfig.ApplyNotice;
+export type Claims = AgentConfig.Claims;
+export type DeviceTrustRecord = AgentConfig.DeviceTrustRecord;
+export type HookInput = AgentConfig.HookInput;
+export type JournalEntry = AgentConfig.JournalEntry;
+export type JournalKeyValue = AgentConfig.JournalKeyValue;
+export type LinkedClaudeSkills = AgentConfig.LinkedClaudeSkills;
+export type PlannedWrite = AgentConfig.PlannedWrite;
+export type RenderedFile = AgentConfig.RenderedFile;
+export type RenderedServers = AgentConfig.RenderedServers;
+export type TrustFailureCode = AgentConfig.TrustFailureCode;
