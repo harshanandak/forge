@@ -1,3 +1,5 @@
+const { checkLaneModules } =
+  require("./lane-modules.ts") as typeof import("./lane-modules.ts");
 import type {
   HandlerCall,
   Operations,
@@ -6322,6 +6324,7 @@ const cleanup = {
       return result.stdout.trim();
     };
     let runLock: LaneLock | undefined;
+    let forceSubmodule = false;
     const lock = acquireRegistry(files, "close");
     try {
       const saved = laneRegistry(files);
@@ -7080,20 +7083,29 @@ const cleanup = {
         const discardable = (config as WorkConfig | undefined)?.lanes
           ?.discardIgnored ?? ["node_modules/", "dist/"];
 
+        const [tip, modules] = (
+          await run(["rev-parse", "HEAD", "--git-path", "modules"], worktree)
+        ).split(/\r?\n/);
         if (
-          (await run(["symbolic-ref", "--short", "HEAD"], worktree)) !==
-            branch ||
-          (await run(["rev-parse", "HEAD"], worktree)) !== head
+          tip !== head ||
+          (await run(["symbolic-ref", "--short", "HEAD"], worktree)) !== branch
         )
           refuse("INPUT_CONFLICT", "Checkout is not at the lane head");
-        if (
-          !("setAside" in input && input.setAside) &&
+        const storage = slash(modules ?? "").match(
+          /(?:^|\/)(worktrees\/[^/]+\/modules)$/,
+        )?.[1];
+        const retained =
+          !("worktree" in input) && storage && files.inspect(storage, "common")
+            ? storage
+            : undefined;
+        const skip = retained ? ["--ignore-submodules=dirty"] : [];
+        const aside = "setAside" in input && input.setAside;
+        const dirty =
+          !aside &&
           (await run(
-            ["status", "--porcelain", "--untracked-files=all"],
+            ["status", "--porcelain", "--untracked-files=all", ...skip],
             worktree,
-          ))
-        )
-          refuse("INPUT_CONFLICT", "Lane checkout is not clean");
+          ));
         const hidden = hiddenIndexPaths(
           await run(
             ["ls-files", "-v", "-z"],
@@ -7118,6 +7130,7 @@ const cleanup = {
                 ? ["--no-renames"]
                 : []),
               "--untracked-files=normal",
+              ...skip,
               "-z",
             ],
             worktree,
@@ -7126,6 +7139,26 @@ const cleanup = {
           .split("\0")
           .filter((row) => row.startsWith("!! "))
           .map((row) => row.slice(3));
+        if (!("worktree" in input) && (ignored.length || dirty || retained)) {
+          forceSubmodule = await checkLaneModules(
+            files,
+            worktree,
+            aside
+              ? ""
+              : await run(
+                  ["ls-files", "--stage", "-z"],
+                  worktree,
+                  false,
+                  false,
+                  RELEASE_INDEX_OUTPUT_BYTES,
+                ),
+            retained,
+            (args, cwd) =>
+              run(args, cwd, false, false, RELEASE_INDEX_OUTPUT_BYTES),
+            (message) => refuse("INPUT_CONFLICT", message),
+          );
+        } else forceSubmodule = false;
+        if (dirty) refuse("INPUT_CONFLICT", "Lane checkout is not clean");
         const protectedPaths = ignored.filter(
           (path) =>
             !discardable.some((allowed) =>
@@ -7539,29 +7572,6 @@ const cleanup = {
             );
           }
         }
-        const retainedModules = async () => {
-          const path = slash(
-            await run(["rev-parse", "--git-path", "modules"], worktree),
-          ).match(/(?:^|\/)(worktrees\/[^/]+\/modules)$/)?.[1];
-          return (
-            path !== undefined && files.inspect(path, "common") !== undefined
-          );
-        };
-        const forceSubmodule =
-          !input.setAside &&
-          ignored.length > 0 &&
-          ((
-            await run(
-              ["ls-files", "--stage", "-z"],
-              worktree,
-              false,
-              false,
-              RELEASE_INDEX_OUTPUT_BYTES,
-            )
-          )
-            .split("\0")
-            .some((entry) => entry.startsWith("160000 ")) ||
-            (await retainedModules()));
         let discardTrash: string | undefined;
         if (ignored.length)
           discardTrash = files.laneDiscard(
@@ -7573,7 +7583,9 @@ const cleanup = {
           [
             "worktree",
             "remove",
-            ...(input.setAside || forceSubmodule ? ["--force"] : []),
+            ...(input.setAside || (ignored.length && forceSubmodule)
+              ? ["--force"]
+              : []),
             removalPath,
           ],
           checkout,

@@ -107,6 +107,7 @@ async function fixture(seedLink = true, pullUrl = url) {
     moved: "",
     moveFailure: "",
     submodule: false,
+    localCommit: false,
     retainedModules: false,
     latest: "",
     editOnMove: false,
@@ -229,7 +230,8 @@ async function fixture(seedLink = true, pullUrl = url) {
         )
           return { regular: false, executable: false, size: 0 };
       },
-      list: () => [...files.keys()],
+      list: (path: string) =>
+        path.endsWith("/modules") ? [] : [...files.keys()],
       lock: () => ({ release() {} }),
     },
     environment: { select: () => ({}) },
@@ -307,8 +309,9 @@ async function fixture(seedLink = true, pullUrl = url) {
           stdout = flags.moved && flags.editOnMove ? merge : head;
         else if (args[0] === "rev-parse" && args[1]?.endsWith("^{tree}"))
           stdout = [head, head, head].join("\n");
-        else if (args[0] === "rev-parse" && args[1] === "--git-path")
-          stdout = "/repo/.git/worktrees/lane/modules";
+        else if (args[0] === "rev-parse" && args.includes("--git-path"))
+          stdout =
+            (flags.localHead || head) + "\n/repo/.git/worktrees/lane/modules";
         else if (args[0] === "rev-parse") stdout = flags.localHead || head;
         else if (args.includes("refs/remotes/origin/HEAD"))
           stdout = "refs/remotes/origin/main";
@@ -325,7 +328,13 @@ async function fixture(seedLink = true, pullUrl = url) {
         } else if (args[0] === "-C") {
           stdout = flags.leftover ? "true\n.worktrees/lane/\n" : "true\n\n";
           if (!flags.present) exitCode = 1;
-        } else if (args[0] === "ls-files") {
+        } else if (
+          args.includes("rev-list") &&
+          args.includes("--remotes") &&
+          flags.localCommit
+        )
+          stdout = head;
+        else if (args[0] === "ls-files") {
           if (options?.maxOutputBytes !== undefined)
             flags.lsFilesLimits.push(options.maxOutputBytes);
           stdout =
@@ -774,6 +783,19 @@ test("an interruption after rename names the surviving folder on retry", async (
     const error = await refusal(() => f.close({ setAside: true }));
     expect(error.message).toContain(f.flags.moved.slice("/project/".length));
     expect(f.flags.calls.some((args) => args[1] === "remove")).toBe(false);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("a local submodule branch stops close before any discard or landing", async () => {
+  const f = await fixture();
+  try {
+    f.flags.submodule = f.flags.localCommit = true;
+    f.flags.ignored = "!! node_modules/\0";
+    expect((await refusal(() => f.close())).message).toContain("module: push");
+    expect(f.flags.present).toBe(true);
+    expect(f.comments()).toHaveLength(0);
   } finally {
     await f.dispose();
   }
