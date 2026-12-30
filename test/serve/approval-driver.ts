@@ -1,0 +1,112 @@
+import { homeMachine } from "../../src/assembly/serve/home-machine.ts";
+import { writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { serveUp } from "../../src/assembly/serve/commands.ts";
+import { service } from "./approval-service.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
+import type { McpCandidate } from "../../src/contract/mcp.ts";
+import type { OperationDeclaration } from "../../src/generated/types.ts";
+import manifest from "../../src/blocks/serve/forge.block.json" with { type: "json" };
+import inputSchema from "../../src/blocks/serve/schemas/up-input.json" with { type: "json" };
+const target: McpCandidate = {
+  op: "serve.up",
+  admitted: true,
+  declaration: manifest.operations[
+    "serve.up"
+  ] as unknown as OperationDeclaration,
+  docs: { title: "serve.up", summary: "Start" },
+  inputSchema,
+};
+
+const root = process.env.HOME!;
+const input = JSON.parse(process.argv.at(-1)!) as Record<string, unknown>;
+const controller = new AbortController();
+const mode = process.env.TEST_MODE!;
+const { fetch, signingPublicKey } = await service(
+  mode,
+  controller,
+  () => {},
+  (action) => {
+    writeFileSync(
+      join(root, "observed"),
+      JSON.stringify({
+        pid: process.pid,
+        nonce: action.nonce,
+        folder: process.env.FORGE_SERVE_LAUNCH,
+        background: action.background,
+        leak: [
+          "https://example.org/sample",
+          action.nonce,
+          "BCDF-GHJK",
+          "/device?code=",
+          "a".repeat(43),
+        ].some(
+          (value) =>
+            process.argv.join(" ").includes(value) ||
+            Object.values(process.env).some((v) => v?.includes(value)),
+        ),
+      }),
+    );
+    if (["oversize", "count", "unknown"].includes(mode)) {
+      writeFileSync(
+        join(tmpdir(), process.env.FORGE_SERVE_LAUNCH!, "prompt"),
+        JSON.stringify(
+          mode === "count"
+            ? Array(50).fill("a")
+            : ["a".repeat(mode === "oversize" ? 5000 : 1)],
+        ),
+        { mode: 0o600 },
+      );
+      writeFileSync(
+        join(tmpdir(), process.env.FORGE_SERVE_LAUNCH!, "approval"),
+        JSON.stringify({
+          kind: mode === "unknown" ? "other" : "approval",
+          prompt: "prompt",
+          seconds: 60,
+          approved: false,
+        }),
+        { mode: 0o600 },
+      );
+      process.exit(0);
+    }
+  },
+);
+if (mode === "owner" && process.env.FORGE_SERVE_LAUNCH) {
+  const target = { origin: "https://example.org", project: "sample" };
+  const machine = await homeMachine(join(root, "device"), target);
+  await machine.commit({
+    ...target,
+    signingPublicKey,
+    ownerPrincipalId: "another",
+    nonce: "a".repeat(64),
+    expiresAt: Date.now() + 60000,
+  });
+}
+try {
+  const result = await serveUp({ fetch, now: () => 2000 })(
+    {
+      schemaVersion: "forge.invocation/1",
+      requestId: "start",
+      op: "serve.up",
+      input,
+      caller: "human",
+      context: {},
+    },
+    target,
+    {
+      root,
+      stateRoot: root,
+      manifestRoot: root,
+      deviceRoot: join(root, "device"),
+    },
+    controller.signal,
+  );
+  console.log(JSON.stringify(result));
+} catch (e) {
+  console.log(
+    JSON.stringify(
+      e instanceof ForgeFailure ? e.error : { message: String(e) },
+    ),
+  );
+}

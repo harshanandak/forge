@@ -35,7 +35,7 @@ so the machine gets a new key and the next approval claims it again.
 Approval protects against well-behaved agents and strangers, but hostile
 software running as your user can bypass it.
 Each start needs fresh approval. Use a fixed nonzero port and a literal IP
-address. Background mode is unavailable with approval.
+address. Add `--background` to keep the Home running after approval.
 
 Stop the running server before switching Forge builds on the host.
 Older builds take only a shared lock, so both builds could serve the same home at once.

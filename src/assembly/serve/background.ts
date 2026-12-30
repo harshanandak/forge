@@ -169,6 +169,141 @@ export async function control(
   refuse("UNAVAILABLE", "Still waiting for shutdown. " + retry(noun));
 }
 
+const safe = (line: string) =>
+  line.replace(
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+    (ch) => "\\u{" + ch.codePointAt(0)!.toString(16) + "}",
+  );
+function valid(lines: unknown): lines is string[] {
+  return (
+    Array.isArray(lines) &&
+    lines.length <= 12 &&
+    lines.every(
+      (line) => typeof line === "string" && Buffer.byteLength(line) <= 4096,
+    )
+  );
+}
+export function approvalRequest(): string {
+  const request = read(join(tmpdir(), launch!), "request");
+  if (!request) refuse("HOME_START_REFUSED", "Missing approval request.");
+  return request;
+}
+
+export function approvalChannel(stop: AbortController): {
+  progress: (line: string) => void;
+  pending: (seconds: number) => void;
+  finish: (failure?: string) => void;
+} {
+  const folder = join(tmpdir(), launch!);
+  const parent = read(folder, "parent");
+  const check = () => {
+    if (
+      !parent ||
+      read(folder, "parent") !== parent ||
+      processStartTime(Number(parent.split(":")[0])) !==
+        parent.slice(parent.indexOf(":") + 1)
+    ) {
+      stop.abort();
+      if (parent) attempt(() => removePrivateTreeNow(folder));
+    }
+  };
+  check();
+  const timer = setInterval(check, 250);
+  const lines: string[] = [];
+  let seconds = 0;
+  function publish(approved = false, failure?: string) {
+    check();
+    stop.signal.throwIfAborted();
+    const prompt = approved || failure ? "final-prompt" : "prompt";
+    const output = JSON.stringify(lines);
+    const text = JSON.stringify({
+      kind: "approval",
+      prompt,
+      seconds,
+      approved,
+      failure,
+    });
+    if (
+      !valid(lines) ||
+      Buffer.byteLength(output) + Buffer.byteLength(text) > 65536
+    )
+      refuse("HOME_START_REFUSED", "Approval output too large.");
+    writePrivateTextAtomic(join(folder, prompt), output);
+    writePrivateTextAtomic(
+      join(folder, approved || failure ? "decision" : "approval"),
+      text,
+    );
+  }
+  return {
+    progress(line) {
+      if (!valid([...lines, line]))
+        refuse("HOME_START_REFUSED", "Approval output too large.");
+      lines.push(line);
+    },
+    pending(value) {
+      seconds = value;
+      publish();
+    },
+    finish(failure) {
+      clearInterval(timer);
+      if (!stop.signal.aborted) publish(!failure, failure);
+    },
+  };
+}
+
+function approvalReader(folder: string) {
+  let printed = 0,
+    pending = false,
+    approved = false;
+  let deadline = performance.now() + 45000;
+  return () => {
+    const text = read(folder, "decision") ?? read(folder, "approval");
+    if (text) {
+      const data = attempt((): unknown => JSON.parse(text)) as
+        | {
+            kind: string;
+            prompt: string;
+            seconds: number;
+            approved: boolean;
+            failure?: string;
+          }
+        | undefined;
+      const lines = attempt((): unknown =>
+        JSON.parse(
+          read(
+            folder,
+            data?.prompt === "final-prompt" ? "final-prompt" : "prompt",
+          ) ?? "",
+        ),
+      );
+      if (
+        data?.kind !== "approval" ||
+        !(data.prompt === "prompt" || data.prompt === "final-prompt") ||
+        !valid(lines) ||
+        !Number.isSafeInteger(data.seconds) ||
+        data.seconds < 0 ||
+        typeof data.approved !== "boolean" ||
+        (data.failure !== undefined &&
+          (typeof data.failure !== "string" || data.failure.length > 4096))
+      )
+        refuse("UNAVAILABLE", "Invalid approval message.");
+      for (const line of lines.slice(printed))
+        process.stderr.write(safe(line) + "\n");
+      printed = Math.max(printed, lines.length);
+      if (data.failure) refuse("HOME_START_REFUSED", safe(data.failure));
+      if (data.approved && !approved) {
+        approved = true;
+        deadline = performance.now() + 45000;
+      } else if (data.seconds && !pending && !approved) {
+        pending = true;
+        deadline =
+          performance.now() + Math.min(data.seconds, 900) * 1000 + 1000;
+      }
+    }
+    return performance.now() < deadline;
+  };
+}
+
 export async function background(
   dir: string,
   input: Record<string, unknown>,
@@ -176,17 +311,29 @@ export async function background(
   warnings: Warning[],
 ): Promise<object> {
   const [noun] = words;
-  if (current(dir))
+  if (typeof input.approve !== "string" && current(dir))
     refuse(
       "UNAVAILABLE",
       `Home is already running. Run forge ${noun} stop first.`,
     );
   const folder = createPrivateRunDirectory(tmpdir());
+  const approval =
+    typeof input.approve === "string" ? approvalReader(folder) : undefined;
   try {
+    const args = { ...input };
+    if (typeof args.approve === "string") {
+      writePrivateTextAtomic(join(folder, "request"), args.approve);
+      args.approve = "private";
+    }
+    if (approval)
+      writePrivateTextAtomic(
+        join(folder, "parent"),
+        process.pid + ":" + processStartTime(process.pid),
+      );
     let pid = 0;
     await createProcessHandoff().start(
       { kind: "resolved", path: process.execPath },
-      [process.argv[1]!, ...words, "--input", JSON.stringify(input)],
+      [process.argv[1]!, ...words, "--input", JSON.stringify(args)],
       {
         cwd: process.cwd(),
         env: {
@@ -199,8 +346,9 @@ export async function background(
       },
     );
     const started = processStartTime(pid);
-    for (let i = 0; i < 450; i++) {
+    for (let i = 0; approval || i < 450; i++) {
       const reply = read(folder, "reply");
+      if (approval && !approval()) break;
       if (reply === "ready" || reply === killOnCloseReady) {
         const info = current(dir);
         if (info?.pid === pid && info.started === started) {
@@ -236,8 +384,11 @@ export async function background(
         }
         break;
       }
-      if (reply) refuse("UNAVAILABLE", reply);
-      if (started && processIsGone(pid, started)) break;
+      if (reply) refuse("UNAVAILABLE", approval ? safe(reply) : reply);
+      if (started && processIsGone(pid, started)) {
+        approval?.();
+        break;
+      }
       await delay(100);
     }
     refuse("UNAVAILABLE", "Home did not start. " + retry(noun));

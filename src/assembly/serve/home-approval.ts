@@ -36,6 +36,7 @@ interface Approval extends Pick<CloudLoginDeps, "now" | "wait"> {
   port: number;
   background: boolean;
   signal: AbortSignal;
+  pending?: (seconds: number) => void;
   progress: (line: string) => void;
   fetch?: CloudFetch;
 }
@@ -175,6 +176,7 @@ export async function approveHomeStart(input: Approval): Promise<{
     progress(
       `Code: ${challenge.userCode} (wait up to ${challenge.expiresIn} seconds)`,
     );
+    input.pending?.(challenge.expiresIn);
     const raw = await pollForCredential(
       { ...input, now: monotonic },
       http,
