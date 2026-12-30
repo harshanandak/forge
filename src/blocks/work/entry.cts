@@ -7611,6 +7611,12 @@ const cleanup = {
 const operations: Operations<WorkOperations> = {
   ...laneOperations,
   "lane.close": async (call) => {
+    const { receipt, pr } = call.input;
+    if (receipt?.startsWith("github-actions:"))
+      fail(
+        "RECEIPT_INVALID",
+        `GitHub evidence requires forge lane close <id> --pr ${pr} --hosted-evidence in harshanandak/forge. Elsewhere supply a local PASS receipt.`,
+      );
     const result = await cleanup.run(call);
     if (!("status" in result))
       fail("INPUT_CONFLICT", "Unexpected worktree release");
@@ -8255,6 +8261,11 @@ const operations: Operations<WorkOperations> = {
     const receiptId = input.receipt;
     const verifiedHosted = Boolean(deliveredUrl) && receiptId === hostedProof;
     if (receiptId !== undefined && !verifiedHosted) {
+      if (receiptId.startsWith("github-actions:"))
+        fail(
+          "RECEIPT_INVALID",
+          `Run forge issue close ${ids.shown(id)} --receipt <local-pass-id> locally or forge issue close ${ids.shown(id)} --pr <n> with a cloud GitHub verifier. For an explicit exemption use --without-receipt "<reason>".`,
+        );
       const receipt = passReceipt(
         services,
         receiptId,

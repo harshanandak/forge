@@ -239,6 +239,15 @@ function unserved(declared: string, input: unknown): ForgeFailure | undefined {
   const { reason, receipt } = (input ?? {}) as Record<string, unknown>;
   const claim = declared === "issue.claim" && reason !== undefined;
   const close = declared === "issue.close" && receipt !== undefined;
+  if (
+    close &&
+    typeof receipt === "string" &&
+    receipt.startsWith("github-actions:")
+  )
+    return fail(
+      "INPUT_INVALID",
+      "Use forge issue close <id> --pr <n> with the cloud GitHub verifier or --without-receipt <reason> for an explicit exemption.",
+    );
   return claim || close
     ? fail(
         "INPUT_INVALID",
