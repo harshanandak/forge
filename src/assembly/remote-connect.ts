@@ -1765,11 +1765,6 @@ export function createRemote(deps: RemoteDeps): RemoteService {
   async function disconnect(input: unknown): Promise<RemoteDisconnectResult> {
     const remaining: string[] = [];
     const observed = await removeConnection(input, remaining);
-    if (observed.status === "not-connected")
-      reportProgress(
-        deps,
-        "This checkout has no binding. No saved login was removed. If no checkout needs this project's logins, run forge auth logout to remove them all on this device.",
-      );
     if (remaining.length === 0) return observed;
     throw new ForgeFailure({
       code: "UNAVAILABLE",
@@ -1812,8 +1807,17 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       remaining.push(...left);
       return stopped;
     };
+    const notConnected = (tunnelStopped: boolean): RemoteDisconnectResult => {
+      reportProgress(
+        deps,
+        manifest === undefined
+          ? "This checkout has no binding. No saved login was removed. To remove all saved logins for this project on this device, restore .forge/project.json here first, then run forge auth logout."
+          : "This checkout has no binding. No saved login was removed. If no checkout needs this project's logins, run forge auth logout to remove them all on this device.",
+      );
+      return { status: "not-connected", tunnelStopped };
+    };
     if (snapshot === undefined && manifest === undefined)
-      return { status: "not-connected", tunnelStopped: await stop() };
+      return notConnected(await stop());
     const identity = manifest?.id ?? snapshot!.binding.identity;
     const authority = await openAuthorityLock(deps.root);
     try {
@@ -1839,8 +1843,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         const tunnelStopped = await stop();
         exit.verify?.();
         if (deps.signal.aborted) throw cancelled();
-        if (snapshot === undefined)
-          return { status: "not-connected", tunnelStopped };
+        if (snapshot === undefined) return notConnected(tunnelStopped);
         checkBindingBytes(deps.root, snapshot.bytes);
         const files = openCloudFiles(remoteLocation(deps), deps.security);
         const store = cloudCredentialStoreFor(files, deps);

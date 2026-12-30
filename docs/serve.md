@@ -294,9 +294,9 @@ Transports:
   `https://` URL as a direct connection. Quick-tunnel URLs change when
   `cloudflared` restarts; reconnect to record the new one.
 
-`forge remote disconnect` stops the supervisor, removes this project's
-saved credential and this device's binding, and never revokes
-the token on the server.
+`forge remote disconnect` stops the supervisor and removes this checkout's
+binding. It keeps saved logins when there is no binding or another checkout
+may still need them. It never revokes the token on the server.
 
 ## Scope
 

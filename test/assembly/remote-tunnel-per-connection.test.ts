@@ -836,6 +836,54 @@ test("a checkout whose old port now belongs to another checkout's tunnel does no
   }
 }, 10_000);
 
+test("only a sibling tunnel can disambiguate saved logins with --project", async () => {
+  const w = world();
+  try {
+    await w.checkout("one", PROJECT_ID).connect();
+    await w.checkout("two", PROJECT_ID).connect();
+    const net = network(
+      () => json(startBody()),
+      () => approved(credentialJson(clock().now())),
+    );
+    const third = w.checkout("three", PROJECT_ID, { fetch: net.fetch });
+    const ordinary = await refusal(() =>
+      third.service.login({ origin: ORIGIN }),
+    );
+    expect(ordinary.message).toContain(
+      "The saved cloud credentials and the binding name different servers or projects",
+    );
+    const origin = "https://third.trycloudflare.com";
+    const tunnel = await refusal(() => third.service.login({ origin }));
+    expect(tunnel.message).toContain("Specify --project with --origin.");
+    await third.service.login({ origin, project: PROJECT });
+    expect(w.savedOrigins()).toContain(origin);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+for (const missing of [true, false])
+  test(`unbound disconnect gives usable logout advice with project file missing=${missing}`, async () => {
+    const w = world();
+    try {
+      await w.checkout("one", PROJECT_ID).connect();
+      const other = w.checkout("other", PROJECT_ID);
+      const path = join(other.root, ".forge", "project.json");
+      const manifest = readFileSync(path);
+      if (missing) rmSync(path);
+      await other.service.remoteDisconnect({});
+      expect(w.savedOrigins()).toHaveLength(1);
+      const advice = w.lines.join(" ");
+      expect(advice).toContain("forge auth logout");
+      expect(advice.includes("restore .forge/project.json")).toBe(missing);
+      if (missing) writeFileSync(path, manifest);
+      await other.service.logout({});
+      expect(w.savedOrigins()).toEqual([]);
+    } finally {
+      w.sb.close();
+    }
+  }, 10_000);
+
 test("a login keeps its own tunnel target while another checkout has a credential for a different tunnel", () => {
   const key = (origin: string, project = PROJECT) => ({
     origin,
