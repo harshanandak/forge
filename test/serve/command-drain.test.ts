@@ -1,6 +1,6 @@
-import { expect, test, setDefaultTimeout, afterEach } from "bun:test";
+import { expect, spyOn, test, setDefaultTimeout, afterEach } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createV3Host } from "../../cloud/src/serve-bridge.ts";
@@ -8,6 +8,8 @@ import { sealOf, signToken } from "../../cloud/src/v3-seal.ts";
 import { createCloudHttp } from "../../src/adapters/http/index.ts";
 import { cloudCommandPolicy } from "../../src/assembly/cloud-state-client.ts";
 import { openCommandOutbox } from "../../src/assembly/command-outbox.ts";
+import { remoteEdits } from "../../src/assembly/remote-edits.ts";
+import * as drain from "../../src/assembly/command-drain.ts";
 import { drainCommands } from "../../src/assembly/command-drain.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { fromFailure } from "../../src/serve/errors.ts";
@@ -167,6 +169,7 @@ async function fixture(ttlMs = 3600000) {
     return entry.permanentId;
   }
   return {
+    root,
     box,
     run,
     control,
@@ -388,3 +391,81 @@ test("Home returns an existing note receipt after its guard expired", async () =
   });
   expect(head()).toBe(start + 1);
 });
+
+function edits(root: string, input: unknown) {
+  return remoteEdits(
+    {
+      root,
+      deviceRoot: root,
+      home: root,
+      env: {},
+      signal: new AbortController().signal,
+    },
+    input,
+  );
+}
+
+test("discard requires confirmation only for uncertain delivery", async () => {
+  const { root, box, enqueue, run, now } = await fixture();
+  const late = enqueue();
+  box.attempt(late, now - 100, now - 1);
+  const refused = enqueue("work-999");
+  await run();
+  expect(box.get(refused)).toMatchObject({
+    reason: "Home refused the command",
+  });
+  await expect(edits(root, { discard: late })).rejects.toThrow("--maybe-sent");
+  expect(
+    (await edits(root, { discard: late, maybeSent: true })).discarded,
+  ).toBe(late);
+  expect((await edits(root, { discard: refused })).discarded).toBe(refused);
+}, 30000);
+
+test("send shows Home receipts when local recording fails", async () => {
+  const { root, box, enqueue, run } = await fixture();
+  const first = enqueue(),
+    second = enqueue();
+  enqueue();
+  const save = box.sent.bind(box);
+  box.sent = (ref, id) => {
+    if (ref === second) throw new Error("disk");
+    save(ref, id);
+  };
+  const report = await run();
+  const identity = "11111111-1111-4111-8111-111111111111";
+  mkdirSync(join(root, ".forge"));
+  writeFileSync(
+    join(root, ".forge", "project.json"),
+    JSON.stringify({ schema: 1, id: identity }),
+  );
+  writeFileSync(
+    join(root, ".forge", "local.json"),
+    JSON.stringify({
+      schema: 1,
+      identity,
+      origin: "https://home.example",
+      project: "proj",
+    }),
+  );
+  mkdirSync(join(root, "cloud"), { mode: 0o700 });
+  writeFileSync(
+    join(root, "cloud", "settings.json"),
+    JSON.stringify({ offlineEdits: "on" }),
+    { mode: 0o600 },
+  );
+  const spy = spyOn(drain, "drainCommands").mockResolvedValue(report);
+  try {
+    const result = await edits(root, { send: true });
+    expect(result.delivery).toBe("storage_error");
+    expect(result.entries.map((e) => [e.ref, e.permanentId])).toEqual([
+      [first, "work-1"],
+      [second, "work-2"],
+    ]);
+    expect(result.lines.join(" ")).toContain("work-2");
+    expect(result.lines.join(" ")).toMatch(
+      /at Home.*could not record.*safe within the replay window/,
+    );
+  } finally {
+    spy.mockRestore();
+  }
+}, 30000);

@@ -23,7 +23,7 @@ type Attempt = { firstSendAt: number; replayDeadline: number };
 type Status =
   | { state: "waiting" }
   | ({ state: "attempting" } & Attempt)
-  | { state: "blocked"; reason: string }
+  | { state: "blocked"; reason: string; maybeSent?: boolean }
   | { state: "sent"; permanentId: string };
 type Entry = Command & Status & { ref: Ref };
 type Validator = (op: Command["op"], input: unknown) => boolean;
@@ -124,7 +124,7 @@ export interface CommandOutbox {
   count(destination: Destination): number;
   attempt(ref: Ref, firstSendAt: number, replayDeadline: number): void;
   sent(ref: Ref, id: string): void;
-  block(ref: Ref, reason: string): void;
+  block(ref: Ref, reason: string, maybeSent?: boolean): void;
   acknowledge(ref: Ref): void;
   discard(ref: Ref): void;
 }
@@ -234,10 +234,11 @@ export async function openCommandOutbox(root: string): Promise<CommandOutbox> {
     },
     sent: (ref: Ref, id: string) =>
       change(ref, ["attempting"], { state: "sent", permanentId: detail(id) }),
-    block: (ref: Ref, reason: string) =>
+    block: (ref: Ref, reason: string, maybeSent = false) =>
       change(ref, ["waiting", "attempting"], {
         state: "blocked",
         reason: detail(reason),
+        ...(maybeSent ? { maybeSent } : {}),
       }),
     acknowledge: (ref: Ref) => change(ref, ["sent"]),
     discard: (ref: Ref) =>

@@ -74,8 +74,8 @@ export async function drainCommands(options: Options): Promise<Report> {
       const { ref, op, input, requestId, actor, session, epoch } = entry;
       const row: Row = { ref, state: entry.state };
       entries.push(row);
-      function block(reason: string) {
-        box.block(ref, reason);
+      function block(reason: string, maybeSent = false) {
+        box.block(ref, reason, maybeSent);
         row.state = "blocked";
       }
       let current: Awaited<ReturnType<typeof resolveCredential>> | undefined;
@@ -146,6 +146,7 @@ export async function drainCommands(options: Options): Promise<Report> {
             entry.state === "attempting"
               ? "may have arrived, check before sending again"
               : "not delivered in time",
+            entry.state === "attempting",
           );
           break;
         case "epoch_changed":

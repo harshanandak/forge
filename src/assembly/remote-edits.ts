@@ -75,7 +75,7 @@ async function send(
       return block.validate(schema, value);
     },
   });
-  return report.state;
+  return report;
 }
 
 export async function remoteEdits(
@@ -128,7 +128,11 @@ export async function remoteEdits(
             const e = box.get(discard);
             if (!e) refuse("No such edit. Run forge remote edits --all.");
             const row = summary(e);
-            if (e.state === "attempting" && !maybeSent)
+            if (
+              !maybeSent &&
+              (e.state === "attempting" ||
+                (e.state === "blocked" && e.maybeSent))
+            )
               refuse(
                 describe(row) +
                   ". Home may have received this edit. Add --maybe-sent to discard it.",
@@ -143,8 +147,23 @@ export async function remoteEdits(
             lock.release();
           }
         }
-        delivery = await send(deps, key!, box);
-        if (delivery === "storage_error") refuse(unavailable, "UNAVAILABLE");
+        const report = await send(deps, key!, box);
+        delivery = report.state;
+        if (delivery === "storage_error") {
+          const entries: Row[] = [];
+          for (const { ref, permanentId } of report.entries) {
+            if (!permanentId) continue;
+            const edit = rows.find((e) => e.ref === ref) ?? box.get(ref);
+            if (edit)
+              entries.push({ ...summary(edit), state: "sent", permanentId });
+          }
+          if (!entries.length) refuse(unavailable, "UNAVAILABLE");
+          const lines = entries.map(describe);
+          lines.unshift(
+            "These edits are at Home. This device could not record all results. Sending again is safe within the replay window.",
+          );
+          return { delivery, entries, lines };
+        }
         rows = box.list(key!);
       } finally {
         await box.close();
