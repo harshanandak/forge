@@ -1,10 +1,12 @@
+import {
+  createSqliteHostedRoutingStore,
+  registerHosted,
+  hosted,
+} from "../../cloud/src/hosted-registration.ts";
 import { Database } from "bun:sqlite";
 import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import {
-  createSqliteHostedRoutingStore,
-  hostedRoutingRowId,
-} from "../../cloud/src/hosted-routing-store.ts";
+import { hostedRoutingRowId } from "../../cloud/src/hosted-routing-store.ts";
 import {
   canonicalHostedRoutingJson,
   HOSTED_ROUTING_BODY_BYTES,
@@ -13,7 +15,7 @@ import {
   refreshHostedRoutingInput,
   resolveHostedRoute,
   type HostedRoutingInput,
-} from "../../cloud/src/hosted-routing.ts";
+} from "../../src/blocks/routing/hosted.ts";
 import { Project } from "../../cloud/src/project.ts";
 import { inheritRowStore, writableStore } from "../../cloud/src/store.ts";
 import { exportV3 } from "./v3-export-helper.ts";
@@ -571,3 +573,24 @@ test("quota pool named __proto__ survives durable round-trip as an own key", () 
     sqlite.close();
   }
 });
+
+test("disabling resolution preserves the stored record", () => {
+  const { sqlite, db, storage } = setup();
+  try {
+    const input = makeInput();
+    const store = hosted.routingRecords(db, "epoch-1");
+    expect(hosted.routing?.refresh(store, ADMIN, input, NOW).ok).toBe(true);
+    const disabled = registerHosted({ routing: false, feedback: true });
+    expect(disabled.routing).toBeUndefined();
+    const records = disabled.routingRecords(writableStore(storage), "epoch-1");
+    expect(JSON.stringify(records.get("acme\0sample\0sam"))).toBe(
+      canonicalHostedRoutingJson(input),
+    );
+    for (const role of ["build", "unknown"])
+      expect(
+        JSON.stringify(hosted.routing?.resolve(store, SAM, role, NOW)),
+      ).toBe(JSON.stringify(resolveHostedRoute(store, SAM, role, NOW)));
+  } finally {
+    sqlite.close();
+  }
+}, 30000);

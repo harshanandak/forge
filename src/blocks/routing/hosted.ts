@@ -1,23 +1,20 @@
-import { canonicalJson } from "../../src/core/config/pointer.ts";
+import { canonicalJson } from "../../core/config/pointer.ts";
 import {
   parseQuotaSnapshot,
   type PaceSize,
   type QuotaSnapshot,
-} from "../../src/blocks/routing/quota-pace.ts";
+} from "./quota-pace.ts";
 import {
   resolveRouteChain,
   type QuotaDiagnostics,
   type RouteResult,
   type VerifiedScope,
-} from "../../src/blocks/routing/resolve-route.ts";
-import {
-  validateRoutingPolicy,
-  type RoutingPolicy,
-} from "../../src/blocks/routing/routing-policy.ts";
+} from "./resolve-route.ts";
+import { validateRoutingPolicy, type RoutingPolicy } from "./routing-policy.ts";
 
 export const HOSTED_ROUTING_INPUT_VERSION =
   "forge.hosted-routing-input/1" as const;
-export const HOSTED_ROUTING_BODY_BYTES = 64 * 1024;
+export const HOSTED_ROUTING_BODY_BYTES: number = 64 * 1024;
 
 export type HostedRoutingInput = {
   readonly schemaVersion: typeof HOSTED_ROUTING_INPUT_VERSION;
