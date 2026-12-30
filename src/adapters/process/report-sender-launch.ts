@@ -1,4 +1,3 @@
-import { supportsNode } from "../../version.ts";
 import { dirname, extname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ResolvedExecutable } from "../../ports/process.ts";
@@ -17,8 +16,12 @@ export interface ReportSenderCommand {
 export function senderRuntimeSupported(
   runtime: SenderRuntime = process,
 ): boolean {
+  const version = /^(\d+)\.(\d+)\.\d+$/.exec(runtime.versions.node);
+  const major = Number(version?.[1]);
+  const minor = Number(version?.[2]);
   return (
-    runtime.versions.bun === undefined && supportsNode(runtime.versions.node)
+    runtime.versions.bun === undefined &&
+    (major >= 26 || (major === 24 && minor >= 15))
   );
 }
 
