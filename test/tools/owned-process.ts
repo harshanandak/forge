@@ -38,7 +38,7 @@ export function unreadStartTimes(root: string, failures: unknown[]) {
     });
 }
 
-function whileWindowsIdIsHeld(pid: number, task: () => boolean) {
+export function whileWindowsIdIsHeld(pid: number, task: () => boolean) {
   const { koffi, kernel32, closeHandle } = windowsNativeFoundation();
   const openProcess = asNativeFunction<
     readonly [number, number, number],
@@ -85,4 +85,13 @@ export function stillOwned(root: string, pid: number) {
   } catch {
     return false;
   }
+}
+
+export function killWindowsTree(
+  pid: number,
+  owned: (pid: number) => boolean,
+  terminate: () => boolean,
+  hold = whileWindowsIdIsHeld,
+) {
+  return hold(pid, () => owned(pid) && terminate());
 }
