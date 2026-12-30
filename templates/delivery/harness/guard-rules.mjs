@@ -255,16 +255,13 @@ function normalized(path, platform) {
   path = path.slice(0, end);
   return platform === "win32" ? path.toLowerCase() : path;
 }
-function rootOrHome(path, device) {
-  const value = normalized(path, device.platform);
+function rootOrHome(value, device) {
   return (
     value === "" ||
     /^[a-z]:$/i.test(value) ||
     /^~[^/]*$/.test(value) ||
     /^\$(?:HOME|\{HOME\})$/i.test(value) ||
-    device.homes.some(
-      (home) => home && value === normalized(home, device.platform),
-    )
+    device.homes.includes(value)
   );
 }
 function readerFiles(cmd, args, inputs) {
@@ -323,7 +320,9 @@ function readerFiles(cmd, args, inputs) {
 }
 
 const windowsShell = /^(cmd|pwsh|powershell)$/;
-function nestedWindows(cmd, text, device, depth, budget) {
+function windowsRule(text, device, depth, budget, cmd) {
+  if (!spend(budget, 4 * (text.length + 1))) return "unreadable";
+  if (!cmd) return scanWindows(text, device, depth, budget);
   const args = text.trim();
   const prefix =
     cmd === "cmd"
@@ -337,14 +336,14 @@ function nestedWindows(cmd, text, device, depth, budget) {
     /^"[\s\S]*"$/.test(rest) &&
     !(cmd === "cmd" && /^"[^"]+(?<!\\)"\s+/.test(rest))
   )
-    return windowsRule(
+    return scanWindows(
       rest.slice(1, -1).replaceAll('\\"', '"'),
       device,
       depth + 1,
       budget,
     );
   const quoted = /^'[^']*'$/.test(rest);
-  return windowsRule(
+  return scanWindows(
     quoted ? rest.slice(1, -1) : rest,
     device,
     depth + 1,
@@ -371,11 +370,14 @@ function windowsPaths(args, search) {
   return paths.filter(Boolean);
 }
 function windowsRoot(path, device) {
-  const value = path.replaceAll("\\", "/").replace(/\/\*\.\*$/, "/*");
+  const value = normalized(
+    path.replaceAll("\\", "/").replace(/\/\*\.\*$/, "/*"),
+    device.platform,
+  );
   return (
     rootOrHome(value, device) ||
     /^(?:%(?:userprofile|homepath)%|\$env:(?:userprofile|home)|[a-z]:\/users\/[^/]+)$/i.test(
-      normalized(value, device.platform),
+      value,
     )
   );
 }
@@ -388,9 +390,7 @@ function windowsCommand(words, text, device, depth, budget) {
   if (!token) return;
   const cmd = name(token.value);
   if (windowsShell.test(cmd)) {
-    const len = text.length - token.end;
-    if (len > 0 && !spend(budget, len)) return "unreadable";
-    return nestedWindows(cmd, text.slice(token.end), device, depth, budget);
+    return windowsRule(text.slice(token.end), device, depth, budget, cmd);
   }
   const args = words.slice(i + 1).map((w) => w.value);
   if (cmd === "set" && !args.length) return "env-dump";
@@ -414,11 +414,11 @@ function windowsCommand(words, text, device, depth, budget) {
         /^-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?(?::\$true)?$/i.test(a) ||
         (/^(?:\/[a-z])+$/i.test(a) && /\/s/i.test(a)),
     ) &&
-    paths.some((p) => windowsRoot(p, device))
+    paths.some((p, index) => p !== paths[index - 1] && windowsRoot(p, device))
   )
     return "rm-root";
 }
-function windowsRule(text, device, depth = 0, budget = undefined) {
+function scanWindows(text, device, depth, budget) {
   let words = [];
   const parts =
     /\$\w+(?==)|=|[;|&\n(){}]|(?:[^\s;|&(){}"']+|"[^"]*(?:(?<=\\)"[^"]*\\"[^"]*)*"|'[^']*')+/g;
@@ -430,7 +430,9 @@ function windowsRule(text, device, depth = 0, budget = undefined) {
       if (rule) return rule;
       words = [];
     } else {
-      const value = raw.replace(/"([^"]*)"|'([^']*)'/g, "$1$2");
+      const value = /["']/.test(raw)
+        ? raw.replace(/"([^"]*)"|'([^']*)'/g, "$1$2")
+        : raw;
       words.push({ value, end: match.index + raw.length });
     }
   }
@@ -524,10 +526,8 @@ function check(tokens, depth, text, device, budget) {
   const shell = windowsShell.test(cmd) ? cmd : rawNameOf(text, token, budget);
   if (shell === null) return "unreadable";
   if (windowsShell.test(shell)) {
-    const len = tokens.at(-1).end - token.end;
-    if (len > 0 && !spend(budget, len)) return "unreadable";
     const rest = text.slice(token.end, tokens.at(-1).end);
-    return nestedWindows(shell, rest, device, depth, budget);
+    return windowsRule(rest, device, depth, budget, shell);
   }
   if (/^(sh|bash|zsh|dash)$/.test(cmd) && depth < 3) {
     const option = args.findIndex((arg) => /^-[^-]*c/.test(arg));
@@ -584,7 +584,9 @@ function check(tokens, depth, text, device, budget) {
       (options.some(
         (arg) => arg === "--recursive" || /^-[^-]*[rR]/.test(arg),
       ) &&
-        targets.some((path) => rootOrHome(path, device)))
+        targets.some((path) =>
+          rootOrHome(normalized(path, device.platform), device),
+        ))
     )
       return "rm-root";
   }
@@ -598,12 +600,14 @@ function inspect(text, device, depth = 0, budget = createBudget(text.length)) {
 }
 
 export function commandRule(command, location) {
-  const device = location
-    ? { platform: location.platform, homes: [location.homeDir] }
-    : {
-        platform: process.platform,
-        homes: [process.env.HOME, process.env.USERPROFILE],
-      };
+  const platform = location ? location.platform : process.platform;
+  const homes = location
+    ? [location.homeDir]
+    : [process.env.HOME, process.env.USERPROFILE];
+  const device = {
+    platform,
+    homes: homes.filter(Boolean).map((home) => normalized(home, platform)),
+  };
   const budget = createBudget(command.length);
   return (
     inspect(command, device, 0, budget) ??

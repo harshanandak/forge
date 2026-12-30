@@ -250,3 +250,37 @@ test("ordinary 250 KB script with quotes, heredocs and 5 levels is allowed", () 
     "\nL5\n)\nL4\n)\nL3\n)\nL2\n)\nL1\n";
   expect(commandRule(script)).toBeUndefined();
 }, 5000);
+
+for (const [prefix, body, depth] of [
+  ["$(! pwsh ", "}rm " + "=".repeat(261981) + " -r", 16],
+  ["$(x=1 pwsh ", "}rm " + "=".repeat(261981) + " -r", 16],
+  ["$(pwsh ", "rd /s a{".repeat(31900), 16],
+  ["$(cmd /c ", "rd /s a{".repeat(31900), 16],
+  ["$(cmd /c ", "a{".repeat(127900), 16],
+  ["$(pwsh ", "a", 32000],
+] as const) {
+  test(`bounds Windows tokenization for ${depth} levels of ${prefix} with ${body.length} characters`, () => {
+    const command = prefix.repeat(depth) + body + ")".repeat(depth);
+    const limit = command.length * 4 + 2500;
+    const original = Reflect.get(String.prototype, "matchAll");
+    let work = 0;
+    try {
+      String.prototype.matchAll = new Proxy(original, {
+        apply(target, input: string, args: [RegExp]) {
+          if (args[0].source.includes("(?==)")) {
+            work += input.length + 1;
+            if (work > limit) throw new Error("Windows scan budget exceeded");
+          }
+          return target.call(input, args[0]);
+        },
+      });
+      expect(
+        commandRule(command, { platform: "win32", homeDir: "D:/owner" }),
+      ).toBe("unreadable");
+    } finally {
+      String.prototype.matchAll = original;
+    }
+    expect(work).toBeGreaterThan(0);
+    expect(work).toBeLessThanOrEqual(limit);
+  }, 30000);
+}
