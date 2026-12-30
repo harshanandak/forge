@@ -1,4 +1,4 @@
-﻿import { resolve } from "node:path";
+import { resolve } from "node:path";
 import { openDeviceRecordStore } from "../adapters/store-sqlite/index.ts";
 import { compareVersions, parseVersion } from "../contract/version.ts";
 import { buildIdentity } from "../version.ts";
