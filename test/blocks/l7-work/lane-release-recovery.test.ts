@@ -1,13 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { projectFolders } from "../../support/project-temp.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAssembly } from "../../../src/assembly/index.ts";
@@ -46,8 +40,12 @@ async function fixture(
       ((callerCwd: string, laneWorktree: string) => string) | undefined;
   } = {},
 ) {
-  const folder = mkdtempSync(join(tmpdir(), "forge-release-rec-")),
-    root = join(folder, "project");
+  const {
+    work: folder,
+    deviceRoot,
+    cleanup,
+  } = projectFolders("forge-release-rec-");
+  const root = join(folder, "project");
   mkdirSync(join(root, ".forge"), { recursive: true });
   writeFileSync(
     join(root, ".forge/config.yaml"),
@@ -248,7 +246,7 @@ async function fixture(
   ];
   const assembly = await createAssembly({
     root,
-    deviceRoot: join(folder, "device"),
+    deviceRoot,
     providers: { env: {} },
   });
   let request = 0;
@@ -292,7 +290,7 @@ async function fixture(
       await opened.handle.close();
       await assembly.close();
       for (const mock of mocks) mock.mockRestore();
-      rmSync(folder, { recursive: true, force: true });
+      cleanup();
     },
   };
 }

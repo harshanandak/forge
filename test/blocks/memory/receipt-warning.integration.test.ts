@@ -1,13 +1,7 @@
 // [integration] Shared CLI/MCP assembly with a synthetic broken config and disposable stores.
 import { expect, test } from "bun:test";
-import {
-  appendFileSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { projectFolders } from "../../support/project-temp.ts";
 import { join } from "node:path";
 import { createAssembly, localCall } from "../../../src/assembly/index.ts";
 import { runCli } from "../../../src/surface/cli.ts";
@@ -23,7 +17,9 @@ import {
 import { approvalReply } from "../../fixtures/owner-approval.mjs";
 
 async function warningReceipt(tamper = false, large = false) {
-  const work = mkdtempSync(join(tmpdir(), "forge-receipt-warning-"));
+  const { work, deviceRoot, cleanup } = projectFolders(
+    "forge-receipt-warning-",
+  );
   const root = join(work, "project");
   mkdirSync(join(root, ".forge"), { recursive: true });
   const staged = stageBlock("memory", join(work, "blocks"));
@@ -44,7 +40,7 @@ module.exports["memory.rules"] = (args) => {
   const release = serveShipped({ "forge/memory": staged });
   const assembly = await createAssembly({
     root,
-    deviceRoot: join(work, "device"),
+    deviceRoot,
   });
   try {
     const options = localCall(assembly);
@@ -159,7 +155,7 @@ module.exports["memory.rules"] = (args) => {
   } finally {
     await assembly.close();
     release();
-    rmSync(work, { recursive: true, force: true });
+    cleanup();
   }
 }
 

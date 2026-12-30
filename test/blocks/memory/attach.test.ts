@@ -456,7 +456,11 @@ integrationTest(
         }),
       );
       const options = localCall(alpha.assembly);
-      const before = snapshot(alpha.work);
+      const files = () => ({
+        ...snapshot(alpha.work),
+        ...snapshot(alpha.deviceRoot),
+      });
+      const before = files();
       const rules = JSON.stringify(
         done(await alpha.call("memory.rules", { notes: true })),
       );
@@ -495,7 +499,7 @@ integrationTest(
       expect(
         JSON.stringify(done(await alpha.call("memory.rules", { notes: true }))),
       ).toBe(rules);
-      expect(snapshot(alpha.work)).toEqual(before);
+      expect(files()).toEqual(before);
     } finally {
       await beta.close();
       await alpha.close();

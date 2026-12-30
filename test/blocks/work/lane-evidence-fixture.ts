@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { projectTemp } from "../../support/project-temp.ts";
 import { join } from "node:path";
 import manifest from "../../../src/blocks/work/forge.block.json" with { type: "json" };
 import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
@@ -103,7 +103,7 @@ export function expectUnrelated(after: Store, before: Store) {
   expect(after.requests).toEqual(before.requests);
 }
 export async function evidenceFixture() {
-  const root = mkdtempSync(join(tmpdir(), "forge-evidence-owner-"));
+  const root = mkdtempSync(join(projectTemp(), "forge-evidence-owner-"));
   let time = Date.parse(at);
   const now = () => time;
   const open = () => openEvidenceStore(root, "state.sqlite", false, now);

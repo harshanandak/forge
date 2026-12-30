@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { projectTemp } from "../../support/project-temp.ts";
 import { join, resolve } from "node:path";
 
 const repo = resolve(import.meta.dirname, "../../..");
@@ -23,7 +23,7 @@ if (!node) throw new Error("Node is required to check the startup recipe");
 
 function fixture(source: string, run: (root: string, hook: string) => void) {
   expect(existsSync(script)).toBe(true);
-  const root = mkdtempSync(join(tmpdir(), "forge-memory-start-"));
+  const root = mkdtempSync(join(projectTemp(), "forge-memory-start-"));
   try {
     writeFileSync(join(root, "package.json"), '{"type":"module"}');
     mkdirSync(join(root, "templates/delivery/harness"), { recursive: true });
