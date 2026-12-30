@@ -1,3 +1,4 @@
+import { createCloudLogin } from "../../src/assembly/cloud-login.ts";
 import { createRemote } from "../../src/assembly/remote-connect.ts";
 import { meshIdentity } from "../../src/assembly/mesh-identity.ts";
 
@@ -2055,11 +2056,25 @@ test("disconnect from an unbound checkout keeps a shared handle used by a moved 
     expect(tokenMoved.startsWith("forge-handle/1/")).toBe(true);
     const handleName = tokenMoved.slice("forge-handle/1/".length);
     await remoteFor(rootUnbound).disconnect({});
-    expect(f.store().lookup(f.initial, half)).toBeUndefined();
+    expect(f.store().lookup(f.initial, half)?.token).toBe(tokenOld);
+    expect(f.store().lookup(moved, half)?.token).toBe(tokenMoved);
     expect(secrets.has(handleName)).toBe(true);
     const fromMoved = await resolveCredential(f.store(), moved, half);
     expect(fromMoved.token).toBe(renewed.token);
     expect(hash(fromMoved.token)).toBe(f.state.live);
+    await createCloudLogin({
+      root: rootUnbound,
+      home: f.home,
+      deviceRoot: f.deviceRoot,
+      env: { FORGE_DEVICE_ID: f.initial.device },
+      signal: new AbortController().signal,
+      handles,
+      fetch: f.fetch,
+    }).logout({});
+    expect(f.store().associations(PROJECT_ID)).toEqual([]);
+    expect(f.store().lookup(f.initial, half)).toBeUndefined();
+    expect(f.store().lookup(moved, half)).toBeUndefined();
+    expect(secrets.has(handleName)).toBe(false);
   } finally {
     f.close();
   }

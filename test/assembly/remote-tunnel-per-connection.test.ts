@@ -836,6 +836,54 @@ test("a checkout whose old port now belongs to another checkout's tunnel does no
   }
 }, 10_000);
 
+test("only a sibling tunnel can disambiguate saved logins with --project", async () => {
+  const w = world();
+  try {
+    await w.checkout("one", PROJECT_ID).connect();
+    await w.checkout("two", PROJECT_ID).connect();
+    const net = network(
+      () => json(startBody()),
+      () => approved(credentialJson(clock().now())),
+    );
+    const third = w.checkout("three", PROJECT_ID, { fetch: net.fetch });
+    const ordinary = await refusal(() =>
+      third.service.login({ origin: ORIGIN }),
+    );
+    expect(ordinary.message).toContain(
+      "The saved cloud credentials and the binding name different servers or projects",
+    );
+    const origin = "https://third.trycloudflare.com";
+    const tunnel = await refusal(() => third.service.login({ origin }));
+    expect(tunnel.message).toContain("Specify --project with --origin.");
+    await third.service.login({ origin, project: PROJECT });
+    expect(w.savedOrigins()).toContain(origin);
+  } finally {
+    w.sb.close();
+  }
+}, 10_000);
+
+for (const missing of [true, false])
+  test(`unbound disconnect gives usable logout advice with project file missing=${missing}`, async () => {
+    const w = world();
+    try {
+      await w.checkout("one", PROJECT_ID).connect();
+      const other = w.checkout("other", PROJECT_ID);
+      const path = join(other.root, ".forge", "project.json");
+      const manifest = readFileSync(path);
+      if (missing) rmSync(path);
+      await other.service.remoteDisconnect({});
+      expect(w.savedOrigins()).toHaveLength(1);
+      const advice = w.lines.join(" ");
+      expect(advice).toContain("forge auth logout");
+      expect(advice.includes("restore .forge/project.json")).toBe(missing);
+      if (missing) writeFileSync(path, manifest);
+      await other.service.logout({});
+      expect(w.savedOrigins()).toEqual([]);
+    } finally {
+      w.sb.close();
+    }
+  }, 10_000);
+
 test("a login keeps its own tunnel target while another checkout has a credential for a different tunnel", () => {
   const key = (origin: string, project = PROJECT) => ({
     origin,
@@ -881,3 +929,45 @@ test("disconnecting a bound checkout whose port is held by another tunnel keeps 
     w.sb.close();
   }
 }, 10_000);
+
+for (const same of [true, false])
+  test(`direct loopback clones on ${same ? "one server" : "different servers"} survive a repeated disconnect`, async () => {
+    const w = world();
+    try {
+      const clone = (name: string) =>
+        w.checkout(name, PROJECT_ID, {
+          readStdin: () => Promise.resolve(ONE_TOKEN),
+        });
+      const one = clone("one");
+      const two = clone("two");
+      await one.connect({ url: originOf(FIRST_PORT) });
+      await two.connect({ url: originOf(same ? FIRST_PORT : FIRST_PORT + 1) });
+      await one.service.remoteDisconnect({});
+      expect(await two.readIssue(ONE_TOKEN)).toEqual({ id: "forge-1" });
+      rmSync(checkoutsFile(w));
+      expect((await one.service.remoteDisconnect({})).status).toBe(
+        "not-connected",
+      );
+      expect(await two.readIssue(ONE_TOKEN)).toEqual({ id: "forge-1" });
+      expect(w.lines.join(" ")).toContain("forge auth logout");
+      await two.service.remoteDisconnect({});
+      expect(w.savedOrigins()).toEqual([]);
+    } finally {
+      w.sb.close();
+    }
+  }, 10_000);
+
+test("an origin without a matching tunnel names the project option", () => {
+  const saved = [FIRST_PORT, FIRST_PORT + 1].map((port) => ({
+    origin: originOf(port),
+    identity: PROJECT_ID,
+    project: PROJECT,
+  }));
+  const origin = originOf(FIRST_PORT + 2);
+  expect(() => resolveTarget({ origin }, PROJECT_ID, undefined, saved)).toThrow(
+    "--project",
+  );
+  expect(
+    resolveTarget({ origin, project: PROJECT }, PROJECT_ID, undefined, saved),
+  ).toEqual({ origin, project: PROJECT });
+});

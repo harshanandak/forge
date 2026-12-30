@@ -2225,7 +2225,17 @@ export function resolveTarget(
       ))
   )
     throw conflict(
-      "The saved cloud credentials and the binding name different servers or projects",
+      binding === undefined &&
+        given.origin !== undefined &&
+        given.project === undefined &&
+        [...pairs.values()].every((saved, _, [first]) =>
+          isSiblingTunnel(saved, {
+            origin: given.origin!,
+            project: first!.project,
+          }),
+        )
+        ? "The saved logins name different servers or projects. Specify --project with --origin."
+        : "The saved cloud credentials and the binding name different servers or projects",
     );
   if (established === undefined) {
     if (input.origin === undefined || input.project === undefined)

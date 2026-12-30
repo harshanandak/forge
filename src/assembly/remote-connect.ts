@@ -1807,8 +1807,17 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       remaining.push(...left);
       return stopped;
     };
+    const notConnected = (tunnelStopped: boolean): RemoteDisconnectResult => {
+      reportProgress(
+        deps,
+        manifest === undefined
+          ? "This checkout has no binding. No saved login was removed. To remove all saved logins for this project on this device, restore .forge/project.json here first, then run forge auth logout."
+          : "This checkout has no binding. No saved login was removed. If no checkout needs this project's logins, run forge auth logout to remove them all on this device.",
+      );
+      return { status: "not-connected", tunnelStopped };
+    };
     if (snapshot === undefined && manifest === undefined)
-      return { status: "not-connected", tunnelStopped: await stop() };
+      return notConnected(await stop());
     const identity = manifest?.id ?? snapshot!.binding.identity;
     const authority = await openAuthorityLock(deps.root);
     try {
@@ -1834,28 +1843,17 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         const tunnelStopped = await stop();
         exit.verify?.();
         if (deps.signal.aborted) throw cancelled();
-        if (snapshot !== undefined)
-          checkBindingBytes(deps.root, snapshot.bytes);
+        if (snapshot === undefined) return notConnected(tunnelStopped);
+        checkBindingBytes(deps.root, snapshot.bytes);
         const files = openCloudFiles(remoteLocation(deps), deps.security);
         const store = cloudCredentialStoreFor(files, deps);
-        const usedElsewhere = (origin: string, bound?: string) =>
-          heldElsewhere(deps, origin, bound) ||
+        const usedElsewhere = (origin: string) =>
+          heldElsewhere(deps, origin, origin) ||
           usedByOtherCheckout(files, deps.root, { origin, identity });
         const checkActive = (): void => {
           if (deps.signal.aborted) throw cancelled();
         };
-        if (snapshot === undefined) {
-          const tokenId = await store.removeByIdentity(
-            identity,
-            (origin) => usedElsewhere(origin),
-            checkActive,
-          );
-          return {
-            status: "not-connected",
-            tunnelStopped,
-            ...(tokenId === undefined ? {} : { tokenId }),
-          };
-        }
+
         const { binding, bytes } = snapshot;
         const step = (tokenId: string | undefined, run: () => void): void => {
           try {
@@ -1868,7 +1866,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         };
         const tokenId = await store.remove(binding, {
           checkActive,
-          usedElsewhere: () => usedElsewhere(binding.origin, binding.origin),
+          usedElsewhere: () => usedElsewhere(binding.origin),
           checkBinding: (id) =>
             step(id, () => checkBindingBytes(deps.root, bytes)),
           removeBinding: (id) =>

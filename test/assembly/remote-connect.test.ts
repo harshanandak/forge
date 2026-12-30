@@ -1728,7 +1728,7 @@ test("disconnect does not kill a pid whose recorded start time no longer matches
   }
 }, 10_000);
 
-test("disconnect removes a credential left without a binding", async () => {
+test("only explicit logout removes a credential left without a binding", async () => {
   const { rig: r, service } = rig();
   try {
     const store = credentialStore(openCloudFiles(r.sb.home));
@@ -1745,6 +1745,8 @@ test("disconnect removes a credential left without a binding", async () => {
     expect(existsSync(r.sb.localBinding)).toBe(false);
     const gone = await service.remoteDisconnect({});
     expect(gone.status).toBe("not-connected");
+    expect(store.associations(PROJECT_ID)).toHaveLength(1);
+    await service.logout({});
     expect(
       store.lookup(
         { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
