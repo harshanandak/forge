@@ -58,6 +58,7 @@ export async function pendingWrite(
   warnings: Warning[],
   signal?: AbortSignal,
   retainUnknown = false,
+  existingOnly = false,
 ): Promise<
   | {
       requestId: string;
@@ -65,6 +66,7 @@ export async function pendingWrite(
       clear(outcome?: "unconfirmed" | "delivered"): Promise<void>;
     }
   | undefined
+  | null
 > {
   const key = hash(scope);
   const context = hash(actor);
@@ -101,6 +103,7 @@ export async function pendingWrite(
         old.shared = true;
         files.write(file, JSON.stringify(entries));
       }
+      if (!old && existingOnly) return null;
       if (!old) {
         if (entries.length >= 128) {
           const oldest = entries

@@ -1,4 +1,9 @@
 import { expect, spyOn, test, setDefaultTimeout, afterEach } from "bun:test";
+import {
+  admitComment,
+  destination,
+} from "../../src/assembly/comment-admission.ts";
+import { openCloudFiles } from "../../src/assembly/cloud-profile.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -53,6 +58,8 @@ async function fixture(ttlMs = 3600000) {
     drop: false,
     late: false,
     old: false,
+    offline: false,
+    denied: false,
     restore: false,
     cancel: false,
     posts: 0,
@@ -63,6 +70,12 @@ async function fixture(ttlMs = 3600000) {
     ...key,
     commandPolicy: cloudCommandPolicy,
     fetch: async (_, init) => {
+      if (control.offline) throw new Error("offline");
+      if (control.denied)
+        return Response.json(
+          { ok: false, error: { code: "AUTH_INVALID" } },
+          { status: 401 },
+        );
       const write = init.method === "POST";
       if (control.old) return new Response(null, { status: 404 });
       if (write) {
@@ -169,6 +182,54 @@ async function fixture(ttlMs = 3600000) {
       throw new Error("seed failed: " + entry?.state);
     return entry.permanentId;
   }
+  const credential = { id: tokenId, device, token: token.token };
+  const signal = abort.signal;
+  const probe = () =>
+    destination(openCloudFiles({ deviceRoot: root }), http, credential, signal);
+  async function comment(id: string) {
+    const target = await probe();
+    if (!target) throw new Error("no guarded Home");
+    const request = {
+      schemaVersion: "forge.invocation/1",
+      requestId: "saved-request",
+      op: "issue.comment",
+      input: { id, body: "admitted" },
+      caller: "agent",
+      context: {
+        actor: { id: "agent-1", kind: "agent" },
+        session: { id: session!, device },
+      },
+    } as const;
+    const edit = await admitComment(
+      root,
+      target,
+      http,
+      credential,
+      request,
+      now,
+      signal,
+      () => true,
+    );
+    try {
+      const { op, input, requestId } = request;
+      const answer = await http
+        .command(
+          token.token,
+          {
+            op,
+            input,
+            requestId,
+            context: { ...edit.context, project: { id: key.project } },
+            guard: edit.guard,
+          },
+          signal,
+        )
+        .catch(() => undefined);
+      edit.finish(!answer);
+    } finally {
+      await edit.close();
+    }
+  }
   return {
     root,
     box,
@@ -181,6 +242,8 @@ async function fixture(ttlMs = 3600000) {
     expiresAt,
     note,
     extendToken,
+    probe,
+    comment,
   };
 }
 
@@ -560,3 +623,31 @@ test("send shows Home receipts when local recording fails", async () => {
     shipped.mockRestore();
   }
 }, 30000);
+for (const mode of ["offline", "drop"] as const)
+  test("admitted comment reaches Home once after " + mode, async () => {
+    const { seed, probe, comment, run, control, head, box } = await fixture();
+    const id = await seed();
+    const before = head();
+    expect(await probe()).toBeDefined();
+    control[mode] = true;
+    await expect(comment(id)).rejects.toThrow("Saved on this device as Q2");
+    expect(box.get("Q2")).toMatchObject({
+      state: mode === "drop" ? "attempting" : "waiting",
+      requestId: "saved-request",
+      input: { id, body: "admitted" },
+    });
+    control[mode] = false;
+    expect((await run()).sent).toBe(1);
+    expect((await run()).sent).toBe(0);
+    expect(head()).toBe(before + 1);
+  });
+
+for (const mode of ["old", "denied"] as const)
+  test("a previously guarded Home stops admission after " + mode, async () => {
+    const { probe, control } = await fixture();
+    expect(await probe()).toBeDefined();
+    control[mode] = true;
+    expect(await probe()).toBeUndefined();
+    control.offline = true;
+    expect(await probe()).toBeUndefined();
+  });

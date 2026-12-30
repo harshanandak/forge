@@ -1637,6 +1637,18 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         });
       const before = await store.snapshot?.(key, credential.device, tokenId);
       await proveToken(deps, key, credential);
+      const admission = await import("./comment-admission.ts");
+      if (admission.enabled(files))
+        await admission.destination(
+          files,
+          createCloudHttp({
+            origin: key.origin,
+            project: key.project,
+            ...(deps.fetch ? { fetch: deps.fetch } : {}),
+          }),
+          credential,
+          deps.signal,
+        );
       const notes = await keepAddressPrivate(deps, target.origin);
       const authority = await openAuthorityLock(deps.root);
       let saved: "created" | "unchanged";

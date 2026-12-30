@@ -678,6 +678,12 @@ export async function selectCloud(
     let result: Record<string, unknown> | undefined;
     let sent = false;
     let connection: ReturnType<typeof cloudConnectionFailure>;
+    let edit:
+      | Awaited<
+          ReturnType<typeof import("./comment-admission.ts").admitComment>
+        >
+      | undefined;
+    let refused = false;
     let pending: Awaited<ReturnType<typeof pendingWrite>>;
     const expired = new Promise<never>((_resolve, reject) => {
       deadline.throwIfAborted();
@@ -700,10 +706,23 @@ export async function selectCloud(
             ])
           : undefined;
       signal.throwIfAborted();
+      const admission =
+        credential &&
+        declared === "issue.comment" &&
+        wireDeviceId(device) === credential.device &&
+        (!request.context.session?.device ||
+          wireDeviceId(request.context.session.device) === credential.device)
+          ? await import("./comment-admission.ts")
+          : undefined;
+      const files = credential ? openCloudFiles(location, security) : undefined;
+      const target =
+        admission && admission.enabled(files!)
+          ? await admission.destination(files!, http, credential!, signal)
+          : undefined;
       pending = credential
         ? await Promise.race([
             pendingWrite(
-              openCloudFiles(location, security),
+              files!,
               issueWrite
                 ? [key, declared, request.input, request.context.session?.id]
                 : [key, declared, request.input],
@@ -714,11 +733,23 @@ export async function selectCloud(
               cacheWarnings,
               signal,
               issueWrite,
+              !!target,
             ),
             expired,
           ])
         : undefined;
-      if (issueWrite && credential && !pending) {
+      if (pending === null && target && admission && credential) {
+        edit = await admission.admitComment(
+          deps.deviceRoot,
+          target,
+          http,
+          credential,
+          request,
+          clockNow(),
+          signal,
+          (input) => block.validate(operation.declaration.input, input),
+        );
+      } else if (issueWrite && credential && !pending) {
         signal.throwIfAborted();
         budget.remaining();
         throw new ForgeFailure({
@@ -738,7 +769,15 @@ export async function selectCloud(
             budget.remaining();
             const wasSent = sent;
             if (!checkpoint || args[1].op === "issue.comment") sent = true;
-            return http.command(...args).catch((error: unknown) => {
+            const response = edit
+              ? http
+                  .command(args[0], { ...args[1], guard: edit.guard }, args[2])
+                  .then((answer) => {
+                    refused = answer.kind === "refused";
+                    return answer;
+                  })
+              : http.command(...args);
+            return response.catch((error: unknown) => {
               connection = cloudConnectionFailure(error);
               if (connection === "refused") sent = wasSent;
               throw error;
@@ -833,10 +872,12 @@ export async function selectCloud(
                 (memory ? memory.input : isPreflight ? {} : request.input),
               ...(request.dryRun === true ? { dryRun: true } : {}),
               context: {
-                ...(checkpoint || isMemory || isDispatch(blockId, declared)
-                  ? withoutGeneration
-                  : request.context),
-                device: { id: device },
+                ...(edit
+                  ? edit.context
+                  : checkpoint || isMemory || isDispatch(blockId, declared)
+                    ? withoutGeneration
+                    : request.context),
+                ...(edit ? {} : { device: { id: device } }),
               },
             },
             valid,
@@ -845,6 +886,7 @@ export async function selectCloud(
         ]);
       budget.remaining();
     } catch (error) {
+      if (!result) edit?.finish((sent || connection === "refused") && !refused);
       if (
         prefixHint &&
         error instanceof ForgeFailure &&
@@ -930,6 +972,22 @@ export async function selectCloud(
           warnings: cacheWarnings,
         };
       throw timeout;
+    } finally {
+      if (edit) {
+        try {
+          try {
+            if (result) edit.finish(false);
+          } finally {
+            await edit.close();
+          }
+        } catch {
+          cacheWarnings.push({
+            code: "WRITE_RECOVERY_OFF",
+            message:
+              "Forge could not update the local recovery record. Review waiting edits with forge remote edits.",
+          });
+        }
+      }
     }
     if (legacyCut(result))
       cacheWarnings.push({
@@ -989,6 +1047,18 @@ export async function selectCloud(
           : cacheWarnings,
     };
   } catch (error) {
+    if (
+      error instanceof ForgeFailure &&
+      error.error.observed &&
+      error instanceof (await import("./comment-admission.ts")).SavedComment
+    )
+      return {
+        ok: false,
+        status: "INCOMPLETE",
+        op: request.op,
+        error: error.error,
+        warnings: cacheWarnings,
+      };
     if (memory && cacheWarnings.length)
       return {
         ...failureEnvelope(request, memory.failed(error)),

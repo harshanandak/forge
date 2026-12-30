@@ -99,6 +99,9 @@ function profile(dir: string, name: string, blocks: string[]) {
 }
 
 for (const scenario of [
+  "offline",
+  "lost-answer",
+  "legacy",
   "drop",
   "kill",
   "output",
@@ -150,6 +153,15 @@ for (const scenario of [
           );
         }
         await start();
+        if (scenario === "offline") {
+          const cloud = join(a.deviceRoot, "cloud");
+          mkdirSync(cloud, { recursive: true, mode: 0o700 });
+          writeFileSync(
+            join(cloud, "settings.json"),
+            JSON.stringify({ offlineEdits: "on" }),
+            { mode: 0o600 },
+          );
+        }
         for (const c of [a]) {
           const minted = await admin(
             "device",
@@ -238,6 +250,107 @@ for (const scenario of [
           (await a.issue("comments", { id }))["records"] as {
             value: { body: string };
           }[];
+        if (["offline", "lost-answer", "legacy"].includes(scenario)) {
+          const cloud = join(a.deviceRoot, "cloud");
+          const argv = args("comment", { id, body: scenario });
+          if (scenario === "legacy") await fault(argv, "drop");
+          writeFileSync(
+            join(cloud, "settings.json"),
+            JSON.stringify({ offlineEdits: "on" }),
+            { mode: 0o600 },
+          );
+          const edits = (send = false) =>
+            a.call(["remote", "edits", ...(send ? ["--send"] : []), "--json"]);
+          if (scenario === "legacy") {
+            expect(
+              (await a.run(argv)).warnings.some(
+                (w) => w.code === "WRITE_RECOVERED",
+              ),
+            ).toBe(true);
+            expect((await edits()).entries).toEqual([]);
+          } else {
+            if (scenario !== "offline") {
+              await a.issue("comment", { id, body: "online" });
+              const signedOut = profile(dir, "signed-out", ["work", "cloud"]);
+              const other = join(signedOut.deviceRoot, "cloud");
+              mkdirSync(other, { recursive: true, mode: 0o700 });
+              writeFileSync(
+                join(other, "settings.json"),
+                JSON.stringify({ offlineEdits: "on" }),
+                { mode: 0o600 },
+              );
+              writeFileSync(
+                join(signedOut.cwd, ".forge", "local.json"),
+                readFileSync(join(a.cwd, ".forge", "local.json")),
+              );
+              expect(await signedOut.run(argv)).toMatchObject({
+                ok: false,
+                error: { code: "AUTH_REQUIRED" },
+              });
+              expect(
+                (await signedOut.call(["remote", "edits", "--json"])).entries,
+              ).toEqual([]);
+            }
+            expect(
+              (
+                await a.run(
+                  args("comment", { id: "missing-999", body: "missing" }),
+                )
+              ).ok,
+            ).toBe(false);
+            expect(
+              (
+                await a.run(
+                  ["issue", "comment", "--input", "-"],
+                  JSON.stringify({ id, body: "x".repeat(65537) }),
+                )
+              ).ok,
+            ).toBe(false);
+            expect((await edits()).entries).toEqual([]);
+            if (scenario === "offline") {
+              await stop();
+              expect(
+                (
+                  await a.run(
+                    args("checkpoint", {
+                      id,
+                      step: "green",
+                      branch: "topic",
+                      worktree: "here",
+                      next: "continue",
+                    }),
+                  )
+                ).ok,
+              ).toBe(false);
+              expect(await a.run(argv)).toMatchObject({
+                ok: false,
+                status: "INCOMPLETE",
+                error: {
+                  code: "UNAVAILABLE",
+                  retry: "reconcile_first",
+                  observed: { state: "waiting" },
+                },
+              });
+              await start();
+            } else await fault(argv, "drop");
+            expect((await edits()).entries).toMatchObject([
+              { state: scenario === "offline" ? "waiting" : "attempting" },
+            ]);
+            expect(
+              JSON.parse(
+                readFileSync(join(cloud, "pending-writes.json"), "utf8"),
+              ),
+            ).toEqual([]);
+            for (let i = 0; i < 2; i++)
+              expect((await edits(true)).entries).toMatchObject([
+                { state: "sent" },
+              ]);
+          }
+          expect(
+            (await comments()).filter((c) => c.value.body === scenario),
+          ).toHaveLength(1);
+          return;
+        }
         if (["drop", "kill", "output", "pipe"].includes(scenario)) {
           const mode = scenario;
           const argv = args("comment", { id, body: mode });
