@@ -12,7 +12,10 @@ import {
   CREDENTIAL_FILE,
   type CredentialEntry,
 } from "../../src/assembly/cloud-profile.ts";
-import { resolveCredential } from "../../src/assembly/cloud-credential.ts";
+import {
+  resolveCredential,
+  resolveProjectCredential,
+} from "../../src/assembly/cloud-credential.ts";
 import { createCloudLeaseClient } from "../../src/assembly/cloud-state-client.ts";
 import { createCloudHttp } from "../../src/adapters/http/index.ts";
 import type { CloudFetch } from "../../src/ports/cloud-http.ts";
@@ -2474,6 +2477,77 @@ test("login recovery removes the last login despite damaged renewal data", async
       checkBinding: () => {},
       removeBinding: () => {},
     });
+    expect(secrets.size).toBe(0);
+  } finally {
+    f.close();
+  }
+});
+
+test("project reader retries after rollback removes the migrated entry", async () => {
+  const f = await fixture();
+  try {
+    const { origin, project, id, device, token, expiresAt } = f.initial;
+    const grants = [{ project, id, device, token, expiresAt }];
+    await f.store().saveProjects(origin, grants);
+    const secrets = new Map<string, string>();
+    const store = f.store(true, secrets);
+    const write = f.files.write.bind(f.files);
+    let captured: ReturnType<typeof store.lookupProject>;
+    f.files.write = (name, text) => {
+      if (name === CREDENTIAL_FILE) {
+        captured = store.lookupProject(f.initial, half);
+        throw Error();
+      }
+      write(name, text);
+    };
+    expect(
+      await store.saveProjects(origin, grants).then(
+        () => false,
+        () => true,
+      ),
+    ).toBe(true);
+    expect(secrets.size).toBe(0);
+    let reads = 0;
+    const reader = {
+      ...store,
+      lookupProject: () =>
+        ++reads === 1 ? captured : store.lookupProject(f.initial, half),
+    };
+    expect(
+      await resolveProjectCredential(reader, f.initial, half).then(
+        (value) => value.token === token,
+        () => false,
+      ),
+    ).toBe(true);
+    expect(reads).toBe(2);
+  } finally {
+    f.close();
+  }
+});
+
+test("same id rollback with damaged renewals leaves nothing after disconnect", async () => {
+  const secrets = new Map<string, string>();
+  const f = await fixture({}, secrets);
+  try {
+    f.files.write("renewals.json", "{");
+    const write = f.files.write.bind(f.files);
+    f.files.write = (name, text) => {
+      if (name === CREDENTIAL_FILE) throw Error();
+      write(name, text);
+    };
+    const { renewal: _renewal, ...login } = f.initial;
+    expect(
+      await f
+        .store()
+        .save(login)
+        .then(
+          () => false,
+          () => true,
+        ),
+    ).toBe(true);
+    f.files.write = write;
+
+    await f.store().removeByIdentity(f.initial.identity);
     expect(secrets.size).toBe(0);
   } finally {
     f.close();

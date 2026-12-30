@@ -128,5 +128,15 @@ export async function resolveProjectCredential(
 ): Promise<DeviceCredential> {
   const found = credentials.lookupProject(key, nowMs);
   if (found === undefined) throw failure("AUTH_REQUIRED", missingCredential);
-  return resolveStoredCredential(found, credentials.handles);
+  try {
+    return await resolveStoredCredential(found, credentials.handles);
+  } catch (error) {
+    if (!(
+      error instanceof ForgeFailure && error.error.code === "AUTH_REQUIRED"
+    ))
+      throw error;
+    const again = credentials.lookupProject(key, nowMs);
+    if (!again || again.token === found.token) throw error;
+    return resolveStoredCredential(again, credentials.handles);
+  }
 }

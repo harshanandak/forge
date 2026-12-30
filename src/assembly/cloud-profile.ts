@@ -1085,7 +1085,10 @@ export function credentialStore(
     await dropStaged(names);
   }
 
-  async function dropStaged(names: readonly string[]): Promise<void> {
+  async function dropStaged(
+    names: readonly string[],
+    fresh = false,
+  ): Promise<void> {
     if (handleStore === undefined || !names.length) return;
     let used: Set<string>;
     try {
@@ -1101,7 +1104,7 @@ export function credentialStore(
         const owners = new Set(Object.values(all).map((entry) => entry.id));
         for (const name of names) {
           const id = TOKEN_REFERENCE.exec(HANDLE_HEAD + name)?.[1];
-          if (!id || owners.has(id)) used.add(name);
+          if (!fresh && (!id || owners.has(id))) used.add(name);
         }
         states = {};
       }
@@ -1467,7 +1470,7 @@ export function credentialStore(
           committed = true;
           await bestEffortCleanup(prepared.superseded);
         } finally {
-          if (!committed) await dropStaged(staged);
+          if (!committed) await dropStaged(staged, true);
         }
       });
     },
@@ -1870,7 +1873,7 @@ export function credentialStore(
           await bestEffortCleanup(prepared.superseded);
         return bound;
       } finally {
-        if (!committed) await dropStaged(staged);
+        if (!committed) await dropStaged(staged, true);
       }
     });
   }
