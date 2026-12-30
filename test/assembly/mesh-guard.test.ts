@@ -120,22 +120,22 @@ test("readGuard names mesh-guard.json, the problem, and the reset command", () =
   const saved = join(root, "mesh-guard.json");
   writeFileSync(saved, "{broken", { mode: 0o600 });
   expect(() => readGuard(root)).toThrow(/mesh-guard\.json/);
-  expect(() => readGuard(root)).toThrow(/invalid JSON/i);
+  expect(() => readGuard(root)).toThrow(/not valid JSON/i);
   expect(() => readGuard(root)).toThrow(/--reset/);
 
   writeFileSync(saved, "[{}]", { mode: 0o600 });
-  expect(() => readGuard(root)).toThrow(/Rule 1/);
+  expect(() => readGuard(root)).toThrow(/rules not valid/);
 
   writeFileSync(saved, '{"a":1,"a":2}', { mode: 0o600 });
-  expect(() => readGuard(root)).toThrow(/Duplicate member name/);
+  expect(() => readGuard(root)).toThrow(/not valid JSON/);
 
   writeFileSync(saved, Buffer.from([0xff, 0xfe]), { mode: 0o600 });
-  expect(() => readGuard(root)).toThrow(/invalid UTF-8/i);
+  expect(() => readGuard(root)).toThrow(/not valid UTF-8/i);
 
   if (process.platform !== "win32") {
     writeFileSync(saved, "[]");
     chmodSync(saved, 0o644);
-    expect(() => readGuard(root)).toThrow(/Private file refused/);
+    expect(() => readGuard(root)).toThrow(/not private/);
   }
 });
 
@@ -149,7 +149,7 @@ test("inspectGuard reports missing, valid, and damaged states cleanly", () => {
   expect(inspectGuard(root)).toMatchObject({
     ok: false,
     file: "mesh-guard.json",
-    problem: expect.stringContaining("invalid JSON") as string,
+    problem: expect.stringContaining("not valid JSON") as string,
   });
 });
 
@@ -194,7 +194,7 @@ test("mesh.guard-set refuses damaged file without --reset and requires attended 
       paths,
       undefined,
     ),
-  ).rejects.toThrow(/mesh-guard\.json.*invalid JSON.*--reset/i);
+  ).rejects.toThrow(/mesh-guard\.json.*not valid JSON.*--reset/i);
 
   await expect(
     check(
@@ -203,7 +203,7 @@ test("mesh.guard-set refuses damaged file without --reset and requires attended 
       paths,
       undefined,
     ),
-  ).rejects.toThrow(/mesh-guard\.json.*invalid JSON/i);
+  ).rejects.toThrow(/mesh-guard\.json.*not valid JSON/i);
 
   await expect(
     set(
@@ -233,7 +233,7 @@ test("mesh.guard-set refuses damaged file without --reset and requires attended 
     undefined,
   );
   expect(askSeen).toContain("mesh-guard.json");
-  expect(askSeen).toContain("invalid JSON");
+  expect(askSeen).toContain("not valid JSON");
   expect(result.ok).toBe(true);
   const out = result.result as { rules: number; backup: string };
   expect(out.rules).toBe(0);
@@ -258,22 +258,101 @@ test("mesh.guard-set refuses damaged file without --reset and requires attended 
   expect(readFileSync(join(root, out2.backup), "utf8")).toBe("[bad");
 });
 
-test("mesh.guard-set --reset refuses if damaged file changes during confirmation", async () => {
+test.each(["[]", "{other!", null])(
+  "mesh.guard-set --reset refuses if damaged file changes during confirmation (%s)",
+  async (replacement) => {
+    const { root, rulesFile } = setup();
+    const saved = join(root, "mesh-guard.json");
+    writeFileSync(saved, "{broken", { mode: 0o600 });
+    const set = foreground.get("mesh.guard-set")!;
+    const input = { file: rulesFile, reset: true };
+    const paths = {
+      deviceRoot: root,
+      projectRoot: root,
+      attendedApproval: () => {
+        if (replacement === null) rmSync(saved);
+        else writeFileSync(saved, replacement);
+        return Promise.resolve(approve("mesh.guard-set", input, root));
+      },
+    } as unknown as Parameters<typeof set>[2];
+    await expect(
+      set(req("mesh.guard-set", input), setTarget, paths, undefined),
+    ).rejects.toThrow(/changed while you were confirming/);
+    expect(existsSync(saved) ? readFileSync(saved, "utf8") : null).toBe(
+      replacement,
+    );
+  },
+);
+function resetCase() {
   const { root, rulesFile } = setup();
   const saved = join(root, "mesh-guard.json");
-  writeFileSync(saved, "{broken", { mode: 0o600 });
-  const set = foreground.get("mesh.guard-set")!;
   const input = { file: rulesFile, reset: true };
+  const prompts: string[] = [];
+  const set = foreground.get("mesh.guard-set")!;
   const paths = {
     deviceRoot: root,
     projectRoot: root,
-    attendedApproval: () => {
-      writeFileSync(saved, "[]", { mode: 0o600 });
+    attendedApproval: (ask: string) => {
+      prompts.push(ask);
       return Promise.resolve(approve("mesh.guard-set", input, root));
     },
   } as unknown as Parameters<typeof set>[2];
-  await expect(
-    set(req("mesh.guard-set", input), setTarget, paths, undefined),
-  ).rejects.toThrow(/changed while you were confirming/);
-  expect(readFileSync(saved, "utf8")).toBe("[]");
+  const run = (target: McpCandidate, args: Record<string, unknown>) =>
+    (target === setTarget ? set : foreground.get(target.op)!)(
+      req(target.op, args),
+      target,
+      paths,
+      undefined,
+    );
+  return {
+    root,
+    saved,
+    prompts,
+    reset: () => run(setTarget, input),
+    set: () => run(setTarget, { file: rulesFile }),
+    check: () => run(checkTarget, { shell: "bash", command: "echo ok" }),
+  };
+}
+
+test.each([
+  '{"/private/token_SECRET":1}',
+  "/private/token_SECRET",
+  '[{"/private/token_SECRET":true}]',
+])("damaged guard diagnostics exclude file contents (%s)", async (damage) => {
+  const d = resetCase();
+  writeFileSync(d.saved, damage, { mode: 0o600 });
+  for (const run of [d.set, d.check]) {
+    await expect(run()).rejects.toThrow(
+      /^((?!private|token_SECRET).)*mesh-guard\.json((?!private|token_SECRET).)*$/,
+    );
+  }
+  const result = await d.reset();
+  expect(result.ok).toBe(true);
+  expect(JSON.stringify([result, d.prompts])).not.toMatch(
+    /private|token_SECRET/,
+  );
+});
+
+test("oversized guard resets once and reuses a backup from an interrupted reset", async () => {
+  const d = resetCase();
+  const bytes = Buffer.alloc(65537, 255);
+  writeFileSync(d.saved, bytes, { mode: 0o600 });
+  await expect(d.check()).rejects.toThrow(/too large/);
+  const name = backupGuard(d.root)!;
+  expect((await d.reset()).result).toEqual({ rules: 0, backup: name });
+  expect(readFileSync(join(d.root, name))).toEqual(bytes);
+  expect(readGuard(d.root)).toEqual([]);
+  expect((await d.reset()).result).toEqual({ rules: 0 });
+  expect(readdirSync(d.root).filter((n) => n.includes(".damaged-"))).toEqual([
+    name,
+  ]);
+});
+
+test("reset refuses a junction and directory", async () => {
+  const d = resetCase();
+  symlinkSync(d.root, d.saved, "junction");
+  await expect(d.reset()).rejects.toThrow(/not a regular file/);
+  rmSync(d.saved);
+  mkdirSync(d.saved);
+  await expect(d.reset()).rejects.toThrow(/not a regular file/);
 });

@@ -149,8 +149,8 @@ const checkGuard: Run = (args, { paths }) => {
 const setGuard: Run = async ({ file, reset }, { paths, request }) => {
   const root = paths.deviceRoot;
   const next = importGuard(String(file));
-  const before = inspectGuard(root);
-  if (!before.ok && reset !== true) readGuard(root);
+  const before = inspectGuard(root, reset === true);
+  if (!before.ok && !before.snapshot) readGuard(root);
   const changes = (rules: typeof next, other: typeof next) =>
     rules.flatMap((rule, i) =>
       isDeepStrictEqual(rule, other[i])
@@ -167,14 +167,14 @@ const setGuard: Run = async ({ file, reset }, { paths, request }) => {
       "Only a person in a terminal can replace guard rules.",
     );
   return withMeshLock(root, () => {
-    const current = inspectGuard(root);
+    const current = inspectGuard(root, reset === true);
     if (!isDeepStrictEqual(before, current))
       refuse(
         "INPUT_CONFLICT",
         "Guard rules changed while you were confirming. Run it again.",
       );
-    const backup = current.ok ? undefined : backupGuard(root);
-    writeGuard(root, next);
+    const backup = current.ok ? undefined : backupGuard(root, current.snapshot);
+    writeGuard(root, next, current.ok ? undefined : current.snapshot);
     return backup ? { rules: next.length, backup } : { rules: next.length };
   });
 };

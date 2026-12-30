@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import { validateRules } from "./tool-guard.ts";
 import { isAbsolute, join } from "node:path";
 import { ensurePrivateDirectory } from "../adapters/store-sqlite/file-ops.ts";
 import {
   copyPrivateExclusive,
+  attempt,
   errorCode,
   inspect as pathInfo,
   readPrivateText,
@@ -180,7 +182,12 @@ function replaceOpenFile(path: string, text: string): void {
 export function writeMeshNodeConfig(deviceRoot: string, raw: unknown): void {
   writeSettings(deviceRoot, file, validateMeshNodeConfig(raw));
 }
-function writeSettings(deviceRoot: string, file: string, value: object) {
+function writeSettings(
+  deviceRoot: string,
+  file: string,
+  value: object,
+  backedUp?: Snapshot,
+) {
   const text = JSON.stringify(value);
   if (Buffer.byteLength(text) > limit) invalidMeshConfig();
   try {
@@ -191,7 +198,10 @@ function writeSettings(deviceRoot: string, file: string, value: object) {
       checkDeviceDirectory(deviceRoot, true);
     }
     const path = join(deviceRoot, file);
-    inspect(path);
+    if (backedUp) {
+      if (!isDeepStrictEqual(snapshot(deviceRoot, path), backedUp))
+        refuse("INPUT_CONFLICT", "Guard rules changed before replacement.");
+    } else inspect(path);
     replaceOpenFile(path, text);
     if (process.platform === "win32") windowsGuard(true).file(path);
   } catch (error) {
@@ -261,24 +271,50 @@ function readSettings(root: string, file: string) {
   );
 }
 const guardFile = "mesh-guard.json";
-function guardProblem(error: unknown): string {
-  if (error instanceof SyntaxError) return "invalid JSON: " + error.message;
-  if (error instanceof TypeError) return "invalid UTF-8";
-  if (error instanceof ForgeFailure) return error.error.message;
-  if (error instanceof Error && !("code" in error)) return error.message;
-  const code = errorCode(error);
-  return code ? `cannot read file (${code})` : "cannot read or validate file";
+type Snapshot = ReturnType<typeof snapshot>;
+function snapshot(root: string, path: string) {
+  const held = pathInfo(path);
+  if (!held?.isFile() || held.nlink !== 1n)
+    refuse("INPUT_CONFLICT", guardFile + " is not a regular file.");
+  checkDeviceDirectory(root);
+  if (process.platform === "win32") windowsGuard(true).file(path);
+  const digest = readPrivateText(root, path, "sha256", held);
+  const { dev, ino, ctimeNs } = held;
+  return { dev, ino, ctimeNs, digest };
 }
 export function inspectGuard(
   root: string,
+  reset = false,
 ):
   | { ok: true; rules: ReturnType<typeof validateRules> }
-  | { ok: false; file: string; problem: string } {
+  | { ok: false; file: string; problem: string; snapshot?: Snapshot } {
+  const path = join(root, guardFile);
+  let problem = "not private";
   try {
-    const value = readSettings(root, guardFile);
-    return { ok: true, rules: validateRules(value === undefined ? [] : value) };
+    const held = pathInfo(path);
+    if (!held) return { ok: true, rules: [] };
+    if (!held.isFile() || held.nlink !== 1n) problem = "not a regular file";
+    else if (held.size > BigInt(limit)) problem = "too large";
+    else {
+      checkDeviceDirectory(root);
+      if (process.platform === "win32") windowsGuard(true).file(path);
+      const text = readPrivateText(root, path, limit, held, undefined, true);
+      problem = "not valid JSON";
+      const value = parseJsonWithUniqueNames(text);
+      problem = "rules not valid";
+      return { ok: true, rules: validateRules(value) };
+    }
   } catch (error) {
-    return { ok: false, file: guardFile, problem: guardProblem(error) };
+    const code = errorCode(error);
+    if (error instanceof TypeError) problem = "not valid UTF-8";
+    else if (code) problem = "cannot be read (" + code + ")";
+  }
+  const state = { ok: false as const, file: guardFile, problem };
+  if (!reset) return state;
+  try {
+    return { ...state, snapshot: snapshot(root, path) };
+  } catch {
+    return state;
   }
 }
 export function readGuard(root: string): ReturnType<typeof validateRules> {
@@ -289,25 +325,34 @@ export function readGuard(root: string): ReturnType<typeof validateRules> {
     `Cannot read or validate ${state.file}: ${state.problem}. All tool calls are refused. Run forge mesh guard set <rules.json> --reset in a terminal to back it up and replace it.`,
   );
 }
-export function backupGuard(root: string): string | undefined {
+export function backupGuard(
+  root: string,
+  expected?: Snapshot,
+): string | undefined {
   const src = join(root, guardFile);
   const info = pathInfo(src);
-  if (!info) return undefined;
-  if (!info.isFile())
-    refuse(
-      "INPUT_CONFLICT",
-      `${guardFile} is not a regular file. Move or remove it before replacing.`,
-    );
-  const stamp = new Date().toISOString().replaceAll(":", "-");
+  if (!info && !expected) return undefined;
+  if (!info) refuse("INPUT_CONFLICT", "Guard rules changed before backup.");
+  const identity = expected ?? snapshot(root, src);
+  const stamp = info.mtime.toISOString().replaceAll(":", "-");
   for (let i = 0; i < 100; i++) {
     const suffix = i === 0 ? "" : `-${i}`;
     const name = `${guardFile}.damaged-${stamp}${suffix}`;
     try {
-      copyPrivateExclusive(src, join(root, name));
+      const dest = join(root, name);
+      if (pathInfo(dest)) {
+        if (attempt(() => snapshot(root, dest))?.digest === identity.digest)
+          return name;
+        continue;
+      }
+      copyPrivateExclusive(src, dest);
+      if (snapshot(root, dest).digest !== identity.digest)
+        refuse("INPUT_CONFLICT", "Guard rules changed during backup.");
       return name;
     } catch (error) {
       if (errorCode(error) === "EEXIST") continue;
-      throw error;
+      if (error instanceof ForgeFailure) throw error;
+      refuse("UNAVAILABLE", "Cannot back up " + guardFile + ".");
     }
   }
   refuse("UNAVAILABLE", `Could not choose a backup name for ${guardFile}.`);
@@ -338,8 +383,9 @@ export function importGuard(path: string): ReturnType<typeof validateRules> {
 export function writeGuard(
   root: string,
   rules: ReturnType<typeof validateRules>,
+  backedUp?: Snapshot,
 ): void {
-  writeSettings(root, guardFile, rules);
+  writeSettings(root, guardFile, rules, backedUp);
 }
 export function readMeshTools(root: string, strict = false): Tools | undefined {
   try {
