@@ -10,6 +10,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
   "test/assembly/registration.integration.test.ts":
     "Runs Node with omitted blocks.",
   "test/assembly/tool-server.integration.test.ts": "Starts a Node MCP fixture.",
+  "test/adapters/process/zombie.integration.test.ts":
+    "Starts a Node parent that delays reaping its child.",
   "test/adapters/process/owner-exit.integration.test.ts":
     "Kills a Node owner and verifies tunnel and tool server cleanup.",
   "test/tools/internal-canary/report.test.ts":
