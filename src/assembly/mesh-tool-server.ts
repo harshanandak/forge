@@ -23,10 +23,14 @@ type Access = {
   config: ReturnType<typeof readMeshNodeConfig>;
 };
 export function access(root: string): Access | undefined {
-  const settings = readMeshTools(root);
-  if (!settings?.enabled) return;
-  const config = readMeshNodeConfig(root);
-  if (config.enabled && config.role !== "off") return { settings, config };
+  try {
+    const settings = readMeshTools(root);
+    if (!settings?.enabled) return;
+    const config = readMeshNodeConfig(root);
+    if (config.enabled && config.role !== "off") return { settings, config };
+  } catch {
+    return;
+  }
 }
 type Server = {
   ready: ReturnType<typeof open>;

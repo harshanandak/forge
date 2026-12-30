@@ -54,6 +54,7 @@ export function answerTools(
   close(): Promise<void>;
 } {
   let slot: ReturnType<typeof launch> | undefined;
+  const started = new WeakSet<ReturnType<typeof launch>>();
   const handle: MeshAnswer["handle"] = async (request, peer, connection) => {
     const start = clock();
     const parsed = parseUntrustedJson(request.subarray(toolsPrefix.length));
@@ -98,14 +99,20 @@ export function answerTools(
       fail("Tool program may still be running.", "INVOCATION_CANCELLED");
     const cancelled = (wait = ref.current?.stop.signal.aborted) =>
       wait && ref.current ? ref.current.closed.then(ended, unended) : ended();
+    const stopAndCancel = (target?: ReturnType<typeof launch>) => {
+      if (!target) return cancelled(false);
+      ref.current = target;
+      target.stop.abort();
+      return cancelled(true);
+    };
     const expired = () =>
       fail(
         "No answer yet. The command may still be running." +
           (tool === "start_process" ? " Check list_sessions." : ""),
         "INVOCATION_TIMEOUT",
       );
-    const notSent = (why: string) =>
-      fail(why + " Nothing was sent; it is safe to ask again.");
+    const notSent = (why: string, code = "UNAVAILABLE") =>
+      fail(why + " Nothing was sent; it is safe to ask again.", code);
     let sent = false;
     const lost = () =>
       sent
@@ -151,7 +158,7 @@ export function answerTools(
     const { name } = allowed.settings;
     const blocked = guard(name);
     if (blocked) return blocked;
-    if (!isDeepStrictEqual(allowed, access(root))) return cancelled();
+    if (!isDeepStrictEqual(allowed, access(root))) return stopAndCancel(slot);
     if (connection.aborted) return lost();
     if (!slot) {
       const next = launch(root, allowed, startupMs);
@@ -172,6 +179,7 @@ export function answerTools(
           ? lost()
           : notSent("Tool server is still starting.");
       }
+      started.add(current);
       const refused = guard(
         server.name === "desktop-commander" ? server.name : name,
       );
@@ -180,14 +188,20 @@ export function answerTools(
         !current.live() ||
         !isDeepStrictEqual(allowed.settings, readMeshTools(root))
       )
-        return cancelled();
+        return stopAndCancel(current);
       if (connection.aborted) return lost();
       if (clock() - start >= callMs)
         return notSent("No time left before sending.");
-      if (tool) sent = true;
       const result = tool
         ? await race(
-            server.call(tool, args as Record<string, unknown>, connection),
+            server.call(
+              tool,
+              args as Record<string, unknown>,
+              connection,
+              () => {
+                sent = true;
+              },
+            ),
             left(),
           )
         : { tools: server.tools };
@@ -204,8 +218,29 @@ export function answerTools(
       return finish(result.isError === true ? "error" : "ok", { result });
     } catch (error) {
       if (current.stop.signal.aborted || isKillFailure(error))
-        return cancelled(true);
+        return stopAndCancel(current);
       if (connection.aborted) return lost();
+      const dot = (text: string) => (text.endsWith(".") ? text : text + ".");
+      if (!sent) {
+        const code =
+          error instanceof ForgeFailure ? error.error.code : undefined;
+        if (!started.has(current))
+          return notSent(
+            error instanceof ForgeFailure
+              ? "Tool server could not start: " + dot(error.error.message)
+              : "Tool server could not start.",
+            code,
+          );
+        return notSent(
+          error instanceof ForgeFailure
+            ? dot(error.error.message) +
+                (error.error.message.includes("server ended")
+                  ? " Running commands are gone."
+                  : "")
+            : "Tool server failed. Running commands may be gone.",
+          code,
+        );
+      }
       if (error instanceof ForgeFailure)
         return fail(
           error.error.message +

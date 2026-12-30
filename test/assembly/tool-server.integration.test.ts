@@ -330,6 +330,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import * as io from "../../src/adapters/fs/durable-io.ts";
 import { answerTools } from "../../src/assembly/mesh-tools.ts";
 import { askTools, toolsPrefix } from "../../src/assembly/mesh-tool-request.ts";
+import * as meshConfig from "../../src/assembly/mesh-config.ts";
 import {
   writeMeshNodeConfig,
   writeMeshTools,
@@ -1100,4 +1101,305 @@ test("connection lost before launch or call while access is on reports lost", as
   } finally {
     await d.close();
   }
-});
+}, 20000);
+
+test("missing program reports could not start and safe to ask again", async () => {
+  const d = answering();
+  try {
+    writeMeshTools(
+      d.folder,
+      {
+        program: join(d.folder, "missing-tool-server"),
+        name: "missing",
+        args: [],
+      },
+      true,
+    );
+    const reply = await d.ask("count");
+    expect(reply.code).toBe("UNAVAILABLE");
+    expect(reply.error).toMatch(/could not start/i);
+    expect(reply.error).toContain("Nothing was sent; it is safe to ask again.");
+    expect(reply.error).not.toMatch(/commands (are|may be) gone/i);
+  } finally {
+    await d.close();
+  }
+}, 20000);
+
+test("program exiting before ready reports could not start and safe to ask again", async () => {
+  const d = answering("exit-early");
+  try {
+    d.access(true);
+    const reply = await d.ask("count");
+    expect(reply.code).toBe("BLOCK_EXECUTION_FAILED");
+    expect(reply.error).toMatch(/could not start/i);
+    expect(reply.error).toContain("Nothing was sent; it is safe to ask again.");
+    expect(reply.error).not.toMatch(/commands (are|may be) gone/i);
+  } finally {
+    await d.close();
+  }
+}, 20000);
+
+test("startup timeout reports could not start and safe to ask again", async () => {
+  const pidFile = join(root, randomUUID() + ".pids");
+  const realSetTimeout = globalThis.setTimeout;
+  const startupMs = 12345;
+  let fireDeadline: (() => void) | undefined;
+  const timerSpy = spyOn(globalThis, "setTimeout").mockImplementation(((
+    fn: (...args: unknown[]) => void,
+    ms?: number,
+    ...args: unknown[]
+  ) => {
+    if (ms === startupMs) {
+      fireDeadline = () => fn(...args);
+      return realSetTimeout(() => undefined, 60000).unref();
+    }
+    return realSetTimeout(fn, ms, ...args);
+  }) as typeof setTimeout);
+  const d = answering("silent", "fixture", undefined, {
+    args: ["0", pidFile],
+    callMs: 30000,
+    startupMs,
+  });
+  try {
+    d.access(true);
+    const pending = d.ask("count");
+    const pids = await waitForPids(pidFile);
+    expect(fireDeadline).toBeDefined();
+    fireDeadline!();
+    const reply = await pending;
+    expect(reply.code).toBe("INVOCATION_TIMEOUT");
+    expect(reply.error).toMatch(/could not start/i);
+    expect(reply.error).toContain("startup timed out");
+    expect(reply.error).toContain("Nothing was sent; it is safe to ask again.");
+    expect(reply.error).not.toMatch(/commands (are|may be) gone/i);
+    expect(await waitUntilGone(pids)).toBe(true);
+  } finally {
+    timerSpy.mockRestore();
+    await d.close();
+  }
+}, 20000);
+
+test("unexpected start error reports could not start and safe to ask again", async () => {
+  const openSpy = spyOn(toolServer, "open").mockImplementation(() =>
+    Promise.reject(new Error("boom")),
+  );
+  const d = answering();
+  try {
+    d.access(true);
+    const reply = await d.ask("count");
+    expect(reply.code).toBe("UNAVAILABLE");
+    expect(reply.error).toMatch(/could not start/i);
+    expect(reply.error).toContain("Nothing was sent; it is safe to ask again.");
+    expect(reply.error).not.toMatch(/commands (are|may be) gone/i);
+  } finally {
+    openSpy.mockRestore();
+    await d.close();
+  }
+}, 20000);
+
+test("running server ending before the next call is sent reports both facts", async () => {
+  const realOpen = toolServer.open;
+  let releaseClosed = () => {};
+  let realClosed!: Promise<void>;
+  const holdClosed = new Promise<void>((resolve) => {
+    releaseClosed = resolve;
+  });
+  const openSpy = spyOn(toolServer, "open").mockImplementation(
+    async (...args) => {
+      const server = await realOpen(...args);
+      realClosed = server.closed;
+      return { ...server, closed: holdClosed };
+    },
+  );
+  const d = answering();
+  try {
+    d.access(true);
+    expect((await d.ask("count")).result?.count).toBe(1);
+    const crashed = await d.ask("crash");
+    expect(crashed.error).toContain("Running commands are gone.");
+    expect(crashed.error).not.toContain("Nothing was sent");
+    await realClosed;
+    const next = await d.ask("count");
+    expect(next.code).toBe("BLOCK_EXECUTION_FAILED");
+    expect(next.error).toContain("Running commands are gone.");
+    expect(next.error).toContain("Nothing was sent; it is safe to ask again.");
+    expect(next.error).not.toMatch(/could not start/i);
+  } finally {
+    releaseClosed();
+    openSpy.mockRestore();
+    await d.close();
+  }
+}, 20000);
+
+for (const mode of ["off", "revoke", "broken-node"] as const)
+  test(
+    mode + " at pre-launch check stops the running server before answering",
+    async () => {
+      const realOpen = toolServer.open;
+      const realSetInterval = globalThis.setInterval;
+      let launchedSignal: AbortSignal | undefined;
+      let closedBeforeAnswer = false;
+      const openSpy = spyOn(toolServer, "open").mockImplementation(
+        async (prog, args, env, signal, ...rest) => {
+          launchedSignal = signal;
+          const server = await realOpen(prog, args, env, signal, ...rest);
+          void server.closed.then(() => {
+            closedBeforeAnswer = true;
+          });
+          return server;
+        },
+      );
+      const intervalSpy = spyOn(globalThis, "setInterval").mockImplementation(
+        (() =>
+          realSetInterval(
+            () => undefined,
+            60000,
+          ).unref()) as typeof setInterval,
+      );
+      const realReadGuard = meshConfig.readGuard;
+      let arm = false;
+      const guardSpy = spyOn(meshConfig, "readGuard").mockImplementation(
+        (folder) => {
+          if (arm) {
+            arm = false;
+            if (mode === "off") d.access(false);
+            if (mode === "revoke")
+              writeMeshNodeConfig(d.folder, { ...d.config, peers: [] });
+            if (mode === "broken-node")
+              writeFileSync(join(d.folder, "mesh-node.json"), "{");
+          }
+          return realReadGuard(folder);
+        },
+      );
+      const d = answering();
+      try {
+        d.access(true);
+        const pid = (await d.ask("count")).result?.pid as number;
+        arm = true;
+        const reply = await d.ask("count");
+        expect(reply.code).toBe("INVOCATION_CANCELLED");
+        expect(reply.error).not.toContain(d.folder);
+        expect(launchedSignal?.aborted).toBe(true);
+        expect(closedBeforeAnswer).toBe(true);
+        expect(await waitUntilGone([pid])).toBe(true);
+      } finally {
+        guardSpy.mockRestore();
+        intervalSpy.mockRestore();
+        openSpy.mockRestore();
+        await d.close();
+      }
+    },
+    20000,
+  );
+
+test("settings changing between live check and final read stops the server before answering", async () => {
+  const realOpen = toolServer.open;
+  const realSetInterval = globalThis.setInterval;
+  const realReadGuard = meshConfig.readGuard;
+  const realReadConfig = meshConfig.readMeshNodeConfig;
+  const realReadTools = meshConfig.readMeshTools;
+  let launchedSignal: AbortSignal | undefined;
+  let closedBeforeAnswer = false;
+  let guardCalls = 0;
+  let flipAfterConfig = false;
+  let dropNextTools = false;
+  const openSpy = spyOn(toolServer, "open").mockImplementation(
+    async (prog, args, env, signal, ...rest) => {
+      launchedSignal = signal;
+      const server = await realOpen(prog, args, env, signal, ...rest);
+      void server.closed.then(() => {
+        closedBeforeAnswer = true;
+      });
+      return server;
+    },
+  );
+  const intervalSpy = spyOn(globalThis, "setInterval").mockImplementation((() =>
+    realSetInterval(() => undefined, 60000).unref()) as typeof setInterval);
+  const guardSpy = spyOn(meshConfig, "readGuard").mockImplementation(
+    (folder) => {
+      guardCalls++;
+      if (guardCalls === 4) flipAfterConfig = true;
+      return realReadGuard(folder);
+    },
+  );
+  const configSpy = spyOn(meshConfig, "readMeshNodeConfig").mockImplementation(
+    (folder) => {
+      if (flipAfterConfig) {
+        flipAfterConfig = false;
+        dropNextTools = true;
+      }
+      return realReadConfig(folder);
+    },
+  );
+  const toolsSpy = spyOn(meshConfig, "readMeshTools").mockImplementation(
+    (folder, strict) => {
+      if (dropNextTools) {
+        dropNextTools = false;
+        return undefined;
+      }
+      return realReadTools(folder, strict);
+    },
+  );
+  const d = answering();
+  try {
+    d.access(true);
+    const pid = (await d.ask("count")).result?.pid as number;
+    const reply = await d.ask("count");
+    expect(reply.code).toBe("INVOCATION_CANCELLED");
+    expect(launchedSignal?.aborted).toBe(true);
+    expect(closedBeforeAnswer).toBe(true);
+    expect(await waitUntilGone([pid])).toBe(true);
+  } finally {
+    toolsSpy.mockRestore();
+    configSpy.mockRestore();
+    guardSpy.mockRestore();
+    intervalSpy.mockRestore();
+    openSpy.mockRestore();
+    await d.close();
+  }
+}, 20000);
+
+test("revoking access right after pre-launch check stops the server before answering", async () => {
+  const realOpen = toolServer.open;
+  const realSetInterval = globalThis.setInterval;
+  const realReadConfig = meshConfig.readMeshNodeConfig;
+  let launchedSignal: AbortSignal | undefined;
+  let closedBeforeAnswer = false;
+  let arm = false;
+  let configReads = 0;
+  const openSpy = spyOn(toolServer, "open").mockImplementation(
+    async (prog, args, env, signal, ...rest) => {
+      launchedSignal = signal;
+      const server = await realOpen(prog, args, env, signal, ...rest);
+      void server.closed.then(() => {
+        closedBeforeAnswer = true;
+      });
+      return server;
+    },
+  );
+  const intervalSpy = spyOn(globalThis, "setInterval").mockImplementation((() =>
+    realSetInterval(() => undefined, 60000).unref()) as typeof setInterval);
+  const configSpy = spyOn(meshConfig, "readMeshNodeConfig").mockImplementation(
+    (folder) => {
+      const current = realReadConfig(folder);
+      if (arm && ++configReads === 3) return { ...current, peers: [] };
+      return current;
+    },
+  );
+  const d = answering();
+  try {
+    d.access(true);
+    const pid = (await d.ask("count")).result?.pid as number;
+    arm = true;
+    const reply = await d.ask("count");
+    expect(reply.code).toBe("INVOCATION_CANCELLED");
+    expect(launchedSignal?.aborted).toBe(true);
+    expect(closedBeforeAnswer).toBe(true);
+    expect(await waitUntilGone([pid])).toBe(true);
+  } finally {
+    configSpy.mockRestore();
+    intervalSpy.mockRestore();
+    openSpy.mockRestore();
+    await d.close();
+  }
+}, 20000);

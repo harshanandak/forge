@@ -21,6 +21,7 @@ import {
   folderEntryKind,
   folderPage,
 } from "../../src/adapters/fs/durable-io.ts";
+import * as meshConfig from "../../src/assembly/mesh-config.ts";
 import {
   readMeshTools,
   checkToolServer,
@@ -28,6 +29,9 @@ import {
   writeMeshTools,
   writeMeshNodeConfig,
 } from "../../src/assembly/mesh-config.ts";
+import { answerTools } from "../../src/assembly/mesh-tools.ts";
+import * as toolServer from "../../src/assembly/tool-server.ts";
+import { invalidMeshConfig } from "../../src/contract/mesh-config.ts";
 import {
   answerList,
   gatherList,
@@ -428,6 +432,77 @@ test("settings failures preserve the operating system cause after publication", 
     expect(() => enableTools(root, server)).toThrow(/access may be on.*EIO/);
   } finally {
     spy.mockRestore();
+    fleet.remove();
+  }
+}, 15000);
+
+test("damaged mesh-node.json refuses tool calls without paths or starting a program", async () => {
+  const fleet = devices();
+  const { root } = fleet.device("desk");
+  const { publicKey } = generateKeyPairSync("ed25519");
+  const peer = { nodeId: "caller", role: "worker" as const, publicKey };
+  const entry = {
+    nodeId: "caller",
+    role: "worker",
+    publicKeyPem: publicKey.export({ format: "pem", type: "spki" }),
+  };
+  let starts = 0;
+  const openSpy = spyOn(toolServer, "open").mockImplementation(() => {
+    starts++;
+    return Promise.reject(new Error("should not start"));
+  });
+  const ask = async (handle: ReturnType<typeof answerTools>["handle"]) => {
+    const id = crypto.randomUUID();
+    const request = Buffer.from(
+      toolsPrefix + JSON.stringify({ id, tool: "count", arguments: {} }),
+    );
+    return JSON.parse(
+      Buffer.from(
+        await handle(request, peer, new AbortController().signal),
+      ).toString(),
+    ) as { id: string; error?: string; code?: string };
+  };
+  try {
+    writeMeshTools(root, server, true);
+    writeFileSync(join(root, "mesh-node.json"), "{");
+    const firstServer = answerTools(root);
+    const first = await ask(firstServer.handle);
+    await firstServer.close();
+    expect(first.error).toBe("Tool access is off or device is unpaired.");
+    expect(first.error).not.toContain(root);
+    expect(first.error).not.toContain("mesh-node.json");
+    expect(starts).toBe(0);
+
+    writeMeshNodeConfig(root, {
+      v: 1,
+      enabled: true,
+      nodeId: "desk",
+      role: "hub",
+      peers: [entry],
+    });
+    const realReadConfig = meshConfig.readMeshNodeConfig;
+    let reads = 0;
+    const configSpy = spyOn(
+      meshConfig,
+      "readMeshNodeConfig",
+    ).mockImplementation((deviceRoot) => {
+      if (++reads === 2) invalidMeshConfig();
+      return realReadConfig(deviceRoot);
+    });
+    try {
+      const secondServer = answerTools(root);
+      const second = await ask(secondServer.handle);
+      await secondServer.close();
+      expect(second.code).toBe("INVOCATION_CANCELLED");
+      expect(second.error).not.toContain(root);
+      expect(second.error).not.toContain("mesh-node.json");
+      expect(reads).toBe(2);
+      expect(starts).toBe(0);
+    } finally {
+      configSpy.mockRestore();
+    }
+  } finally {
+    openSpy.mockRestore();
     fleet.remove();
   }
 }, 15000);
