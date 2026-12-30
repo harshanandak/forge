@@ -1,4 +1,4 @@
-import { plainChildName } from "../../contract/file-names.ts";
+import { pathComponent, plainChildName } from "../../contract/file-names.ts";
 import {
   fchmodSync,
   closeSync,
@@ -93,7 +93,7 @@ export interface CloneFilesService {
   write(path: string, text: string, options?: CloneFileWriteOptions): void;
   remove(path: string, options?: CloneFileCondition): void;
   inspect(path: string, area?: CloneFileArea): CloneFileInspection | undefined;
-  safeLanePath?(path: string): boolean;
+  safeLanePath?(path: string, submodule?: boolean): boolean;
   temporaryIndex?(): { path: string; release(): void };
   reserveLane?(
     path: string,
@@ -654,6 +654,8 @@ const laneLocal = (candidate: string): boolean =>
   !candidate
     .split(/[\\/]/)
     .some((segment) => segment === "." || segment === "..");
+const modulePart = (part: string) =>
+  pathComponent(part) && !/^\.git$/i.test(part);
 const laneRefused = (): never =>
   failure(
     "INPUT_INVALID",
@@ -1366,8 +1368,8 @@ function createCloneFilesAccess(
         size: Number(info.size),
       };
     },
-    safeLanePath(path: string) {
-      return path.split("/").every(plainChildName);
+    safeLanePath(path: string, submodule = false) {
+      return path.split("/").every(submodule ? modulePart : plainChildName);
     },
     temporaryIndex() {
       checkActive();
@@ -1419,8 +1421,9 @@ function createCloneFilesAccess(
       laneChecks(path, lanes);
       if (stat(lanes) === null) return "missing";
       let target = laneTarget(path, lanes);
-      for (const part of modulePath?.split("/") ?? []) {
-        if (!plainChildName(part)) laneRefused();
+      const parts = modulePath?.split("/") ?? [];
+      if (!parts.every(modulePart)) laneRefused();
+      for (const part of parts) {
         target = join(target, part);
         const entry = stat(target);
         if (!entry) return "missing";
