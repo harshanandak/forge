@@ -7,8 +7,6 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Imports the generator with its Node bundle target.",
   "test/tools/gen-write.test.ts":
     "Imports the generator with its Node bundle target.",
-  "test/integration/block-package/packed.integration.test.ts":
-    "Runs the packed routing setup fixture under Node.",
   "test/assembly/tool-server.integration.test.ts": "Starts a Node MCP fixture.",
   "test/adapters/process/owner-exit.integration.test.ts":
     "Kills a Node owner and verifies tunnel and tool server cleanup.",
