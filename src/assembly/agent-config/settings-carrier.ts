@@ -4,7 +4,10 @@ import * as io from "../../adapters/fs/durable-io.ts";
 import { nodeConfigFiles } from "../../adapters/fs/index.ts";
 import * as sec from "../../blocks/agent-config/secrets.ts";
 import { PIN_PATH, scanFileBytes } from "../../blocks/agent-config/source.ts";
-import { digest } from "../../core/trust/index.ts";
+import { ForgeFailure } from "../../contract/failure.ts";
+import { parseJsonWithUniqueNames } from "../../contract/json-unique-names.ts";
+import type { ProcessResult } from "../../ports/process.ts";
+import { digest, refuse } from "../../core/trust/index.ts";
 import { MESSAGE_BYTES } from "../artifact-transfer/format.ts";
 import { readLiveMeshNodeConfig } from "../mesh-config.ts";
 import type { MeshAnswer } from "../mesh-exchange.ts";
@@ -12,6 +15,18 @@ import { COMMIT_SHA, gitRunner, type GitRunner } from "./git-sync.ts";
 
 export const settingsPrefix = "forge.mesh-settings/1 ";
 export const SETTINGS_BUNDLE_BYTES: number = 8 * 1024 * 1024;
+export const SHA256_RE: RegExp = /^sha256:[0-9a-f]{64}$/;
+const BRANCH_RE = /^refs\/heads\/[^\0\r\n ]+$/;
+export const SETTINGS_ERRORS: Record<string, string> = {
+  off: "Settings sharing is turned off on that device.",
+  invalid: "Invalid settings request.",
+  "not-full": "The settings folder on that device is not a full Git clone.",
+  detached: "The settings folder on that device is not on a committed branch.",
+  "too-large": "The settings bundle exceeds 8 MiB.",
+  secret: "Secret found in the settings history to be sent.",
+  changed: "The settings branch changed during the transfer.",
+  failed: "Could not prepare the settings bundle on that device.",
+};
 const HARDENED = [
   "--no-optional-locks",
   "--no-replace-objects",
@@ -591,4 +606,167 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     cached.set(k, entry);
     return piece(entry, 0);
   };
+}
+
+type R = {
+  error?: string;
+  files?: string[];
+  commit?: string;
+  branch?: string;
+  same?: true;
+  digest?: string;
+  size?: number;
+  piece?: Uint8Array;
+};
+type Got =
+  | { kind: "same"; commit: string; branch: string }
+  | {
+      kind: "bundle";
+      commit: string;
+      branch: string;
+      digest: string;
+      body: Buffer;
+    };
+const ok = (r: {
+  exitCode: number | null;
+  timedOut: boolean;
+  truncated?: boolean;
+}) => r.exitCode === 0 && !r.timedOut && !r.truncated;
+const bad = (m: string): never => refuse("VERIFY_FAILED", m);
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+const F_OPTS = [
+  ...HARDENED,
+  "-c",
+  "protocol.file.allow=always",
+  "-c",
+  "fetch.fsckObjects=true",
+  "-c",
+  "transfer.fsckObjects=true",
+];
+const F_ARGS =
+  "fetch --no-write-fetch-head --no-tags --no-prune --no-recurse-submodules --no-auto-maintenance --refmap= --".split(
+    " ",
+  );
+type RunFn = (s: string, a: string[], o?: string[]) => Promise<ProcessResult>;
+
+async function importBundle(
+  run: RunFn,
+  from: string,
+  branch: string,
+  commit: string,
+  file: string,
+  tempRef: string,
+  onAdd?: () => void,
+) {
+  const hd = await run(
+    "bundle list-heads",
+    ["bundle", "list-heads", file],
+    HARDENED,
+  );
+  if (
+    !ok(hd) ||
+    hd.stdout.trim() !== `${commit} ${branch}` ||
+    !ok(await run("bundle verify", ["bundle", "verify", file], HARDENED))
+  )
+    bad(`Bundle verification failed for ${from}.`);
+  onAdd?.();
+  if (
+    !ok(await run("fetch", [...F_ARGS, file, `${branch}:${tempRef}`], F_OPTS))
+  )
+    bad(`Could not import bundle from ${from}.`);
+  const rev = await run("rev-parse", ["rev-parse", "--verify", tempRef]);
+  if (!ok(rev) || rev.stdout.trim() !== commit)
+    bad("Imported commit did not match bundle header.");
+}
+
+export function decodeSettingsReply(bytes: Uint8Array): R | undefined {
+  if (bytes.length > MESSAGE_BYTES) return;
+  const end = Buffer.from(bytes.subarray(0, 1024)).indexOf(10);
+  const ln = end < 0 ? "" : Buffer.from(bytes.subarray(0, end)).toString();
+  if (!ln.startsWith(settingsPrefix)) return;
+  try {
+    const o = parseJsonWithUniqueNames(
+      ln.slice(settingsPrefix.length),
+    ) as Record<string, unknown>;
+    if (!o || typeof o !== "object" || Array.isArray(o)) return;
+    const [e, c, b, d] = [
+      str(o.error),
+      str(o.commit),
+      str(o.branch),
+      str(o.digest),
+    ];
+    if (e && Object.hasOwn(SETTINGS_ERRORS, e)) {
+      const fs = o.files;
+      const files =
+        Array.isArray(fs) && fs.every((f) => typeof f === "string")
+          ? fs
+          : undefined;
+      return { error: e, ...(files ? { files } : {}) };
+    }
+    if (!COMMIT_SHA.test(c) || !BRANCH_RE.test(b)) return;
+    if (o.same === true) return { commit: c, branch: b, same: true };
+    const sz = o.size;
+    if (
+      !SHA256_RE.test(d) ||
+      typeof sz !== "number" ||
+      !Number.isSafeInteger(sz) ||
+      sz <= 0
+    )
+      return;
+    return {
+      commit: c,
+      branch: b,
+      digest: d,
+      size: sz,
+      piece: bytes.subarray(end + 1),
+    };
+  } catch {
+    return;
+  }
+}
+
+export async function fetchSettingsBundle(
+  ex: (req: Uint8Array, sig: AbortSignal) => Promise<Uint8Array>,
+  have: string | undefined,
+  sig: AbortSignal,
+): Promise<Got> {
+  const ps: Uint8Array[] = [];
+  let [off, sz, c, b, d] = [0, 0, "", "", ""];
+  for (;;) {
+    const req = encodeSettingsRequest(
+      have,
+      off,
+      c || undefined,
+      d || undefined,
+    );
+    const raw = await ex(req, sig).catch((e: unknown) => {
+      if (e instanceof ForgeFailure) throw e;
+      refuse("UNAVAILABLE", "Connection lost.");
+    });
+    const r = decodeSettingsReply(raw) ?? bad("Invalid reply.");
+    if (r.error)
+      refuse(
+        r.error === "too-large" ? "LIMIT_EXCEEDED" : "UNAVAILABLE",
+        `${SETTINGS_ERRORS[r.error]}${r.files?.length ? `: ${r.files.join(", ")}` : ""}`,
+      );
+    if (r.same) return { kind: "same", commit: r.commit!, branch: r.branch! };
+    if (r.size! > SETTINGS_BUNDLE_BYTES)
+      refuse("LIMIT_EXCEEDED", SETTINGS_ERRORS["too-large"]!);
+    if (!off) [c, b, d, sz] = [r.commit!, r.branch!, r.digest!, r.size!];
+    else if (
+      r.commit !== c ||
+      r.branch !== b ||
+      r.digest !== d ||
+      r.size !== sz
+    )
+      bad("Changed during transfer.");
+    const p = r.piece!;
+    if (!p.length || off + p.length > sz) bad("Invalid bundle piece size.");
+    ps.push(p);
+    if ((off += p.length) < sz) continue;
+    const body = Buffer.concat(ps);
+    if (body.length !== sz || digest(body) !== d)
+      bad("Bundle digest does not match.");
+    return { kind: "bundle", commit: c, branch: b, digest: d, body };
+  }
 }
