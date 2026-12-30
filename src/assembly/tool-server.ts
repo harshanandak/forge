@@ -110,7 +110,8 @@ export async function open(
     try {
       stdin.write(text, (error) => {
         queued -= bytes;
-        if (error) end(failure("input closed"));
+        if (error)
+          end(failure("input closed before the request was fully written"));
       });
     } catch (error) {
       queued -= bytes;
@@ -184,12 +185,12 @@ export async function open(
       entry.finish(
         failure("tool did run but its " + message, "LIMIT_EXCEEDED"),
       );
-    return end(
-      failure(
-        message + "; call outcome unknown, do not retry blindly",
-        "LIMIT_EXCEEDED",
-      ),
+    const unknown = failure(
+      message + "; call outcome unknown, do not retry blindly",
+      "LIMIT_EXCEEDED",
     );
+    for (const other of pending.values()) other.finish(unknown);
+    end(failure("tool server ended"));
   }
   function receive(line: Uint8Array) {
     const parsed = parseUntrustedJson(

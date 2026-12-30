@@ -152,6 +152,7 @@ for (const [name, limit] of [
         error: { code: "LIMIT_EXCEEDED" },
       });
       await expect(result).rejects.toThrow(limit);
+      await expect(call("count")).rejects.toThrow("server ended");
     }),
   );
 for (const name of ["crash", "overflow"])
@@ -1495,6 +1496,27 @@ test("revoking access right after pre-launch check stops the server before answe
     configSpy.mockRestore();
     intervalSpy.mockRestore();
     openSpy.mockRestore();
+    await d.close();
+  }
+}, 20000);
+
+test("an unchanged save with one failed settings read preserves the running program", async () => {
+  const d = answering();
+  const read = meshConfig.readMeshTools;
+  const spy = spyOn(meshConfig, "readMeshTools");
+  try {
+    d.access(true);
+    expect((await d.ask("count")).result?.count).toBe(1);
+    spy
+      .mockImplementationOnce(() => {
+        const file = join(d.folder, "mesh-tools.json");
+        writeFileSync(file, readFileSync(file));
+        throw Error("replaced");
+      })
+      .mockImplementation(read);
+    expect((await d.ask("count")).result?.count).toBe(2);
+  } finally {
+    spy.mockRestore();
     await d.close();
   }
 }, 20000);

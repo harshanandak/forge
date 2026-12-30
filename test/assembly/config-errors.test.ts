@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +14,10 @@ import { createAssembly, localCall } from "../../src/assembly/index.ts";
 import { runCli } from "../../src/surface/cli.ts";
 import { blockCapture } from "../../src/assembly/capture.ts";
 import { yamlConfigCodec } from "../../src/assembly/config.ts";
+
+import * as fsAdapter from "../../src/adapters/fs/index.ts";
+import { stageBlock } from "../blocks/memory/lib.ts";
+import { serveShipped } from "../support/shipped-blocks.ts";
 
 setDefaultTimeout(30_000);
 
@@ -552,6 +557,74 @@ for (const [name, config, ...messages] of cases) {
     } finally {
       await assembly.close();
       capture.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const kind of ["linked file", "parent loop"]) {
+  test(`stable refusal of a ${kind} preserves CLI recovery`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-refused-config-"));
+    const parent = join(root, ".forge");
+    const record = fsAdapter.pathRecord;
+    const inspect = spyOn(fsAdapter, "pathRecord").mockImplementation(
+      (path, parentOnly) =>
+        kind === "parent loop" && path === join(parent, "config.yaml")
+          ? "refused"
+          : record(path, parentOnly),
+    );
+    const restore = serveShipped({
+      "forge/memory": stageBlock("memory", root),
+    });
+    try {
+      if (kind === "linked file") {
+        mkdirSync(parent);
+        const target = join(root, "settings");
+        writeFileSync(target, "schemaVersion: forge.config/1\nblocks: {}\n");
+        try {
+          symlinkSync(target, join(parent, "config.yaml"), "file");
+        } catch (error) {
+          if (
+            ["EPERM", "ENOSYS", "ENOTSUP"].includes(
+              (error as NodeJS.ErrnoException).code ?? "",
+            )
+          )
+            return;
+          throw error;
+        }
+      } else {
+        symlinkSync(parent, parent, "junction");
+      }
+      const assembly = await createAssembly({
+        root,
+        deviceRoot: join(root, "device"),
+      });
+      try {
+        const call = async (...args: string[]) =>
+          (await runCli(assembly.catalog, args, localCall(assembly))).envelope;
+        for (const args of [
+          ["--help"],
+          ["memory", "list", "--level", "device"],
+        ]) {
+          const reply = await call(...args);
+          expect(reply.ok, JSON.stringify(reply)).toBe(true);
+        }
+        expect(await call("config", "show")).toMatchObject({
+          ok: false,
+          error: {
+            code: "INTERNAL",
+            message:
+              kind === "linked file"
+                ? 'refusing ".forge/config.yaml": symlinked file is not followed'
+                : 'refusing ".forge/config.yaml": dangling symlink',
+          },
+        });
+      } finally {
+        await assembly.close();
+      }
+    } finally {
+      inspect.mockRestore();
+      restore();
       rmSync(root, { recursive: true, force: true });
     }
   });

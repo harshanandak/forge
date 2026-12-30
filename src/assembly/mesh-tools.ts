@@ -5,7 +5,7 @@ import * as io from "../adapters/fs/durable-io.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { parseUntrustedJson } from "../contract/untrusted.ts";
 import { resolvePinnedPeer } from "../contract/mesh-config.ts";
-import { readGuard, readMeshTools } from "./mesh-config.ts";
+import { readGuard } from "./mesh-config.ts";
 import { access, isKillFailure, launch } from "./mesh-tool-server.ts";
 import { toolsPrefix, toolBytes } from "./mesh-tool-request.ts";
 import type { MeshAnswer } from "./mesh-exchange.ts";
@@ -119,6 +119,7 @@ export function answerTools(
         ? fail("Connection lost. Result unknown.")
         : notSent("Connection lost before sending.");
     const allowed = access(root);
+    if (!allowed && slot) return stopAndCancel(slot);
     const pinned = allowed && resolvePinnedPeer(allowed.config, peer.nodeId);
     if (
       !allowed ||
@@ -184,10 +185,7 @@ export function answerTools(
         server.name === "desktop-commander" ? server.name : name,
       );
       if (refused) return refused;
-      if (
-        !current.live() ||
-        !isDeepStrictEqual(allowed.settings, readMeshTools(root))
-      )
+      if (!current.live() || !isDeepStrictEqual(allowed, access(root)))
         return stopAndCancel(current);
       if (connection.aborted) return lost();
       if (clock() - start >= callMs)

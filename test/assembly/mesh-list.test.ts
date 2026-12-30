@@ -495,7 +495,7 @@ test("damaged mesh-node.json refuses tool calls without paths or starting a prog
       meshConfig,
       "readMeshNodeConfig",
     ).mockImplementation((deviceRoot) => {
-      if (++reads === 2) invalidMeshConfig();
+      if (++reads >= 2) invalidMeshConfig();
       return realReadConfig(deviceRoot);
     });
     try {
@@ -505,7 +505,7 @@ test("damaged mesh-node.json refuses tool calls without paths or starting a prog
       expect(second.code).toBe("INVOCATION_CANCELLED");
       expect(second.error).not.toContain(root);
       expect(second.error).not.toContain("mesh-node.json");
-      expect(reads).toBe(2);
+      expect(reads).toBe(3);
       expect(starts).toBe(0);
     } finally {
       configSpy.mockRestore();

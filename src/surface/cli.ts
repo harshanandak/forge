@@ -241,7 +241,14 @@ export async function runCli(
     }
     const describedOp = record(input)?.op;
     const listedOp = typeof describedOp === "string" ? describedOp : op;
-    const entries = catalog.list(listedOp);
+    const current = catalog.settingsCheck?.();
+    let entries = catalog.list(listedOp);
+    if (current && !current()) {
+      const stable = catalog.settingsCheck?.();
+      entries = catalog.list(listedOp);
+      if (!stable?.())
+        throw new Error("Cannot verify settings during command lookup.");
+    }
     const former = formerTarget(entries, op);
     if (former) op = cliOperation(former);
     const commands = entries.map((entry) => ({
