@@ -23,9 +23,7 @@ import type {
   LeaseRecord,
 } from "../../src/generated/types.ts";
 import {
-  validateClaimInput,
   validateCommentInput,
-  validateItemRef,
   validateLeaseHolder,
 } from "../../src/generated/validators.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
@@ -35,7 +33,7 @@ import { validateWithSchema } from "../../src/contract/schema.ts";
 import { prepareReceipt } from "./command-write.ts";
 import * as api from "./issue-commands.ts";
 import { checked } from "./issue-create.ts";
-import { DEFAULT_TTL_SECONDS, holderOf } from "./issue-claim.ts";
+import { holderOf } from "./issue-claim.ts";
 import {
   configured,
   INVALID_ID,
@@ -684,10 +682,12 @@ const commands: Readonly<Record<string, Command>> = {
       store.countWork(image, "decisions.typed");
       const { requestId, input, context } = call;
       const { reopen, ...plain } = isObject(input) ? input : {};
-      const checked = validateClaimInput(reopen === undefined ? input : plain);
+      const checked = hosted
+        .records("work")
+        .leases.timed(reopen === undefined ? input : plain);
       const step = store.reopenStepId(state.outcomeId);
-      if (!checked.ok) throw store.fail("INPUT_INVALID", CLAIM_INVALID);
-      const { id: given, ttlSeconds = DEFAULT_TTL_SECONDS } = checked.value;
+      if (!checked) throw store.fail("INPUT_INVALID", CLAIM_INVALID);
+      const { id: given, ttlMs } = checked;
       storedId(given, prefix, () => true);
       const identity = prepareReceipt(
         "command",
@@ -700,7 +700,7 @@ const commands: Readonly<Record<string, Command>> = {
         id: given,
         prefix,
         holder: holderOf(context),
-        ttlMs: ttlSeconds * 1000,
+        ttlMs,
       } as const;
       const witnessed = image.entries.witness.has(identity.requestId);
       let blocked: ForgeError | undefined;
@@ -758,7 +758,7 @@ const commands: Readonly<Record<string, Command>> = {
             "The reopened issue has changed",
           );
       }
-      const subject = `issue:work-${id.replace(/^.*-/, "")}`;
+      const subject = "issue:" + hosted.records("work").leases.replayId(id);
       const lease = image.load("lease", subject) as store.Frame["lease"];
       const decision = decideLease(lease, {
         subject,
@@ -781,12 +781,12 @@ const commands: Readonly<Record<string, Command>> = {
     write({ image, call, prefix, now, expiresAt }) {
       store.countWork(image, "decisions.typed");
       const { op, input, context } = call;
-      const checked = validateClaimInput(input);
-      if (!checked.ok) throw store.fail("INPUT_INVALID", RENEW_INVALID);
-      const { id: given, ttlSeconds = DEFAULT_TTL_SECONDS } = checked.value;
+      const checked = hosted.records("work").leases.timed(input);
+      if (!checked) throw store.fail("INPUT_INVALID", RENEW_INVALID);
+      const { id: given, ttlMs } = checked;
       const stored = storedId(given, prefix, () => true);
       const { subject, holder, generation } = fence(context, stored, op);
-      const ttlMs = ttlSeconds * 1000;
+
       const basis = {
         stage: "state",
         id: given,
@@ -828,7 +828,7 @@ const commands: Readonly<Record<string, Command>> = {
     },
     replay({ image, call, now, expiresAt: tokenExpiry }, result) {
       const { id, expiresAt } = result as LeaseGrant;
-      const stored = `work-${id.replace(/^.*-/, "")}`;
+      const stored = hosted.records("work").leases.replayId(id);
       const held = fence(call.context, stored, "issue.renew");
       const { subject } = held;
       const lease = image.load("lease", subject) as store.Frame["lease"];
@@ -864,9 +864,9 @@ const commands: Readonly<Record<string, Command>> = {
     write({ image, call, prefix, now }) {
       store.countWork(image, "decisions.typed");
       const { op, input, context } = call;
-      const checked = validateItemRef(input);
-      if (!checked.ok) throw store.fail("INPUT_INVALID", RELEASE_INVALID);
-      const { id: given } = checked.value;
+      const checked = hosted.records("work").leases.release(input);
+      if (!checked) throw store.fail("INPUT_INVALID", RELEASE_INVALID);
+      const { id: given } = checked;
       const stored = storedId(given, prefix, () => true);
       const { holder, generation } = fence(context, stored, op);
       const basis = {
@@ -1189,11 +1189,11 @@ function reopenForClaim(state: Call, seal: Seal, fingerprint: string) {
   if (!isObject(input) || typeof input.reopen !== "string")
     throw store.fail("INPUT_INVALID", CLAIM_INVALID);
   const { reopen, ...plain } = input;
-  const checked = validateClaimInput(plain);
+  const checked = hosted.records("work").leases.timed(plain);
   const reason = reopen.trim();
-  if (!checked.ok || !reason || [...reason].length > 65536)
+  if (!checked || !reason || [...reason].length > 65536)
     throw store.fail("INPUT_INVALID", CLAIM_INVALID);
-  const { id: given } = checked.value;
+  const { id: given } = checked;
   const id = storedId(given, prefix, minted(image)),
     key = "r" + id.slice(5);
   const holder = holderOf(call.context);

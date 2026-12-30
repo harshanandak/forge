@@ -142,10 +142,12 @@ export interface MemoryFamily extends HostedRecordFamily {
 
 import type {
   TrackerItem,
+  LeaseGrant,
   CommentOutput,
   CreateItemInput,
   UpdateItemInput,
 } from "../../src/generated/types.ts";
+type LeaseInput = (input: unknown) => { id: string; ttlMs: number } | undefined;
 export interface WorkFamily extends HostedRecordFamily {
   preflight: McpTool;
   slotValid(
@@ -154,6 +156,24 @@ export interface WorkFamily extends HostedRecordFamily {
   ): value is EventData & { dependsOn: string[] };
   shownId(stored: string, prefix: string): string;
   storedId(id: string): { prefix: string; id: string } | undefined;
+  leases: {
+    exclusive: LeaseInput;
+    timed: LeaseInput;
+    readSet(
+      key: string,
+      revision: number,
+      dependencies: readonly (readonly [
+        string,
+        { revision: number } | undefined,
+      ])[],
+    ): { key: string; expectRevision: number }[];
+    release: LeaseInput;
+    grant(
+      id: string,
+      lease: Pick<LeaseGrant, "generation" | "expiresAt">,
+    ): LeaseGrant | undefined;
+    replayId(id: string): string;
+  };
   recordsValid(value: unknown): boolean;
   writes: {
     create(input: unknown): CreateItemInput | string | undefined;

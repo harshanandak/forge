@@ -4,8 +4,7 @@ import { hosted } from "./hosted-registration.ts";
 // checked against the key the server derived). Caller text only becomes a bound SQL value, and
 // only after it matches `<prefix>-<digits>`.
 import { ForgeFailure } from "../../src/contract/failure.ts";
-import { SchemaRegistry } from "../../src/contract/schema.ts";
-import { SCHEMA_DOCUMENTS } from "../../src/generated/schemas.ts";
+import { validateLeaseRecord } from "../../src/generated/validators.ts";
 import { parseUntrustedJson } from "../../src/contract/untrusted.ts";
 import type { TrackerItem } from "../../src/generated/types.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
@@ -59,8 +58,6 @@ export interface IssueViews {
   readonly leases: SqlDatabase | undefined;
 }
 type Json = Record<string, unknown>;
-const registry = new SchemaRegistry(SCHEMA_DOCUMENTS);
-export const schemas = () => registry;
 export const validateCloseInput = (input: unknown) =>
   hosted.records("work").validateClose(input);
 export const fail = (code: string, message: string): ForgeFailure =>
@@ -147,13 +144,9 @@ export const holds = (lease: Json | undefined, now: number): boolean =>
   typeof lease.expiresAt === "string" &&
   Date.parse(lease.expiresAt) > now;
 
-const LEASE_RECORD =
-  "https://raw.githubusercontent.com/harshanandak/forge/main/schemas/state.json#/$defs/LeaseRecord";
-
 /** Whether `lease` holds the issue at `now`. A stored lease is checked as a whole first, live or not, else INTERNAL. */
 export function holdsLease(lease: Json | undefined, now: number): boolean {
-  if (lease !== undefined && schemas().validate(LEASE_RECORD, lease).length > 0)
-    throw invalid();
+  if (lease !== undefined && !validateLeaseRecord(lease).ok) throw invalid();
   return holds(lease, now);
 }
 

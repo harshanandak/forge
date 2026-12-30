@@ -12,6 +12,8 @@ test.each([
   "mcp-pinned-tools",
   "issue-read",
   "v3-reads",
+  "issue-claim",
+  "issue-lease",
   "v3-store",
   "v3-authority",
   "hosted-registration",

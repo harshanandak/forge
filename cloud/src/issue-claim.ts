@@ -1,15 +1,11 @@
+import { hosted } from "./hosted-registration.ts";
 // issue.claim at the project authority: the plain exclusive claim. The issue checks, the lease engine's
 // own acquisition and the receipt share one transaction, in the local handler's order. A replay returns
 // the recorded grant only while it is still the current lease, else LEASE_STALE. Refusals from state
 // roll back with the write and are not recorded.
-import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
-import ClaimInput from "../../src/blocks/work/schemas/claim.input.json" with { type: "json" };
-import LeaseGrantSchema from "../../src/blocks/work/schemas/LeaseGrant.json" with { type: "json" };
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { decideLease } from "../../src/contract/lease.ts";
-import { SchemaRegistry } from "../../src/contract/schema.ts";
 import type { StateOwner } from "../../src/core/state/index.ts";
-import { SCHEMA_DOCUMENTS } from "../../src/generated/schemas.ts";
 import type {
   BoundContext,
   LeaseGrant,
@@ -21,7 +17,6 @@ import {
   fail,
   holds,
   minted,
-  schemas,
   shownId,
   storedId,
 } from "./issue-read.ts";
@@ -29,16 +24,6 @@ import { receipted, type WriteCall } from "./issue-write.ts";
 import { checkReplayExpiry, checkTtl } from "./lease-ttl.ts";
 
 const NAMESPACE = "forge/work";
-// The cloud has no claimTtlSeconds setting: the local default applies.
-export const DEFAULT_TTL_SECONDS = 3600;
-const claim = manifest.operations["issue.claim"];
-if (
-  claim.input !== "schemas/claim.input.json" ||
-  claim.output !== "schemas/claim.output.json"
-)
-  throw new Error("issue.claim no longer declares its input and output");
-// claim.input.json is its own root document, so it gets its own registry.
-let inputs: SchemaRegistry | undefined;
 interface Fields {
   id: string;
   /** The id as the caller wrote it, which the local message for a missing issue repeats. */
@@ -80,17 +65,17 @@ export function claimIssue(
           "INPUT_INVALID",
           "Reopen and reason are not supported in cloud yet",
         );
-      inputs ??= new SchemaRegistry([...SCHEMA_DOCUMENTS, ClaimInput]);
-      if (inputs.validate("#", input).length > 0)
+      const checked = hosted.records("work").leases.exclusive(input);
+      if (!checked)
         throw fail(
           "INPUT_INVALID",
           "input must be { id, ttlSeconds? } with a valid issue id",
         );
-      const { id, ttlSeconds } = input as { id: string; ttlSeconds?: number };
+      const { id, ttlMs } = checked;
       return {
         id: storedId(id, prefix, minted(db)),
         given: id,
-        ttlMs: (ttlSeconds ?? DEFAULT_TTL_SECONDS) * 1000,
+        ttlMs,
       };
     },
     ({ id, given, ttlMs }, _actor, prefix, context, requestId) => {
@@ -162,27 +147,21 @@ export function claimIssue(
         });
       checkTtl(ttlMs, call.expiresAt);
       // The local handler's read set, so the event records the same basis.
-      const readSet = [
-        { key, expectRevision: record.revision },
-        ...dependencies.map(([dependency, found]) => ({
-          key: `issue:${dependency}`,
-          expectRevision: found?.revision ?? 0,
-        })),
-      ];
+      const readSet = hosted
+        .records("work")
+        .leases.readSet(key, record.revision, dependencies);
       const lease = owner.acquire(NAMESPACE, key, holder, ttlMs, requestId, {
         readSet,
       });
-      const grant = {
-        id: shownId(id, prefix),
-        generation: lease.generation,
-        expiresAt: lease.expiresAt,
-      };
-      if (schemas().validate(LeaseGrantSchema.$ref, grant).length > 0)
-        throw fail("INTERNAL", "Claim result is not valid");
+      const grant = hosted
+        .records("work")
+        .leases.grant(shownId(id, prefix), lease);
+      if (!grant) throw fail("INTERNAL", "Claim result is not valid");
       return grant;
     },
     (prior, context) => {
-      const subject = `issue:work-${prior.id.replace(/^.*-/, "")}`;
+      const subject =
+        "issue:" + hosted.records("work").leases.replayId(prior.id);
       const lease = owner.lease(NAMESPACE, subject);
       const decision = decideLease(lease, {
         mode: "held",
