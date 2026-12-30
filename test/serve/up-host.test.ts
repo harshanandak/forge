@@ -1,5 +1,11 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { foreground } from "../../src/assembly/serve/commands.ts";
@@ -54,6 +60,10 @@ for (const host of [
   "2130706433",
   "0177.0.0.1",
   "127.0.0.1.",
+  "127.1.",
+  "0x7f000001.",
+  "0.0.0.0.",
+  "localhost..",
   "-bad",
   "bad-",
   "a..b",
@@ -81,6 +91,26 @@ for (const host of [
       expect(err.message).toContain("one address");
       expect(err.message).not.toContain(data);
       expect(existsSync(data)).toBeFalse();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+for (const host of ["localhost.", "box.local."])
+  test(`serve up accepts trailing-dot hostname ${host}`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-serve-up-host-"));
+    const data = join(root, "data");
+    mkdirSync(data);
+    writeFileSync(join(data, "notes.txt"), "hello");
+    try {
+      const failure = await invokeUp(data, host).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      const err = (failure as ForgeFailure).error;
+      expect(err.code).toBe("UNAVAILABLE");
+      expect(err.message).toContain("not empty");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

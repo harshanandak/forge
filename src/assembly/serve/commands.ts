@@ -459,8 +459,12 @@ async function secureServeUpHome(dataDir: string): Promise<void> {
     const checkedFiles = hasToken
       ? [...databaseFiles, tokenPath]
       : databaseFiles;
+    const fileEntries = new Map<
+      string,
+      ReturnType<typeof requirePrivateEntry>
+    >();
     for (const file of checkedFiles)
-      requirePrivateEntry(native, file, false, true);
+      fileEntries.set(file, requirePrivateEntry(native, file, false, true));
     const verify = privateFileGuard(native, {
       requireOwner: true,
       verifyOnly: true,
@@ -478,6 +482,12 @@ async function secureServeUpHome(dataDir: string): Promise<void> {
     if (protectDir)
       privateFileGuard(native, { requireOwner: true }).directory(dataDir);
     if (toHarden.length > 0) {
+      for (const file of toHarden) {
+        const before = fileEntries.get(file)!;
+        const after = requirePrivateEntry(native, file, false, true);
+        if (after.dev !== before.dev || after.ino !== before.ino)
+          throw new Error();
+      }
       const processPort = createProcessPort({ supervision: ACL_SUPERVISION });
       const env = process.env as Readonly<Record<string, string>>;
       for (let i = 0; i < toHarden.length; i += ACL_TARGET_LIMIT)
@@ -497,6 +507,8 @@ async function secureServeUpHome(dataDir: string): Promise<void> {
 const SERVE_HOME_FILES = [...SERVE_HOME_DATABASES, "admin.token"] as const;
 
 function requireServeHomeFolder(dataDir: string): void {
+  if (inspect(dataDir)?.isSymbolicLink())
+    refuse("UNAVAILABLE", SERVE_HOME_ACL_FAILURE);
   if (!pathIsDirectory(dataDir)) return;
   const entries = directoryEntries(dataDir);
   if (entries.length === 0) return;
@@ -838,7 +850,7 @@ function serverOperations({
 }
 
 const PLAIN_HOSTNAME =
-  /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+  /^(?=.{1,253}\.?$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$/;
 
 const addressHelp =
   "--host must be one address or plain host name of this device, such as 127.0.0.1 or its private network address. forge serve start still accepts all addresses.";
@@ -849,6 +861,7 @@ function exactAddress(host: string) {
   const hostname = new URL(url).hostname;
   if (["0.0.0.0", "[::]", "[::ffff:0:0]"].includes(hostname)) return false;
   if (isIP(host) !== 0) return true;
+  if (host.endsWith(".") && isIP(host.slice(0, -1)) !== 0) return false;
   return PLAIN_HOSTNAME.test(host) && hostname === host.toLowerCase();
 }
 
