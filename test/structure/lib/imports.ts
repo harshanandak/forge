@@ -680,13 +680,19 @@ export function findToolchainNames(files: readonly SourceFile[]): Violation[] {
 
 type Edge = { target: string; forwarded: boolean };
 const guarded =
-  /^src\/registration\.ts$|^(src\/(core|surface|ports|assembly|adapters)|cloud\/src)\//;
+  /^src\/registration\.ts$|^(src\/(core|surface|ports|assembly|adapters)|cloud|tools)\//;
 
 function localAsset(file: string, expression: string) {
   return (
     /^`\.\.\/(?:\.\.\/bin|adapters\/store-sqlite)\/[\w-]+\.\$\{extension\}`$/.test(
       expression,
     ) ||
+    (file === "cloud/scripts/preflight.mjs" && expression === "path") ||
+    (file === "tools/checks/no-comments.ts" &&
+      expression === "`../lint/no-comments.${extension}`") ||
+    (file === "tools/gen/core.ts" &&
+      (expression === "`../../src/core/${declaration.input}`" ||
+        expression === "`../../src/core/${declaration.output}`")) ||
     expression === '"../../bin/forge." + ext' ||
     expression === "`../core/config/schemas/${name}`" ||
     (file === "src/assembly/report-debug.ts" &&

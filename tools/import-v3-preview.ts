@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import ListItemsInput from "../src/blocks/work/schemas/ListItemsInput.json" with { type: "json" };
+import { requireWorkState } from "../src/registration.ts";
 import { ForgeFailure } from "../src/contract/failure.ts";
 import { canonicalJson } from "../src/core/config/pointer.ts";
 import type { OwnedHandle } from "../src/ports/lifetime.ts";
@@ -17,7 +17,6 @@ import * as local from "./import-v3.ts";
 type Sizes = Record<string, number>;
 type Limits = readonly (readonly [string, number])[];
 
-const LIST_PAGE_ROWS = ListItemsInput.properties.limit.maximum;
 const importLimits = (): Limits => [
   ["transcriptFrames", local.MAX_TRANSCRIPT_FRAMES],
   ["frameBytes", store.PAGE_BYTES],
@@ -72,7 +71,9 @@ function measureHost(
     preflightRows: image.entries.record.size + image.entries.memory.size,
     preflightBytes: sum(records),
     issueListPageBytes: sum(
-      records.sort((a, b) => b - a).slice(0, LIST_PAGE_ROWS),
+      records
+        .sort((a, b) => b - a)
+        .slice(0, requireWorkState().listItemsInput.properties.limit.maximum),
     ),
   });
   if (fit.chosen !== undefined) {
