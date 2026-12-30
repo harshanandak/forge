@@ -105,6 +105,7 @@ export interface CommandPolicy {
     id: unknown,
     code: string,
     intent: boolean,
+    guarded: boolean,
   ) => string | undefined;
 }
 export type CommandResult =

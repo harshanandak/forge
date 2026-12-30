@@ -1,4 +1,3 @@
-import type { HomeCapabilities, EditGuard } from "../../ports/cloud-http.ts";
 import type { AmbientContext } from "../../generated/types.ts";
 
 export interface CommandWire {
@@ -63,6 +62,8 @@ export const REOPEN_DISABLED =
   "Reopening issues is switched off on this home (FORGE_HOME_REOPEN).";
 
 const reasonOperations = {
+  "guard.epoch_changed": [],
+  "guard.deadline_passed": [],
   "claim.reopen_disabled": ["issue.claim"],
   "intent.conflict": intentOperations as readonly string[],
   "intent.expired": intentOperations as readonly string[],
@@ -102,8 +103,11 @@ export function checkedCloudRefusalReason(
   code: string,
   op: string,
   intent = false,
+  guarded = false,
 ): CloudRefusalReasonId | undefined {
   if (!isCloudRefusalReasonId(id)) return undefined;
+  if (id === "guard.epoch_changed" || id === "guard.deadline_passed")
+    return guarded && code === "INPUT_CONFLICT" ? id : undefined;
   const keyed = id === "intent.conflict" || id === "intent.expired";
   if (keyed && !intent) return undefined;
   const expected =
@@ -134,11 +138,3 @@ export const safeCloudCommands: readonly string[] = Object.freeze([
   "cloud.block-show",
   "cloud.head-show",
 ]);
-export function guardConflict(
-  guard: EditGuard,
-  home: HomeCapabilities,
-): { kind: "epoch_changed" | "deadline_passed" } | undefined {
-  if (guard.epoch !== home.epoch) return { kind: "epoch_changed" } as const;
-  if (home.now >= guard.deadline) return { kind: "deadline_passed" } as const;
-  return undefined;
-}

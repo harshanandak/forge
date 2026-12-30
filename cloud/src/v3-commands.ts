@@ -1063,9 +1063,15 @@ function checkGuard(
   if (!host.commandEpoch)
     throw store.fail("INPUT_INVALID", "Command guards require a Home");
   if (host.commandEpoch(root) !== guard.epoch)
-    throw store.fail("INPUT_CONFLICT", "Home epoch changed");
+    throw new ForgeFailure(
+      store.fail("INPUT_CONFLICT", "Home epoch changed").error,
+      "guard.epoch_changed",
+    );
   if (Math.max(host.now, Date.now()) >= guard.deadline)
-    throw store.fail("INPUT_CONFLICT", "Command deadline passed");
+    throw new ForgeFailure(
+      store.fail("INPUT_CONFLICT", "Command deadline passed").error,
+      "guard.deadline_passed",
+    );
 }
 
 function receiptPayload(call: api.PreparedCommand, host: Host) {

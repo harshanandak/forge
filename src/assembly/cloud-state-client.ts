@@ -24,7 +24,6 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { storageRefusal } from "../adapters/http/storage-refusal.ts";
 import {
   type CommandRefusalCode,
-  type guardConflict,
   type CommandWire,
   checkedCloudRefusalReason,
   safeCloudCommands,
@@ -96,6 +95,8 @@ const reasonMessages: Readonly<Record<CloudRefusalReasonId, string>> =
   Object.freeze({
     ...laneRefusalMessages,
     "claim.reopen_disabled": REOPEN_DISABLED,
+    "guard.epoch_changed": "Home epoch changed.",
+    "guard.deadline_passed": "Command deadline passed.",
     "intent.conflict": INTENT_CONFLICT_MESSAGE,
     "intent.expired": INTENT_EXPIRED_MESSAGE,
     "receipt.delivery_mismatch":
@@ -526,8 +527,8 @@ export function createCloudRecordClient(
 export function cloudCommandPolicy(op: string): CommandPolicy {
   return {
     retry: safeCloudCommands.includes(op) ? "safe" : "reconcile_first",
-    reason: (id, code, intent) =>
-      checkedCloudRefusalReason(id, code, op, intent),
+    reason: (id, code, intent, guarded) =>
+      checkedCloudRefusalReason(id, code, op, intent, guarded),
   };
 }
 
@@ -537,7 +538,7 @@ type ProbeResult =
 type EditResult =
   | { kind: "accepted"; result: Record<string, unknown> }
   | { kind: "refused" | "sign_in_ended" | "not_reached" | "unknown" }
-  | NonNullable<ReturnType<typeof guardConflict>>;
+  | { kind: "epoch_changed" | "deadline_passed" };
 type StoredCommand = Pick<CommandWire, "requestId" | "input" | "context"> & {
   op: "issue.create" | "issue.comment" | "memory.add";
 };
@@ -614,6 +615,12 @@ export function createStoredEditClient(
           signal,
         );
         if (answer.kind === "refused") {
+          if (answer.code === "INPUT_CONFLICT") {
+            if (answer.reasonId === "guard.epoch_changed")
+              return { kind: "epoch_changed" };
+            if (answer.reasonId === "guard.deadline_passed")
+              return { kind: "deadline_passed" };
+          }
           if (answer.code === "AUTH_FORBIDDEN") return { kind: "refused" };
           if (answer.code.startsWith("AUTH_")) return { kind: "sign_in_ended" };
           return {

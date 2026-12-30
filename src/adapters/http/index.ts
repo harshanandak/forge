@@ -388,6 +388,7 @@ function decodeCommand(
     wireReasonId,
     code,
     isIntentRequest(call.requestId),
+    call.guard !== undefined,
   );
   const refused = {
     kind: "refused" as const,

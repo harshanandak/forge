@@ -1,4 +1,3 @@
-import { guardConflict } from "../../src/blocks/work/cloud-refusal.ts";
 import {
   createStoredEditClient,
   cloudCommandPolicy,
@@ -2073,17 +2072,38 @@ test("guard and original id reach only the stored command", async () => {
   expect(bodies).toEqual([{ ...expected, guard }, expected]);
 });
 
-test("guard observations distinguish epoch and deadline without blocking receipt replay", () => {
-  expect(
-    guardConflict(guard, {
-      ...capabilities,
-      epoch: "sha256:" + "b".repeat(64),
-    }),
-  ).toEqual({ kind: "epoch_changed" });
-  expect(
-    guardConflict(guard, { ...capabilities, now: guard.deadline }),
-  ).toEqual({ kind: "deadline_passed" });
-  expect(guardConflict(guard, capabilities)).toBeUndefined();
+test("guard reasons require a guarded conflict and older clients retain the conflict code", async () => {
+  for (const reasonId of ["guard.epoch_changed", "guard.deadline_passed"]) {
+    for (const [code, status] of [
+      ["INPUT_CONFLICT", 409],
+      ["INPUT_INVALID", 400],
+    ] as const) {
+      const http = (legacy: boolean) =>
+        createCloudHttp({
+          origin: ORIGIN,
+          project: PROJECT,
+          commandPolicy: legacy
+            ? () => ({ retry: "reconcile_first", reason: () => undefined })
+            : cloudCommandPolicy,
+          fetch: () =>
+            Promise.resolve(
+              Response.json(
+                { ok: false, error: { code, reasonId } },
+                { status },
+              ),
+            ),
+        });
+      const plain = { kind: "refused", code } as const;
+      expect(await http(true).command(TOKEN, { ...edit, guard })).toEqual(
+        plain,
+      );
+      expect(await http(false).command(TOKEN, edit)).toEqual(plain);
+      if (code === "INPUT_INVALID")
+        expect(await http(false).command(TOKEN, { ...edit, guard })).toEqual(
+          plain,
+        );
+    }
+  }
 });
 
 test("stored commands classify refusals and discard private diagnostics", async () => {
