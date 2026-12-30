@@ -6,14 +6,8 @@
     "routing": 1,
     "report": 1
   },
-  "cloud/src/issue-claim.ts": {
-    "work": 3
-  },
   "cloud/src/issue-commands.ts": {
     "work": 2
-  },
-  "cloud/src/issue-lease.ts": {
-    "work": 4
   },
   "cloud/src/lane-approval.ts": {
     "work": 2

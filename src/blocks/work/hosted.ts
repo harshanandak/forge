@@ -36,6 +36,14 @@ import {
   PROJECT_PREFLIGHT_TOOL,
   operations,
 } from "./hosted-tools.ts";
+import ClaimInput from "./schemas/claim.input.json" with { type: "json" };
+const validClaim = validRoot(ClaimInput);
+function leaseInput(input: unknown) {
+  const checked = validate.validateClaimInput(input);
+  if (!checked.ok) return undefined;
+  const { id, ttlSeconds = 3600 } = checked.value;
+  return { id, ttlMs: ttlSeconds * 1000 };
+}
 const shownId = (stored: string, prefix: string) =>
   /^work-\d+$/.test(stored) ? prefix + "-" + stored.slice(5) : stored;
 const EXPOSED: readonly string[] = [
@@ -67,6 +75,41 @@ export const hostedWork: WorkFamily = defineHostedFamily({
     return match
       ? { prefix: match[1]!.toLowerCase(), id: "work-" + match[2] }
       : undefined;
+  },
+  leases: {
+    exclusive(input: unknown) {
+      return validClaim(input) ? leaseInput(input) : undefined;
+    },
+    timed: leaseInput,
+    release(input: unknown) {
+      const checked = validate.validateItemRef(input);
+      return checked.ok ? { id: checked.value.id, ttlMs: 0 } : undefined;
+    },
+    grant(id: string, lease: { generation: number; expiresAt: string }) {
+      const grant = {
+        id,
+        generation: lease.generation,
+        expiresAt: lease.expiresAt,
+      };
+      return validate.validateLeaseGrant(grant).ok ? grant : undefined;
+    },
+    readSet(
+      key: string,
+      revision: number,
+      dependencies: readonly (readonly [
+        string,
+        { revision: number } | undefined,
+      ])[],
+    ) {
+      return [
+        { key, expectRevision: revision },
+        ...dependencies.map(([dependency, found]) => ({
+          key: "issue:" + dependency,
+          expectRevision: found?.revision ?? 0,
+        })),
+      ];
+    },
+    replayId: (id: string) => "work-" + id.replace(/^.*-/, ""),
   },
   prefixValid: (value: unknown) =>
     validateWithSchema(config.properties.idPrefix, value).length === 0,
@@ -213,3 +256,6 @@ schema("close", "CloseInput", "TrackerItem");
 schema("dep", "dep", "TrackerItem");
 schema("link", "link", "record");
 schema("comment", "CommentInput", "CommentOutput");
+schema("claim", "claim.input", "claim.output");
+schema("renew", "ClaimInput", "LeaseGrant");
+schema("release", "ReleaseInput", "ItemRef");

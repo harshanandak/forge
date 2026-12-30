@@ -24,6 +24,11 @@ test("shipped pinned and unified descriptors match the pre-registration bytes", 
       )
       .digest("hex"),
   ).toBe("3d8a468c933c39f56697e083babb6ca58c9310898fc3cfbb59311eb72e4ecd89");
+  expect(
+    createHash("sha256")
+      .update(JSON.stringify(hosted.records("work").operations))
+      .digest("hex"),
+  ).toBe("79af8ec8bf71f0e689f1f238ce2353db533ac3ed5b7f31870fadd61d907683db");
   const hash = (surface: "pinned" | "unified") =>
     createHash("sha256")
       .update(JSON.stringify(hostedMcpTools(surface)))
@@ -138,6 +143,28 @@ for (const omitted of [
         ).text();
       const unknown = await call("unknown");
       if (omitted === "work") {
+        const records = registration.records("work");
+        const stored = {
+          id: "work-1",
+          prefix: "old",
+          title: "Stored",
+          status: "open",
+          labels: [],
+          dependsOn: [],
+          createdAt: "2026-01-01T00:00:00.000Z",
+        };
+        expect(records.slotValid("issue:work-1", stored)).toBe(true);
+        expect(records.slotValid("issue:work-2", stored)).toBe(false);
+        expect(
+          records.project(
+            { revision: 1, updatedAt: stored.createdAt },
+            stored,
+            stored.id,
+            "new",
+            undefined,
+          )?.id,
+        ).toBe("new-1");
+
         for (const tool of [...hosted.workTools, ...hosted.preflightTools]) {
           expect(await call(tool.name)).toBe(unknown);
           expectUnknown(tool.op, registration);
