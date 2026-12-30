@@ -8785,3 +8785,110 @@ for (const offlineEdits of ["off", "on"]) {
     5000,
   );
 }
+
+const commentCapabilities = () =>
+  Response.json({
+    ok: true,
+    value: {
+      epoch: "sha256:" + "a".repeat(64),
+      now: NOW,
+      expiresAt: NOW + 60000,
+    },
+  });
+
+function guardedComment(r: Rig) {
+  const request = r.request("issue.comment", COMMENT);
+  return r.assembly.catalog.invoke({
+    ...request,
+    context: { ...request.context, session: LEASE.holder.session },
+  });
+}
+
+function enableComments(r: Rig) {
+  openCloudFiles(r.s.home).write(
+    "settings.json",
+    JSON.stringify({ offlineEdits: "on" }),
+  );
+}
+
+test(
+  "guarded comment retains an INTERNAL outcome for reconciliation",
+  () =>
+    using(
+      { steps: [commentCapabilities, () => refusing("INTERNAL")] },
+      async (r) => {
+        enableComments(r);
+        expect(await guardedComment(r)).toMatchObject({
+          ok: false,
+          error: { observed: { state: "attempting" } },
+        });
+      },
+    ),
+  10000,
+);
+
+for (const failure of [
+  502,
+  503,
+  504,
+  "UNAVAILABLE",
+  "RATE_LIMITED",
+  "INTERNAL",
+  "waiting",
+] as const) {
+  test(
+    "guarded comment after capability failure " + failure,
+    () =>
+      using(
+        {
+          steps: [
+            commentCapabilities,
+            () => refusing("NOT_FOUND"),
+            ...(typeof failure === "string" && failure !== "waiting"
+              ? [
+                  () =>
+                    Response.json(
+                      { ok: false, error: { code: failure } },
+                      {
+                        status: {
+                          UNAVAILABLE: 503,
+                          RATE_LIMITED: 429,
+                          INTERNAL: 500,
+                        }[failure],
+                      },
+                    ),
+                  () => refusing("NOT_FOUND"),
+                ]
+              : []),
+            () =>
+              new Response("x".repeat(typeof failure === "number" ? 4097 : 1), {
+                status: typeof failure === "number" ? failure : 502,
+              }),
+            commentCapabilities,
+            () => answer(COMMENTED, "issue.comment"),
+          ],
+        },
+        async (r) => {
+          enableComments(r);
+          expect((await guardedComment(r)).ok).toBe(false);
+          if (typeof failure === "string" && failure !== "waiting")
+            expect((await guardedComment(r)).ok).toBe(false);
+          expect(await guardedComment(r)).toMatchObject({
+            ok: false,
+            error: { observed: { state: "waiting" } },
+          });
+          if (failure === "waiting")
+            expect(await guardedComment(r)).toMatchObject({
+              ok: true,
+              warnings: [
+                {
+                  code: "WRITE_RECOVERED",
+                  message: "Delivered the saved comment.",
+                },
+              ],
+            });
+        },
+      ),
+    10000,
+  );
+}

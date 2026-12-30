@@ -52,6 +52,11 @@ export async function destination(
       AbortSignal.any([signal, timeout]),
     );
     if (
+      answer.kind === "refused" &&
+      ["UNAVAILABLE", "RATE_LIMITED", "INTERNAL"].includes(answer.code)
+    )
+      return;
+    if (
       answer.kind !== "supported" ||
       carriesToken(answer.value, credential.token)
     ) {

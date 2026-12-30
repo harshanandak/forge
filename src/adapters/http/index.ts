@@ -487,8 +487,13 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
           parsed = parseRestoreJson(text);
         } else parsed = JSON.parse(text);
       } catch (error) {
-        if (error instanceof ForgeFailure) throw error;
         if (signal.aborted) throw error;
+        if (
+          path === "capabilities" &&
+          [502, 503, 504].includes(response.status)
+        )
+          return { status: response.status, value: {} };
+        if (error instanceof ForgeFailure) throw error;
         if (path === "capabilities" && error instanceof SyntaxError)
           return { status: response.status, value: {} };
         throw unavailable("the answer is not JSON");

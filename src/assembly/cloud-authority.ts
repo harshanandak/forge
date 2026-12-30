@@ -795,7 +795,7 @@ export async function selectCloud(
                   .then((answer) => {
                     refused =
                       answer.kind === "refused" &&
-                      answer.code !== "UNAVAILABLE";
+                      !["UNAVAILABLE", "INTERNAL"].includes(answer.code);
                     return answer;
                   })
               : http.command(...args);
@@ -1032,9 +1032,11 @@ export async function selectCloud(
     if (saved?.recovered || edit?.recovered)
       cacheWarnings.push({
         code: "WRITE_RECOVERED",
-        message: !issueWrite
-          ? "Recovered an earlier unconfirmed write."
-          : "Returned the earlier unconfirmed write. No new write was made. For a deliberate second copy, include a new intent_id with the original fields in --input JSON.",
+        message: edit?.recovered
+          ? "Delivered the saved comment."
+          : !issueWrite
+            ? "Recovered an earlier unconfirmed write."
+            : "Returned the earlier unconfirmed write. No new write was made. For a deliberate second copy, include a new intent_id with the original fields in --input JSON.",
       });
     if (cacheable && session !== undefined) {
       session.store(
