@@ -757,6 +757,29 @@ function numberOf(record: StateRecord): number {
 function idIn(source: Source, number: number): string {
   return `${source.prefix}/note-${number}`;
 }
+function cite(id: string, scope?: string): string {
+  if (
+    !id.startsWith("device/") ||
+    !scope ||
+    !/^[a-z0-9][a-z0-9._:-]{0,63}$/.test(scope) ||
+    /^(general|device|project|[a-f0-9]{16,64})$/.test(scope)
+  )
+    return id;
+  return scope + id.slice(6);
+}
+
+function readRef(state: ExtendedStateClient, id: string): string {
+  const match = /^([^/]+)\/note-([0-9]{1,9})$/.exec(id);
+  if (!match || match[1] === "device") return qualified(id);
+  const number = Number(match[2]);
+  const canonical = "device/note-" + number;
+  const value = state.get(noteKey(number))?.value as NoteValue | undefined;
+  const current = cite(canonical, value?.scope);
+  if (current === canonical || match[1] !== value?.scope)
+    fail("INPUT_INVALID", "Use " + current + " for this note.");
+  return canonical;
+}
+
 /**
  * The one place an id from before levels is read: a bare note-N, stored in a link or given as
  * input, is the device note of that number. Everything the block returns or writes is qualified.
@@ -1231,6 +1254,7 @@ function present(
 ) {
   return {
     id,
+    cite: cite(id, value.scope),
     ...(replacedBy.length ? { replacedBy } : {}),
     ...label(source),
     revision: record.revision,
@@ -1272,6 +1296,7 @@ function present(
 function row(source: Source, { id, record, value }: Note) {
   return {
     id,
+    cite: cite(id, value.scope),
     ...label(source),
     revision: record.revision,
     trust: trustOf(record, value),
@@ -1483,7 +1508,7 @@ function addedNote(source: Source, record: StateRecord, config: MemoryConfig) {
     ...(tag === undefined
       ? {}
       : {
-          notice: `${id} has the owner tag ${tag}, so it waits for the owner and is not served yet. Owner tags are for directional choices only; settled implementation facts and procedures use the tag fact, procedure or reference and apply at once. Withdraw a duplicate with memory.withdraw. The owner accepts with memory.accept: copy id, revision and text from memory.show ${id}, then ${tag === "rule" ? "run forge memory accept --input with those items at a terminal and type the code" : "follow the approval request"}.`,
+          notice: `${cite(id, value.scope)} has the owner tag ${tag}, so it waits for the owner and is not served yet. Owner tags are for directional choices only; settled implementation facts and procedures use the tag fact, procedure or reference and apply at once. Withdraw a duplicate with memory.withdraw. The owner accepts with memory.accept: copy id, revision and text from memory.show ${cite(id, value.scope)}, then ${tag === "rule" ? "run forge memory accept --input with those items at a terminal and type the code" : "follow the approval request"}.`,
         }),
   };
 }
@@ -1656,6 +1681,7 @@ function checkNewNote(
     const value = previews.get(note)!;
     return {
       id,
+      cite: cite(id, note.value.scope),
       firstLine: fence(
         value.text.split(/[\r\n\u0085\u2028\u2029]/u, 1)[0]!,
         `memory:${id}`,
@@ -1900,7 +1926,7 @@ async function decide(
   };
   const written = new Set<string>();
   for (const item of input.items) {
-    const requested = qualified(item.id);
+    const requested = readRef(services.state, item.id);
     const found = await sourceFor(services, requested);
     if (unreached(found)) {
       report(requested, "not_found");
@@ -2196,7 +2222,10 @@ async function convert({
     rules: rules.length,
     flagged: flagged.length,
   };
-  const { confirmRules, leaveOut = [] } = input;
+  const { confirmRules } = input;
+  const leaveOut = (input.leaveOut ?? []).map((id) =>
+    readRef(services.state, id),
+  );
   for (const id of leaveOut)
     if (!confirmRules || !active.some((n) => n.id === id))
       fail("INPUT_INVALID", "Expected an unconfirmed active rule ID.");
@@ -2457,9 +2486,11 @@ module.exports = {
       const key = rule.groupKey;
       const group = groups.get(key);
       const datesLabel = `(created ${rule.at.slice(0, 10)}${rule.updated === rule.at ? "" : `, updated ${rule.updated.slice(0, 10)}`})`;
-      const source = `${rule.id}@${rule.revision} ${datesLabel}`;
+      const source = `${cite(rule.id, rule.scope)}@${rule.revision} ${datesLabel}`;
       const sources = group ? `${group.sources}, ${source}` : source;
-      const label = group ? sources : `${rule.id} ${datesLabel}`;
+      const label = group
+        ? sources
+        : `${cite(rule.id, rule.scope)} ${datesLabel}`;
       const line = `- [${inline(rule.scope).replaceAll("]", ")")}] ${label} ${note}`;
       const size = group
         ? line.length - lines[group.index]!.length
@@ -2570,9 +2601,15 @@ module.exports = {
       }
       return { utf8Bytes, characters, jsonBytes };
     };
-    const ids = new Map([...new Set(input.ids ?? [])].map((id, i) => [id, i]));
+    const ids = new Map(
+      [...new Set(input.ids?.map((id) => readRef(services.state, id)))].map(
+        (id, i) => [id, i],
+      ),
+    );
     const seen = new Set(
-      (input.seen ?? []).map((note) => `${note.id}@${note.revision}`),
+      (input.seen ?? []).map(
+        (note) => `${readRef(services.state, note.id)}@${note.revision}`,
+      ),
     );
     const sources = [deviceSource(services.state)];
     const project = services.levels.inProject
@@ -2656,7 +2693,7 @@ module.exports = {
             note.value,
           );
           const text = value.text.replace(/[\s\u0085]+/gu, " ").trim();
-          const line = `- [${noteScope}] ${note.id} (created ${at.slice(0, 10)}${updated === at ? "" : `, updated ${updated.slice(0, 10)}`}) ${text}`;
+          const line = `- [${noteScope}] ${cite(note.id, value.scope)} (created ${at.slice(0, 10)}${updated === at ? "" : `, updated ${updated.slice(0, 10)}`}) ${text}`;
           candidates.push({
             id: note.id,
             ...(movedFrom === undefined ? {} : { movedFrom }),
@@ -2814,6 +2851,16 @@ module.exports = {
     config?: MemoryConfig;
     services: Services;
   }) => {
+    const resolve = (id: string) => readRef(services.state, id);
+    input = {
+      ...input,
+      ...(input.id && { id: resolve(input.id) }),
+      ...(input.links && { links: input.links.map(resolve) }),
+      ...(input.replaces && { replaces: input.replaces.map(resolve) }),
+      ...(input.coexistsWith && {
+        coexistsWith: input.coexistsWith.map(resolve),
+      }),
+    };
     if (input.date !== undefined && !validDay(input.date))
       fail(
         "INPUT_INVALID",
@@ -3109,7 +3156,7 @@ module.exports = {
           ...(services.levels.memoryProblem?.(waiting)
             ? {}
             : { note: present(source, editing, record, waiting, old.text) }),
-          notice: `${removed === undefined ? "This change" : `This change removes the owner tag ${dropped.join(", ")}. It`} waits for the owner. The accepted text, scope and tags stay served until the owner accepts it with memory.accept: copy id, revision and the proposed text from memory.show ${editing} into items${extra.length === 0 ? "" : `, and add ${extra.join(" and ")} to the item`}, then ${old.tags.includes("rule") || newTags.includes("rule") ? "run forge memory accept --input at a terminal and type the code" : "ask the owner and follow the approval request it returns"}.${hint.notice === undefined ? "" : ` ${hint.notice}`}`,
+          notice: `${removed === undefined ? "This change" : `This change removes the owner tag ${dropped.join(", ")}. It`} waits for the owner. The accepted text, scope and tags stay served until the owner accepts it with memory.accept: copy id, revision and the proposed text from memory.show ${cite(editing, old.scope)} into items${extra.length === 0 ? "" : `, and add ${extra.join(" and ")} to the item`}, then ${old.tags.includes("rule") || newTags.includes("rule") ? "run forge memory accept --input at a terminal and type the code" : "ask the owner and follow the approval request it returns"}.${hint.notice === undefined ? "" : ` ${hint.notice}`}`,
           ...(hint.similarTo === undefined
             ? {}
             : { similarTo: hint.similarTo }),
@@ -3917,7 +3964,8 @@ module.exports = {
     config?: MemoryConfig;
     services: Services;
   }) => {
-    const found = await sourceFor(services, qualified(input.id));
+    input = { ...input, id: readRef(services.state, input.id) };
+    const found = await sourceFor(services, input.id);
     if (unreached(found)) {
       if (found.status === "not_found") return { status: "not_found" as const };
       return { status: "unavailable" as const, project: found.ref };
@@ -3996,7 +4044,7 @@ module.exports = {
     input: { id: string; expectRevision?: number; withdraw?: boolean };
     services: Services;
   }) => {
-    const id = qualified(input.id);
+    const id = readRef(services.state, input.id);
     const found = await sourceFor(services, id);
     if (unreached(found)) return { status: "not_found" as const, id };
     const { source, number } = found;
@@ -4046,7 +4094,8 @@ module.exports = {
     config?: MemoryConfig;
     services: Services;
   }) => {
-    const found = await sourceFor(services, qualified(input.id));
+    input = { ...input, id: readRef(services.state, input.id) };
+    const found = await sourceFor(services, input.id);
     if (unreached(found)) {
       approved(input.approval, "memory.forget");
       return { status: "not_found" as const, id: qualified(input.id) };
@@ -4128,7 +4177,7 @@ module.exports = {
   },
 
   "memory.move": async function move({
-    input,
+    input: request,
     config = {},
     services,
     deadline,
@@ -4151,6 +4200,10 @@ module.exports = {
     deadline?: number;
     onReplaced?: () => void;
   }): Promise<object> {
+    const input =
+      "id" in request
+        ? { ...request, id: readRef(services.state, request.id) }
+        : request;
     if ("scope" in input) {
       requireProject(services);
       const limit = input.limit ?? 25;
@@ -4483,7 +4536,7 @@ module.exports = {
           : {}),
       };
     }
-    const found = await sourceFor(services, qualified(input.id));
+    const found = await sourceFor(services, input.id);
     if (unreached(found))
       return { status: "not_found" as const, id: qualified(input.id) };
     const { source, number } = found;
@@ -4776,6 +4829,7 @@ module.exports = {
       notes: chosen.map((note) => ({
         id: note.id,
         revision: note.record.revision,
+        cite: cite(note.id, note.value.scope),
         history: exportHistory(note),
         ...(note.value.scope === undefined ? {} : { scope: note.value.scope }),
         ...(note.value.validTo === undefined
@@ -5322,7 +5376,7 @@ module.exports = {
     const results: { id: string; status: string }[] = [];
     const seen = new Set<string>();
     for (const item of input.items) {
-      const requested = qualified(item.id);
+      const requested = readRef(services.state, item.id);
       const found = await sourceFor(services, requested);
       const done = (id: string, status: string) => {
         if (seen.has(id)) return;
@@ -5391,6 +5445,7 @@ module.exports = {
     if (project) sources.push(project);
     const replacements: Replacements = new Map();
     const entries: {
+      cite: string;
       id: string;
       revision: number;
       kind: "note" | "revision";
@@ -5422,6 +5477,7 @@ module.exports = {
           const scope = waiting === undefined ? value.scope : waiting.scope;
           const changedValidTo = expiryChange(value);
           entries.push({
+            cite: cite(id, value.scope),
             id,
             revision: record.revision,
             kind: waiting === undefined ? "note" : "revision",
@@ -6078,7 +6134,8 @@ const historyDeps: import("./history.ts").HistoryDeps = {
   fence: (text, source, at) => fence(text, source, at),
   proposal: (value, id) => shownProposal(value as Proposal, id),
   audit: (approval, source) => audit(approval as NoteValue["approval"], source),
-  qualified,
+  readRef,
+  cite,
   qualifiedLinks,
   canonical,
 };

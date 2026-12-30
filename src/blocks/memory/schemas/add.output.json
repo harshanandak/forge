@@ -64,6 +64,7 @@
       "items": {
         "type": "object",
         "properties": {
+          "cite": { "$ref": "defs.json#/$defs/Note/properties/cite" },
           "id": { "$ref": "defs.json#/$defs/NoteId" },
           "firstLine": { "$ref": "defs.json#/$defs/Untrusted" },
           "scope": {

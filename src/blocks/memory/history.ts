@@ -98,7 +98,8 @@ export type HistoryDeps = {
   fence(text: string, source: string, at?: string): unknown;
   proposal(value: unknown, id: string): Record<string, unknown>;
   audit(approval: unknown, source: string): Record<string, unknown>;
-  qualified(id: string): string;
+  readRef(state: ExtendedStateClient, id: string): string;
+  cite(id: string, scope?: string): string;
   qualifiedLinks(links: readonly string[]): string[];
   canonical(value: unknown): string;
 };
@@ -161,7 +162,7 @@ export async function memoryDiff(
   deps: HistoryDeps,
 ): Promise<Record<string, unknown>> {
   const { input, services } = args;
-  const requested = deps.qualified(input.id);
+  const requested = deps.readRef(services.state, input.id);
   const found = await deps.sourceFor(services, requested);
   if ("status" in found)
     return found.status === "not_found"
@@ -282,6 +283,7 @@ export async function memoryDiff(
     return {
       status: "version_unavailable",
       id,
+      cite: deps.cite(id, value.scope),
       ...deps.label(source),
       ...(movedFrom === undefined ? {} : { movedFrom }),
       missing: [fromRev, ...(toRev === fromRev ? [] : [toRev])].filter((rev) =>
@@ -335,6 +337,7 @@ export async function memoryDiff(
   return {
     status: "found",
     id,
+    cite: deps.cite(id, value.scope),
     ...deps.label(source),
     ...(movedFrom === undefined ? {} : { movedFrom }),
     compacted,
@@ -348,10 +351,15 @@ export async function memoryDiff(
 
 const BLAME_CURSOR = /^([dp]):([1-9][0-9]{0,8})$/;
 
-function blameNote(source: HistorySource, note: HistoryNote) {
+function blameNote(
+  deps: HistoryDeps,
+  source: HistorySource,
+  note: HistoryNote,
+) {
   const { id, record, value } = note;
   const base = {
     id,
+    cite: deps.cite(id, value.scope),
     scope: value.scope!,
     ...(value.from === undefined ? {} : { movedFrom: value.from }),
   };
@@ -482,7 +490,7 @@ export async function memoryBlame(
         truncated = true;
         break;
       }
-      const blamed = blameNote(source, note);
+      const blamed = blameNote(deps, source, note);
       compacted ||= blamed.compacted;
       const size = deps.serializedBytes(blamed.row) + 1;
       if (entries.length > 0 && bytes + size > deps.listBytes) {

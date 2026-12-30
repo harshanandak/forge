@@ -229,7 +229,7 @@ test("rule lines carry ids and UTC creation/change dates while ignoring metadata
     approval: ownerApproval,
   });
   expect(await line()).toBe(
-    "- [resolved] device/note-1 (created 2026-10-02, updated 2026-10-06) changed rule",
+    "- [resolved] resolved/note-1 (created 2026-10-02, updated 2026-10-06) changed rule",
   );
 });
 

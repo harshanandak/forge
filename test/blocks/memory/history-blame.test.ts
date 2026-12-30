@@ -49,6 +49,7 @@ test("memory blame attributes current text past metadata writes, hides other sco
     scope: string;
     entries: {
       id: string;
+      cite: string;
       scope: string;
       revision: number;
       actor?: Actor;
@@ -62,6 +63,7 @@ test("memory blame attributes current text past metadata writes, hides other sco
   expect(blamed.entries).toEqual([
     {
       id: note.id,
+      cite: "alpha/note-1",
       scope: "alpha",
       revision: 2,
       actor: { kind: "human", id: "owner-editor" },
@@ -106,6 +108,7 @@ test("memory blame uses destination history for moved notes instead of source te
   })) as {
     entries: {
       id: string;
+      cite: string;
       scope: string;
       revision: number;
       at?: string;
@@ -116,6 +119,7 @@ test("memory blame uses destination history for moved notes instead of source te
   expect(blamed.entries).toEqual([
     {
       id: moved.to,
+      cite: moved.to,
       scope: "alpha",
       revision: 1,
       at: day(4),

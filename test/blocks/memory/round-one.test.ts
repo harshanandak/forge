@@ -111,7 +111,7 @@ for (const change of ["marker", "links", "text", "tags", "scope"] as const)
       change === "text" || change === "tags" || change === "scope";
     const scope = change === "scope" ? "resolved" : "general";
     expect(await line()).toBe(
-      `- [${scope}] device/note-1 (created 2026-10-01${changed ? ", updated 2026-10-02" : ""}) ${change === "text" ? "revised owner rule" : original.text}`,
+      `- [${scope}] ${scope === "general" ? "device" : scope}/note-1 (created 2026-10-01${changed ? ", updated 2026-10-02" : ""}) ${change === "text" ? "revised owner rule" : original.text}`,
     );
     expect(state.counts.put + state.counts.putMany).toBe(writes);
   });
