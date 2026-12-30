@@ -20,7 +20,7 @@ import {
   type CommandOutbox,
 } from "../../src/assembly/command-outbox.ts";
 
-setDefaultTimeout(90000);
+setDefaultTimeout(30000);
 const dest = { origin: "https://home.example", project: "demo" };
 const command = {
   ...dest,
@@ -159,11 +159,44 @@ test("the byte and entry limits never evict earlier commands", () => {
       valid,
     ),
   ).toThrow(/full/);
-  for (let i = 1; i < 1000; i++)
-    box.enqueue({ ...command, requestId: String(i) }, valid);
+  const sql = new Database(path);
+  try {
+    const row = sql
+      .query<
+        { origin: string; project: string; payload: string; status: string },
+        []
+      >("SELECT origin,project,payload,status FROM commands WHERE id=1")
+      .get();
+    const payload = JSON.parse(String(row?.payload)) as {
+      requestId: string;
+    };
+    sql.transaction(() => {
+      const insert = sql.prepare(
+        "INSERT INTO commands(origin,project,payload,status) VALUES(?,?,?,?)",
+      );
+      for (let id = 2; id <= 999; id++)
+        insert.run(
+          String(row?.origin),
+          String(row?.project),
+          JSON.stringify({ ...payload, requestId: String(id) }),
+          String(row?.status),
+        );
+      insert.finalize();
+    })();
+  } finally {
+    sql.close();
+  }
+  const last = box.enqueue({ ...command, requestId: "last" }, valid);
+  expect(last).toBe("Q1000");
   expect(() => box.enqueue(command, valid)).toThrow(/full/);
   expect(box.count(dest)).toBe(1000);
   expect(box.get(first)).toMatchObject(command);
+  expect(box.list(dest).map((entry) => String(entry.ref))).toEqual(
+    Array.from({ length: 1000 }, (_, index) => `Q${index + 1}`),
+  );
+  box.discard(last);
+  expect(box.count(dest)).toBe(999);
+  expect(box.get(last)).toBeUndefined();
 });
 
 test("a failure after insertion rolls back the entry and its reference", () => {
