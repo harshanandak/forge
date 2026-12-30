@@ -2,7 +2,6 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["name", "up", "forge", "load"],
   "properties": {
     "name": { "type": "string" },
     "up": { "const": true },
@@ -25,6 +24,70 @@
         "freeMemoryMb": { "type": "integer" },
         "freeDiskMb": { "type": "integer" }
       }
+    },
+    "local": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "role",
+        "build",
+        "listening",
+        "configuration",
+        "tools"
+      ],
+      "properties": {
+        "name": { "type": "string" },
+        "role": { "type": "string" },
+        "build": { "$ref": "#/properties/forge" },
+        "tools": { "type": "string" },
+        "listening": { "type": "string" },
+        "configuration": { "type": "string" }
+      }
+    },
+    "home": {
+      "anyOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["project", "reachable", "expiresAt", "waiting"],
+          "properties": {
+            "project": { "type": "string" },
+            "reachable": { "type": "string" },
+            "expiresAt": { "type": ["string", "null"] },
+            "waiting": { "type": ["integer", "null"] }
+          }
+        }
+      ]
+    },
+    "peers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "status", "files", "tools", "settings", "build"],
+        "properties": {
+          "name": { "type": "string" },
+          "status": { "type": "string" },
+          "files": { "type": "string" },
+          "tools": { "type": "string" },
+          "settings": { "type": "string" },
+          "build": {
+            "anyOf": [{ "type": "null" }, { "$ref": "#/properties/forge" }]
+          }
+        }
+      }
+    },
+    "next": {
+      "type": "array",
+      "maxItems": 3,
+      "items": { "type": "string" }
     }
-  }
+  },
+  "x-cli-output": "text",
+  "oneOf": [
+    { "required": ["name", "up", "forge", "load"] },
+    { "required": ["local", "home", "peers", "next"] }
+  ]
 }

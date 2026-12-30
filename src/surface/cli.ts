@@ -460,7 +460,7 @@ export async function runCli(
       ...(former ? { stderr: `${envelope.warnings[0]!.message}\n` } : {}),
     };
     if (
-      text &&
+      (text || (!json && entry?.outputSchema?.["x-cli-output"] === "text")) &&
       entry &&
       envelope.ok &&
       !dryRun &&

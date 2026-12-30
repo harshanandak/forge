@@ -31,9 +31,9 @@
       "examples": [{ "input": { "port": 4820 } }]
     },
     "mesh.status": {
-      "title": "Ask a trusted device for its status",
-      "summary": "Ask a trusted device directly whether it is up, which Forge build it runs and how loaded it is.",
-      "examples": [{ "input": { "name": "desk" } }]
+      "title": "Check your devices and sharing",
+      "summary": "See this device, the project home and sharing with trusted devices. Use --json for structured output. Give a name to check one device and its load.",
+      "examples": [{ "input": {} }, { "input": { "name": "desk" } }]
     },
     "mesh.files": {
       "title": "Control folder listing",
