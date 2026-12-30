@@ -890,8 +890,16 @@ test("a missing binding with only --origin infers the project from a unique save
   expect(() =>
     resolveTarget({ origin: tunnelThree }, PROJECT_ID, undefined, tunnelSaved),
   ).toThrow(
-    "The saved cloud credentials and the binding name different servers or projects",
+    "The saved logins name different servers or projects. Specify --project with --origin.",
   );
+  expect(
+    resolveTarget(
+      { origin: tunnelThree, project: PROJECT },
+      PROJECT_ID,
+      undefined,
+      tunnelSaved,
+    ),
+  ).toEqual({ origin: tunnelThree, project: PROJECT });
   expect(
     codeOf(() =>
       resolveTarget(
