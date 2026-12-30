@@ -130,6 +130,8 @@ function inspect(path: string): boolean {
   return entry.isDirectory();
 }
 
+export class MissingSystemRoot extends Error {}
+
 function systemTool(
   processPort: ProcessPort,
   env: Readonly<Record<string, string>>,
@@ -140,7 +142,7 @@ function systemTool(
   )?.[1];
   return async (name, args) => {
     if (root === undefined || root === "")
-      throw failed("SystemRoot is not set");
+      throw new MissingSystemRoot("SystemRoot is not set");
     const executable = processPort.resolve(join(root, "System32", name), env);
     if (executable.kind !== "resolved") throw new Error(executable.reason);
     const result = await processPort.run(executable, args, {

@@ -5,7 +5,10 @@ import {
 } from "../../adapters/fs/durable-io.ts";
 import { createProcessPort } from "../../adapters/process/index.ts";
 import { windowsPrivateFiles } from "../../adapters/process/windows-acl.ts";
-import { hardenPrivatePaths } from "../../adapters/store-sqlite/private-acl.ts";
+import {
+  hardenPrivatePaths,
+  MissingSystemRoot,
+} from "../../adapters/store-sqlite/private-acl.ts";
 import {
   PrivateAccessFailure,
   privateFileGuard,
@@ -414,10 +417,16 @@ const ACL_SUPERVISION = {
   maxConcurrent: 1,
 };
 
-export function homeFailure(kind: PrivateAccessFailure["kind"]): string {
+type HomeFailureKind = PrivateAccessFailure["kind"] | "systemRoot" | "unknown";
+
+export function homeFailure(kind: HomeFailureKind): string {
   return (
     "The Serve home folder could not be made private. " +
     {
+      systemRoot:
+        "SystemRoot is not set. Restore it so Windows permission tools can run, then retry.",
+      unknown:
+        "Check that you can read and change permissions on the folder and its files.",
       owner: "The folder or a database file is not owned by you.",
       shared:
         "The permissions may allow other accounts to read or change the home. Restrict access to your account.",
@@ -427,11 +436,12 @@ export function homeFailure(kind: PrivateAccessFailure["kind"]): string {
   );
 }
 
-function accessKind(error: unknown): PrivateAccessFailure["kind"] {
+function accessKind(error: unknown): HomeFailureKind {
+  if (error instanceof MissingSystemRoot) return "systemRoot";
   if (error instanceof PrivateAccessFailure) return error.kind;
   return error instanceof Error && error.cause
     ? accessKind(error.cause)
-    : "disk";
+    : "unknown";
 }
 
 const SERVE_HOME_DATABASES = [
@@ -476,10 +486,10 @@ export function checkedEntry<T>(file: string, check: () => T): T | undefined {
   try {
     return check();
   } catch (error) {
+    const name = serveHomeEntryName(basename(file));
     if (
-      SQLITE_SIDE_SUFFIXES.some((suffix) =>
-        serveHomeEntryName(file).endsWith(suffix),
-      ) &&
+      (SQLITE_SIDE_SUFFIXES.some((suffix) => name.endsWith(suffix)) ||
+        ADMIN_TOKEN_TEMP_FILE.test(name)) &&
       !inspect(file)
     )
       return undefined;

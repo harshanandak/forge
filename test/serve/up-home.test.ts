@@ -18,23 +18,27 @@ for (const [kind, reason] of [
     3000,
   );
 
-for (const present of [true, false])
-  test(
-    "side file refused only if still present " + present,
-    () => {
-      const root = mkdtempSync(join(tmpdir(), "side-"));
-      try {
-        const file = join(root, "x.sqlite-wal");
-        if (present) writeFileSync(file, "");
-        const check = () =>
-          commands.checkedEntry(file, () => {
-            throw new Error("owner unavailable");
-          });
-        if (present) expect(check).toThrow("owner unavailable");
-        else expect(check()).toBeUndefined();
-      } finally {
-        rmSync(root, { recursive: true, force: true });
-      }
-    },
-    3000,
-  );
+for (const name of [
+  "x.sqlite-wal",
+  "admin.token.12345678-1234-1234-1234-123456789abc.tmp",
+])
+  for (const present of [true, false])
+    test(
+      name + " refused only if still present " + present,
+      () => {
+        const root = mkdtempSync(join(tmpdir(), "side-"));
+        try {
+          const file = join(root, name);
+          if (present) writeFileSync(file, "");
+          const check = () =>
+            commands.checkedEntry(file, () => {
+              throw new Error("owner unavailable");
+            });
+          if (present) expect(check).toThrow("owner unavailable");
+          else expect(check()).toBeUndefined();
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      },
+      3000,
+    );
