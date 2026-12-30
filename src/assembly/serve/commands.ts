@@ -576,6 +576,25 @@ function requireServeHomeFolder(dataDir: string): void {
   if (process.platform !== "win32" && folder.uid !== BigInt(process.geteuid!()))
     refuse("UNAVAILABLE", homeFailure("owner"));
   const entries = directoryEntries(dataDir);
+  if (process.platform !== "win32" && folder.mode & 0o022n) {
+    const requireEmpty = (names: string[]) => {
+      if (names.length)
+        refuse(
+          "UNAVAILABLE",
+          "Other accounts could write in this folder, so its files cannot be trusted. Check who owns them, then make the folder private (chmod 700) and start again.",
+        );
+    };
+    requireEmpty(entries);
+    try {
+      restrictOwnedDirectory(dataDir, folder, () =>
+        requireEmpty(directoryEntries(dataDir)),
+      );
+    } catch (error) {
+      if (error instanceof ForgeFailure) throw error;
+      refuse("UNAVAILABLE", homeFailure("shared"));
+    }
+    return;
+  }
   if (
     entries.length === 0 ||
     entries.some((name) => {
@@ -585,15 +604,8 @@ function requireServeHomeFolder(dataDir: string): void {
         key.startsWith(".serve-restore-")
       );
     })
-  ) {
-    if (process.platform !== "win32" && folder.mode & 0o022n)
-      try {
-        restrictOwnedDirectory(dataDir, folder);
-      } catch {
-        refuse("UNAVAILABLE", homeFailure("shared"));
-      }
+  )
     return;
-  }
   refuse(
     "INPUT_CONFLICT",
     "This folder is not empty and does not contain a Forge Serve home. Use a new or empty folder for --data-dir." +

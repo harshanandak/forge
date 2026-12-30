@@ -3,6 +3,9 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
+  linkSync,
+  symlinkSync,
+  readdirSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -43,7 +46,17 @@ function fixture() {
     const registry = "${registry}";
     const { Registry } = await import(registry);
     const step = process.env.INTERRUPT;
-    if (step) {
+    if (step === "entry") {
+      const { default: fs } = await import("node:fs");
+      const { syncBuiltinESMExports } = await import("node:module");
+      const original = fs.fchmodSync;
+      fs.fchmodSync = (fd, mode) => {
+        original(fd, mode);
+        if (mode === 0o700 && fs.fstatSync(fd).ino === fs.statSync("data").ino)
+          fs.writeFileSync("data/late", "");
+      };
+      syncBuiltinESMExports();
+    } else if (step) {
       const original = Registry.prototype[step];
       Registry.prototype[step] = function (...args) {
         original.apply(this, args);
@@ -356,19 +369,66 @@ test("invalid project leaves no home", async () => {
   }
 }, 30000);
 
+const untrusted =
+  "Other accounts could write in this folder, so its files cannot be trusted. Check who owns them, then make the folder private (chmod 700) and start again.";
+
+for (const kind of ["symlink", "hard link", "late entry"])
+  test.skipIf(process.platform === "win32")(
+    "up refuses a writable folder with a " + kind,
+    async () => {
+      const f = fixture();
+      try {
+        mkdirSync(f.data);
+        chmodSync(f.data, 0o775);
+        const target = join(f.root, "target");
+        writeFileSync(target, "unchanged");
+        const name = "serve-meta.sqlite";
+        if (kind !== "late entry")
+          (kind === "symlink" ? symlinkSync : linkSync)(
+            target,
+            join(f.data, name),
+          );
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const result = await f.run(
+            0,
+            "proj",
+            kind === "late entry" && !attempt ? "entry" : "",
+          ).closed;
+          expect(result.code).toBe(1);
+          expect(result.output).toContain(untrusted);
+          expect(statSync(f.data).mode & 0o777).toBe(0o775);
+          expect(readdirSync(f.data)).toEqual([
+            kind === "late entry" ? "late" : name,
+          ]);
+          expect(readFileSync(target, "utf8")).toBe("unchanged");
+        }
+      } finally {
+        await f.cleanup();
+      }
+    },
+    30000,
+  );
+
 test.skipIf(process.platform === "win32")(
-  "up makes an owned writable folder private on creation and restart",
+  "up repairs an empty writable folder and requires manual protection on restart",
   async () => {
     const f = fixture();
     try {
       mkdirSync(f.data);
-      for (let attempt = 0; attempt < 2; attempt++) {
-        chmodSync(f.data, 0o775);
-        const server = f.run(0);
-        await server.wait();
-        expect(statSync(f.data).mode & 0o777).toBe(0o700);
-        await server.stop();
-      }
+      chmodSync(f.data, 0o775);
+      const server = f.run(0);
+      await server.wait();
+      expect(statSync(f.data).mode & 0o777).toBe(0o700);
+      await server.stop();
+      chmodSync(f.data, 0o775);
+      const result = await f.run(0).closed;
+      expect(result.code).toBe(1);
+      expect(result.output).toContain(untrusted);
+      expect(statSync(f.data).mode & 0o777).toBe(0o775);
+      chmodSync(f.data, 0o700);
+      const restart = f.run(0);
+      await restart.wait();
+      await restart.stop();
     } finally {
       await f.cleanup();
     }

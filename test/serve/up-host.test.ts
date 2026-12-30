@@ -107,7 +107,7 @@ for (const host of ["localhost.", "box.local.", "my_pc", "münchen"])
   test(`serve up accepts hostname ${host}`, async () => {
     const root = mkdtempSync(join(tmpdir(), "forge-serve-up-host-"));
     const data = join(root, "data");
-    mkdirSync(data);
+    mkdirSync(data, { mode: 0o700 });
     writeFileSync(join(data, "notes.txt"), "hello");
     try {
       const failure = await invokeUp(data, host).then(
@@ -132,7 +132,7 @@ for (const name of [
   test(`serve up keeps exact-name home detection on POSIX for ${name}`, async () => {
     const root = mkdtempSync(join(tmpdir(), "forge-serve-up-posix-name-"));
     const data = join(root, "data");
-    mkdirSync(data);
+    mkdirSync(data, { mode: 0o700 });
     writeFileSync(join(data, name), "hello");
     const original = Object.getOwnPropertyDescriptor(process, "platform");
     Object.defineProperty(process, "platform", {
@@ -154,7 +154,7 @@ for (const name of [
     }
   });
 
-test("a simultaneous start for the same home reports the pending start", async () => {
+test("a simultaneous start in the same process for the same home reports the pending start", async () => {
   const root = mkdtempSync(join(tmpdir(), "up-"));
   try {
     writeFileSync(join(root, "notes"), "");
@@ -180,7 +180,7 @@ for (const kind of ["file", "lost+found"] as const)
       const data = join(root, "data");
       try {
         if (kind === "file") writeFileSync(data, "");
-        else mkdirSync(join(data, kind), { recursive: true });
+        else mkdirSync(join(data, kind), { recursive: true, mode: 0o700 });
         const failure = await invokeUp(data, "localhost").catch(
           (error: ForgeFailure) => error.error.message,
         );

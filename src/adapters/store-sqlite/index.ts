@@ -265,6 +265,7 @@ const deviceRecordOpenFailure = "Device record store could not be opened";
 export function restrictOwnedDirectory(
   path: string,
   expected: BigIntStats,
+  verify: () => void,
 ): void {
   const info = lstatSync(path);
   if (
@@ -273,7 +274,7 @@ export function restrictOwnedDirectory(
     BigInt(info.ino) !== expected.ino
   )
     throw new Error(deviceRecordOpenFailure);
-  enforceDeviceMode(path, info, 0o700, false);
+  enforceDeviceMode(path, info, 0o700, false, verify);
 }
 
 function enforceDeviceMode(
@@ -281,11 +282,12 @@ function enforceDeviceMode(
   info: Stats,
   mode: number,
   verifyOnly: boolean,
+  verify?: () => void,
 ): void {
   const uid = process.geteuid?.();
   if (uid === undefined) return;
   if (info.uid !== uid) throw new Error(deviceRecordOpenFailure);
-  if ((info.mode & 0o7777) === mode) return;
+  if ((info.mode & 0o7777) === mode) return verify?.();
   if (verifyOnly) throw new Error(deviceRecordOpenFailure);
   const fd = acquireFile(
     path,
@@ -300,8 +302,14 @@ function enforceDeviceMode(
     )
       throw new Error(deviceRecordOpenFailure);
     fchmodSync(fd, mode);
-    if ((fstatSync(fd).mode & 0o7777) !== mode)
-      throw new Error(deviceRecordOpenFailure);
+    try {
+      if ((fstatSync(fd).mode & 0o7777) !== mode)
+        throw new Error(deviceRecordOpenFailure);
+      verify?.();
+    } catch (error) {
+      if (verify) fchmodSync(fd, current.mode & 0o7777);
+      throw error;
+    }
   } finally {
     releaseFile(fd);
   }
