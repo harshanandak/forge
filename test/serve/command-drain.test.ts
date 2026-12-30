@@ -446,7 +446,7 @@ test("sign-in changed leaves a waiting entry certain", async () => {
     state: "blocked",
     reason: "sign-in changed, check before sending again",
   });
-  expect(box.get(ref)?.maybeSent).toBeUndefined();
+  expect(box.get(ref)).not.toHaveProperty("maybeSent");
   expect((await edits(root, { discard: ref })).discarded).toBe(ref);
 }, 30000);
 
@@ -476,7 +476,7 @@ test("epoch changed leaves a waiting entry certain", async () => {
     state: "blocked",
     reason: "Home was restored, check it before sending again",
   });
-  expect(box.get(ref)?.maybeSent).toBeUndefined();
+  expect(box.get(ref)).not.toHaveProperty("maybeSent");
   expect((await edits(root, { discard: ref })).discarded).toBe(ref);
 }, 30000);
 
