@@ -6,7 +6,7 @@ import type { OperationDeclaration } from "../generated/types.ts";
 import { runCommand } from "../surface/command.ts";
 import { inputStdinIndex } from "../surface/stdin-input.ts";
 import { formerTarget, type SurfaceCatalog } from "../surface/catalog.ts";
-import { localCommandOptions } from "./command.ts";
+import { commandFailure, localCommandOptions } from "./command.ts";
 import { createHash } from "node:crypto";
 import { entryKind } from "../adapters/fs/index.ts";
 import { join, resolve } from "node:path";
@@ -309,6 +309,9 @@ export function createForgeEngine(
                 if (wait.aborted || call.signal?.aborted) return busy;
                 slot.assembly ??= await open({
                   root: cwd,
+                  signal: call.signal
+                    ? AbortSignal.any([wait, call.signal])
+                    : wait,
                   deviceRoot,
                   providers: { env: caller },
                   singleFlight: true,
@@ -328,13 +331,12 @@ export function createForgeEngine(
             ),
           ),
         )
-        .catch((): EngineReply =>
-          context.busy
-            ? busy
-            : started
-              ? { v: 1, kind: "done", exitCode: 1, stdout: "" }
-              : { v: 1, kind: "decline", reason: "error" },
-        )
+        .catch((error: unknown): EngineReply => {
+          if (context.busy) return busy;
+          if (!started) return { v: 1, kind: "decline", reason: "error" };
+          const { exitCode, stdout } = commandFailure(error);
+          return { v: 1, kind: "done", exitCode, stdout };
+        })
         .finally(async () => {
           detach();
           if (context.busy && slot.assembly) {

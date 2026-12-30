@@ -646,6 +646,7 @@ export interface AssemblyOptions {
   readonly reportSender?: ReportSenderHookOptions;
   readonly connectDevice?: DeviceConnection;
   readonly singleFlight?: boolean;
+  readonly signal?: AbortSignal;
   /** The terminal a person types on; left out, the process's own stdin and stderr. */
   readonly terminal?: {
     readonly tty: () => { readonly stdin: boolean; readonly stderr: boolean };
@@ -892,8 +893,19 @@ async function assemble(
     });
   }
   // Every git worktree of one repository shares one store; config and files stay at `root`.
-  const stateRoot = await projectStateRoot(root, options.providers);
-  const scopeRoot = await checkoutScopeRoot(root, options.providers);
+  checkCancellation(options.signal);
+  const stateRoot = await projectStateRoot(
+    root,
+    options.providers,
+    options.signal,
+  );
+  checkCancellation(options.signal);
+  const scopeRoot = await checkoutScopeRoot(
+    root,
+    options.providers,
+    options.signal,
+  );
+  checkCancellation(options.signal);
   const manifestRoot = projectManifestRoot(root);
   const deviceState = LocalState.deviceRecords(deviceRoot, false, noteUpgrade);
   let observationsInitialized = false;

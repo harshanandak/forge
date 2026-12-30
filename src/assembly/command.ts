@@ -93,14 +93,7 @@ export async function localCommandResult(
   try {
     return await execute();
   } catch (error) {
-    const response = respond(
-      error instanceof ForgeFailure
-        ? { ok: false, status: "FAIL", error: error.error, warnings: [] }
-        : failure(
-            "INTERNAL",
-            error instanceof Error ? error.message : "Assembly failed",
-          ),
-    );
+    const response = commandFailure(error);
     if (argv[0] === "--mcp") {
       process.stderr.write(escapeDisplayText(response.stdout));
     } else {
@@ -108,4 +101,15 @@ export async function localCommandResult(
     }
     return response.exitCode;
   }
+}
+
+export function commandFailure(error: unknown): ReturnType<typeof respond> {
+  return respond(
+    error instanceof ForgeFailure
+      ? { ok: false, status: "FAIL", error: error.error, warnings: [] }
+      : failure(
+          "INTERNAL",
+          error instanceof Error ? error.message : "Assembly failed",
+        ),
+  );
 }

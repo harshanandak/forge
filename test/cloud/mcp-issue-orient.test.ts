@@ -1272,3 +1272,49 @@ test("a write requested after the image check waits until packet reads finish", 
     f.db.close();
   }
 });
+
+test("a hosted write replays across a project restart", async () => {
+  const { f, mcp } = await openProjectFixture();
+  const create = () =>
+    mcp(holder, "issue.create", { title: "Once" }, "repeat-create");
+  const first = await create();
+  resultOf(first);
+  f.restart();
+  expect(await create()).toEqual(first);
+  expect(
+    resultOf<{ id: string }>(
+      await mcp(holder, "issue.create", { title: "Next" }),
+    ).id,
+  ).toBe("forge-2");
+}, 10000);
+
+test("command and MCP include unchanged metadata in the page cap", async () => {
+  const { f, mcp } = await openProjectFixture();
+  const command = await deviceCommands(f);
+  resultOf(
+    await mcp(holder, "issue.create", {
+      title: "Small",
+      body: "界".repeat(500),
+    }),
+  );
+  const id = "forge-1";
+  const first = resultOf<Delta>(
+    await mcp(holder, "issue.orient", { id, since: {} }),
+  );
+  for (const since of [{}, first.hashes]) {
+    const input = { id, maxBytes: 1024, since };
+    for (const reply of [
+      await mcp(holder, "issue.orient", input),
+      await command({
+        op: "issue.orient",
+        requestId: "read",
+        input,
+        context: { actor: { kind: "agent", id: holder } },
+      }),
+    ]) {
+      const packet = resultOf<Delta>(reply);
+      expect(bytes(packet)).toBeLessThanOrEqual(1024);
+      if (since === first.hashes) expect(packet.unchanged).toContain("body");
+    }
+  }
+}, 10000);
