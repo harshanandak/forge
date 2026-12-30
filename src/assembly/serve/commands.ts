@@ -433,16 +433,25 @@ async function secureServeUpHome(dataDir: string): Promise<void> {
       if (!pathExists(file)) continue;
       try {
         verify.file(file);
-      } catch {
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          !error.message.startsWith("Private ACL verification failed for ") ||
+          !(error.cause instanceof Error) ||
+          !error.cause.message.startsWith("Private ACL refused: ")
+        )
+          throw error;
         toHarden.push(file);
       }
     }
-    if (toHarden.length > 0)
+    if (toHarden.length > 0) {
       await hardenPrivatePaths(
         toHarden,
         createProcessPort({ supervision: ACL_SUPERVISION }),
         process.env as Readonly<Record<string, string>>,
       );
+      for (const file of toHarden) verify.file(file);
+    }
   } catch {
     refuse("UNAVAILABLE", SERVE_HOME_ACL_FAILURE);
   }

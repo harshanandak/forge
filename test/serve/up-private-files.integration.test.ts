@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -223,6 +224,142 @@ test.skipIf(process.platform !== "win32")(
     } finally {
       if (savedRoot !== undefined) process.env.SystemRoot = savedRoot;
     }
+  }),
+);
+
+test.skipIf(process.platform !== "win32")(
+  "serve up refuses a hard-linked database without changing either name",
+  withWideRoot(async (root, data, native) => {
+    mkdirSync(data);
+    const metaPath = seedInitializedHome(data, native);
+    const outsidePath = join(root, "outside.sqlite");
+    linkSync(metaPath, outsidePath);
+    const wide = `D:P(A;;FA;;;${native.sid})(A;;FR;;;AU)`;
+    native.protect(metaPath, wide);
+    const beforeMeta = native.read(metaPath);
+    const beforeOutside = native.read(outsidePath);
+    const failure = await invokeUp(data, "proj").then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(ForgeFailure);
+    const message = (failure as ForgeFailure).error.message;
+    expect(message).toContain(
+      "The Serve home folder could not be made private.",
+    );
+    expect(message).not.toContain(data);
+    expect(message).not.toContain(metaPath);
+    expect(message).not.toContain(outsidePath);
+    expect(native.read(metaPath)).toBe(beforeMeta);
+    expect(native.read(outsidePath)).toBe(beforeOutside);
+  }),
+);
+
+test.skipIf(process.platform !== "win32")(
+  "serve up refuses a database owned by another account without hardening it",
+  withWideRoot((root, data, native) => {
+    mkdirSync(data);
+    const metaPath = seedInitializedHome(data, native);
+    const wide = `D:P(A;;FA;;;${native.sid})(A;;FR;;;AU)`;
+    native.protect(metaPath, wide);
+    const beforeMeta = native.read(metaPath);
+    const windowsAclPath = fileURLToPath(
+      new URL("../../src/adapters/process/windows-acl.ts", import.meta.url),
+    );
+    const privateAclPath = fileURLToPath(
+      new URL(
+        "../../src/adapters/store-sqlite/private-acl.ts",
+        import.meta.url,
+      ),
+    );
+    const commandsPath = new URL(
+      "../../src/assembly/serve/commands.ts",
+      import.meta.url,
+    ).href;
+    const manifestPath = new URL(
+      "../../src/blocks/serve/forge.block.json",
+      import.meta.url,
+    ).href;
+    const schemaPath = new URL(
+      "../../src/blocks/serve/schemas/up-input.json",
+      import.meta.url,
+    ).href;
+    const agentEnvPath = new URL("../support/agent-env.ts", import.meta.url)
+      .href;
+    const script = `
+      import { mock } from "bun:test";
+      import assert from "node:assert/strict";
+      const data = ${JSON.stringify(data)};
+      const root = ${JSON.stringify(root)};
+      const metaPath = ${JSON.stringify(metaPath)};
+      const wide = ${JSON.stringify(wide)};
+      let hardenCalls = 0;
+      let protectCalls = 0;
+      const fakeNative = {
+        sid: "S-1-5-21-1-1-1-1001",
+        owner: (path) =>
+          path === metaPath
+            ? "S-1-5-21-999-999-999-999"
+            : "S-1-5-21-1-1-1-1001",
+        read: (path) =>
+          path === metaPath
+            ? wide
+            : "D:P(A;OICI;FA;;;S-1-5-21-1-1-1-1001)",
+        protect: () => {
+          protectCalls += 1;
+          throw new Error("unexpected protect");
+        },
+      };
+      mock.module(${JSON.stringify(windowsAclPath)}, () => ({
+        windowsPrivateFiles: () => fakeNative,
+      }));
+      mock.module(${JSON.stringify(privateAclPath)}, () => ({
+        hardenPrivatePaths: async () => {
+          hardenCalls += 1;
+          throw new Error("unexpected hardenPrivatePaths");
+        },
+      }));
+      const { foreground } = await import(${JSON.stringify(commandsPath)});
+      const { default: manifest } = await import(${JSON.stringify(manifestPath)}, { with: { type: "json" } });
+      const { default: upInput } = await import(${JSON.stringify(schemaPath)}, { with: { type: "json" } });
+      const { withoutAgentEnv } = await import(${JSON.stringify(agentEnvPath)});
+      const target = {
+        op: "serve.up",
+        admitted: true,
+        declaration: manifest.operations["serve.up"],
+        docs: { title: "serve.up", summary: "Run serve.up" },
+        inputSchema: upInput,
+      };
+      const request = {
+        schemaVersion: "forge.invocation/1",
+        requestId: "test-serve-up-db-owner",
+        op: "serve.up",
+        input: { dataDir: data, project: "proj", port: 0 },
+        caller: "human",
+        context: {},
+      };
+      const paths = { root: "", stateRoot: "", manifestRoot: "", deviceRoot: "" };
+      let failure;
+      try {
+        await withoutAgentEnv(() => foreground.get("serve.up")(request, target, paths));
+      } catch (error) {
+        failure = error;
+      }
+      assert.ok(failure?.error, "expected ForgeFailure");
+      const message = failure.error.message;
+      assert.equal(failure.error.code, "UNAVAILABLE");
+      assert.match(message, /The Serve home folder could not be made private\\./);
+      assert.equal(message.includes(data), false, message);
+      assert.equal(message.includes(root), false, message);
+      assert.equal(protectCalls, 0);
+      assert.equal(hardenCalls, 0);
+    `;
+    const result = spawnSync(process.execPath, ["--eval", script], {
+      encoding: "utf8",
+      timeout: 15000,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(native.read(metaPath)).toBe(beforeMeta);
   }),
 );
 
