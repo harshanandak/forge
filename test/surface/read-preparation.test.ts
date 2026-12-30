@@ -53,13 +53,15 @@ test("the next CLI read discovers changed declarations again", async () => {
   ]);
 }, 1000);
 
+type CatalogEntries = readonly ReturnType<typeof candidate>[];
+
 class ClassCatalog implements SurfaceCatalog {
   #preparations = 0;
   #admitted: string[] = [];
   #calls: string[] = [];
-  #entries;
+  #entries: CatalogEntries;
 
-  constructor(entries: readonly ReturnType<typeof candidate>[]) {
+  constructor(entries: CatalogEntries) {
     this.#entries = entries;
   }
 
