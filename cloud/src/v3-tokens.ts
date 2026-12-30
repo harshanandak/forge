@@ -1,3 +1,4 @@
+import { forgetStreamRequests } from "./stream-store.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { SqlDatabase, SqlRow } from "../../src/ports/store.ts";
 import { TABLE_PROBE } from "./store.ts";
@@ -278,7 +279,7 @@ export function purgeExpiredTokens(
   retire?: RetireTokens,
 ): { purged: number; kept: number; next: number | null } {
   return db.transaction(() => {
-    readV3Root(db, seal);
+    const { activationDigest } = readV3Root(db, seal);
     const { due, kept, next } = tokenRetentionPlan(db, seal, now);
     for (const { fields, mac } of due) {
       const { changes } = db.run(
@@ -287,6 +288,12 @@ export function purgeExpiredTokens(
       );
       if (changes !== 1) throw unavailable();
       forgetRenewal(db, fields.id);
+    }
+    if (due.length && activationDigest === undefined) {
+      const removed = new Set(due.map(({ fields }) => fields.device));
+      for (const { fields } of tokenInventoryReadOnly(db, seal))
+        removed.delete(fields.device);
+      for (const device of removed) forgetStreamRequests(db, device);
     }
     if (due.length)
       retire?.(

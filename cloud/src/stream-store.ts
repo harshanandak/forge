@@ -10,17 +10,21 @@ import {
 export * from "../../src/contract/stream.ts";
 import { digestValue } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
+import { PORTABLE_MAX_BYTES } from "./portable-limits.ts";
 import { stampFormat } from "./format-guard.ts";
 import { TABLE_PROBE } from "./store.ts";
 
 export const PAGE_BYTES = 256 * 1024;
 export const LIVE_KEYS = 1024;
 const DEVICE_REQUESTS = 1024;
+const RETAINED_DEVICE_REQUESTS = BATCH_SIZE;
 const RECLAIM_BATCHES = 512;
+export const streamChangeBudget = (portableBytes: number) =>
+  Math.floor(portableBytes / 4);
 export const STREAM_LIMITS = {
   streams: 256,
   heads: 16_384,
-  changeBytes: 64 * 1024 * 1024,
+  changeBytes: streamChangeBudget(PORTABLE_MAX_BYTES),
   requests: 65_536,
 };
 const HOME = "stream_home";
@@ -102,7 +106,7 @@ function append(
     const owner = db.get("SELECT owner FROM stream_home")?.owner;
     if (owner == null) db.run("UPDATE stream_home SET owner=?", [item.author]);
     else if (owner !== item.author)
-      throw new Error("Stream home owner mismatch");
+      throw new StreamInputError("Stream home owner mismatch");
   }
   const id = [item.device, item.sequence];
   const digest = digestValue(item);
@@ -176,6 +180,17 @@ function append(
   if (count(db, "stream_requests") > limits.requests)
     throw new StreamLimitError("Home stream requests limit");
   return { epoch, txSeq, revision };
+}
+
+export function forgetStreamRequests(db: SqlDatabase, device: string) {
+  if (!present(db)) return;
+  for (let removed = 0; removed < DEVICE_REQUESTS; removed += BATCH_SIZE) {
+    const { changes } = db.run(
+      "DELETE FROM stream_requests WHERE rowid IN (SELECT rowid FROM stream_requests WHERE device=? ORDER BY sequence DESC LIMIT ? OFFSET ?)",
+      [device, BATCH_SIZE, RETAINED_DEVICE_REQUESTS],
+    );
+    if (changes < BATCH_SIZE) break;
+  }
 }
 
 function dropBatch(db: SqlDatabase, after: number) {

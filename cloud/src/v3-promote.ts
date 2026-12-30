@@ -4,6 +4,7 @@ import {
   isObject,
 } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
+import { hasV3Restore } from "./v3-restore.ts";
 import { openBody, PLAINTEXT_BODY_BYTES, sealBody } from "./v3-rows.ts";
 import { prepareReceipt } from "./command-write.ts";
 import { expiredReplay, RETENTION_MS } from "./issue-receipts.ts";
@@ -340,6 +341,8 @@ export function promoteV3(call: PromoteV3Call) {
       readV3GlobalControl(db, verified).stopAll === null
     )
       throw unavailable();
+    if (hasV3Restore(db))
+      db.run("UPDATE cloud_v3_restore SET body='' WHERE id LIKE 'stream:%'");
     return outcome.result;
   });
 }

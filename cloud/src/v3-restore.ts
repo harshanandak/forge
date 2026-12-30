@@ -1,3 +1,4 @@
+import { PORTABLE_MAX_BYTES } from "./portable-limits.ts";
 import { invalidStream, restoreStreams } from "./stream-backup.ts";
 import { stampFormat } from "./format-guard.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -66,7 +67,7 @@ import {
 
 const STAGE = "cloud_v3_restore";
 const MIN_MEMBERS = 3;
-export const PORTABLE_MAX_BYTES = 256 * 1024 * 1024;
+export { PORTABLE_MAX_BYTES };
 
 function check(value: unknown, code = "RESTORE_INVALID_ROW"): asserts value {
   if (!value)
