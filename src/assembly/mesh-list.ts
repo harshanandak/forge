@@ -1,6 +1,7 @@
-import { errorCode } from "../adapters/fs/durable-io.ts";
+import { errorCode, canonicalPath } from "../adapters/fs/durable-io.ts";
 import { homedir } from "node:os";
-import { resolve, sep } from "node:path";
+import { filePolicy, withFolder } from "./mesh-file-access.ts";
+import { join, resolve, sep } from "node:path";
 import { folderPage } from "../adapters/fs/durable-io.ts";
 import { readLiveMeshNodeConfig } from "./mesh-config.ts";
 import type { MeshAnswer, MeshExchangeChannel } from "./mesh-exchange.ts";
@@ -8,6 +9,7 @@ import type { MeshAnswer, MeshExchangeChannel } from "./mesh-exchange.ts";
 export const listPrefix = "forge.mesh-list/1 ";
 const limit = 512;
 const messages = {
+  policy: "Folder blocked by device policy.",
   off: "File listing is turned off on that device.",
   ENOENT: "Folder not found on that device.",
   EACCES: "Permission denied on that device.",
@@ -30,7 +32,7 @@ export function answerList(
   root: string,
   read: typeof folderPage = folderPage,
 ): MeshAnswer["handle"] {
-  return async (request) => {
+  return async (request, _peer, signal) => {
     if (!readLiveMeshNodeConfig(root).files) return encode({ error: "off" });
     try {
       const { path, cursor } = JSON.parse(
@@ -44,7 +46,29 @@ export function answerList(
         path.includes("\0")
       )
         return encode({ error: "invalid" });
-      const page = await read(meshPath(path), cursor, limit);
+      const folder = meshPath(path);
+      const policy = filePolicy(root, "list_directory");
+      policy(folder);
+      const real = canonicalPath(folder);
+      policy(real);
+      const page = await withFolder(
+        real,
+        async (at, verify) => {
+          const result = await read(at, cursor, limit, (name) => {
+            try {
+              policy(join(folder, name));
+              if (real !== folder) policy(join(real, name));
+              return true;
+            } catch {
+              return false;
+            }
+          });
+          verify();
+          return result;
+        },
+        false,
+      );
+      signal.throwIfAborted();
       return encode(
         readLiveMeshNodeConfig(root).files ? page : { error: "off" },
       );

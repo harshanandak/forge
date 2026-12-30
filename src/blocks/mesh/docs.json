@@ -27,7 +27,7 @@
     },
     "mesh.listen": {
       "title": "Answer your trusted devices",
-      "summary": "Answer trusted devices on 127.0.0.1 and optional LAN or Tailscale addresses until Ctrl-C. Prints the port.",
+      "summary": "Answer trusted devices on 127.0.0.1 and optional LAN or Tailscale addresses until Ctrl-C. Prints the port. After mesh files on, --copy asks for file access for this listener only (Linux and Windows).",
       "examples": [{ "input": { "port": 4820 } }]
     },
     "mesh.status": {

@@ -1,0 +1,206 @@
+import { privateFileGuard } from "../adapters/store-sqlite/private-files.ts";
+import * as io from "../adapters/fs/durable-io.ts";
+import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { resolvePinnedPeer } from "../contract/mesh-config.ts";
+import { readGuard, readLiveMeshNodeConfig } from "./mesh-config.ts";
+import type { MeshAnswer } from "./mesh-exchange.ts";
+import { checkCall } from "./tool-guard.ts";
+const linux = io.linuxDeviceFs;
+const windows = process.platform === "win32";
+function validWindowsPath(path: string) {
+  return (
+    /^[a-z]:\\/i.test(path) &&
+    path
+      .slice(3)
+      .split("\\")
+      .every(
+        (part) =>
+          !!part &&
+          !/[:/]|[. ]$/.test(part) &&
+          !/^(con(in\$|out\$)?|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/i.test(
+            part,
+          ),
+      )
+  );
+}
+function deny(code = "EACCES"): never {
+  throw Object.assign(new Error("File access refused."), { code });
+}
+type Action =
+  "read_file" | "write_file" | "list_directory" | "create_directory";
+export function filePolicy(root: string, tool: Action): (path: string) => void {
+  const rules = readGuard(root);
+  const location = {
+    homeDir: homedir(),
+    forgeDir: root,
+    platform: process.platform,
+    server: "desktop-commander",
+  };
+  const privateRoot = io.canonicalPath(root).toLowerCase();
+  return (path: string) => {
+    const lower = resolve(path).toLowerCase();
+    if (
+      (sep === "/" && tool !== "list_directory" && path.includes("\\")) ||
+      lower === privateRoot ||
+      lower.startsWith(privateRoot + sep) ||
+      (tool !== "list_directory" && /^\/(proc|sys|dev)(\/|$)/.test(lower))
+    )
+      deny();
+    const call = { ...location, tool, arguments: { path } };
+    if (checkCall(call, rules).result !== "run") deny("policy");
+  };
+}
+const isLocal = (fd: number) =>
+  io.linuxLocalFilesystems.has(linux.statfsType(held(fd)));
+const held = (fd: number) => "/proc/self/fd/" + fd;
+export async function withFolder<T>(
+  folder: string,
+  use: (at: string, verify: () => void) => Promise<T>,
+  local = true,
+): Promise<T> {
+  if (process.platform !== "linux") {
+    const verify = () => {
+      if (io.canonicalPath(folder) !== folder) deny();
+    };
+    const locks: { close(): void }[] = [];
+    try {
+      if (local && process.platform === "win32") {
+        const native = windowsPrivateFiles();
+        const parts = [folder];
+        while (dirname(parts[0]!) !== parts[0])
+          parts.unshift(dirname(parts[0]!));
+        for (const part of parts) locks.push(native.inspectDirectory!(part));
+      }
+      verify();
+      return await use(folder, verify);
+    } finally {
+      for (const lock of locks.reverse()) lock.close();
+    }
+  }
+  if (!linux.supported()) deny();
+  const handles: number[] = [];
+  try {
+    let at = "/";
+    for (const part of [".", ...folder.split("/").filter(Boolean)]) {
+      const fd = linux.openDir(join(at, part));
+      handles.push(fd);
+      at = held(fd);
+      if (local && !isLocal(fd)) deny();
+    }
+    const verify = () => {
+      if (linux.readlink(at) !== folder) deny();
+    };
+    verify();
+    return await use(at, verify);
+  } finally {
+    for (const fd of handles.reverse()) linux.close(fd);
+  }
+}
+type Peer = Parameters<MeshAnswer["handle"]>[1];
+type Source = Parameters<typeof io.writeVerified>[1];
+interface Access {
+  read(path: string, limit: number): Promise<Buffer>;
+  create(path: string, data: Source, size: number, hash: string): Promise<void>;
+}
+export function meshFiles(
+  root: string,
+  copy = false,
+  lifetime?: AbortSignal,
+): (peer: Peer, signal: AbortSignal) => Access {
+  return (peer, signal) => {
+    async function access<T>(
+      path: string,
+      tool: Action,
+      use: (target: string, check: () => void) => Promise<T>,
+    ) {
+      try {
+        if (
+          !copy ||
+          (windows ? !validWindowsPath(path) : process.platform !== "linux") ||
+          resolve(path) !== path
+        )
+          deny();
+        function check() {
+          const config = readLiveMeshNodeConfig(root);
+          const pinned = resolvePinnedPeer(config, peer.nodeId);
+          if (
+            lifetime?.aborted ||
+            signal.aborted ||
+            !config.files ||
+            !pinned?.publicKey.equals(peer.publicKey) ||
+            pinned.role !== peer.role
+          )
+            deny();
+          filePolicy(root, tool)(path);
+        }
+        check();
+        return await withFolder(dirname(path), (at, verify) =>
+          use(join(at, basename(path)), () => {
+            verify();
+            check();
+          }),
+        );
+      } catch {
+        return deny();
+      }
+    }
+    const acl =
+      process.platform === "win32"
+        ? privateFileGuard(windowsPrivateFiles(), { requireOwner: true })
+        : undefined;
+    return {
+      read: (path, limit) =>
+        access(path, "read_file", async (target, check) => {
+          const before = io.inspect(target);
+          if (!Number.isSafeInteger(limit) || limit < 0) deny();
+          if (!before?.isFile() || before.nlink !== 1n || before.size > limit)
+            deny();
+          const fd = windows
+            ? io.openWindowsRead(target)
+            : linux.openChild(target);
+          try {
+            const bytes = Buffer.alloc(Number(before.size));
+            let total = 0;
+            for (;;) {
+              check();
+              const now = linux.fstat(fd);
+              if (
+                (!windows && !isLocal(fd)) ||
+                !io.sameFile(now, before) ||
+                now.nlink !== 1n ||
+                now.size !== before.size ||
+                (!windows && linux.readlink(held(fd)) !== path)
+              )
+                deny();
+              if (windows) {
+                const real = io.canonicalPath(target);
+                const current = io.inspect(target);
+                if (
+                  !current?.isFile() ||
+                  current.nlink !== 1n ||
+                  !io.sameFile(now, current) ||
+                  real !== path
+                )
+                  deny();
+                filePolicy(root, "read_file")(real);
+              }
+              if (total === bytes.length) return bytes;
+              const chunk = bytes.subarray(total, total + 262144);
+              const size = linux.readChunk(fd, chunk, chunk.length);
+              if (!size) deny();
+              total += size;
+              await new Promise<void>((done) => setImmediate(done));
+            }
+          } finally {
+            linux.close(fd);
+          }
+        }),
+      create: (path, source, bytes, sha256) =>
+        access(path, "write_file", (target, check) =>
+          io.writeVerified(target, source, bytes, sha256, check, acl),
+        ),
+    };
+  };
+}
