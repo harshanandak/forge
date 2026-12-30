@@ -163,6 +163,11 @@ export function claimedContext(
 
 const snapshotRevPattern = /^sha256:[0-9a-f]{64}$/;
 const encoder = new TextEncoder();
+class RecheckTimeout extends Error {}
+type StopContext = {
+  operations: readonly Operation[] | undefined;
+  warn: (message: string) => void;
+};
 const RECHECK_TIMEOUT_MS = 3500;
 const RECHECK_UNAVAILABLE = {
   decision: "allow",
@@ -279,7 +284,7 @@ function createCliRunner(
     },
   });
   return async (args: string[], remainingMs = timeoutMs): Promise<Run> => {
-    if (remainingMs <= 0) throw new Error("Issue command timed out");
+    if (remainingMs <= 0) throw new RecheckTimeout("Issue command timed out");
     const run = await port.run(
       { kind: "resolved", path: process.execPath },
       [cli, ...args, "--json"],
@@ -291,7 +296,8 @@ function createCliRunner(
         ...(signal ? { signal } : {}),
       },
     );
-    if (run.truncated || run.timedOut) throw new Error("Issue command failed");
+    if (run.timedOut) throw new RecheckTimeout("Issue command timed out");
+    if (run.truncated) throw new Error("Issue command failed");
     return run;
   };
 }
@@ -890,6 +896,8 @@ export type StopReader = (
   touchedIds: readonly string[],
   signal?: AbortSignal,
   connection?: string,
+  catalog?: readonly Operation[],
+  deadline?: number,
 ) => Promise<Matched | StopCatalog>;
 
 export async function readIssueForMatch(
@@ -928,11 +936,12 @@ async function readMatchedDecisions(
   touchedIds: readonly string[],
   signal?: AbortSignal,
   connection?: string,
+  catalog?: readonly Operation[],
+  deadline = Date.now() + RECHECK_TIMEOUT_MS,
 ): Promise<Matched | StopCatalog> {
-  const deadline = Date.now() + RECHECK_TIMEOUT_MS;
   const run = createCliRunner(target, session, RECHECK_TIMEOUT_MS, signal);
   const command = (args: string[]) => run(args, deadline - Date.now());
-  const operations = await readOperations(command);
+  const operations = catalog ?? (await readOperations(command));
   if (!operations.some((e) => e.blockId === "forge/memory")) return [];
   const decisionListOp = findOp(operations, "forge/memory", "decision.list");
   if (!decisionListOp) return [];
@@ -959,7 +968,12 @@ export async function recheckStop(
   reader: StopReader = readMatchedDecisions,
   signal?: AbortSignal,
   now: () => number = Date.now,
+  context?: StopContext,
 ): Promise<object> {
+  function unavailable(reason: string) {
+    context?.warn(reason);
+    return RECHECK_UNAVAILABLE;
+  }
   const message = pending(root, device, input);
   if (message) return { decision: "block", message };
   const at = stateProject(root, input);
@@ -979,12 +993,23 @@ export async function recheckStop(
       touchedIds,
       signal,
       connection,
+      at.target === root ? context?.operations : undefined,
+      deadline,
     );
-    if (!unchanged()) return RECHECK_UNAVAILABLE;
-  } catch {
-    return RECHECK_UNAVAILABLE;
+    if (!unchanged())
+      return unavailable(
+        "Project connection changed during the obligation recheck.",
+      );
+  } catch (error) {
+    return unavailable(
+      signal?.aborted
+        ? "Obligation recheck cancelled."
+        : error instanceof RecheckTimeout || now() >= deadline
+          ? "Obligation recheck timed out."
+          : "Could not read project obligations.",
+    );
   }
-  if (now() >= deadline) return RECHECK_UNAVAILABLE;
+  if (now() >= deadline) return unavailable("Obligation recheck timed out.");
   const { matched, operations } =
     "matched" in result ? result : { matched: result, operations: [] };
   const { messages, keys } = collectStopFindings(matched, baseline, operations);
@@ -1008,8 +1033,16 @@ export function stopHook(
   root: string,
   device: string,
   input: HookInput,
-  _approve?: unknown,
   signal?: AbortSignal,
+  context?: StopContext,
 ): Promise<object> {
-  return recheckStop(root, device, input, readMatchedDecisions, signal);
+  return recheckStop(
+    root,
+    device,
+    input,
+    readMatchedDecisions,
+    signal,
+    Date.now,
+    context,
+  );
 }

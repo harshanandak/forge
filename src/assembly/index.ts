@@ -4528,6 +4528,7 @@ async function assemble(
                   stateRoot,
                   manifestRoot,
                   deviceRoot,
+                  candidates: current.candidates,
                   noteUpgrade,
                   openBlockTrust: async () => {
                     await openBlockTrust();

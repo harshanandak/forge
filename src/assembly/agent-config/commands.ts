@@ -1918,7 +1918,30 @@ const handler =
 
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["hook.post-tool-use", handler(postToolUse)],
-  ["hook.stop", handler(stopHook)],
+  [
+    "hook.stop",
+    (request, target, paths, signal) => {
+      const warnings: { code: string; message: string }[] = [];
+      return handler(
+        (root, device, input) =>
+          stopHook(root, device, input, signal, {
+            operations: paths.candidates?.filter(
+              (c) =>
+                c.admitted &&
+                (c.declaration.callers?.includes(request.caller) ??
+                  request.caller === "human"),
+            ),
+            warn: (message) =>
+              warnings.push({
+                code: "UNAVAILABLE",
+                message,
+              }),
+          }),
+        undefined,
+        (result) => ({ result, warnings }),
+      )(request, target, paths, signal);
+    },
+  ],
   ["hook.session-start", handler(sessionStart)],
   [
     "hook.pre-tool-use",
