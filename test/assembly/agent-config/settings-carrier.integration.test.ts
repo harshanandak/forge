@@ -2069,3 +2069,47 @@ for (const secretAt of [-1, 0, 2500]) {
     },
   );
 }
+
+function settingsOffer() {
+  const w = makeWorld();
+  w.enableSettings();
+  const handle = answerSettingsBundle(w.deskDevice);
+  const peer = {
+    nodeId: "laptop",
+    role: "worker" as const,
+    publicKey: w.untrusted.publicKey,
+  };
+  const signal = new AbortController().signal;
+  const ask = async (request = encodeSettingsRequest()) =>
+    decodeSettingsReply(await handle(request, peer, signal));
+  return { w, ask };
+}
+
+test("settings offer survives a temporarily unavailable folder", async () => {
+  const { w, ask } = settingsOffer();
+  try {
+    const first = await ask();
+    if (!first || !("piece" in first)) throw new Error("missing bundle");
+    const resume = encodeSettingsRequest(
+      undefined,
+      1,
+      first.commit,
+      first.digest,
+    );
+    const create = processes.createProcessPort;
+    const spy = spyOn(processes, "createProcessPort").mockImplementation(
+      (options) => ({
+        ...create(options),
+        run: () => Promise.reject(new Error("Git unavailable")),
+      }),
+    );
+    try {
+      expect(await ask(resume)).toEqual({ error: "not-full" });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await ask(resume)).toMatchObject({ piece: first.piece.subarray(1) });
+  } finally {
+    w.cleanup();
+  }
+}, 30_000);

@@ -290,8 +290,9 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     const req = decodeRequest(request);
     if (!req) return err("invalid");
     const base = gitRunner(dir, 30_000, signal, true);
-    if ((await settingsLocation(base)) !== "root")
-      return (cached.clear(), err("not-full"));
+    const location = await settingsLocation(base);
+    if (location === "unavailable") return err("not-full");
+    if (location === "nested") return (cached.clear(), err("not-full"));
     const f = await base
       .run("filters", [
         "config",
