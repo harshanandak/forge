@@ -271,8 +271,8 @@ function readSettings(root: string, file: string) {
   );
 }
 const guardFile = "mesh-guard.json";
-type Snapshot = ReturnType<typeof snapshot>;
-function snapshot(root: string, path: string) {
+type Snapshot = { dev: bigint; ino: bigint; ctimeNs: bigint; digest: string };
+function snapshot(root: string, path: string): Snapshot {
   const held = pathInfo(path);
   if (!held?.isFile() || held.nlink !== 1n)
     refuse("INPUT_CONFLICT", guardFile + " is not a regular file.");
