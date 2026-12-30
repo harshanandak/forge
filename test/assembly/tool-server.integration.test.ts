@@ -591,7 +591,7 @@ test("a timed out start_process call names list_sessions", async () => {
   }
 });
 
-async function waitForPids(file: string) {
+async function waitForPids(file: string, processState?: { exit?: string }) {
   for (let i = 0; i < 100; i++) {
     try {
       const pids = readFileSync(file, "utf8")
@@ -600,11 +600,15 @@ async function waitForPids(file: string) {
         .filter(Boolean)
         .map(Number);
       if (pids.length) return pids;
-    } catch {
-      await Bun.sleep(20);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
+    if (processState?.exit) throw new Error(processState.exit);
+    await Bun.sleep(20);
   }
-  throw new Error("fixture did not record a pid");
+  throw new Error(
+    processState?.exit ?? "fixture did not record a pid within 2 seconds",
+  );
 }
 
 test("slow start returns still starting and the second call reuses the same process", async () => {
@@ -962,12 +966,24 @@ function holdStartup(adapter?: typeof port) {
 
 function failingPort(hold = false) {
   const failure = new ProcessSpawnError("TREE_KILL_FAILED", "still running");
-  const state = { starts: 0, failure };
+  const state: { starts: number; failure: ProcessSpawnError; exit?: string } = {
+    starts: 0,
+    failure,
+  };
   const fakePort: typeof port = {
     ...port,
-    async run(...args) {
+    async run(program, args, options) {
       state.starts++;
-      await port.run(...args);
+      try {
+        const result = await port.run(program, args, {
+          ...options,
+          maxOutputBytes: 4096,
+        });
+        state.exit = `fixture exited before recording a pid (code ${result.exitCode}, signal ${result.signal}): ${result.stderr}`;
+      } catch (error) {
+        state.exit = `fixture failed before recording a pid: ${String(error)}`;
+        throw error;
+      }
       throw failure;
     },
   };
@@ -1034,7 +1050,7 @@ test("tree kill failure during startup rejects shutdown and refuses a restart", 
   try {
     d.access(true);
     const pending = d.ask("count");
-    await waitForPids(pidFile);
+    await waitForPids(pidFile, state);
     d.access(false);
     const reply = await pending;
     expect(reply.error).toMatch(/may still be running/i);
@@ -1059,7 +1075,7 @@ test("tree kill failure on startup timeout warns the caller and refuses a restar
   try {
     d.access(true);
     const pending = d.ask("count");
-    await waitForPids(pidFile);
+    await waitForPids(pidFile, state);
     await fire!();
     const reply = await pending;
     expect(reply.error).toMatch(/may still be running/i);
