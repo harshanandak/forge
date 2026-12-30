@@ -18,6 +18,9 @@ Wait for **Forge ready**. Forge checks health and project access on
 or finish interrupted setup. Use `--port` to change ports. Set `--host`
 to one address of this device. Use `forge serve start` to listen on all addresses.
 
+Stop the running server before switching Forge builds on the host.
+Older builds take only a shared lock, so both builds could serve the same home at once.
+
 Keep `admin.token` inside the home private and outside version control.
 Keep a private copy of `admin.token` separate from your backup.
 On Windows, only your account may access the folder and file. On Unix,
