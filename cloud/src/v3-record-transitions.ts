@@ -31,6 +31,9 @@ import {
   decisionEvent,
   noteEffect,
   noteEvent,
+  forgetEffect,
+  forgetEvent,
+  memorySlotValid,
   sharedNoteMatches,
   type MemoryWrite,
   type NoteValue,
@@ -947,6 +950,44 @@ export function verifyRecordFrame(
     if (
       canonicalJson(frame.events) !== canonicalJson(effect.events) ||
       (!resultMatches(frame.outcome, effect.result) && !noteMatches())
+    )
+      throw refuse();
+    return {
+      floor,
+      changes,
+      comments,
+      memory: effect.writes,
+      result: effect.result,
+    };
+  }
+
+  if (frame.operation === "memory.propose-forget") {
+    if (frame.outcome?.status !== "ok") {
+      if (frame.changes !== undefined || frame.events.length !== 0)
+        throw refuse();
+      return { floor, changes, comments, result: undefined };
+    }
+    if (
+      !frame.outcome ||
+      frame.changes !== undefined ||
+      frame.events.length !== 1
+    )
+      throw refuse();
+    const [written] = frame.events;
+    if (!isObject(written)) throw refuse();
+    const parsed = forgetEvent(written);
+    if (parsed === undefined) throw refuse();
+    const existing = load("memory", parsed.id);
+    if (existing !== undefined && !memorySlotValid(parsed.id, existing))
+      throw refuse();
+    const effect = forgetEffect({
+      ...parsed,
+      time: frame.time,
+      existing: existing as NoteValue | undefined,
+    });
+    if (
+      canonicalJson(frame.events) !== canonicalJson(effect.events) ||
+      !resultMatches(frame.outcome, effect.result)
     )
       throw refuse();
     return {

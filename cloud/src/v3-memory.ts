@@ -765,3 +765,100 @@ export function decisionOutcomeValid(result: unknown): boolean {
     stamp(result.updatedAt)
   );
 }
+
+export interface ForgetInput {
+  readonly id: string;
+  readonly withdraw: boolean;
+}
+
+export function forgetEffect({
+  id,
+  withdraw,
+  time,
+  existing,
+}: ForgetInput & {
+  readonly time: number;
+  readonly existing: NoteValue | undefined;
+}) {
+  const number = Number(id.slice("note-".length));
+  const events = [{ key: `forget:${number}`, id, withdraw }];
+  if (existing === undefined)
+    return {
+      events,
+      writes: [] satisfies MemoryWrite[],
+      result: { status: "not_found" as const, id },
+    };
+  const marked = existing.proposedForget === true;
+  if (marked !== withdraw)
+    return {
+      events,
+      writes: [] satisfies MemoryWrite[],
+      result: {
+        status: withdraw
+          ? ("not_proposed" as const)
+          : ("already_proposed" as const),
+        id,
+        note: existing,
+      },
+    };
+  const { proposedForget: _proposal, ...kept } = existing;
+  const note: NoteValue = {
+    ...kept,
+    ...(withdraw ? {} : { proposedForget: true as const }),
+    updatedAt: new Date(time).toJSON(),
+  };
+  return {
+    events,
+    writes: [{ key: id, value: note }] satisfies MemoryWrite[],
+    result: {
+      status: withdraw ? ("withdrawn" as const) : ("proposed" as const),
+      id,
+      note,
+    },
+  };
+}
+
+export function forgetEvent(event: Record<string, unknown>):
+  | {
+      readonly id: string;
+      readonly withdraw: boolean;
+    }
+  | undefined {
+  if (Object.keys(event).sort().join() !== "id,key,withdraw") return undefined;
+  const match =
+    typeof event.key === "string"
+      ? /^forget:([1-9]\d*)$/.exec(event.key)
+      : null;
+  if (match === null) return undefined;
+  const number = Number(match[1]);
+  if (
+    !Number.isSafeInteger(number) ||
+    event.id !== `note-${number}` ||
+    typeof event.withdraw !== "boolean"
+  )
+    return undefined;
+  return { id: `note-${number}`, withdraw: event.withdraw };
+}
+
+export function forgetOutcomeValid(result: unknown): boolean {
+  if (!isObject(result)) return false;
+  const status = result.status;
+  if (
+    status !== "proposed" &&
+    status !== "already_proposed" &&
+    status !== "withdrawn" &&
+    status !== "not_proposed" &&
+    status !== "not_found"
+  )
+    return false;
+  if (typeof result.id !== "string" || !/^note-[1-9]\d*$/.test(result.id))
+    return false;
+  const keys = Object.keys(result).sort().join();
+  if (status === "not_found") return keys === "id,status";
+  if (keys !== "id,note,status" || !isObject(result.note)) return false;
+  if (!memorySlotValid(result.id, result.note)) return false;
+  const marked = result.note.proposedForget === true;
+  return status === "proposed" || status === "already_proposed"
+    ? marked
+    : !marked;
+}

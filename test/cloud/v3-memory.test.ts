@@ -323,13 +323,39 @@ test("a tampered memory frame is refused after restart", async () => {
   ]).toEqual([503, "UNAVAILABLE"]);
 }, 30_000);
 
-test("forge-portable/6 export and restore retain note content", async () => {
+test("portable memory survives legacy receipts", async () => {
   const source = await open();
   using _source = source.f.db;
-  expect(
-    (await source.run(addNote("add-portable", { text: "Portable mark" })))
-      .status,
-  ).toBe(200);
+  const older =
+    "Owner 2026-10-24: always use the fast service tier for Sol, Terra and Codex delegates; speed matters more than usage right now.";
+  const first = await source.run(addNote("add-portable", { text: older }));
+  expect(first.status).toBe(200);
+  const call = addNote("second-portable", { text: "Frame placeholder" });
+  const second = await source.run(call);
+  expect(second.status).toBe(200);
+  const row = source.f.db
+    .query<{ body: string }, []>(
+      "SELECT body FROM cloud_v3_commits ORDER BY sequence DESC LIMIT 1",
+    )
+    .get()!;
+  const frame = JSON.parse(row.body);
+  {
+    const { revision: _revision, ...note } = result(first);
+    frame.operation = "memory.propose-forget";
+    frame.events = [{ key: "forget:1", id: "note-1", withdraw: false }];
+    frame.outcome.result = {
+      status: "proposed",
+      id: "note-1",
+      note: { ...note, proposedForget: true },
+    };
+    const body = canonicalJson(frame);
+    source.f.db.run(
+      "UPDATE cloud_v3_commits SET body=?, mac=? WHERE sequence=?",
+      [body, source.f.sign(frame.sequence, body), frame.sequence],
+    );
+  }
+  source.f.restart(true);
+  expect((await source.run(showNote("read-old", "note-1"))).status).toBe(200);
   let more = true;
   while (more) {
     const reply = await source.f.send(`${probe}/checkpoint`, {});
@@ -372,8 +398,23 @@ test("forge-portable/6 export and restore retain note content", async () => {
   expect(shown.status).toBe(200);
   expect((shown.body as Json).result).toMatchObject({
     id: "note-1",
-    text: "Portable mark",
+    text: older,
+    proposedForget: true,
   });
+  expect(
+    (await source.run(addNote("after-checkpoint", { text: "New write" })))
+      .status,
+  ).toBe(200);
+  expect(
+    (
+      await source.run({
+        ...call,
+        requestId: "new-forget",
+        op: "memory.propose-forget",
+        input: { id: "note-1" },
+      })
+    ).status,
+  ).not.toBe(200);
 }, 30_000);
 
 test("decision.list pages by response bytes and continues with next", () => {
