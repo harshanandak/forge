@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
+import {
+  homeUnreachable,
+  liveClaimUnavailable,
+} from "../contract/home-errors.ts";
 import { closestNames, SchemaRegistry } from "../contract/schema.ts";
 import { inputError } from "../contract/input-error.ts";
 import {
@@ -614,12 +618,13 @@ async function dispatchRaw(
       options.cacheReplies === true ? { cacheReplies: true } : undefined,
     );
     if (
-      held.leaseMissing &&
+      (held.leaseMissing || held.offline) &&
       !result.ok &&
       result.error.code === "CONTEXT_MISSING" &&
       result.error.missing?.length === 1 &&
       result.error.missing[0] === "leaseGeneration"
     ) {
+      if (held.offline) return { ...result, error: liveClaimUnavailable };
       const id = String(record(call.input)?.id);
       const acquire = acquireById(catalog, op);
       return {
@@ -764,6 +769,7 @@ async function heldContext(
 ): Promise<{
   readonly context: AmbientContext;
   readonly leaseMissing?: boolean;
+  readonly offline?: boolean;
 }> {
   const context = options.context ?? {};
   const id = record(input)?.id;
@@ -781,7 +787,10 @@ async function heldContext(
       ? failure(foregroundRequired.code, foregroundRequired.message)
       : catalog.invoke(request, options.signal);
   const show = `${op.split(".")[0] ?? ""}.show`;
-  // A failed hidden lookup (thrown or rejected) must not replace the write's own result or leak its diagnostics.
+  const offline = (result: ResultEnvelope) =>
+    !result.ok &&
+    result.error.code === homeUnreachable.code &&
+    result.error.message === homeUnreachable.message;
   let shown: ResultEnvelope | undefined;
   try {
     const request = {
@@ -799,6 +808,7 @@ async function heldContext(
     } as const;
     shown = await lookup(request);
     if (!shown.ok) {
+      if (offline(shown)) return { context, offline: true };
       const acquire = acquireById(catalog, op);
       const source = `${acquire?.op.split(".")[0]}.show`;
       if (!acquire || source === show) return { context };
@@ -808,6 +818,7 @@ async function heldContext(
         op: source,
         input: { id },
       });
+      if (offline(subject)) return { context, offline: true };
       return subject.ok && !record(subject.result)?.lease
         ? { context, leaseMissing: true }
         : { context };

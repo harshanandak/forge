@@ -139,7 +139,11 @@ export const INTERNAL_UNAVAILABLE = "The Forge cloud had an internal error.";
 // The failures this adapter made itself. A ForgeFailure from anywhere else, such as the transport
 // or its stream, is not passed on: its text could hold the bearer token.
 const own = new WeakSet<ForgeFailure>();
-const connectionFailures = new WeakSet<ForgeFailure>();
+const connectionFailures = new WeakMap<ForgeFailure, "refused" | "unknown">();
+export const cloudConnectionFailure = (
+  error: unknown,
+): "refused" | "unknown" | undefined =>
+  error instanceof ForgeFailure ? connectionFailures.get(error) : undefined;
 export const isCloudConnectionFailure = (error: unknown): boolean =>
   error instanceof ForgeFailure && connectionFailures.has(error);
 const mine = (failure: ForgeFailure): ForgeFailure => (
@@ -425,6 +429,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
     );
     const signal =
       caller === undefined ? deadline : AbortSignal.any([caller, deadline]);
+    let received = false;
     let onAbort: () => void = () => undefined;
     const stop = new Promise<never>((_, reject) => {
       onAbort = () => reject(new Error("aborted"));
@@ -452,6 +457,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         () => undefined,
       );
       const response = await Promise.race([pending, stop]);
+      received = true;
       if (response.status >= 300 && response.status < 400) {
         void response.body?.cancel().catch(() => undefined);
         throw unavailable("a redirect was refused");
@@ -506,7 +512,14 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         deadline.aborted ? "the request timed out" : "the request failed",
         retry,
       );
-      connectionFailures.add(failure);
+      connectionFailures.set(
+        failure,
+        !received &&
+          (object(error)?.code === "ECONNREFUSED" ||
+            object(object(error)?.cause)?.code === "ECONNREFUSED")
+          ? "refused"
+          : "unknown",
+      );
       throw failure;
     } finally {
       signal.removeEventListener("abort", onAbort);
