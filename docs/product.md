@@ -330,14 +330,17 @@ Run the foreground Forge serve commands when the serve block is enabled. Use ser
 - `forge/serve` / `serve.backup` · CLI `forge serve backup` · MCP human-only
 - `forge/serve` / `serve.device-approve` · CLI `forge serve device approve` · MCP human-only
 - `forge/serve` / `serve.device-deny` · CLI `forge serve device deny` · MCP human-only
+- `forge/serve` / `serve.device-list` · CLI `forge serve device list` · MCP human-only
 - `forge/serve` / `serve.device-mint` · CLI `forge serve device mint` · MCP human-only
 - `forge/serve` / `serve.device-requests` · CLI `forge serve device requests` · MCP human-only
 - `forge/serve` / `serve.device-revoke` · CLI `forge serve device revoke` · MCP human-only
 - `forge/serve` / `serve.init` · CLI `forge serve init` · MCP human-only
 - `forge/serve` / `serve.register` · CLI `forge serve register` · MCP human-only
 - `forge/serve` / `serve.restore` · CLI `forge serve restore` · MCP human-only
-- `forge/serve` / `serve.up` · CLI `forge serve up` · MCP human-only
 - `forge/serve` / `serve.start` · CLI `forge serve start` · MCP human-only
+- `forge/serve` / `serve.status` · CLI `forge serve status` · MCP human-only
+- `forge/serve` / `serve.stop` · CLI `forge serve stop` · MCP human-only
+- `forge/serve` / `serve.up` · CLI `forge serve up` · MCP human-only
 
 ### Local store export
 

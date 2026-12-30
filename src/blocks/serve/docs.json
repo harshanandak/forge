@@ -121,9 +121,31 @@
         }
       ]
     },
+    "serve.status": {
+      "title": "Show local home status",
+      "summary": "Show the address, projects, start time and build without a token.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "home"
+          }
+        }
+      ]
+    },
+    "serve.stop": {
+      "title": "Stop the local home",
+      "summary": "Drain requests, checkpoint projects and wait for the local server to exit.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "home"
+          }
+        }
+      ]
+    },
     "serve.up": {
       "title": "Set up and start Forge serve",
-      "summary": "Create or resume a home, verify project access and serve until interrupted. Only the owner can run this command.",
+      "summary": "Create or resume a home, verify project access and serve until interrupted. Use --background to keep running after the terminal closes. Only the owner can run this command.",
       "examples": [
         {
           "input": {

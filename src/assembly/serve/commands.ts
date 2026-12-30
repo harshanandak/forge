@@ -1,4 +1,11 @@
 import {
+  background,
+  child,
+  control,
+  serveUntilStopped,
+  startupFailure,
+} from "./background.ts";
+import {
   inspect,
   readPrivateText,
   writePrivateTextAtomic,
@@ -645,7 +652,7 @@ function requireServeHomeContents(entries: readonly string[]): void {
 }
 
 const handler =
-  (execute: Execute, existingOnly = false): ForegroundHandler =>
+  (execute?: Execute, existingOnly = false): ForegroundHandler =>
   async ({ op, input, context, dryRun }, target, _paths, signal) => {
     const bound = bindContext(target.declaration, context);
     if (!bound.ok) throw new ForgeFailure(bound.error);
@@ -657,6 +664,14 @@ const handler =
       refuse("INPUT_INVALID", "Invalid serve arguments.");
     const args = input as Record<string, unknown>;
     const dataDir = serveDataDir(args);
+    if (!execute)
+      return {
+        ok: true,
+        op,
+        status: "OK",
+        result: await control(dataDir, op === "serve.stop"),
+        warnings: [],
+      };
     const readOnly = target.declaration.effects.length === 0;
     const registryExists = () => pathExists(join(dataDir, "serve-meta.sqlite"));
     if (
@@ -882,7 +897,18 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       let failed = false;
       try {
         const ready = await verify?.(address);
-        await waitForServeStop(signal, ready);
+        const { host, port } = address;
+        await serveUntilStopped(
+          meta.dataDir,
+          "http://" +
+            (host.includes(":") ? "[" + host + "]" : host) +
+            ":" +
+            port,
+          meta.registry.projects().map((p) => p.projectId),
+          ready,
+          (s) => waitForServeStop(s, child ? undefined : ready),
+          signal,
+        );
       } catch (error) {
         failed = true;
         failure = error;
@@ -967,6 +993,8 @@ function serverOperations({
   start: Start;
 }): [string, ForegroundHandler][] {
   return [
+    ["serve.status", handler()],
+    ["serve.stop", handler()],
     ["serve.start", handler((meta, args, signal) => start(meta, args, signal))],
     ["serve.up", (...call) => up(start, ...call)],
   ];
@@ -1003,6 +1031,17 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
   if (typeof args.host === "string" && !exactAddress(args.host))
     refuse("INPUT_INVALID", addressHelp);
   const project = requireProjectName(stringArg(args, "project"));
+  if (args.background === true && !child && !call[0].dryRun) {
+    if (validateWithSchema(call[1].inputSchema, args, "redacted").length)
+      refuse("INPUT_INVALID", "Check forge serve up --help.");
+    return {
+      ok: true as const,
+      op: call[0].op,
+      status: "OK" as const,
+      result: await background(serveDataDir(args)),
+      warnings: [],
+    };
+  }
   let step = "open home";
   let resumeProject: string | undefined;
   let done = "nothing";
@@ -1159,6 +1198,7 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
         );
       })
       .join(" ");
+    startupFailure(`Failed at ${step}. ${reason} Retry forge serve up.`);
     refuse(
       "UNAVAILABLE",
       `Failed at ${step}. Completed: ${done}. ${reason} Retry: forge serve up ${flags}`,
