@@ -568,3 +568,18 @@ test(
     expect((await b.exported()).notes).toEqual([]);
   },
 );
+
+test(
+  "waiting backup reports the edit skipped with its existing base",
+  { timeout },
+  async () => {
+    const b = fixture(targetId);
+    await b.add("orchard", "project");
+    const result = (await b.call("memory.restore", await waitingBackup())) as {
+      notice?: string;
+    };
+    expect(result).toMatchObject({ added: 0, skipped: 1 });
+    expect(result.notice).toContain(id);
+    expect((await b.exported()).notes).toHaveLength(1);
+  },
+);

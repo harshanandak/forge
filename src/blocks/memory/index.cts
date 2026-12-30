@@ -5055,6 +5055,7 @@ module.exports = {
         entries.push({ key: restoreKey, value: origin, expectRevision: 0 });
       }
       const queued = new Set<string>();
+      const skippedEdits: string[] = [];
       const restoredTargets = new Map<string, boolean>();
       const pendingWaits = new Map<number, Set<number>>();
       const relinked = (links: readonly string[], owner: number) =>
@@ -5112,6 +5113,7 @@ module.exports = {
           const old = existing.value as NoteValue;
           if (old.deleted !== true && old.text === note.text.text) {
             skipped += 1;
+            if (note.proposal) skippedEdits.push(id);
             const verified = restoredFrom(old, restoreId, sourceId);
             restoredTargets.set(sourceId, !paged || verified);
           } else conflicts.push(id);
@@ -5415,16 +5417,21 @@ module.exports = {
           expectRevision: counter.revision,
         });
       if (entries.length > 0) state.putMany(entries, { readSet: read });
+      const notices: string[] = [];
+      if (restoredEvidence)
+        notices.push(
+          `${restoredEvidence} owner-tagged note${restoredEvidence === 1 ? "" : "s"} restored as evidence.`,
+        );
+      if (skippedEdits.length)
+        notices.push(
+          `Waiting edits not imported for existing notes (${skippedEdits.length}): ${skippedEdits.slice(0, 5).join(", ")}${skippedEdits.length > 5 ? " and more" : ""}.`,
+        );
       return {
         added,
         skipped,
         conflicts,
         ...(paged ? { restoreId } : {}),
-        ...(restoredEvidence === 0
-          ? {}
-          : {
-              notice: `${restoredEvidence} owner-tagged note${restoredEvidence === 1 ? "" : "s"} restored as evidence.`,
-            }),
+        ...(notices.length ? { notice: notices.join(" ") } : {}),
       };
     });
   },
