@@ -713,6 +713,7 @@ export function readPrivateText(
   onOpened?: (opened: BigIntStats) => void,
   strictUtf8 = false,
   allowReplaced = false,
+  directoryPolicy: "strict" | "allow-setgid-sticky" = "strict",
 ): string {
   const posix = process.platform !== "win32";
   const uid = process.geteuid?.();
@@ -722,7 +723,7 @@ export function readPrivateText(
       uid === undefined ||
       !parent.isDirectory() ||
       parent.uid !== uid ||
-      (parent.mode & 0o7777) !== 0o700
+      (parent.mode & (directoryPolicy === "strict" ? 0o7777 : 0o4777)) !== 0o700
     )
       throw privateFileRefused();
   }

@@ -109,7 +109,7 @@ function isLockBusy(error: unknown): boolean {
 
 async function acquireServeLock(
   dataDir: string,
-  mode: "shared" | "exclusive",
+  mode: "shared" | "exclusive" | "reserved",
 ): Promise<ServeLockHandle> {
   ensurePrivateDirectory(dataDir);
   try {
@@ -123,6 +123,13 @@ async function acquireServeLock(
     }
   } catch (error) {
     if (!isLockBusy(error)) throw error;
+    if (mode === "reserved") {
+      (await acquireServeSharedLock(dataDir)).release();
+      throw fail(
+        "INPUT_CONFLICT",
+        "This home is already starting or running in another process. Stop that process before starting this home again.",
+      );
+    }
     throw fail(
       "INPUT_CONFLICT",
       mode === "exclusive"
@@ -130,6 +137,10 @@ async function acquireServeLock(
         : "Serve data directory is in use by a backup or restore; try again after it finishes",
     );
   }
+}
+
+export function acquireServeUpLock(dataDir: string): Promise<ServeLockHandle> {
+  return acquireServeLock(dataDir, "reserved");
 }
 
 export function acquireServeSharedLock(

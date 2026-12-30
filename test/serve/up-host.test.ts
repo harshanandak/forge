@@ -1,5 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -135,11 +136,14 @@ for (const name of [
     mkdirSync(data, { mode: 0o700 });
     writeFileSync(join(data, name), "hello");
     const original = Object.getOwnPropertyDescriptor(process, "platform");
+    const uid = Object.getOwnPropertyDescriptor(process, "geteuid");
     Object.defineProperty(process, "platform", {
       value: "linux",
       configurable: true,
     });
     try {
+      Reflect.deleteProperty(process, "geteuid");
+      expect(process.geteuid).toBeUndefined();
       const failure = await invokeUp(data, "127.0.0.1").then(
         () => undefined,
         (error: unknown) => error,
@@ -149,6 +153,7 @@ for (const name of [
       expect(err.code).toBe("UNAVAILABLE");
       expect(err.message).toContain("not empty");
     } finally {
+      if (uid) Object.defineProperty(process, "geteuid", uid);
       if (original) Object.defineProperty(process, "platform", original);
       rmSync(root, { recursive: true, force: true });
     }
@@ -171,6 +176,33 @@ test("a simultaneous start in the same process for the same home reports the pen
     rmSync(root, { recursive: true, force: true });
   }
 }, 30000);
+
+for (const folder of ["data", "with space", "Pat's home"])
+  test.skipIf(process.platform === "win32")(
+    `home refusal hides the path for a readable empty ${folder} folder`,
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "forge-serve-up-empty-"));
+      const data = join(root, folder);
+      try {
+        mkdirSync(data);
+        chmodSync(data, 0o755);
+        const failure = await invokeUp(data, "127.0.0.1").then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        expect(failure).toBeInstanceOf(ForgeFailure);
+        const err = (failure as ForgeFailure).error;
+        expect(err.code).toBe("UNAVAILABLE");
+        expect(err.message).toContain(
+          "Other accounts can read the names in this empty folder. Restrict access before starting: run chmod 700 on it.",
+        );
+        expect(err.message).not.toContain(data);
+        expect(err.message).not.toContain(root);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
 for (const kind of ["file", "lost+found"] as const)
   test(

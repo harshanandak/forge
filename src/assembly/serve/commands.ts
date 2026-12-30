@@ -48,6 +48,7 @@ import { SYNC_WS_MAX_PAYLOAD } from "../../serve/sync.ts";
 import { createServeServer } from "../../serve/server.ts";
 import {
   acquireServeSharedLock,
+  acquireServeUpLock,
   backupServeData,
   restoreServeData,
   type OpenServeDatabase,
@@ -580,9 +581,41 @@ function requireServeHomeFolder(dataDir: string): void {
   if (!folder) return;
   if (!folder.isDirectory() || folder.isSymbolicLink())
     refuse("UNAVAILABLE", homeFailure("link"));
-  requireServeHomeContents(dataDir);
-  if (process.platform !== "win32" && folder.uid !== BigInt(process.geteuid!()))
-    refuse("UNAVAILABLE", homeFailure("owner"));
+  const requireOwner = () => {
+    if (
+      process.platform !== "win32" &&
+      folder.uid !== BigInt(process.geteuid!())
+    )
+      refuse("UNAVAILABLE", homeFailure("owner"));
+  };
+  let entries: string[];
+  try {
+    entries = directoryEntries(dataDir);
+  } catch (error) {
+    requireOwner();
+    throw error;
+  }
+  requireServeHomeContents(entries);
+  requireOwner();
+  if (
+    process.platform === "linux" &&
+    entries.length === 0 &&
+    folder.mode & 0o4000n
+  )
+    refuse(
+      "UNAVAILABLE",
+      "This empty folder has the setuid bit set. Run chmod u-s,go=,u+rwx on it before starting.",
+    );
+  if (
+    process.platform !== "win32" &&
+    folder.mode & 0o044n &&
+    !(folder.mode & 0o022n) &&
+    entries.length === 0
+  )
+    refuse(
+      "UNAVAILABLE",
+      "Other accounts can read the names in this empty folder. Restrict access before starting: run chmod 700 on it.",
+    );
   if (process.platform !== "win32" && folder.mode & 0o022n)
     refuse(
       "UNAVAILABLE",
@@ -590,8 +623,7 @@ function requireServeHomeFolder(dataDir: string): void {
     );
 }
 
-function requireServeHomeContents(dataDir: string): void {
-  const entries = directoryEntries(dataDir);
+function requireServeHomeContents(entries: readonly string[]): void {
   if (
     entries.length === 0 ||
     entries.some((name) => {
@@ -637,7 +669,11 @@ const handler =
       requireServeHomeFolder(dataDir);
       if (process.platform === "win32") await secureServeUpHome(dataDir);
     }
-    const lock = await acquireServeSharedLock(dataDir);
+    const lock = await (
+      op === "serve.up" || op === "serve.start"
+        ? acquireServeUpLock
+        : acquireServeSharedLock
+    )(dataDir);
     let meta: OpenMeta;
     try {
       if ((readOnly || existingOnly) && !registryExists())
@@ -989,7 +1025,7 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
       if (
         !folder?.isDirectory() ||
         folder.uid !== BigInt(process.geteuid!()) ||
-        (folder.mode & 0o7777n) !== 0o700n
+        (folder.mode & 0o4777n) !== 0o700n
       ) {
         reason = homeFailure(
           !folder?.isDirectory()
@@ -1016,7 +1052,16 @@ async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
       throw new Error();
     }
     security?.file(file);
-    const token = readPrivateText(dataDir, file, 128, identity).trim();
+    const token = readPrivateText(
+      dataDir,
+      file,
+      128,
+      identity,
+      undefined,
+      false,
+      false,
+      "allow-setgid-sticky",
+    ).trim();
     if (!/^forge_admin_[A-Za-z0-9_-]{43}$/.test(token)) throw new Error();
     if (!registry.initialized) initialize(meta, token);
     if (!registry.isAdmin(token)) throw new Error();

@@ -740,7 +740,7 @@ test("serve up still accepts a restored home without admin.token", async () => {
 });
 
 test.skipIf(process.platform === "win32")(
-  "serve up still proceeds past the folder check for an empty Unix folder",
+  "serve up leaves an empty shared Unix folder untouched",
   async () => {
     const root = mkdtempSync(join(tmpdir(), "forge-serve-up-empty-unix-"));
     const data = join(root, "data");
@@ -753,8 +753,9 @@ test.skipIf(process.platform === "win32")(
       );
       expect(failure).toBeInstanceOf(ForgeFailure);
       const message = (failure as ForgeFailure).error.message;
-      expect(message).toContain("Failed at init.");
-      expect(message).not.toContain("not empty");
+      expect(message).toContain("Failed at open home.");
+      expect(message).toContain("chmod 700");
+      expect(readdirSync(data)).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

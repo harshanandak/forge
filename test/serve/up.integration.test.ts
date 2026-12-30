@@ -24,10 +24,10 @@ const cli = resolve(import.meta.dirname, "../../dist/bin/forge.js");
 const registry = new URL("../../dist/src/serve/registry.js", import.meta.url)
   .href;
 
-function fixture(nested = false) {
+function fixture(nested = false, folder = "data") {
   const root = mkdtempSync(join(tmpdir(), "forge-serve-up-"));
   const home = join(root, "home");
-  const data = join(root, nested ? "parent" : ".", "data");
+  const data = join(root, nested ? "parent" : ".", folder);
   const file = join(data, "admin.token");
   mkdirSync(join(root, ".forge"));
   writeFileSync(
@@ -44,7 +44,10 @@ function fixture(nested = false) {
     const registry = "${registry}";
     const { Registry } = await import(registry);
     const step = process.env.INTERRUPT;
-    if (step === "parallel") {
+    if (step === "foreign") {
+      const uid = process.geteuid();
+      process.geteuid = () => uid + 1;
+    } else if (step === "parallel") {
       process.umask(0);
       const { foreground } = await import(new URL("../assembly/serve/commands.js", registry));
       const up = foreground.get("serve.up");
@@ -427,7 +430,7 @@ test.skipIf(process.platform === "win32")(
     const f = fixture();
     try {
       mkdirSync(f.data);
-      chmodSync(f.data, 0o755);
+      chmodSync(f.data, 0o711);
       expect((await f.run(0).closed).code).toBe(1);
       expect(existsSync(f.file)).toBeFalse();
     } finally {
@@ -472,3 +475,117 @@ test("only the owner can read the token and wider access prevents restart", asyn
     await f.cleanup();
   }
 }, 30000);
+
+for (const mode of [0o4755, 0o4700])
+  test.skipIf(process.platform !== "linux")(
+    `up explains how to clear setuid on an empty ${mode.toString(8)} home`,
+    async () => {
+      const f = fixture();
+      try {
+        mkdirSync(f.data);
+        chmodSync(f.data, mode);
+        const result = await f.run(0).closed;
+        expect(result.code).toBe(1);
+        expect(result.output).toContain("chmod u-s,go=");
+        expect(result.output).not.toContain(f.data);
+      } finally {
+        await f.cleanup();
+      }
+    },
+    30000,
+  );
+
+for (const mode of [0o2700, 0o1700, 0o4700])
+  test.skipIf(process.platform !== "linux")(
+    `up checks private home mode ${mode.toString(8)}`,
+    async () => {
+      const f = fixture();
+      try {
+        if (mode === 0o2700) chmodSync(f.root, mode);
+        else {
+          mkdirSync(f.data);
+          chmodSync(f.data, mode);
+        }
+        const server = f.run(0);
+        if (mode === 0o4700) expect((await server.closed).code).toBe(1);
+        else {
+          await server.wait();
+          await server.stop();
+        }
+        expect(statSync(f.data).mode & 0o7777).toBe(mode);
+      } finally {
+        await f.cleanup();
+      }
+    },
+    30000,
+  );
+test("another process cannot start the same home on a different port", async () => {
+  const f = fixture();
+  try {
+    const server = f.run(0);
+    await server.wait();
+    const other = f.run(0);
+    await other.wait().then(
+      () => other.stop(),
+      () => undefined,
+    );
+    await server.stop();
+    const result = await other.closed;
+    expect(result.output).toContain(
+      "This home is already starting or running in another process. Stop that process before starting this home again.",
+    );
+    expect(result.code).toBe(1);
+  } finally {
+    await f.cleanup();
+  }
+}, 30000);
+
+for (const folder of ["data", "with space", "Pat's home"])
+  for (const mode of [0o755, 0o750])
+    test.skipIf(process.platform === "win32")(
+      `up explains an empty readable ${mode.toString(8)} home named ${folder} without its path`,
+      async () => {
+        const f = fixture(false, folder);
+        try {
+          mkdirSync(f.data);
+          chmodSync(f.data, mode);
+          const result = await f.run(0).closed;
+          expect(result.code).toBe(1);
+          expect(result.output).toContain(
+            "Other accounts can read the names in this empty folder. Restrict access before starting: run chmod 700 on it.",
+          );
+          expect(result.output).not.toContain(f.data);
+          expect(result.output).not.toContain(f.root);
+          expect(readdirSync(f.data)).toEqual([]);
+        } finally {
+          await f.cleanup();
+        }
+      },
+      30000,
+    );
+
+for (const [mode, foreign, reason] of [
+  [0o100, true, "not owned by you"],
+  [0o700, true, "not empty"],
+  [0o770, false, "not empty"],
+] as const)
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    `up explains ${reason} for unrelated files in mode ${mode.toString(8)}`,
+    async () => {
+      const f = fixture();
+      try {
+        mkdirSync(f.data);
+        writeFileSync(join(f.data, "notes"), "original");
+        chmodSync(f.data, mode);
+        const result = await f.run(0, "proj", foreign ? "foreign" : "").closed;
+        expect(result.code).toBe(1);
+        expect(result.output).toContain(reason);
+        chmodSync(f.data, 0o700);
+        expect(readdirSync(f.data)).toEqual(["notes"]);
+      } finally {
+        chmodSync(f.data, 0o700);
+        await f.cleanup();
+      }
+    },
+    30000,
+  );
