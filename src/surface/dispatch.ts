@@ -565,6 +565,12 @@ async function dispatchRaw(
       };
     return withHint(result, hint ?? unknown.hint);
   }
+  function invocationFailure(result: FailureEnvelope) {
+    return result.error.code === "UNKNOWN_COMMAND" &&
+      result.error.hint === undefined
+      ? withHint(result, catalog.disabledBlockHint?.(op.split(".")[0]!))
+      : result;
+  }
   try {
     // Before identity resolution and any lookup: a refused op needs neither.
     if (entry?.blockId !== undefined && entry.declaredOp !== undefined)
@@ -648,7 +654,7 @@ async function dispatchRaw(
           repair: humanRepair(entry.declaredOp ?? op),
         },
       };
-    return result;
+    return result.ok ? result : invocationFailure(result);
   } catch (error) {
     if (error instanceof ForgeFailure) {
       const result = {
@@ -665,7 +671,7 @@ async function dispatchRaw(
           kind: "bug",
           message: `INTERNAL ${op}: ${result.error.message}`,
         });
-      return result;
+      return invocationFailure(result);
     }
     const result = failure(
       "INTERNAL",

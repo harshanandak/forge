@@ -89,3 +89,25 @@ export const emptyCatalog: SurfaceCatalog = {
       warnings: [],
     }),
 };
+
+export function listedCatalog(
+  source: SurfaceCatalog,
+  entries: readonly McpCandidate[],
+): Required<SurfaceCatalog> {
+  return {
+    list: () => entries,
+    invoke: source.invoke.bind(source),
+    admit: (...args) => source.admit?.(...args),
+    diagnose: (op) => source.diagnose?.(op),
+    disabledBlockHint: (noun) => source.disabledBlockHint?.(noun),
+    declaresOperation: (op) => source.declaresOperation?.(op) ?? false,
+    upgradeHint: (op) => source.upgradeHint?.(op),
+    templateHint: (...args) => source.templateHint?.(...args),
+    textLines: (...args) => source.textLines?.(...args),
+    isForegroundOnly: (op) =>
+      source.isForegroundOnly?.(op) ??
+      entries.some(
+        (entry) => entry.op === op && entry.declaration.foregroundOnly,
+      ),
+  };
+}
