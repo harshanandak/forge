@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { runHomeStart } from "./home-start.ts";
 import { runWithin } from "./bounded.ts";
 import {
   bunFreeNodeExecutable,
@@ -290,7 +291,7 @@ async function main(): Promise<void> {
     // The packed journeys read the install and mutate private copies, so files run in parallel.
     console.log("- running the packed journeys against this install");
     try {
-      await runWithin(
+      const journeys = runWithin(
         "packed journeys",
         bun,
         [
@@ -314,6 +315,12 @@ async function main(): Promise<void> {
         },
         JOURNEYS_TIMEOUT_MS,
       );
+      const results = await Promise.allSettled([
+        journeys,
+        runHomeStart(root, consumer, bun, consumerNode, env),
+      ]);
+      for (const result of results)
+        if (result.status === "rejected") throw result.reason;
     } catch (error) {
       fail((error as Error).message);
     }

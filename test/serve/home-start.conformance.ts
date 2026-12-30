@@ -325,6 +325,7 @@ try {
   worker = await startWorker({
     origin,
     config: "wrangler.tester-test.jsonc",
+    ...(process.argv[2] ? { wrangler: process.argv[2] } : {}),
     stateDir: root,
     tls: { key, cert },
     vars: {

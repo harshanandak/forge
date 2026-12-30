@@ -87,6 +87,7 @@ export const storedOf = (shown: string): string =>
 export interface WorkerOptions {
   readonly origin: string;
   readonly config: string;
+  readonly wrangler?: string;
   readonly vars: Readonly<Record<string, string>>;
   readonly stateDir: string;
   readonly logName?: string;
@@ -120,7 +121,8 @@ export async function startWorker(
   mkdirSync(options.stateDir, { recursive: true });
   const logPath = join(options.stateDir, options.logName ?? "wrangler.log");
   const log = openSync(logPath, "w");
-  const args = ["x", "wrangler", "dev", "--local", "--config", options.config];
+  const args = options.wrangler ? [options.wrangler] : ["x", "wrangler"];
+  args.push("dev", "--local", "--config", options.config);
   if (options.tls)
     args.push(
       "--local-protocol",
@@ -145,7 +147,7 @@ export async function startWorker(
       args.push("--var", `${key}:${value}`);
   }
   args.push("--persist-to", join(options.stateDir, "state"));
-  const worker = spawn("bun", args, {
+  const worker = spawn(options.wrangler ? process.execPath : "bun", args, {
     detached: process.platform !== "win32",
     stdio: ["ignore", log, log],
     windowsHide: true,
