@@ -10,6 +10,7 @@ import {
   readPrivateText,
   replaceDurable,
   removePrivateTreeNow,
+  removePrivateTextIf,
   writePrivateTextAtomic,
 } from "../../adapters/fs/durable-io.ts";
 import {
@@ -76,6 +77,10 @@ export async function serveUntilStopped(
       "Too many projects for serve.log. Use a smaller home.",
     );
   writePrivateTextAtomic(join(dir, log), record);
+  process.once("exit", () => {
+    attempt(() => removePrivateTextIf(join(dir, log), record));
+    attempt(() => removePrivateTextIf(join(dir, "serve.stop"), id));
+  });
   const controller = new AbortController();
   const timer = setInterval(() => {
     if (attempt(() => readHome(dir, "serve.stop")) === id) controller.abort();
