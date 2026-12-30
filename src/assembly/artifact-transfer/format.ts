@@ -3,7 +3,7 @@ export const ARTIFACT_BYTES = 16_777_216;
 export const ANSWER_MS = 20_000;
 export const PIECE_MS: number = ANSWER_MS + 10_000;
 const HEADER_BYTES = 1024;
-const PIECE_BYTES: number = MESSAGE_BYTES - HEADER_BYTES;
+export const PIECE_BYTES: number = MESSAGE_BYTES - HEADER_BYTES;
 
 export const REFUSALS = {
   "not-offered": "does not offer this artifact to this device.",

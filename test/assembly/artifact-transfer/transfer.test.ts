@@ -13,6 +13,7 @@ import {
 import {
   ARTIFACT_BYTES,
   MESSAGE_BYTES,
+  readRequest,
   writeRequest,
 } from "../../../src/assembly/artifact-transfer/format.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
@@ -188,12 +189,53 @@ test("open requests are few per caller and in total, one read at a time, and a c
   expect({ most, reading }).toEqual({ most: 1, reading: 0 });
 }, 5000);
 
+const fullPiece = MESSAGE_BYTES - 1024;
+for (const size of [0, fullPiece + 1])
+  test(`a ${size}-byte transfer continues from the requested offset through its final piece`, async () => {
+    const bytes = Buffer.alloc(size, 7);
+    const of = digest(bytes);
+    const offsets: number[] = [];
+    const { fetched } = await outcome(
+      (request) => {
+        const at = readRequest(request)!.position;
+        offsets.push(at);
+        return Promise.resolve(
+          Buffer.concat([head(size, of), bytes.subarray(at, at + fullPiece)]),
+        );
+      },
+      { digest: of },
+    );
+    expect(fetched).toMatchObject({ size, digest: of });
+    expect(offsets).toEqual(size ? [0, fullPiece] : [0]);
+  }, 5000);
+
+test("one-byte nonfinal replies stop on the first answer and store nothing", async () => {
+  const bytes = Buffer.from("abc");
+  const of = digest(bytes);
+  let calls = 0;
+  const { fetched, names } = await outcome(
+    () => {
+      const at = calls++;
+      return Promise.resolve(
+        Buffer.concat([head(bytes.length, of), bytes.subarray(at, at + 1)]),
+      );
+    },
+    { digest: of },
+  );
+  expect(fetched).toMatchObject({
+    code: "VERIFY_FAILED",
+    message: "The other device stopped sending partway. Nothing was stored.",
+  });
+  expect(calls).toBe(1);
+  expect(names).toEqual([]);
+}, 5000);
+
 const wrong = Buffer.from(body);
 wrong[0] = 0;
 const pieces = (of: Uint8Array, announced = of.length) => {
   let at = 0;
   return () => {
-    const piece = of.subarray(at, at + 1_000_000);
+    const piece = of.subarray(at, at + fullPiece);
     at += piece.length;
     return Promise.resolve(Buffer.concat([head(announced), piece]));
   };
