@@ -1,10 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
+import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
 import {
-  ForgeFailure,
-  foregroundRequired,
   homeUnreachable,
   liveClaimUnavailable,
-} from "../contract/failure.ts";
+} from "../contract/home-errors.ts";
 import { closestNames, SchemaRegistry } from "../contract/schema.ts";
 import { inputError } from "../contract/input-error.ts";
 import {

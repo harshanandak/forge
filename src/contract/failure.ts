@@ -13,20 +13,6 @@ export class ForgeFailure extends Error {
   }
 }
 
-export const homeUnreachable: ForgeError = {
-  code: "UNAVAILABLE",
-  message: "The Home is unreachable.",
-  retry: "safe",
-  repair: "Run forge remote status to check the saved connection.",
-};
-
-export const liveClaimUnavailable: ForgeError = {
-  ...homeUnreachable,
-  message:
-    homeUnreachable.message +
-    " This action needs a live claim. Nothing was changed at the Home.",
-};
-
 export const foregroundRequired: ForgeError = {
   code: "UNAVAILABLE",
   message: "This operation requires a direct foreground Forge CLI invocation.",

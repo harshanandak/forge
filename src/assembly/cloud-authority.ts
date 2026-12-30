@@ -14,11 +14,11 @@ import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
 import { confirmWrite } from "./write-delivery.ts";
 import { pendingWrite } from "./cloud-pending-writes.ts";
 import { isIntentRequest } from "../contract/retry-key.ts";
+import { ForgeFailure } from "../contract/failure.ts";
 import {
-  ForgeFailure,
   homeUnreachable,
   liveClaimUnavailable,
-} from "../contract/failure.ts";
+} from "../contract/home-errors.ts";
 import { BOUND_LANES } from "../blocks/work/bound-lane-ops.ts";
 import type { BoundProject } from "../blocks/work/bound-lane-state.ts";
 import { canonicalJson } from "../core/config/pointer.ts";
