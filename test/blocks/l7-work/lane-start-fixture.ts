@@ -9,6 +9,7 @@ import { expect } from "bun:test";
 import { childStdoutSync } from "./child-stdout-fixture.ts";
 import {
   chmodSync,
+  existsSync,
   mkdtempSync,
   realpathSync,
   rmSync,
@@ -24,13 +25,19 @@ export let origin: string;
 let commands: Promise<Awaited<ReturnType<typeof laneCommands>>> | undefined;
 let device: string;
 let sequence = 0;
+let gitBin: string | undefined;
+function searchPath(path = process.env.PATH) {
+  return gitBin ? [gitBin, path].join(delimiter) : path;
+}
 export const brief = ".worktrees/briefs/lane.md";
 export const git = (args: string[], cwd = repo) => laneGit(args, cwd);
 async function commandSet() {
-  commands ??= laneCommands(root, repo, device).catch((error: unknown) => {
-    commands = undefined;
-    throw error;
-  });
+  commands ??= laneCommands(root, repo, device, undefined, searchPath()).catch(
+    (error: unknown) => {
+      commands = undefined;
+      throw error;
+    },
+  );
   return commands;
 }
 export async function cli(args: string[], session = "lane-acceptance") {
@@ -43,20 +50,9 @@ export function spawnedCli(
   path = process.env.PATH,
 ) {
   return laneCli(root, cwd, args, session, {
-    PATH: path,
+    PATH: searchPath(path),
     FORGE_DEVICE_ID: device,
   });
-}
-export function spawnedCall(
-  op: string,
-  input: unknown,
-  session = "lane-acceptance",
-) {
-  return spawnedCli(
-    [...op.split("."), "--input", JSON.stringify(input)],
-    repo,
-    session,
-  );
 }
 export function spawnedStart(id: string, extra = {}) {
   return spawnedCli([
@@ -120,6 +116,10 @@ export async function setup() {
   if (open !== undefined) await (await open).dispose();
   root = realpathSync(mkdtempSync(join(tmpdir(), "forge-lane-cli-")));
   ({ repo, origin } = laneRepository(root, brief, { max: 1, checkExit: 0 }));
+  if (process.platform === "win32") {
+    const binDir = resolve(git(["--exec-path"]), "../../bin");
+    if (existsSync(join(binDir, "git.exe"))) gitBin = binDir;
+  }
   writeFileSync(
     join(root, "bin/forge"),
     `#!/bin/sh\nexec node "${bin.replaceAll("\\", "/")}" "$@"\n`,
