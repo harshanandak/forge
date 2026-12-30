@@ -299,14 +299,16 @@ for (const location of [
 ] as const) {
   for (const [shell, sizes] of [
     [
-      "cmd /c powershell -NoProfile -Command",
+      ["cmd /c powershell", ...powerShellArgs("").slice(0, -1)].join(" "),
       [2600, 4000, 8000, 32000, 250000],
     ],
     [
-      "cmd /c cmd /c powershell -NoProfile -Command",
+      ["cmd /c cmd /c powershell", ...powerShellArgs("").slice(0, -1)].join(
+        " ",
+      ),
       [2600, 4000, 8000, 32000, 250000],
     ],
-    ["cmd /c pwsh -c powershell -Command", [4000]],
+    ["cmd /c pwsh -c powershell -c", [4000]],
     ["cmd /c pwsh -c", [3000, 8000, 32000]],
   ] as const) {
     for (const size of sizes) {
