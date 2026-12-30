@@ -258,7 +258,8 @@ With the `files:read` effect, `await services.routing.read()` returns verified
 routing input for the invocation's project directory name. The host selects
 the project. Only `setup.route` accepts a checked project argument.
 The result contains matching roles and overrides, permitted placements,
-routing targets and relevant quota pools. An unknown project returns
+routing targets and relevant quota pools. The block receives
+owner labels such as `user` and quota pool names. An unknown project returns
 `"invalid-project"`, an unverified policy returns `"untrusted"`, and missing
 device configuration raises `UNAVAILABLE`. Verification errors can raise
 `INPUT_CONFLICT`.

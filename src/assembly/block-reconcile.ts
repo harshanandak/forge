@@ -51,7 +51,9 @@ export interface ReconcileResult {
   readonly blocks: readonly ReconcileBlockResult[];
 }
 
-export type ReadTrust = (digest: string) => TrustRecord | undefined;
+export type ReadTrust = (
+  digest: string,
+) => (TrustRecord & { routingRequired?: boolean }) | undefined;
 
 export interface ReconcileInput {
   readonly root: string;
@@ -122,12 +124,19 @@ export function deviceApproval(
   readTrust: ReadTrust,
   digest: string,
   effects: readonly string[],
-): { readonly admitted: boolean; readonly missingEffects: string[] } {
+): {
+  readonly admitted: boolean;
+  readonly missingEffects: string[];
+  readonly routingRequired: boolean;
+} {
   const record = readTrust(digest);
   return {
     admitted: record?.admitted === true,
+    routingRequired: record?.routingRequired === true,
     missingEffects: effects.filter(
-      (effect) => !record?.effects.includes(effect),
+      (effect) =>
+        !record?.effects.includes(effect) ||
+        (effect === "files:read" && record.routingRequired === true),
     ),
   };
 }
