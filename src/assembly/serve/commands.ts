@@ -581,10 +581,22 @@ function requireServeHomeFolder(dataDir: string): void {
   if (!folder) return;
   if (!folder.isDirectory() || folder.isSymbolicLink())
     refuse("UNAVAILABLE", homeFailure("link"));
-  if (process.platform !== "win32" && folder.uid !== BigInt(process.geteuid!()))
-    refuse("UNAVAILABLE", homeFailure("owner"));
-  const entries = directoryEntries(dataDir);
+  const requireOwner = () => {
+    if (
+      process.platform !== "win32" &&
+      folder.uid !== BigInt(process.geteuid!())
+    )
+      refuse("UNAVAILABLE", homeFailure("owner"));
+  };
+  let entries: string[];
+  try {
+    entries = directoryEntries(dataDir);
+  } catch (error) {
+    requireOwner();
+    throw error;
+  }
   requireServeHomeContents(entries);
+  requireOwner();
   if (
     process.platform !== "win32" &&
     folder.mode & 0o044n &&

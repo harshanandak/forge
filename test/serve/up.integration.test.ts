@@ -514,7 +514,7 @@ test("another process cannot start the same home on a different port", async () 
     await server.stop();
     const result = await other.closed;
     expect(result.output).toContain(
-      "A start is already in progress for this home.",
+      "This home is already starting or running in another process. Stop that process before starting this home again.",
     );
     expect(result.code).toBe(1);
   } finally {
@@ -549,7 +549,7 @@ for (const mode of [0o755, 0o750])
 
 for (const [mode, foreign, reason] of [
   [0o100, true, "not owned by you"],
-  [0o700, true, "not owned by you"],
+  [0o700, true, "not empty"],
   [0o770, false, "not empty"],
 ] as const)
   test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(

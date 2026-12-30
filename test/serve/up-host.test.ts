@@ -135,11 +135,14 @@ for (const name of [
     mkdirSync(data, { mode: 0o700 });
     writeFileSync(join(data, name), "hello");
     const original = Object.getOwnPropertyDescriptor(process, "platform");
+    const uid = Object.getOwnPropertyDescriptor(process, "geteuid");
     Object.defineProperty(process, "platform", {
       value: "linux",
       configurable: true,
     });
     try {
+      Reflect.deleteProperty(process, "geteuid");
+      expect(process.geteuid).toBeUndefined();
       const failure = await invokeUp(data, "127.0.0.1").then(
         () => undefined,
         (error: unknown) => error,
@@ -149,6 +152,7 @@ for (const name of [
       expect(err.code).toBe("UNAVAILABLE");
       expect(err.message).toContain("not empty");
     } finally {
+      if (uid) Object.defineProperty(process, "geteuid", uid);
       if (original) Object.defineProperty(process, "platform", original);
       rmSync(root, { recursive: true, force: true });
     }

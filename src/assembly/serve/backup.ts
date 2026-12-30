@@ -127,7 +127,7 @@ async function acquireServeLock(
       (await acquireServeSharedLock(dataDir)).release();
       throw fail(
         "INPUT_CONFLICT",
-        "A start is already in progress for this home.",
+        "This home is already starting or running in another process. Stop that process before starting this home again.",
       );
     }
     throw fail(
