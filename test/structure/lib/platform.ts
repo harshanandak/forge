@@ -219,7 +219,7 @@ function pureCrypto(node: ts.Node): boolean {
   );
 }
 
-function moduleReference(node: ts.Node): ts.Node | undefined {
+export function moduleReference(node: ts.Node): ts.Node | undefined {
   if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node))
     return node.moduleSpecifier;
   if (ts.isExternalModuleReference(node)) return node.expression;
