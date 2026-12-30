@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   inspect as inspectPolicy,
   readPrivateText,
+  readUtf8,
   untrustedFileReason,
 } from "../adapters/fs/durable-io.ts";
 import { unattendedOps } from "./approval.ts";
@@ -45,7 +45,7 @@ export async function ownerPolicy(
       problem: `owner.json was ignored: ${reason}. Write it again with forge owner policy.`,
     };
   try {
-    return unattendedOps(readFileSync(path, "utf8"));
+    return unattendedOps(readUtf8(path));
   } catch {
     return unattendedOps(undefined);
   }

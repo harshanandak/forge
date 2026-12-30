@@ -859,6 +859,10 @@ export function removeSameEntry(path: string, held: BigIntStats): boolean {
 export const linuxLocalFilesystems: ReadonlySet<number> =
   localPosixAclFilesystems;
 
+export function readUtf8(path: string): string {
+  return readFileSync(path, "utf8");
+}
+
 export const linuxDeviceFs = {
   supported: (): boolean =>
     [
@@ -886,7 +890,7 @@ export const linuxDeviceFs = {
     readSync(fd, buffer, 0, length, null),
   opendir: (path: string): Dir => opendirSync(path),
   readlink: (path: string): string => readlinkSync(path),
-  readUtf8: (path: string): string => readFileSync(path, "utf8"),
+  readUtf8: (path: string): string => readUtf8(path),
   statfsType: (path: string): number => statfsSync(path).type >>> 0,
 };
 
