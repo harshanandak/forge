@@ -180,6 +180,8 @@ export function neededJobNames(
 // A matrix name is a template; match on the text before its first expression.
 const tierPattern =
   /^\$\{\{ needs\.changes\.outputs\.tier == 'quick' && '([^']+)' \|\| '([^']+)' \}\}$/;
+const skippedTierPattern =
+  /^\$\{\{\s*\(*\s*needs\.changes\.outputs\.tier\s*==\s*'quick'\s*\)*\s*&&\s*\(*\s*'([^']+)'\s*\)*\s*\|\|\s*\(*\s*'([^']+)'\s*\)*\s*\)*\s*\}\}$/;
 const tierNames = (template: string) => tierPattern.exec(template)?.slice(1);
 const prefixes = (template: string) =>
   tierNames(template) ?? [template.split("${{", 1)[0] ?? ""];
@@ -223,7 +225,18 @@ export function decideRerun(
     (job.steps?.length ?? 0) === 0 &&
     (job.runner_name === "" || job.runner_name === null);
   const missing = needed.filter((template) => {
-    const created = run.jobs.filter((job) => matchesName(template, job.name));
+    const created = run.jobs.filter((job) => {
+      if (matchesName(template, job.name)) return true;
+      if (job.conclusion !== "skipped") return false;
+      const expected = tierNames(template);
+      const actual = skippedTierPattern.exec(job.name)?.slice(1);
+      return (
+        expected !== undefined &&
+        actual !== undefined &&
+        expected.length === actual.length &&
+        expected.every((choice, index) => actual[index] === choice)
+      );
+    });
     // An if-skipped matrix has one unexpanded placeholder, not missing legs.
     const [job] = created;
     if (
