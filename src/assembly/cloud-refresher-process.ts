@@ -1,6 +1,7 @@
 import { privateLocation } from "../adapters/fs/private-location.ts";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
+import { cloudCommandPolicy } from "./cloud-state-client.ts";
 import { createCloudHttp } from "../adapters/http/index.ts";
 import type { CloudFetch } from "../ports/cloud-http.ts";
 import {
@@ -359,6 +360,7 @@ export async function runCloudReplyRefresherProcess(
         credentials,
         now,
         http: createCloudHttp({
+          commandPolicy: cloudCommandPolicy,
           origin: config.origin,
           project: key.project,
           ...(options.fetch === undefined ? {} : { fetch: options.fetch }),

@@ -104,9 +104,6 @@
   "cloud/src/v3-store.ts": {
     "work": 1
   },
-  "src/adapters/http/index.ts": {
-    "work": 1
-  },
   "src/assembly/agent-config/commands.ts": {
     "agent-config": 9,
     "routing": 4
@@ -153,7 +150,7 @@
     "work": 1
   },
   "src/assembly/cloud-state-client.ts": {
-    "work": 3
+    "work": 2
   },
   "src/assembly/context-resources.ts": {
     "project": 1,
@@ -269,8 +266,5 @@
   },
   "src/assembly/work-map.ts": {
     "work": 2
-  },
-  "src/ports/cloud-http.ts": {
-    "work": 1
   }
 }

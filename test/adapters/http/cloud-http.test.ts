@@ -1,3 +1,4 @@
+import { cloudCommandPolicy } from "../../../src/assembly/cloud-state-client.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { getEventListeners } from "node:events";
 import {
@@ -76,7 +77,14 @@ const http = (
     maxBytes?: number;
     commandMaxBytes?: number;
   } = {},
-) => createCloudHttp({ origin: ORIGIN, project: "proj", fetch, ...more });
+) =>
+  createCloudHttp({
+    commandPolicy: cloudCommandPolicy,
+    origin: ORIGIN,
+    project: "proj",
+    fetch,
+    ...more,
+  });
 
 for (const origin of [
   "http://forge.example.test",
@@ -383,6 +391,7 @@ test("cancelling the caller's signal during the request or the body is a cancell
 test("the real HTTPS transport reports an unreachable local port as unavailable", async () => {
   const failed = await failure(() =>
     createCloudHttp({
+      commandPolicy: cloudCommandPolicy,
       origin: "https://127.0.0.1:1",
       project: "proj",
       timeoutMs: 5_000,
@@ -1408,3 +1417,22 @@ for (const outcome of ["success", "overflow", "stream error", "abort"]) {
     expect(getEventListeners(call.init.signal, "abort")).toHaveLength(0);
   });
 }
+
+test("without a policy a refusal keeps only its code and an uncertain read requires reconciliation", async () => {
+  const call = { ...wire, op: "issue.show" };
+  const transport = (answer: Response) =>
+    createCloudHttp({
+      origin: ORIGIN,
+      project: "proj",
+      fetch: network(() => answer).fetch,
+    });
+  expect(
+    await transport(
+      refused("INPUT_INVALID", 400, { reasonId: "claim.reopen_disabled" }),
+    ).command(TOKEN, claimWire()),
+  ).toEqual({ kind: "refused", code: "INPUT_INVALID" });
+  const failed = await failure(() =>
+    transport(new Response("{}")).command(TOKEN, call),
+  );
+  expect(failed.error.retry).toBe("reconcile_first");
+}, 10000);
