@@ -1,3 +1,6 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { expect } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -180,6 +183,56 @@ export function fixture(identity: Record<string, string> = {}) {
         stdout: "pipe",
         stderr: "ignore",
       }),
+    async hook(name: string, input: object) {
+      const child = Bun.spawn([node, bin, "--hook", name], {
+        ...launch(root, input),
+        stdout: "pipe",
+        stderr: "inherit",
+      });
+      const [code, text] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+      ]);
+      expect(code).toBe(0);
+      const reply = JSON.parse(text) as ReturnType<typeof invokeIn>;
+      expect(reply.ok).toBe(true);
+      return reply.result as ReturnType<typeof call>;
+    },
+    issueClient() {
+      const { cwd, env, windowsHide } = launch(root, {});
+      const child = spawn(
+        node,
+        [join(import.meta.dirname, "../sync-cli.fixture.ts")],
+        {
+          cwd,
+          env,
+          windowsHide,
+          stdio: ["pipe", "pipe", "inherit"],
+        },
+      );
+      const closed = once(child, "close");
+      const lines = createInterface({ input: child.stdout })[
+        Symbol.asyncIterator
+      ]();
+      async function invoke(...args: string[]) {
+        child.stdin.write(JSON.stringify(["issue", ...args, "--json"]) + "\n");
+        const output = await lines.next();
+        const status = await lines.next();
+        expect(status.value, output.value).toBe("exit 0");
+        if (output.done)
+          throw new Error("Orientation client exited before reply");
+        const reply = JSON.parse(output.value) as ReturnType<typeof invokeIn>;
+        expect(reply.ok).toBe(true);
+        return reply;
+      }
+      return {
+        invoke,
+        async [Symbol.asyncDispose]() {
+          child.kill();
+          await closed;
+        },
+      };
+    },
     adoptDecision,
     call,
     invoke,
