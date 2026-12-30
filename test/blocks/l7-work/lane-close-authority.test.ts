@@ -107,6 +107,7 @@ async function fixture(seedLink = true, pullUrl = url) {
     moved: "",
     moveFailure: "",
     submodule: false,
+    retainedModules: false,
     latest: "",
     editOnMove: false,
     denied: false,
@@ -220,7 +221,14 @@ async function fixture(seedLink = true, pullUrl = url) {
         flags.sweepMilliseconds = milliseconds;
         return Promise.resolve(flags.sweepLeftover ? path : undefined);
       },
-      inspect() {},
+      inspect(path: string, area: string) {
+        if (
+          flags.retainedModules &&
+          area === "common" &&
+          path === "worktrees/lane/modules"
+        )
+          return { regular: false, executable: false, size: 0 };
+      },
       list: () => [...files.keys()],
       lock: () => ({ release() {} }),
     },
@@ -299,6 +307,8 @@ async function fixture(seedLink = true, pullUrl = url) {
           stdout = flags.moved && flags.editOnMove ? merge : head;
         else if (args[0] === "rev-parse" && args[1]?.endsWith("^{tree}"))
           stdout = [head, head, head].join("\n");
+        else if (args[0] === "rev-parse" && args[1] === "--git-path")
+          stdout = "/repo/.git/worktrees/lane/modules";
         else if (args[0] === "rev-parse") stdout = flags.localHead || head;
         else if (args.includes("refs/remotes/origin/HEAD"))
           stdout = "refs/remotes/origin/main";
@@ -330,7 +340,11 @@ async function fixture(seedLink = true, pullUrl = url) {
             if (flags.moveFailure === "interrupted")
               throw new Error("stopped after rename");
             if (flags.moveFailure) exitCode = 1;
-          } else if (flags.submodule && !args.includes("--force")) exitCode = 1;
+          } else if (
+            (flags.submodule || flags.retainedModules) &&
+            !args.includes("--force")
+          )
+            exitCode = 1;
           else if (flags.lateWrite && args.includes("--force")) {
             flags.latest = args.at(-1) === lane.worktree ? "" : "draft";
             flags.present = false;
@@ -769,6 +783,17 @@ test("a plain close with ignored files can remove a submodule", async () => {
   const f = await fixture();
   try {
     f.flags.submodule = true;
+    f.flags.ignored = "!! node_modules/\0";
+    expect(await f.close()).toMatchObject({ removed: true });
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("a plain close with ignored files can remove retained submodule data after the gitlink is gone", async () => {
+  const f = await fixture();
+  try {
+    f.flags.retainedModules = true;
     f.flags.ignored = "!! node_modules/\0";
     expect(await f.close()).toMatchObject({ removed: true });
   } finally {

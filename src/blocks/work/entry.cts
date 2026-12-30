@@ -6611,10 +6611,34 @@ const cleanup = {
         lane?.issue ??
         journal.name.replace(/^forge-(?:lane|attempt)-close-|\.json$/g, "");
       const busy = heldRunLock(files, new Set([current.id, lockId, id]));
-      if (busy) refuse("INPUT_CONFLICT", `Lane run lock is held: ${busy}`);
+      if (busy) {
+        const name = progress?.closing;
+        const hint =
+          typeof name === "string" && /^\.closing-[a-f0-9-]{36}$/i.test(name)
+            ? " Inspect .worktrees/" + name
+            : "";
+        refuse("INPUT_CONFLICT", `Lane run lock is held: ${busy}${hint}`);
+      }
       runLock = files.lock([`forge-lane-${lockId}.lock`], {
         recoverDeadOwner: true,
       });
+      if (laneMarker !== -1 && progress?.cleanup !== "remove-attempted") {
+        const lanesRoot = normalizedWorktree.slice(
+          0,
+          laneMarker + "/.worktrees".length,
+        );
+        let obstructed = false;
+        try {
+          obstructed = files.lane(worktree, lanesRoot) === "leftover";
+        } catch {
+          obstructed = false;
+        }
+        if (obstructed)
+          refuse(
+            "INPUT_CONFLICT",
+            `Issue ${current.id} is ${current.status}, but the lane directory ${lanePath} is not proven empty; remove its contents yourself, then resume`,
+          );
+      }
       checkout = (await run(["worktree", "list", "--porcelain", "-z"]))
         .split("\0")[0]!
         .slice(9);
@@ -6641,23 +6665,6 @@ const cleanup = {
             "Inspect .worktrees/" +
               name +
               " and git worktree list before resuming the interrupted close.",
-          );
-      }
-      if (laneMarker !== -1 && progress?.cleanup !== "remove-attempted") {
-        const lanesRoot = normalizedWorktree.slice(
-          0,
-          laneMarker + "/.worktrees".length,
-        );
-        let obstructed = false;
-        try {
-          obstructed = files.lane(worktree, lanesRoot) === "leftover";
-        } catch {
-          obstructed = false;
-        }
-        if (obstructed)
-          refuse(
-            "INPUT_CONFLICT",
-            `Issue ${current.id} is ${current.status}, but the lane directory ${lanePath} is not proven empty; remove its contents yourself, then resume`,
           );
       }
       async function originPin() {
@@ -7532,10 +7539,18 @@ const cleanup = {
             );
           }
         }
+        const retainedModules = async () => {
+          const path = slash(
+            await run(["rev-parse", "--git-path", "modules"], worktree),
+          ).match(/(?:^|\/)(worktrees\/[^/]+\/modules)$/)?.[1];
+          return (
+            path !== undefined && files.inspect(path, "common") !== undefined
+          );
+        };
         const forceSubmodule =
           !input.setAside &&
           ignored.length > 0 &&
-          (
+          ((
             await run(
               ["ls-files", "--stage", "-z"],
               worktree,
@@ -7545,7 +7560,8 @@ const cleanup = {
             )
           )
             .split("\0")
-            .some((entry) => entry.startsWith("160000 "));
+            .some((entry) => entry.startsWith("160000 ")) ||
+            (await retainedModules()));
         let discardTrash: string | undefined;
         if (ignored.length)
           discardTrash = files.laneDiscard(
