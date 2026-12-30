@@ -20,6 +20,13 @@ function stripOuterQuotes(text: string): string {
   return text;
 }
 
+function quoteToken(token: string): string {
+  if (!token) return '""';
+  if (!/[\s;&|]/.test(token)) return token;
+  if (!token.includes("'")) return `'${token}'`;
+  return `"${token.replace(/["\\$`]/g, "\\$&")}"`;
+}
+
 function windowsCommandStart(shell: string, tokens: string[]): number {
   let j = 0;
   if (shell === "cmd") {
@@ -55,11 +62,11 @@ function forEachNested(segment: Segment, visit: (inner: string) => void) {
       const rest = segment.slice(i + 1).map((t) => t.text);
       const start = windowsCommandStart(name, rest);
       if (start >= 0 && start < rest.length) {
-        const raw =
+        visit(
           start + 1 === rest.length
-            ? rest[start]!
-            : rest.slice(start).join(" ");
-        visit(stripOuterQuotes(raw));
+            ? stripOuterQuotes(rest[start]!)
+            : rest.slice(start).map(quoteToken).join(" "),
+        );
       }
     }
   }

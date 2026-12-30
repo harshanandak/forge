@@ -127,8 +127,8 @@ longer option names that share a prefix (such as `--force-if-includes`). Rules
 inspect nested shells up to 3 levels deep and stop looking deeper above that
 without refusing: `sh`, `bash`, `zsh` or `dash` followed by an option matching
 `-c` anywhere in a segment counts as nested text, and so do `cmd`, `pwsh` and
-`powershell` (multi-token arguments after their command flag are joined with one
-space without their original quotes). Inside an unquoted heredoc body, `$(...)`
+`powershell` (tokens containing whitespace or shell separators after their
+command flag stay quoted as single words). Inside an unquoted heredoc body, `$(...)`
 and backtick substitutions are looked into; inside a quoted heredoc body
 (`<<'EOF'`, `<<"EOF"`, `<<\EOF`), they are not. The starter does not catch a
 push whose refspec starts with `+` (such as `git push origin +HEAD:main`),

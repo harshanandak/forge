@@ -346,7 +346,7 @@ test("heredoc bodies do not repeat or slice the outer command", () => {
   ).toBe("run");
 });
 
-test("multi-token Windows shell arguments are joined without inner quotes", () => {
+test("separate quoted arguments stay quoted for every Windows shell", () => {
   const rules = validateRules(starter);
   const win = (command: string) =>
     checkCall(
@@ -359,6 +359,11 @@ test("multi-token Windows shell arguments are joined without inner quotes", () =
     powerShellGuardCases.fileLog,
     'powershell -c "C:\\Program Files\\Git\\bin\\git.exe" commit -m "fix: avoid git push --force"',
     'cmd /c "" "do not git push --force"',
+    'powershell -File x.ps1 -Message "git push --no-verify"',
+    `powershell -File x.ps1 -Message "don't \\"git push --force\\"; \\$(git push --force)\nnext"`,
+  ])
+    expect(win(command).result).toBe("run");
+  for (const command of [
     'pwsh -c "git push --force=x"',
     'cmd /c "git push --force=x"',
   ])
@@ -373,6 +378,7 @@ test("own rule matches nested shells and unquoted heredoc shell substitutions", 
     'sudo -u x bash -lc "git push --force"',
     'pwsh -Command "git push --force"',
     "pwsh -c git push '--force'",
+    "cmd /c git push --force",
     'cmd /c "git push --force"',
     `pwsh -Command "bash -c 'git push --force'"`,
     'cat <<EOF\n$(pwsh -c "git push --force")\nEOF',
