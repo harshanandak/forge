@@ -2662,12 +2662,14 @@ function append(
     db: SqlDatabase,
     image: V3Image,
     incarnation: string,
+    root: V3Image["root"],
   ) => void,
 ) {
   if (!batch.every(validAppendFrame))
     throw fail("INPUT_INVALID", "Invalid v3 frame");
   return db.transaction(() => {
-    const { activationDigest, coveredHead, incarnation } = readV3Root(db, seal);
+    const root = readV3Root(db, seal);
+    const { activationDigest, coveredHead, incarnation } = root;
     if (activationDigest) throw stopped();
     const last = db.get(
       `SELECT sequence FROM ${COMMITS} ORDER BY sequence DESC LIMIT 1`,
@@ -2779,7 +2781,7 @@ function append(
     });
     admitFrames(db, image, prepared);
     if (snapshotCheck !== undefined)
-      snapshotCheck(db, image, incarnation as string);
+      snapshotCheck(db, image, incarnation as string, root);
     image.stale = true;
     for (const [i, body] of bodies.entries()) {
       const sequence = head + i + 1;

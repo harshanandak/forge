@@ -73,6 +73,7 @@ const FIELDS = [
   "replayOnly",
   "closeRevision",
   "includeDeliveryPolicy",
+  "guard",
   "snapshotRev",
 ];
 export const LIMITS = {
@@ -175,7 +176,28 @@ export interface CommandHost {
   /** The session the token is bound to; none for a token of the device alone. */
   readonly session?: string | null;
 }
+interface CommandGuard {
+  readonly epoch: string;
+  readonly deadline: number;
+}
+
+function validGuard(value: unknown): value is CommandGuard {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Object.keys(value).length === 2 &&
+    "epoch" in value &&
+    typeof value.epoch === "string" &&
+    /^sha256:[a-f0-9]{64}$/.test(value.epoch) &&
+    "deadline" in value &&
+    typeof value.deadline === "number" &&
+    Number.isSafeInteger(value.deadline) &&
+    value.deadline >= 0
+  );
+}
+
 export interface PreparedCommand {
+  readonly guard?: CommandGuard;
   readonly requestId: string;
   readonly op: string;
   readonly input: unknown;
@@ -221,6 +243,9 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
       "INPUT_INVALID",
       "body must be { requestId, op, input, context, dryRun? } with a valid context",
     );
+  const guard = call.guard;
+  if (guard !== undefined && !validGuard(guard))
+    throw fail("INPUT_INVALID", "Invalid command guard");
   const op = call.op as string;
   if (
     (!Object.hasOwn(issueWriters, op) && !EXPOSED.includes(op)) ||
@@ -300,6 +325,7 @@ export function parseCommand(text: string, host: CommandHost): PreparedCommand {
   });
   if (!bound.ok) throw new ForgeFailure(bound.error);
   return {
+    ...(guard === undefined ? {} : { guard }),
     requestId: call.requestId as string,
     op,
     input: call.input,
@@ -445,6 +471,8 @@ export function runCommand(
 ): Response | Promise<Response> {
   const call = parseCommand(text, host);
   const { requestId, op, input, context } = call;
+  if (call.guard)
+    throw fail("INPUT_INVALID", "This project does not support command guards");
   if (call.snapshotRev !== undefined)
     throw fail("INPUT_INVALID", "This project does not support snapshot_rev");
   const read =
