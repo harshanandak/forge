@@ -1,13 +1,11 @@
+import { hosted } from "./hosted-registration.ts";
 // issue.create at the project authority. The authority picks the id and writes the issue, its event
 // and the command receipt in one transaction. Nothing the caller sends names a key, a namespace or
 // an id: the input is checked against the work block's declared schema and only bound as values.
-import manifest from "../../src/blocks/work/forge.block.json" with { type: "json" };
-import CreateItemInput from "../../src/blocks/work/schemas/CreateItemInput.json" with { type: "json" };
-import { normalizeFileDeclarations } from "../../src/blocks/work/file-declarations.ts";
 import type { StateOwner } from "../../src/core/state/index.ts";
 import type { TrackerItem } from "../../src/generated/types.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
-import { fail, schemas, shownItem } from "./issue-read.ts";
+import { fail, shownItem } from "./issue-read.ts";
 import { boundedResult, receipted, type WriteCall } from "./issue-write.ts";
 
 const NAMESPACE = "forge/work";
@@ -18,22 +16,7 @@ export const CREATE_GRAPH =
   "Parent and dependencies are not supported in cloud yet";
 export const CREATE_SCHEMA = "input must be a valid issue.create input";
 export const KIND_REFUSED = `kind must be one of ${KINDS.join(", ")}`;
-const create = manifest.operations["issue.create"];
-if (
-  create.input !== "schemas/CreateItemInput.json" ||
-  create.output !== "schemas/TrackerItem.json"
-)
-  throw new Error("issue.create no longer declares its input and output");
-interface Fields {
-  title: string;
-  body?: string;
-  kind?: string;
-  labels?: string[];
-  parent?: string;
-  dependsOn?: string[];
-  expectedFiles?: readonly string[];
-}
-
+import type { CreateItemInput as Fields } from "../../src/generated/types.ts";
 function withoutGraph(input: unknown): Fields {
   if (
     typeof input === "object" &&
@@ -45,14 +28,10 @@ function withoutGraph(input: unknown): Fields {
 }
 
 export function checked(input: unknown): Fields {
-  if (schemas().validate(CreateItemInput.$ref, input).length > 0)
-    throw fail("INPUT_INVALID", CREATE_SCHEMA);
-  const fields = input as Fields;
-  if (fields.kind !== undefined && !KINDS.includes(fields.kind))
-    throw fail("INPUT_INVALID", KIND_REFUSED);
-  const declarations = normalizeFileDeclarations(fields, ["expectedFiles"]);
-  if (!declarations.ok) throw fail("INPUT_INVALID", declarations.message);
-  return { ...fields, ...declarations.patch };
+  const fields = hosted.records("work").writes.create(input);
+  if (fields === undefined) throw fail("INPUT_INVALID", CREATE_SCHEMA);
+  if (typeof fields === "string") throw fail("INPUT_INVALID", fields);
+  return fields;
 }
 
 /** Creates one open issue, or returns the recorded answer for a repeated request. */
@@ -72,19 +51,11 @@ export function createIssue(
       const written = owner.putNext(
         NAMESPACE,
         "issue:work-",
-        (_key, number) => {
-          return {
-            value: {
-              ...fields,
-              id: `work-${number}`,
-              prefix,
-              status: "open" as const,
-              labels: fields.labels ?? [],
-              dependsOn: [],
-              createdAt: new Date(now).toISOString(),
-            },
-          };
-        },
+        (_key, number) => ({
+          value: hosted
+            .records("work")
+            .writes.createValue(fields, number, prefix, now),
+        }),
         actor,
         { refuseMissing: FLOOR_MISSING },
       );
