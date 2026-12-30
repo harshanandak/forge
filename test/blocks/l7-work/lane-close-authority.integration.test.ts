@@ -350,7 +350,9 @@ async function fixture(seedLink = true, pullUrl = url) {
           stdout =
             flags.submodule && args.includes("--stage")
               ? `160000 ${head} 0\tmodule\0`
-              : flags.indexEntries;
+              : flags.moved && flags.editOnMove && options?.env?.GIT_INDEX_FILE
+                ? "100644 " + merge + " 0\tdraft\0"
+                : flags.indexEntries;
         } else if (args[0] === "status" && args.includes("--ignored"))
           stdout = flags.ignored;
         else if (args[0] === "worktree") {
@@ -817,11 +819,11 @@ for (const scenario of [
         const run = f.services.process.run;
         const limit = scenario === "two batches" ? 2 : 1;
         const snapshots: { hashes: number; updates: number }[] = [];
-        let trees: string[] = [];
+        const trees: string[] = [];
         f.services.files.temporaryIndex = () => {
           expect(existsSync(index)).toBe(false);
           snapshots.push({ hashes: 0, updates: 0 });
-          trees = [];
+
           return { path: index, release: () => rmSync(index, { force: true }) };
         };
         Object.assign(f.services.files, { safeLanePath: () => true });
@@ -847,7 +849,8 @@ for (const scenario of [
             if (scenario === "short reply")
               reply.stdout = reply.stdout.slice(reply.stdout.indexOf("\n") + 1);
           } else if (snapshot && options?.env?.GIT_INDEX_FILE) {
-            if (args[0] === "update-index" && trees.length) snapshot.updates++;
+            if (args[0] === "update-index" && snapshot.hashes)
+              snapshot.updates++;
             reply.stdout = git(args, options.stdin, true).toString();
             if (args[0] === "write-tree") trees.unshift(reply.stdout.trim());
           } else if (args[0] === "rev-parse" && args[1]?.endsWith("^{tree}"))
@@ -868,8 +871,11 @@ for (const scenario of [
           expect(await close()).toMatchObject({ removed: true });
 
           expect(snapshots.length).toBeGreaterThan(0);
-          for (const snapshot of snapshots)
-            expect(snapshot).toEqual({ hashes: limit, updates: limit });
+          for (const [i, snapshot] of snapshots.entries())
+            expect(snapshot).toEqual({
+              hashes: limit,
+              updates: i === 0 ? limit : 0,
+            });
           const listing = git(["ls-tree", "-z", trees[0]!])
             .toString()
             .split("\0");
@@ -2018,3 +2024,84 @@ test("pending close accepts explicit discard after ignored files block cleanup",
     await f.dispose();
   }
 }, 30000);
+
+for (const moment of [2, 3, 4, 5]) {
+  for (const change of ["index", "file", "ignored", "raw bytes"]) {
+    test(
+      "set aside preserves a changed " + change + " at snapshot " + moment,
+      async () => {
+        const f = await fixture();
+        try {
+          const run = f.services.process.run;
+          Object.assign(f.services.files, { safeLanePath: () => true });
+          let snapshot = 0;
+          f.services.process.run = async (exe, args, options) => {
+            const reply = await run(exe, args, options);
+            if (args[0] === "diff" && !options?.env?.GIT_INDEX_FILE) snapshot++;
+            if (change === "raw bytes") {
+              if (args.includes("--modified")) reply.stdout = "? draft\0";
+              if (args.includes("--stage") && options?.env?.GIT_INDEX_FILE)
+                reply.stdout = "100644 " + head + " 0\tdraft\0";
+              if (args[0] === "hash-object" && args.includes("-w"))
+                reply.stdout = snapshot === moment ? merge : head;
+            }
+            if (
+              change === "ignored" &&
+              args[0] === "ls-files" &&
+              args.includes("--ignored")
+            )
+              reply.stdout = "dist/old\0";
+            if (snapshot === moment && args[0] === "ls-files") {
+              if (change === "ignored" && args.includes("--ignored"))
+                reply.stdout = "dist/new\0";
+              if (
+                args.includes("--stage") &&
+                ((change === "index" && !options?.env?.GIT_INDEX_FILE) ||
+                  (change === "file" && options?.env?.GIT_INDEX_FILE))
+              )
+                reply.stdout =
+                  (args.includes("-t") ? "H " : "") +
+                  "100644 " +
+                  merge +
+                  " 0\tdraft\0";
+            }
+            return reply;
+          };
+          expect((await refusal(() => f.close({ setAside: true }))).code).toBe(
+            "INPUT_CONFLICT",
+          );
+          expect(snapshot).toBe(moment);
+          expect(f.flags.calls.some((a) => a[1] === "remove")).toBe(false);
+        } finally {
+          await f.dispose();
+        }
+      },
+      30000,
+    );
+  }
+}
+for (const moment of [1, 2, 3]) {
+  test(
+    "set aside checks HEAD at checkout check " + moment,
+    async () => {
+      const f = await fixture();
+      try {
+        const run = f.services.process.run;
+        let checks = 0;
+        f.services.process.run = async (exe, args, options) => {
+          const reply = await run(exe, args, options);
+          if (args.includes("--git-path") && ++checks === moment)
+            reply.stdout = merge + "\n/repo/.git/worktrees/lane/modules";
+          return reply;
+        };
+        expect((await refusal(() => f.close({ setAside: true }))).code).toBe(
+          "INPUT_CONFLICT",
+        );
+        expect(f.flags.calls.some((a) => a[1] === "remove")).toBe(false);
+      } finally {
+        await f.dispose();
+      }
+    },
+    30000,
+  );
+}
