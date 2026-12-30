@@ -5,7 +5,7 @@ import {
   type CompiledSystemBundle,
 } from "../../../src/blocks/agent-config/index.ts";
 import { selectRoutingScope } from "../../../src/blocks/routing/routing-scope.ts";
-import type { ConfigProblem } from "../../../src/blocks/agent-config/secrets.ts";
+import type { ConfigProblem } from "../../../src/contract/secrets.ts";
 
 setDefaultTimeout(30_000);
 

@@ -1,5 +1,5 @@
 import type { BundleFile, CompiledSystemBundle } from "./index.ts";
-import type { ConfigProblem } from "./secrets.ts";
+import type { ConfigProblem } from "../../contract/secrets.ts";
 
 const HARNESS_NOTES = "instructions/harnesses/";
 const HEADER =

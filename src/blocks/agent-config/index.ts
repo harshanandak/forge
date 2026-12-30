@@ -18,7 +18,11 @@ import {
   validateRoutingPolicy,
   type RoutingPolicy,
 } from "../routing/routing-policy.ts";
-import { checkReferences, scanText, type ConfigProblem } from "./secrets.ts";
+import {
+  checkReferences,
+  scanText,
+  type ConfigProblem,
+} from "../../contract/secrets.ts";
 import { deniedProviderUses, parseSource, readSources } from "./source.ts";
 
 export const MANIFEST_PATH = "agent-config.yaml";

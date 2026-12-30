@@ -1,5 +1,9 @@
 import type { CompiledSystemBundle, McpServer } from "./index.ts";
-import { below, SECRET_REF, type ConfigProblem } from "./secrets.ts";
+import {
+  below,
+  SECRET_REF,
+  type ConfigProblem,
+} from "../../contract/secrets.ts";
 
 const PLACEHOLDER = /^!|\$\{|\{(?:env|file):/;
 

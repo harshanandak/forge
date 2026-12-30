@@ -4,7 +4,7 @@ import {
   postToolUse,
   stopHook,
 } from "./orientation.ts";
-import { secretShape } from "../../blocks/agent-config/secrets.ts";
+import { secretShape } from "../../contract/secrets.ts";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, posix } from "node:path";
 import { yamlConfigCodec } from "../../adapters/config-yaml/index.ts";
@@ -61,7 +61,7 @@ import {
   parseQuotaSnapshot,
   type SnapshotParse,
 } from "../../blocks/routing/quota-pace.ts";
-import type { ConfigProblem } from "../../blocks/agent-config/secrets.ts";
+import type { ConfigProblem } from "../../contract/secrets.ts";
 import { selectRoutingScope } from "../../blocks/routing/routing-scope.ts";
 import type { RoutingPolicy } from "../../blocks/routing/routing-policy.ts";
 import {

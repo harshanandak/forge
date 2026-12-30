@@ -2,7 +2,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as io from "../../adapters/fs/durable-io.ts";
 import { nodeConfigFiles } from "../../adapters/fs/index.ts";
-import * as sec from "../../blocks/agent-config/secrets.ts";
+import * as sec from "../../contract/secrets.ts";
 import { PIN_PATH, scanFileBytes } from "../../blocks/agent-config/source.ts";
 import { digest } from "../../core/trust/index.ts";
 import { MESSAGE_BYTES } from "../artifact-transfer/format.ts";

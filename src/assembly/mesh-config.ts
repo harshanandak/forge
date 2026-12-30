@@ -15,10 +15,7 @@ import {
 } from "../adapters/fs/durable-io.ts";
 import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../adapters/store-sqlite/private-files.ts";
-import {
-  isCredentialName,
-  secretShape,
-} from "../blocks/agent-config/secrets.ts";
+import { isCredentialName, secretShape } from "../contract/secrets.ts";
 import { refuse } from "../core/trust/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { parseJsonWithUniqueNames } from "../contract/json-unique-names.ts";

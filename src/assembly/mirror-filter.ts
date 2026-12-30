@@ -1,8 +1,5 @@
 import { createHash } from "node:crypto";
-import {
-  secretShape,
-  secretShapePolicy,
-} from "../blocks/agent-config/secrets.ts";
+import { secretShape, secretShapePolicy } from "../contract/secrets.ts";
 import {
   classify,
   MAX_CLASSIFY_INPUT_LENGTH,
