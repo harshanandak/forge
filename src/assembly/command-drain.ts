@@ -124,9 +124,9 @@ export async function drainCommands(options: Options): Promise<Report> {
       switch (answer.kind) {
         case "accepted": {
           const id = answer.result[field] as string;
+          row.permanentId = id;
           box.sent(ref, id);
           row.state = "sent";
-          row.permanentId = id;
           break;
         }
         case "refused":

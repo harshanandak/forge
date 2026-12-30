@@ -157,7 +157,14 @@ for (const fault of ["drop", "sent", "invalid", "before"]) {
         box.sent = () => {
           throw new Error("disk");
         };
-      await run();
+      const first = await run();
+      if (fault === "sent")
+        expect(first).toMatchObject({
+          state: "storage_error",
+          entries: [
+            { ref, state: "attempting", permanentId: "comment:work-1:1" },
+          ],
+        });
       expect(box.get(ref)).toMatchObject({
         state: "attempting",
         replayDeadline: expiresAt,
@@ -168,7 +175,7 @@ for (const fault of ["drop", "sent", "invalid", "before"]) {
       control.valid = true;
     }
     const result = await run();
-    expect(result.sent).toBe(1);
+    expect(result).toMatchObject({ state: "complete", sent: 1 });
     expect(JSON.stringify(result)).not.toContain("private text");
     expect(box.get(ref)).toMatchObject({
       state: "sent",
