@@ -25,8 +25,7 @@ import {
   orientationDecision,
   type HookInput,
 } from "../../blocks/agent-config/orientation.ts";
-import { PREFLIGHT_MAX_BYTES } from "../../blocks/work/project-preflight.ts";
-import { computeSnapshotRev } from "../../blocks/work/project-preflight-rev.ts";
+import { requireWorkReads } from "../../registration.ts";
 import type { TrackerItem } from "../../generated/types.ts";
 import {
   matchAdoptedDecisions,
@@ -367,7 +366,7 @@ export function parsePreflightResult(run: Run):
     snapshotRevPattern.test(rev) &&
     typeof pack === "string" &&
     pack.length > 0 &&
-    encoder.encode(pack).length <= PREFLIGHT_MAX_BYTES
+    encoder.encode(pack).length <= requireWorkReads().PREFLIGHT_MAX_BYTES
   ) {
     return {
       pack,
@@ -432,7 +431,7 @@ export async function readPreflight(
       rows !== undefined &&
       read.incarnation !== undefined &&
       read.visibility !== undefined &&
-      computeSnapshotRev(
+      requireWorkReads().computeSnapshotRev(
         read.incarnation,
         read.visibility,
         decisionSnapshotPairs(rows),
