@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { parse } from "yaml";
 import { blockImports, importEdges } from "./lib/imports.ts";
 import {
   CODE_FILE,
@@ -55,31 +56,15 @@ function fixture(name: string) {
   );
 }
 
-test("block imports match the inventory and never grow from the merge base", async () => {
-  const base = mergeBase();
+test("block imports match the inventory", async () => {
   const files = readRepoFiles(listRepoFiles().filter(source));
-  const current = new Map(files.map((file) => [file.path, file]));
-  const previous = new Set(
-    git("ls-tree", "-r", "--name-only", "-z", base).split("\0").filter(source),
-  );
-  const changed = new Set(
-    git("diff", "--no-renames", "--name-only", "-z", base, "--").split("\0"),
-  );
-  const originals = [...previous].map((path) => {
-    const file = current.get(path);
-    return file && !changed.has(path)
-      ? file
-      : { path, text: git("show", base + ":" + path) };
-  });
   const path = "src/core/planted.ts";
   const planted = [
     { path, text: fixture("forms") },
     { path: "src/shared/index.ts", text: fixture("shared") },
   ];
   const computed = { path, text: fixture("computed") };
-  const edges = await importEdges([
-    ...new Set([...files, ...originals, ...planted, computed]),
-  ]);
+  const edges = await importEdges([...files, ...planted, computed]);
   const actual = blockImports(edges(planted));
   expect(actual).toEqual({
     [path]: { static: 1, types: 1, json: 1, dynamic: 2, asset: 1, hidden: 1 },
@@ -92,5 +77,60 @@ test("block imports match the inventory and never grow from the merge base", asy
     Object.keys(observed).filter((path) => /^src\/(core|surface)\//.test(path)),
   ).toEqual([]);
   expect(observed).toEqual(inventory);
-  expect(growth(observed, blockImports(edges(originals)))).toEqual([]);
-}, 5000);
+});
+
+test.skipIf(git("rev-parse", "--is-shallow-repository").trim() === "true")(
+  "block imports never grow from the merge base",
+  async () => {
+    const base = mergeBase();
+    const files = readRepoFiles(listRepoFiles().filter(source));
+    const current = new Map(files.map((file) => [file.path, file]));
+    const previous = new Set(
+      git("ls-tree", "-r", "--name-only", "-z", base)
+        .split("\0")
+        .filter(source),
+    );
+    const changed = new Set(
+      git("diff", "--no-renames", "--name-only", "-z", base, "--").split("\0"),
+    );
+    const originals = [...previous].map((path) => {
+      const file = current.get(path);
+      return file && !changed.has(path)
+        ? file
+        : { path, text: git("show", base + ":" + path) };
+    });
+    const edges = await importEdges([...new Set([...files, ...originals])]);
+    expect(
+      growth(blockImports(edges(files)), blockImports(edges(originals))),
+    ).toEqual([]);
+  },
+);
+
+test("CI requires the structure suite with full history", () => {
+  const workflow = new URL("../../.github/workflows/ci.yml", import.meta.url);
+  const { jobs } = parse(readFileSync(workflow, "utf8"), {
+    maxAliasCount: 200,
+  }) as {
+    jobs: {
+      structure: {
+        steps: {
+          uses?: string;
+          with?: { "fetch-depth"?: number };
+          run?: string;
+        }[];
+      };
+      "ci-gate": { needs: string[] };
+    };
+  };
+  const { steps } = jobs.structure;
+  const checkout = steps.find((step) =>
+    step.uses?.startsWith("actions/checkout@"),
+  );
+  expect(checkout?.with?.["fetch-depth"]).toBe(0);
+  expect(
+    steps.some((step) =>
+      /^bun run test:structure(?:\s|$)/m.test(step.run ?? ""),
+    ),
+  ).toBe(true);
+  expect(jobs["ci-gate"].needs).toContain("structure");
+});
