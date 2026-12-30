@@ -16,7 +16,8 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { duplexPair } from "node:stream";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import * as processes from "../../../src/adapters/process/index.ts";
 import { GIT_LOCATION_VARIABLES } from "../../../src/adapters/vcs-git/index.ts";
 import {
   acceptMeshExchange,
@@ -1095,6 +1096,71 @@ test("sender allows well-formed signed commits and still refuses secrets in mess
       "non base64 line",
     );
     expect(await refusalFor(w.seedSha)).toContain(nonBase64Sha.slice(0, 7));
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("sender scans the fixed commit even if the branch moves during preparation", async () => {
+  const w = makeWorld();
+  try {
+    w.enableSettings();
+    writeText(
+      join(w.deskRepo, "instructions/shared/moved.md"),
+      `${FAKE_TOKEN}\n`,
+    );
+    git(w.deskRepo, w.gitHome, ["add", "."]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "moved-leak"]);
+    const secretSha = git(w.deskRepo, w.gitHome, ["rev-parse", "HEAD"]).trim();
+    const create = processes.createProcessPort;
+    let movedForScan = false;
+    let movedForBundle = false;
+    const spy = spyOn(processes, "createProcessPort").mockImplementation(
+      (options) => {
+        const port = create(options);
+        return {
+          ...port,
+          run(command, args, settings) {
+            if (!movedForScan && args.includes("rev-list")) {
+              movedForScan = true;
+              git(w.deskRepo, w.gitHome, [
+                "update-ref",
+                "refs/heads/main",
+                w.seedSha,
+              ]);
+            }
+            if (
+              movedForScan &&
+              !movedForBundle &&
+              args.includes("bundle") &&
+              args.includes("create")
+            ) {
+              movedForBundle = true;
+              git(w.deskRepo, w.gitHome, [
+                "update-ref",
+                "refs/heads/main",
+                secretSha,
+              ]);
+            }
+            return port.run(command, args, settings);
+          },
+        };
+      },
+    );
+    let message = "";
+    try {
+      await w.askInProcess({}, (ex, sig) =>
+        fetchSettingsBundle(ex, w.seedSha, sig),
+      );
+    } catch (error) {
+      message = String(error);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(movedForScan).toBe(true);
+    expect(message).toMatch(/Secret found/i);
+    expect(message).toContain("instructions/shared/moved.md");
+    expect(message).not.toContain(FAKE_TOKEN);
   } finally {
     w.cleanup();
   }

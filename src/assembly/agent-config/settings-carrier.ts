@@ -255,9 +255,13 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
       known &&
       (await run(["merge-base", "--is-ancestor", head.commit, req.have!]))
         .exitCode === 0;
-    const range =
-      known && !ahead ? [head.branch, `^${req.have!}`] : [head.branch];
-    const list = await bytes(["rev-list", "--objects", ...range], 1024 * 1024);
+    const exclude = known && !ahead ? [`^${req.have!}`] : [];
+    const scanRange = [head.commit, ...exclude];
+    const bundleRange = [head.branch, ...exclude];
+    const list = await bytes(
+      ["rev-list", "--objects", ...scanRange],
+      1024 * 1024,
+    );
     if (list.over || list.exitCode !== 0) return err("failed");
     const seen = new Map<string, string>();
     for (const l of list.body.toString("utf8").split("\n")) {
@@ -313,7 +317,7 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
       if (hits.size) return err("secret", [...hits]);
     }
     const bundle = await bytes(
-      ["bundle", "create", "-", ...range],
+      ["bundle", "create", "-", ...bundleRange],
       SETTINGS_BUNDLE_BYTES,
     );
     if (bundle.over || bundle.exitCode !== 0 || !bundle.body.length)
