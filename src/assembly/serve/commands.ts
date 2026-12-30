@@ -429,9 +429,14 @@ const ADMIN_TOKEN_TEMP_FILE =
 
 const ACL_TARGET_LIMIT = 128;
 
+function serveHomeEntryName(name: string): string {
+  return process.platform === "win32" ? name.toLowerCase() : name;
+}
+
 function isServeHomeDatabaseFile(name: string): boolean {
-  const suffix = SQLITE_SIDE_SUFFIXES.find((value) => name.endsWith(value));
-  const base = suffix ? name.slice(0, -suffix.length) : name;
+  const key = serveHomeEntryName(name);
+  const suffix = SQLITE_SIDE_SUFFIXES.find((value) => key.endsWith(value));
+  const base = suffix ? key.slice(0, -suffix.length) : key;
   if (!base.endsWith(".sqlite")) return false;
   if ((SERVE_HOME_DATABASES as readonly string[]).includes(base)) return true;
   return isServeProjectName(base.slice(0, -".sqlite".length));
@@ -441,7 +446,8 @@ function serveHomeDatabaseFiles(dataDir: string): string[] {
   return directoryEntries(dataDir)
     .filter(
       (name) =>
-        isServeHomeDatabaseFile(name) || ADMIN_TOKEN_TEMP_FILE.test(name),
+        isServeHomeDatabaseFile(name) ||
+        ADMIN_TOKEN_TEMP_FILE.test(serveHomeEntryName(name)),
     )
     .map((name) => join(dataDir, name));
 }
@@ -513,11 +519,13 @@ function requireServeHomeFolder(dataDir: string): void {
   const entries = directoryEntries(dataDir);
   if (entries.length === 0) return;
   if (
-    entries.some(
-      (name) =>
-        (SERVE_HOME_FILES as readonly string[]).includes(name) ||
-        name.startsWith(".serve-restore-"),
-    )
+    entries.some((name) => {
+      const key = serveHomeEntryName(name);
+      return (
+        (SERVE_HOME_FILES as readonly string[]).includes(key) ||
+        key.startsWith(".serve-restore-")
+      );
+    })
   )
     return;
   refuse(

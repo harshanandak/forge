@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -978,7 +979,7 @@ test.skipIf(process.platform !== "win32")(
     seedInitializedHome(data, native);
     const wide = `D:P(A;;FA;;;${native.sid})(A;;FR;;;AU)`;
     const invalidFiles = [
-      join(data, "BadName.sqlite"),
+      join(data, "bad$name.sqlite"),
       join(data, "bad..name.sqlite"),
     ];
     for (const file of invalidFiles) {
@@ -1199,5 +1200,91 @@ test.skipIf(process.platform !== "win32")(
     expect(result.status, result.stderr).toBe(0);
     expect(native.read(metaPath)).toBe(beforeMeta);
     expect(native.read(outsidePath)).toBe(beforeMeta);
+  }),
+);
+
+test.skipIf(process.platform !== "win32")(
+  "serve up accepts and repairs capital-letter home files on Windows",
+  withWideRoot(async (_root, data, native) => {
+    mkdirSync(data);
+    const wideDir = `D:P(A;OICI;FA;;;${native.sid})(A;OICI;0x1301bf;;;AU)`;
+    native.protect(data, wideDir);
+    const { metaPath } = seedRegistry(data);
+    const upperMeta = join(data, "SERVE-META.SQLITE");
+    renameSync(metaPath, upperMeta);
+    const lock = await acquireServeSharedLock(data);
+    lock.release();
+    const upperLock = join(data, "SERVE.LOCK.SQLITE");
+    renameSync(join(data, "serve.lock.sqlite"), upperLock);
+    const wide = `D:P(A;;FA;;;${native.sid})(A;;FR;;;AU)`;
+    const files = [
+      upperMeta,
+      upperLock,
+      join(data, "OTHER.SQLITE"),
+      join(data, "OTHER.SQLITE-WAL"),
+      join(data, "OTHER.SQLITE-SHM"),
+      join(data, "OTHER.SQLITE-JOURNAL"),
+      join(data, "ADMIN.TOKEN.00000000-0000-4000-8000-00000000000A.TMP"),
+    ];
+    for (const file of files) {
+      if (file !== upperMeta && file !== upperLock) writeFileSync(file, "x");
+      native.protect(file, wide);
+    }
+    const guard = privateFileGuard(native, {
+      requireOwner: true,
+      verifyOnly: true,
+    });
+    expect(() => guard.directory(data)).toThrow();
+    for (const file of files) expect(() => guard.file(file)).toThrow();
+    const failure = await invokeUp(data, "proj").then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(ForgeFailure);
+    const message = (failure as ForgeFailure).error.message;
+    expect(message).not.toContain("not empty");
+    expect(message).toContain("Restore your private copy of admin.token");
+    guard.directory(data);
+    for (const file of files) guard.file(file);
+  }),
+);
+
+test.skipIf(process.platform !== "win32")(
+  "serve up refuses a capital-letter hard-linked database on Windows without changing access",
+  withWideRoot(async (root, data, native) => {
+    mkdirSync(data);
+    const wideDir = `D:P(A;OICI;FA;;;${native.sid})(A;OICI;0x1301bf;;;AU)`;
+    native.protect(data, wideDir);
+    const { metaPath } = seedRegistry(data);
+    const upperMeta = join(data, "SERVE-META.SQLITE");
+    renameSync(metaPath, upperMeta);
+    const projectPath = join(data, "PROJ.SQLITE");
+    const outsidePath = join(root, "outside-upper.sqlite");
+    writeFileSync(projectPath, "p");
+    linkSync(projectPath, outsidePath);
+    const wide = `D:P(A;;FA;;;${native.sid})(A;;FR;;;AU)`;
+    native.protect(upperMeta, wide);
+    native.protect(projectPath, wide);
+    const beforeData = native.read(data);
+    const beforeMeta = native.read(upperMeta);
+    const beforeProject = native.read(projectPath);
+    const beforeOutside = native.read(outsidePath);
+    const failure = await invokeUp(data, "proj").then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(ForgeFailure);
+    const message = (failure as ForgeFailure).error.message;
+    expect(message).toContain(
+      "The Serve home folder could not be made private.",
+    );
+    expect(message).not.toContain(data);
+    expect(message).not.toContain(upperMeta);
+    expect(message).not.toContain(projectPath);
+    expect(message).not.toContain(outsidePath);
+    expect(native.read(data)).toBe(beforeData);
+    expect(native.read(upperMeta)).toBe(beforeMeta);
+    expect(native.read(projectPath)).toBe(beforeProject);
+    expect(native.read(outsidePath)).toBe(beforeOutside);
   }),
 );

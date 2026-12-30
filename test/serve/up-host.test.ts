@@ -115,3 +115,34 @@ for (const host of ["localhost.", "box.local."])
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+for (const name of [
+  "SERVE-META.SQLITE",
+  "SERVE.LOCK.SQLITE",
+  "ADMIN.TOKEN",
+  ".SERVE-RESTORE-1",
+])
+  test(`serve up keeps exact-name home detection on POSIX for ${name}`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-serve-up-posix-name-"));
+    const data = join(root, "data");
+    mkdirSync(data);
+    writeFileSync(join(data, name), "hello");
+    const original = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", {
+      value: "linux",
+      configurable: true,
+    });
+    try {
+      const failure = await invokeUp(data, "127.0.0.1").then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      const err = (failure as ForgeFailure).error;
+      expect(err.code).toBe("UNAVAILABLE");
+      expect(err.message).toContain("not empty");
+    } finally {
+      if (original) Object.defineProperty(process, "platform", original);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
