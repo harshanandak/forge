@@ -1,5 +1,7 @@
 # Connect your own devices
 
+[Try one Home with two devices](try-sync.md).
+
 One of your devices can ask another whether it is up, which Forge build it
 runs and how loaded it is, and can copy the files you offer it. They talk
 directly, with no cloud. The commands work in any folder.
