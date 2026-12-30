@@ -26,50 +26,21 @@ import {
 } from "../../adapters/fs/index.ts";
 import { readNamedFiles } from "../../adapters/fs/named-files.ts";
 import { nodeProjectFiles } from "../../adapters/fs/project-files.ts";
-import { MANIFEST_SCHEMA } from "../../blocks/agent-config/schemas.ts";
 import {
-  compileBundle,
-  MANIFEST_PATH,
+  requireAgentConfig,
+  requireBundle,
   type AgentConfigManifest,
-} from "../../blocks/agent-config/index.ts";
-import {
-  BLOCK_END,
-  BLOCK_START,
-  renderInstructions,
   type RenderedFile,
-} from "../../blocks/agent-config/instructions.ts";
-import {
-  renderedHttpVariables,
-  renderMcp,
-} from "../../blocks/agent-config/mcp.ts";
-import {
-  APPLIED_SCHEMA_VERSION,
-  buildApplyJournal,
-  FORMER_ROUTING_POLICY_PATH,
-  isRemovableStandalonePath,
-  parseAppliedState,
-  parseApplyJournal,
-  planApply,
-  planKeyStates,
-  planTargetPaths,
-  ROUTING_POLICY_PATH,
   type AppliedStateRecord,
   type LinkedClaudeSkills,
-} from "../../blocks/agent-config/plan.ts";
-import {
+  type DeviceTrustRecord,
+  type TrustFailureCode,
+  type RenderedServers,
   requireRouting,
   type CheckedRouting,
   type SnapshotParse,
 } from "../../registration.ts";
 import type { ConfigProblem } from "../../contract/secrets.ts";
-import { PIN_PATH, parseSource } from "../../blocks/agent-config/source.ts";
-import {
-  normalizePublicKeyPem,
-  TRUST_SCHEMA_VERSION,
-  verifyBundleTrust,
-  type DeviceTrustRecord,
-  type TrustFailureCode,
-} from "../../blocks/agent-config/trust.ts";
 import { bindContext } from "../../contract/context.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { validateWithSchema } from "../../contract/schema.ts";
@@ -119,25 +90,6 @@ import {
   writeDeviceTrust,
 } from "./trust-store.ts";
 
-const CONFIGURATION = {
-  folders: [
-    "hooks",
-    "instructions",
-    "mcp",
-    "routing",
-    "secrets",
-    "skills",
-    "workflows",
-  ],
-  files: [MANIFEST_PATH, PIN_PATH],
-};
-const configurationFor = (...manifests: readonly AgentConfigManifest[]) => ({
-  folders: CONFIGURATION.folders,
-  files: [
-    ...CONFIGURATION.files,
-    ...new Set(manifests.flatMap(({ profile }) => profile.blocks ?? [])),
-  ],
-});
 const INSTALLED_BYTES = 1_048_576;
 const SHOWN_PROBLEMS = 50;
 const MAX_TRUST_REVISION = 1_000_000_000;
@@ -166,27 +118,35 @@ function installedState({ path, owns, content }: RenderedFile): string {
     return errorCode(error) === "ENOENT" ? "missing" : "unreadable";
   }
   if (owns === "file") return text === content ? "same" : "different";
-  const from = text.indexOf(BLOCK_START);
+  const from = text.indexOf(requireAgentConfig().BLOCK_START);
   if (from < 0) return "missing";
-  const to = text.indexOf(BLOCK_END, from) + BLOCK_END.length;
+  const to =
+    text.indexOf(requireAgentConfig().BLOCK_END, from) +
+    requireAgentConfig().BLOCK_END.length;
   return text.slice(from, to) === content.trimEnd() ? "same" : "different";
 }
 
 function loadAndRender(root: string) {
-  const named = readNamedFiles(root, { folders: [], files: [MANIFEST_PATH] });
-  const manifest = parseSource(
-    MANIFEST_PATH,
-    new TextDecoder().decode(named.get(MANIFEST_PATH)),
-    MANIFEST_SCHEMA,
+  const named = readNamedFiles(root, {
+    folders: [],
+    files: [requireBundle().MANIFEST_PATH],
+  });
+  const manifest = requireAgentConfig().parseSource(
+    requireBundle().MANIFEST_PATH,
+    new TextDecoder().decode(named.get(requireBundle().MANIFEST_PATH)),
+    requireAgentConfig().MANIFEST_SCHEMA,
     yamlConfigCodec,
   );
   const parsed = manifest.ok ? [manifest.value as AgentConfigManifest] : [];
-  const files = readNamedFiles(root, configurationFor(...parsed));
-  const compiled = compileBundle(files, yamlConfigCodec);
+  const files = readNamedFiles(
+    root,
+    requireBundle().configurationFor(...parsed),
+  );
+  const compiled = requireBundle().compileBundle(files, yamlConfigCodec);
   if (!compiled.ok) return invalid(compiled.problems);
   const { bundle } = compiled;
-  const instructions = renderInstructions(bundle);
-  const mcp = renderMcp(bundle, process.platform);
+  const instructions = requireAgentConfig().renderInstructions(bundle);
+  const mcp = requireAgentConfig().renderMcp(bundle, process.platform);
   if (!instructions.ok || !mcp.ok)
     return invalid(
       [instructions, mcp].flatMap((each) => (each.ok ? [] : each.problems)),
@@ -222,8 +182,8 @@ async function check(
   const listed = await listedBlocks(bundle.listedBlocks, openBlockTrust);
   const trust = readDeviceTrust(deviceRoot);
   const applied = readAppliedState(deviceRoot);
-  const pinBytes = files.get(PIN_PATH);
-  const state = verifyBundleTrust({
+  const pinBytes = files.get(requireAgentConfig().PIN_PATH);
+  const state = requireAgentConfig().verifyBundleTrust({
     trust,
     profile: bundle.manifest.profile.name,
     bundleDigest: bundle.bundleDigest,
@@ -311,7 +271,8 @@ function readSource(
       quota: SnapshotParse["snapshot"];
       warning: SnapshotParse["warning"];
     }) {
-  requireRouting();
+  requireAgentConfig();
+  requireBundle();
   try {
     return trustedSource(root, deviceRoot, project, env) ?? "untrusted";
   } catch {
@@ -326,9 +287,9 @@ function trustedSource(
   env?: Readonly<Record<string, string>>,
 ) {
   const applied = readAppliedState(deviceRoot);
-  const path = applied?.files[ROUTING_POLICY_PATH]
-    ? ROUTING_POLICY_PATH
-    : FORMER_ROUTING_POLICY_PATH;
+  const path = applied?.files[requireAgentConfig().ROUTING_POLICY_PATH]
+    ? requireAgentConfig().ROUTING_POLICY_PATH
+    : requireAgentConfig().FORMER_ROUTING_POLICY_PATH;
   const environment = env ?? process.env;
   const home =
     process.platform === "win32" ? environment.USERPROFILE : environment.HOME;
@@ -342,11 +303,11 @@ function trustedSource(
     applied.bundleDigest !== bundle.bundleDigest
   )
     return;
-  const verified = verifyBundleTrust({
+  const verified = requireAgentConfig().verifyBundleTrust({
     trust: readDeviceTrust(deviceRoot),
     profile: profile.name,
     bundleDigest: bundle.bundleDigest,
-    pinBytes: files.get(PIN_PATH),
+    pinBytes: files.get(requireAgentConfig().PIN_PATH),
     appliedRevision: applied.revision,
   });
   if (!verified.ok || verified.revision !== applied.revision) return;
@@ -470,7 +431,9 @@ async function init(
   const rawKey =
     typeof args.publicKey === "string" ? args.publicKey : undefined;
   const publicKey =
-    rawKey === undefined ? undefined : normalizePublicKeyPem(rawKey);
+    rawKey === undefined
+      ? undefined
+      : requireAgentConfig().normalizePublicKeyPem(rawKey);
   if (rawKey !== undefined && publicKey === undefined)
     refuse(
       "INPUT_INVALID",
@@ -499,7 +462,7 @@ async function init(
       );
     const key = publicKey ?? current?.publicKey;
     const record: DeviceTrustRecord = {
-      schemaVersion: TRUST_SCHEMA_VERSION,
+      schemaVersion: requireAgentConfig().TRUST_SCHEMA_VERSION,
       profile,
       revision: current?.revision ?? 0,
       ...(current?.pinnedDigest ? { pinnedDigest: current.pinnedDigest } : {}),
@@ -546,7 +509,7 @@ async function trust(
     floor: number,
   ) {
     if (!record.publicKey) return undefined;
-    const verified = verifyBundleTrust({
+    const verified = requireAgentConfig().verifyBundleTrust({
       trust: record,
       profile,
       bundleDigest: digest,
@@ -558,7 +521,11 @@ async function trust(
       refuse("INPUT_CONFLICT", "Use the revision signed in bundle.pin.json.");
     return verified.revision;
   }
-  const signed = signedRevision(existing, files.get(PIN_PATH), floorRevision);
+  const signed = signedRevision(
+    existing,
+    files.get(requireAgentConfig().PIN_PATH),
+    floorRevision,
+  );
   const revision =
     signed ??
     (typeof args.revision === "number" ? args.revision : floorRevision + 1);
@@ -597,15 +564,18 @@ async function trust(
     if (
       latest.manifest.profile.name !== profile ||
       latest.bundleDigest !== digest ||
-      signedRevision(current, latestFiles.get(PIN_PATH), currentFloor) !==
-        signed
+      signedRevision(
+        current,
+        latestFiles.get(requireAgentConfig().PIN_PATH),
+        currentFloor,
+      ) !== signed
     )
       refuse(
         "INPUT_CONFLICT",
         "The configuration folder changed during approval.",
       );
     writeDeviceTrust(deviceRoot, {
-      schemaVersion: TRUST_SCHEMA_VERSION,
+      schemaVersion: requireAgentConfig().TRUST_SCHEMA_VERSION,
       profile,
       revision,
       pinnedDigest: digest,
@@ -632,11 +602,16 @@ function environmentPresent(): Set<string> {
 }
 
 function missingHttpVariables(
-  rendered: Parameters<typeof renderedHttpVariables>[0],
+  rendered: readonly RenderedServers[],
   declared: readonly string[],
   envPresent: ReadonlySet<string>,
 ): string[] {
-  return [...new Set([...declared, ...renderedHttpVariables(rendered)])]
+  return [
+    ...new Set([
+      ...declared,
+      ...requireAgentConfig().renderedHttpVariables(rendered),
+    ]),
+  ]
     .filter((name) => !envPresent.has(name))
     .sort();
 }
@@ -789,12 +764,14 @@ async function apply(
           trust.revision < Math.max(1, applied?.revision ?? 0))
       )
         refuseNonInteractiveTrust();
-      const verified = verifyBundleTrust({
+      const verified = requireAgentConfig().verifyBundleTrust({
         trust,
         profile,
         bundleDigest: bundle.bundleDigest,
         pinBytes:
-          nonInteractive && !trust?.publicKey ? undefined : files.get(PIN_PATH),
+          nonInteractive && !trust?.publicKey
+            ? undefined
+            : files.get(requireAgentConfig().PIN_PATH),
         appliedRevision: applied?.revision,
       });
       if (!verified.ok) {
@@ -861,7 +838,7 @@ async function apply(
     const linkedClaudeSkills = detectLinkedClaudeSkills(home, skillNames);
     const homeFiles = nodeConfigFiles(home, { strict: true });
     const existing = new Map<string, Uint8Array | "unreadable">();
-    for (const path of planTargetPaths(
+    for (const path of requireAgentConfig().planTargetPaths(
       bundle,
       instructions.files,
       mcp.rendered,
@@ -875,7 +852,7 @@ async function apply(
         existing.set(path, "unreadable");
       }
     }
-    const plan = planApply({
+    const plan = requireAgentConfig().planApply({
       bundle,
       instructions: instructions.files,
       mcp: mcp.rendered,
@@ -918,14 +895,14 @@ async function apply(
       const now = new Date().toISOString();
       const backup = createApplyBackup(deviceRoot, changedWrites, existing);
       writtenBackupId = backup.backupId;
-      const journal = buildApplyJournal({
+      const journal = requireAgentConfig().buildApplyJournal({
         profile,
         revision: verified.revision,
         bundleDigest: bundle.bundleDigest,
         backupId: backup.backupId,
         backupFiles: backup.files,
         previousApplied: applied,
-        keyStates: planKeyStates({
+        keyStates: requireAgentConfig().planKeyStates({
           bundle,
           mcp: mcp.rendered,
           previous: applied,
@@ -936,7 +913,7 @@ async function apply(
         startedAt: now,
       });
       const nextApplied: AppliedStateRecord = {
-        schemaVersion: APPLIED_SCHEMA_VERSION,
+        schemaVersion: requireAgentConfig().APPLIED_SCHEMA_VERSION,
         profile,
         revision: verified.revision,
         bundleDigest: bundle.bundleDigest,
@@ -946,12 +923,12 @@ async function apply(
       };
       assertPrivateRecordValid(
         journal,
-        parseApplyJournal,
+        requireAgentConfig().parseApplyJournal,
         "Device agent-config apply journal",
       );
       assertPrivateRecordValid(
         nextApplied,
-        parseAppliedState,
+        requireAgentConfig().parseAppliedState,
         "Device agent-config applied state",
       );
       writeApplyJournal(deviceRoot, journal);
@@ -960,7 +937,7 @@ async function apply(
         const before = existing.get(write.path);
         if (write.action === "delete") {
           if (before instanceof Uint8Array) {
-            if (!isRemovableStandalonePath(write.path))
+            if (!requireAgentConfig().isRemovableStandalonePath(write.path))
               refuse(
                 "ACCOUNT_INTEGRITY",
                 "Refused to delete outside removable standalone roots.",
@@ -1350,7 +1327,7 @@ async function previewPull(
   const { before, target, rendered, prefix, paths } = tree;
   const { bundle: local, files: checkout } = loadAndRender(root);
   const sources = (bundle: typeof local) => {
-    const selected = new Set([MANIFEST_PATH]);
+    const selected = new Set([requireBundle().MANIFEST_PATH]);
     if (bundle.manifest.profile.blocks)
       selected.add(bundle.manifest.profile.blocks);
     for (const file of [
@@ -1395,11 +1372,11 @@ async function previewPull(
   const trust = readDeviceTrust(device);
   const digest = bundle.bundleDigest;
   if (trust?.publicKey) {
-    const verified = verifyBundleTrust({
+    const verified = requireAgentConfig().verifyBundleTrust({
       trust,
       profile,
       bundleDigest: digest,
-      pinBytes: files.get(PIN_PATH),
+      pinBytes: files.get(requireAgentConfig().PIN_PATH),
       appliedRevision: previous?.revision,
     });
     if (!verified.ok) refuse(trustErrorCode(verified.code), verified.message);
@@ -1442,7 +1419,7 @@ async function previewPull(
       "Resolve unfinished apply with forge setup rollback.",
     );
   const targets = nodeConfigFiles(home, { strict: true });
-  for (const path of planTargetPaths(
+  for (const path of requireAgentConfig().planTargetPaths(
     bundle,
     instructions.files,
     mcp.rendered,
@@ -1464,7 +1441,7 @@ async function previewPull(
       existing.set(path, "unreadable");
     }
   }
-  const plan = planApply({
+  const plan = requireAgentConfig().planApply({
     bundle,
     instructions: instructions.files,
     mcp: mcp.rendered,
@@ -1590,11 +1567,11 @@ async function pullApply(
           ? trust.revision
           : floor + 1;
       if (trust.publicKey) {
-        const verified = verifyBundleTrust({
+        const verified = requireAgentConfig().verifyBundleTrust({
           trust,
           profile,
           bundleDigest: digest,
-          pinBytes: files.get(PIN_PATH),
+          pinBytes: files.get(requireAgentConfig().PIN_PATH),
           appliedRevision: floor,
         });
         if (!verified.ok)
@@ -1674,10 +1651,10 @@ async function pull(root: string, deviceRoot: string, signal?: AbortSignal) {
   ]);
   mustSucceed(show, manifest);
   if (manifest.truncated) stepFailure(show, manifest);
-  const parsed = parseSource(
+  const parsed = requireAgentConfig().parseSource(
     "agent-config.yaml",
     manifest.stdout,
-    MANIFEST_SCHEMA,
+    requireAgentConfig().MANIFEST_SCHEMA,
     yamlConfigCodec,
   );
   if (!parsed.ok) return invalid(parsed.problems);
@@ -1689,7 +1666,7 @@ async function pull(root: string, deviceRoot: string, signal?: AbortSignal) {
     );
   await assertNoConfigFilters(
     git,
-    Object.values(configurationFor(local, incoming)).flat(),
+    Object.values(requireBundle().configurationFor(local, incoming)).flat(),
     "pulling",
     target,
   );
@@ -1773,7 +1750,9 @@ async function push(
       "message is required and must be at most 200 characters.",
     );
   const git = gitRunner(root, 110_000, signal);
-  const candidates = Object.values(configurationFor(manifest)).flat();
+  const candidates = Object.values(
+    requireBundle().configurationFor(manifest),
+  ).flat();
   await assertNoUnrelatedStagedPaths(git, candidates);
   await requireApproval(
     approve,
@@ -1909,6 +1888,8 @@ const handler =
         "APPROVAL_REQUIRED",
         "Only the owner can run forge setup pull --apply.",
       );
+    requireAgentConfig();
+    if (op.startsWith("setup.")) requireBundle();
     const approve =
       paths.attendedApproval ?? (() => Promise.resolve(undefined));
     const value = await execute(
