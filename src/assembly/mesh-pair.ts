@@ -145,10 +145,10 @@ export function trustedPeer(
   const key = fingerprint(peer.publicKeyPem);
   let known: JoinPeer | undefined;
   for (const p of [own, ...peers]) {
-    const name = p.nodeId === peer.nodeId;
+    const name = p.nodeId.toLowerCase() === peer.nodeId.toLowerCase();
     const sameKey = fingerprint(p.publicKeyPem) === key;
     if (!name && !sameKey) continue;
-    if (known || p === own || !name || !sameKey)
+    if (known || p === own || !name || !sameKey || p.nodeId !== peer.nodeId)
       refuse("INPUT_CONFLICT", "This device name or key is already in use.");
     if (p.role !== peer.role)
       refuse(

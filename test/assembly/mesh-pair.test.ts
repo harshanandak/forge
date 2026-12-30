@@ -14,7 +14,11 @@ import {
 } from "../../src/assembly/mesh-config.ts";
 import { join, openInvite } from "../../src/assembly/mesh-join.ts";
 import type { JoinPeer } from "../../src/assembly/mesh-join-codec.ts";
-import { describePeer, pair } from "../../src/assembly/mesh-pair.ts";
+import {
+  describePeer,
+  pair,
+  trustedPeer,
+} from "../../src/assembly/mesh-pair.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 
 setDefaultTimeout(20000);
@@ -943,4 +947,19 @@ test("inviting side saves as soon as exchange completes while an idle socket sta
     idle.destroy();
   }
   await inviter;
+});
+
+test("device names differing only by case conflict", () => {
+  const a = makeDevice("Device-A", "hub").own;
+  const b = makeDevice("Device-B", "worker").own;
+  const c = makeDevice("device-b", "worker").own;
+  expect(() => trustedPeer(a, [], { ...c, nodeId: "device-a" })).toThrow(
+    "This device name or key is already in use.",
+  );
+  expect(() => trustedPeer(a, [b], c)).toThrow(
+    "This device name or key is already in use.",
+  );
+  expect(() => trustedPeer(a, [b], { ...b, nodeId: "device-b" })).toThrow(
+    "This device name or key is already in use.",
+  );
 });

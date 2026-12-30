@@ -60,7 +60,7 @@ type JoinResult = {
 };
 function existingRaw(d: JoinDevice, peer: JoinPeer) {
   if (
-    d.own.nodeId === peer.nodeId ||
+    d.own.nodeId.toLowerCase() === peer.nodeId.toLowerCase() ||
     canonicalJoinPeer(d.own).publicKeyPem === peer.publicKeyPem
   )
     return "conflict";
