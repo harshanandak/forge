@@ -560,6 +560,15 @@ test("stopping the inviting side ends the joining side in under 2 seconds with n
   }
 });
 
+function fakeSetTimeout(advance: (ms: number) => void) {
+  return spyOn(timers, "setTimeout").mockImplementation(
+    (ms = 0, value, options) => {
+      advance(ms);
+      return timers.setImmediate(value, options);
+    },
+  );
+}
+
 test("inviting device that is gone ends the joining side after about 10 s", async () => {
   const inviter = makeDevice("device-a", "hub");
   const joiner = makeDevice("device-b", "worker");
@@ -585,9 +594,8 @@ test("inviting device that is gone ends the joining side after about 10 s", asyn
     firstSocket ??= socket;
     void live.answer(socket);
   });
-  const waitSpy = spyOn(timers, "setTimeout").mockImplementation((ms = 0) => {
+  const waitSpy = fakeSetTimeout((ms) => {
     now += ms;
-    return Promise.resolve(undefined);
   });
   let droppedAt = -1;
   const safety = AbortSignal.timeout(3000);
@@ -647,9 +655,8 @@ test("pairing succeeds after several exchanges end by their time limit", async (
     signal: AbortSignal.timeout(10000),
   });
   server.on("connection", (socket) => void live.answer(socket));
-  const waitSpy = spyOn(timers, "setTimeout").mockImplementation((ms = 0) => {
+  const waitSpy = fakeSetTimeout((ms) => {
     now += ms;
-    return Promise.resolve(undefined);
   });
   let lastTimeout: AbortController | undefined;
   const origTimeout = AbortSignal.timeout.bind(AbortSignal);
@@ -756,9 +763,8 @@ test("two short drops far apart do not add up", async () => {
     sockets.push(socket);
     void live.answer(socket);
   });
-  const waitSpy = spyOn(timers, "setTimeout").mockImplementation((ms = 0) => {
+  const waitSpy = fakeSetTimeout((ms) => {
     now += ms;
-    return Promise.resolve(undefined);
   });
   const origEmit = Reflect.get(TLSSocket.prototype, "emit") as (
     this: TLSSocket,
@@ -953,6 +959,9 @@ test("device names differing only by case conflict", () => {
   const a = makeDevice("Device-A", "hub").own;
   const b = makeDevice("Device-B", "worker").own;
   const c = makeDevice("device-b", "worker").own;
+  const d = makeDevice("Dev", "worker").own;
+  const e = makeDevice("dev", "worker").own;
+  const f = makeDevice("DEv", "worker").own;
   expect(() => trustedPeer(a, [], { ...c, nodeId: "device-a" })).toThrow(
     "This device name or key is already in use.",
   );
@@ -962,4 +971,84 @@ test("device names differing only by case conflict", () => {
   expect(() => trustedPeer(a, [b], { ...b, nodeId: "device-b" })).toThrow(
     "This device name or key is already in use.",
   );
+  expect(() => trustedPeer(a, [d, e], f)).toThrow(
+    "This device name or key is already in use.",
+  );
+});
+
+test("already trusted Dev pairs again beside dev and updates its port", async () => {
+  const root = deviceRoot();
+  const devUpper = makeDevice("Dev", "worker");
+  const devLower = makeDevice("dev", "worker");
+  const savedUpper: JoinPeer = {
+    ...devUpper.own,
+    lan: { host, port: 4321 },
+  };
+  const savedLower: JoinPeer = {
+    ...devLower.own,
+    lan: { host, port: 4322 },
+  };
+  setupInviter(root, [savedUpper, savedLower]);
+  const stop = new AbortController();
+  const waiter = makeLineWaiter();
+  let sendCode!: (code: string) => void;
+  const inviter = runInviter(root, stop.signal, (text, type) => {
+    sendCode = type;
+    waiter.onPrompt(text);
+  });
+  const line = await waiter.line;
+  const joining = dialJoiner(
+    line,
+    { ...devUpper, own: { ...devUpper.own, lan: { host, port: 5432 } } },
+    stop.signal,
+    (code) => {
+      void waiter.prompt.then(() => sendCode(code + "\r"));
+    },
+  );
+  const [joined] = await Promise.all([joining, inviter]);
+  expect(joined.ok).toBe(true);
+  expect(readMeshNodeConfig(root).peers).toEqual([
+    { ...savedUpper, lan: { host, port: 5432 } },
+    savedLower,
+  ]);
+});
+
+test("device named laptop pairs again with a trusted Laptop", async () => {
+  const root = deviceRoot();
+  const laptopUpper = makeDevice("Laptop", "worker");
+  const savedPeer: JoinPeer = {
+    ...laptopUpper.own,
+    lan: { host, port: 4321 },
+  };
+  writeMeshNodeConfig(root, {
+    v: 1,
+    enabled: false,
+    role: "hub",
+    nodeId: "laptop",
+    peers: [savedPeer],
+  });
+  const stop = new AbortController();
+  const waiter = makeLineWaiter();
+  let sendCode!: (code: string) => void;
+  const inviter = runInviter(root, stop.signal, (text, type) => {
+    sendCode = type;
+    waiter.onPrompt(text);
+  });
+  const line = await waiter.line;
+  const joining = dialJoiner(
+    line,
+    {
+      ...laptopUpper,
+      own: { ...laptopUpper.own, lan: { host, port: 5433 } },
+    },
+    stop.signal,
+    (code) => {
+      void waiter.prompt.then(() => sendCode(code + "\r"));
+    },
+  );
+  const [joined] = await Promise.all([joining, inviter]);
+  expect(joined.ok).toBe(true);
+  expect(readMeshNodeConfig(root).peers).toEqual([
+    { ...savedPeer, lan: { host, port: 5433 } },
+  ]);
 });

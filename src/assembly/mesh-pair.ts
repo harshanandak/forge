@@ -143,9 +143,14 @@ export function trustedPeer(
   sharing = false,
 ): JoinPeer | undefined {
   const key = fingerprint(peer.publicKeyPem);
+  const exact = peers.some(
+    (p) => p.nodeId === peer.nodeId && fingerprint(p.publicKeyPem) === key,
+  );
   let known: JoinPeer | undefined;
   for (const p of [own, ...peers]) {
-    const name = p.nodeId.toLowerCase() === peer.nodeId.toLowerCase();
+    const name = exact
+      ? p.nodeId === peer.nodeId
+      : p.nodeId.toLowerCase() === peer.nodeId.toLowerCase();
     const sameKey = fingerprint(p.publicKeyPem) === key;
     if (!name && !sameKey) continue;
     if (known || p === own || !name || !sameKey || p.nodeId !== peer.nodeId)
