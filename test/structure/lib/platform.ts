@@ -247,7 +247,8 @@ export async function findPlatformViolations(
 ): Promise<Violation[]> {
   const violations: Violation[] = [];
   const registration = files.find((file) => file.path === registrationPath);
-  const entries = registration && registrationEntries(registration.text);
+  const entries =
+    registration && (await registrationEntries(registration.text));
   await parseFiles(
     files.filter((f) => isPureFile(f.path)),
     async (file, source, project) => {

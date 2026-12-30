@@ -701,17 +701,22 @@ test("a registered block selects callers even without a type import", async () =
   );
 }, 5000);
 
-test("an additional registration loader keeps affected selection uncertain", async () => {
-  const registration = await Bun.file(
-    "test/structure/fixtures/registration.txt",
-  ).text();
-  const snapshot = tree({
-    "src/registration.ts": registration + "load(other);",
-    "src/contract/failure.ts": "",
-    "src/blocks/check/host.ts": "",
-  });
-  const graph = await inventoryDependencies(snapshot, snapshot);
-  expect(graph.uncertainties.map(({ reason }) => reason)).toContain(
-    "unsupported-loader",
+for (const extra of ["load(other);", "process.dlopen(module, path);"])
+  test(
+    "registration keeps affected selection uncertain for " + extra,
+    async () => {
+      const registration = await Bun.file(
+        "test/structure/fixtures/registration.txt",
+      ).text();
+      const snapshot = tree({
+        "src/registration.ts": registration + extra,
+        "src/contract/failure.ts": "",
+        "src/blocks/check/host.ts": "",
+      });
+      const graph = await inventoryDependencies(snapshot, snapshot);
+      expect(graph.uncertainties.map(({ reason }) => reason)).toContain(
+        "unsupported-loader",
+      );
+    },
+    5000,
   );
-}, 5000);

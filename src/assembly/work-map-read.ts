@@ -1,3 +1,4 @@
+import { promisorConfigPattern } from "../contract/git-config.ts";
 import { Buffer } from "node:buffer";
 import { yamlConfigCodec } from "../adapters/config-yaml/index.ts";
 import { normalizeFileDeclarations } from "../blocks/work/file-declarations.ts";
@@ -97,8 +98,6 @@ type Snapshot = {
 
 const commitSha = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const unsupportedLazyFetch = /unknown option:\s*--no-lazy-fetch\b/i;
-const promisorConfigPattern =
-  "^(extensions\\.partialclone|remote\\..*\\.(promisor|partialclonefilter))$";
 const lazyFetchSupport = new Map<string, boolean>();
 
 export function advisoryLeaseReader(

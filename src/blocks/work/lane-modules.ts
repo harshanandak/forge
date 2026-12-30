@@ -1,4 +1,7 @@
+import { promisorConfigPattern } from "../../contract/git-config.ts";
 import type { FilesService as Files } from "../../assembly/providers.ts";
+
+const promisor = new RegExp(promisorConfigPattern, "i");
 
 type Read = (args: string[], cwd: string) => Promise<string>;
 
@@ -42,18 +45,30 @@ export async function checkLaneModules(
         path +
           ": cannot read submodule checkout. Initialize it or move its work before closing",
       );
-    if (
-      await git(
-        ..."rev-list --max-count=1 HEAD --branches --not --remotes".split(" "),
-      )
-    )
-      refuse(path + ": push or move local submodule commits before closing");
-    if (await git("for-each-ref", "--format=%(objectname)", "refs/stash"))
-      refuse(path + ": move the submodule stash before closing");
-    if (directory) return;
     const keys = (await git("config", "--name-only", "--list", "-z")).split(
       "\0",
     );
+    if (keys.some((key) => promisor.test(key))) {
+      try {
+        await read(["--no-lazy-fetch", "--version"], cwd);
+      } catch {
+        refuse(path + ": partial submodule clones require Git 2.45 or later");
+      }
+    }
+    if (
+      await git(
+        ..."rev-list --max-count=1 HEAD --branches --tags --not --remotes".split(
+          " ",
+        ),
+      )
+    )
+      refuse(
+        path +
+          ": push or move local submodule commits before closing. Tagged commits must be on a remote branch",
+      );
+    if (await git("for-each-ref", "--format=%(objectname)", "refs/stash"))
+      refuse(path + ": move the submodule stash before closing");
+    if (directory) return;
     const filters = keys.filter((key) =>
       /^filter\..+\.(clean|process|required)$/i.test(key),
     );
@@ -85,7 +100,7 @@ export async function checkLaneModules(
       if (
         !row.includes("\t") ||
         path.includes("\ufffd") ||
-        files.safeLanePath?.(path) === false
+        files.safeLanePath?.(path, true) === false
       )
         refuse(path + ": unreadable submodule path");
       await check(path, depth);

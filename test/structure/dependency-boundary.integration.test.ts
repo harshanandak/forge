@@ -1,3 +1,4 @@
+import { registrationEntries } from "../../tools/ci/registration.ts";
 import { expect, test } from "bun:test";
 import { scanAdapters } from "./lib/adapters.ts";
 import {
@@ -28,8 +29,18 @@ const code = readRepoFiles(
   ),
 );
 
-test("every dependency is imported only inside its own adapter", () => {
-  expect(format(findDependencyViolations(code, pkg, manifests))).toEqual([]);
+test("every dependency is imported only inside its own adapter", async () => {
+  const file = code.find((f) => f.path === "src/registration.ts");
+  expect(
+    format(
+      findDependencyViolations(
+        code,
+        pkg,
+        manifests,
+        file && (await registrationEntries(file.text)),
+      ),
+    ),
+  ).toEqual([]);
 }, 30_000);
 
 test("every adapter has a manifest and every runtime dependency has an adapter", () => {

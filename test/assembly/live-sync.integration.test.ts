@@ -1,8 +1,19 @@
 import { test, expect } from "bun:test";
 import { Database } from "bun:sqlite";
-import { spawn, type ChildProcess } from "node:child_process";
+import { powerShellArgs } from "../powershell.ts";
+import {
+  processStartTime,
+  whileWindowsIdIsHeld,
+} from "../tools/owned-process.ts";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { replyCacheOriginRefresherLockPath } from "../../src/adapters/store-sqlite/reply-cache.ts";
@@ -29,7 +40,29 @@ async function stopRefresher(lock: string) {
       throw error;
     }
   };
-  if (!gone()) process.kill(pid, "SIGKILL");
+  if (process.platform === "win32") {
+    whileWindowsIdIsHeld(pid, () => {
+      const started = processStartTime(pid)?.split(":")[1];
+      const path = join(lock, marker);
+      if (!started || !existsSync(path)) return false;
+      const created = statSync(path, { bigint: true }).birthtimeNs;
+      const epoch = 116444736000000000n;
+      if ((BigInt(started) - epoch) * 100n > created) return false;
+      const query = `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`;
+      const result = spawnSync("powershell.exe", powerShellArgs(query), {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 3000,
+      });
+      return (
+        result.status === 0 &&
+        result.stdout.includes(join("bin", "cloud-reply-refresher.js")) &&
+        existsSync(path) &&
+        !gone() &&
+        process.kill(pid, "SIGKILL")
+      );
+    });
+  } else if (!gone()) process.kill(pid, "SIGKILL");
   await until("detached refresher exit", gone, 3000);
 }
 

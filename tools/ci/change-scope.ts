@@ -234,7 +234,7 @@ function allTests(testedSha: string, cwd: string): string[] {
     .filter(
       (path) =>
         repoPath(path) &&
-        path.endsWith(".test.ts") &&
+        /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path) &&
         !path.split("/").some((part) => part.startsWith(".")),
     )
     .sort();
@@ -424,7 +424,8 @@ function prepareManifest(input: ChangeManifestInput, cwd: string) {
     : pathSelection(event, paths, commentGuardPaths ?? []);
   const files = selection.scope === "full" ? allTests(testedSha, cwd) : [];
   const tests = files.filter(
-    (path) => !path.endsWith("packed.integration.test.ts"),
+    (path) =>
+      path.endsWith(".test.ts") && !path.endsWith("packed.integration.test.ts"),
   );
   return {
     files,
@@ -557,7 +558,11 @@ async function affectedManifest(
       if (result.linuxPacked === "all") linuxPacked = "all";
     }
     if (!selected.size) return fallback("unexplained-consumers");
-    const regression = expandRegressions(groups, [...selected, ...paths]);
+    const regression = expandRegressions(
+      groups,
+      [...selected, ...paths],
+      linuxPacked === "all",
+    );
     for (const test of regression.tests) selected.add(test);
     if (regression.packed) linuxPacked = "all";
     return finalizeManifest({

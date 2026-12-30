@@ -1227,6 +1227,39 @@ test.each([
   10_000,
 );
 
+for (const trigger of ["import", "normal member"] as const)
+  test(`packed groups stay whole through ${trigger}`, async () => {
+    await withRepo(async ({ cwd, git, ancestor, manifest }) => {
+      const other = "test/other/packed.integration.test.ts";
+      const files = treeWith({
+        [configPath]: configured({
+          "first-regression": `bun test ${changedTest} ${packed}`,
+          "second-regression": `bun test ${other} ${nonConsumer}`,
+        }),
+        [packed]: 'import "../../src/blocks/work/value.ts";',
+        [other]: "export {};",
+      });
+      const source = trigger === "import" ? workValue : changedTest;
+      const at = importHistory(cwd, [
+        { name: "base", message: "groups", parents: [ancestor], files },
+        {
+          name: "edit",
+          message: "edit",
+          parents: ["base"],
+          files: { ...files, [source]: "export const value = 2;" },
+        },
+      ]);
+      git("checkout", "-q", "--detach", at("edit"));
+      const result = await manifest(at("base"), at("edit"));
+      expect(result.linuxMode).toBe("affected");
+      expect(result.linuxPacked).toBe("all");
+      expect(result.tests).toContain(changedTest);
+      expect(result.tests).toContain(nonConsumer);
+      expect(result.tests).not.toContain(packed);
+      expect(result.tests).not.toContain(other);
+    });
+  }, 30000);
+
 test("affected regression membership comes from the tested commit and includes packed tests", async () => {
   await withRepo(async ({ cwd, git, write, ancestor, manifest }) => {
     const config = configured({
