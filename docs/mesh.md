@@ -251,3 +251,9 @@ Shells are `bash`, `powershell` and `cmd`. An allowed command has a null rule.
 A `require_approval` match reports `needs approval`.
 If private `mesh-guard.json` is unreadable or damaged, checks fail until you
 repair it locally. This stops honest mistakes and is not a sandbox.
+
+## Share settings with another device
+
+Confirm `forge mesh settings on` in your settings folder (or `--path <dir>`) to
+share committed bundles (at most 8 MiB, secret-free) while listening. Starts off
+and blocks pairing new devices. Run `forge mesh settings off` to stop.

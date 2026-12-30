@@ -18,6 +18,7 @@
     "mintCommand": { "type": "string" },
     "trustCommand": { "type": "string" },
     "files": { "type": "boolean" },
+    "settings": { "type": "boolean" },
     "tools": {
       "type": "object",
       "additionalProperties": false,

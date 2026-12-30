@@ -40,6 +40,11 @@
       "summary": "Turn listing of all accessible folders on or off for trusted devices. Confirm at a terminal.",
       "examples": [{ "input": { "mode": "on" } }]
     },
+    "mesh.settings": {
+      "title": "Control settings sharing",
+      "summary": "Turn sharing of committed settings bundles on or off for trusted devices. Confirm at a terminal.",
+      "examples": [{ "input": { "mode": "on" } }]
+    },
     "mesh.list": {
       "title": "List a folder on a trusted device",
       "summary": "List names, kinds, sizes and modification times. Paths start at the remote home folder.",
