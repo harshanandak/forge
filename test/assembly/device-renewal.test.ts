@@ -2447,6 +2447,7 @@ test("login recovery cleans a failed credential write", async () => {
   const secrets = new Map<string, string>();
   const f = await fixture({}, secrets);
   try {
+    f.files.write("project-credentials.json", "{");
     const write = f.files.write.bind(f.files);
     f.files.write = (name, text) => {
       if (name === CREDENTIAL_FILE) throw Error();

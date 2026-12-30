@@ -1088,12 +1088,15 @@ export function credentialStore(
   async function dropStaged(
     names: readonly string[],
     fresh = false,
+    checkProjects = true,
   ): Promise<void> {
     if (handleStore === undefined || !names.length) return;
     let used: Set<string>;
     try {
       const all = loadAll();
-      const projectsText = files.read(PROJECT_CREDENTIAL_FILE);
+      const projectsText = checkProjects
+        ? files.read(PROJECT_CREDENTIAL_FILE)
+        : undefined;
       const projects =
         projectsText === undefined ? {} : parseProjectFile(projectsText);
       used = new Set([...refHandles(all), ...refHandles(projects)]);
@@ -1748,6 +1751,7 @@ export function credentialStore(
       }
       const staged: string[] = [];
       let committed = false;
+      let projectWriteAttempted = false;
       try {
         const prepared = await prepareMigration(
           next,
@@ -1838,6 +1842,7 @@ export function credentialStore(
             projectsReadable &&
             previousProjectsText !== undefined
           ) {
+            projectWriteAttempted = true;
             writeProjects(
               previousProjectsText,
               prepared.projects,
@@ -1885,7 +1890,7 @@ export function credentialStore(
           await bestEffortCleanup(prepared.superseded);
         return bound;
       } finally {
-        if (!committed) await dropStaged(staged, true);
+        if (!committed) await dropStaged(staged, true, projectWriteAttempted);
       }
     });
   }
