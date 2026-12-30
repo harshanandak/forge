@@ -20,7 +20,8 @@ import { deviceStoreSecurity } from "./state.ts";
 type Edit<T = StreamItem> = T extends StreamItem
   ? Omit<T, "device" | "sequence">
   : never;
-export type Sender = {
+type Destination = { readonly origin: string; readonly project: string };
+export type Sender = Destination & {
   epoch(): Promise<string>;
   appendIfEpoch(
     epoch: string,
@@ -80,7 +81,12 @@ function local<T>(operation: () => T): T {
   }
 }
 
-function initialize(db: SqlDatabase, device: string, epoch: string) {
+function initialize(
+  db: SqlDatabase,
+  device: string,
+  epoch: string,
+  target: Destination,
+) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS cursor(device TEXT, epoch TEXT, sequence INTEGER, tx INTEGER)",
   );
@@ -93,6 +99,21 @@ function initialize(db: SqlDatabase, device: string, epoch: string) {
   const old = db.get("SELECT * FROM cursor");
   if (old && (old.device !== device || (epoch !== "" && old.epoch !== epoch)))
     throw new Error("Outbox device or epoch changed");
+  db.exec("CREATE TABLE IF NOT EXISTS destination(origin TEXT, project TEXT)");
+  const saved = db.get("SELECT * FROM destination");
+  if (saved) {
+    if (saved.origin !== target.origin || saved.project !== target.project)
+      throw new Error("Outbox belongs to a different origin or project");
+  } else {
+    if (old && db.get("SELECT 1 FROM pending LIMIT 1"))
+      throw new Error(
+        "Queued edits have no recorded project. Reconcile them before syncing.",
+      );
+    db.run("INSERT INTO destination VALUES(?,?)", [
+      target.origin,
+      target.project,
+    ]);
+  }
   if (!old) db.run("INSERT INTO cursor VALUES(?,?,0,0)", [device, epoch]);
 }
 
@@ -182,9 +203,12 @@ export async function openStreamOutbox(
   deviceRoot: string,
   device: string,
   epoch: string,
+  { origin, project }: Destination,
 ): Promise<StreamOutbox> {
   if (typeof epoch !== "string" || !device || secretShape(device))
     throw new Error("Expected a stream epoch string and non-secret device");
+  if (!origin || !project)
+    throw new Error("Expected an outbox origin and project");
   const path = resolve(deviceRoot, "stream-outbox.sqlite");
   const opened = await openDeviceRecordStore(path, false, (verify) =>
     deviceStoreSecurity(!!verify),
@@ -192,7 +216,9 @@ export async function openStreamOutbox(
   if (!opened?.ok) throw new Error("Private stream outbox unavailable");
   const db = opened.handle.value;
   try {
-    local(() => db.transaction(() => initialize(db, device, epoch)));
+    local(() =>
+      db.transaction(() => initialize(db, device, epoch, { origin, project })),
+    );
   } catch (error) {
     await opened.handle.close();
     throw error;
@@ -212,6 +238,8 @@ export async function openStreamOutbox(
           : null,
       })),
     async drain(send) {
+      if (send.origin !== origin || send.project !== project)
+        throw new Error("Sender belongs to a different origin or project");
       const lock = await acquireSqliteLock(path + ".lock", "exclusive");
       try {
         return await drain(db, send, device);
