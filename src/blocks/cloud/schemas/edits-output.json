@@ -4,6 +4,7 @@
   "additionalProperties": false,
   "required": ["lines", "entries"],
   "properties": {
+    "offline": { "type": "string", "enum": ["on", "off"] },
     "lines": { "type": "array", "items": { "type": "string" } },
     "delivery": { "type": "string" },
     "discarded": { "type": "string" },

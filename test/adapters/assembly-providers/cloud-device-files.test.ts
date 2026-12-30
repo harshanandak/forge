@@ -22,6 +22,7 @@ import {
 } from "../../../src/adapters/fs/private-location.ts";
 import { windowsPrivateFiles } from "../../../src/adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../../../src/adapters/store-sqlite/private-files.ts";
+import { openCloudFiles } from "../../../src/assembly/cloud-profile.ts";
 import { ForgeFailure } from "../../../src/contract/failure.ts";
 import type { PrivateFiles } from "../../../src/ports/private-files.ts";
 
@@ -725,3 +726,39 @@ test("a second writer can append between audit creation and the first write", ()
     s.close();
   }
 });
+
+test("settings repair accepts private Administrator files and only repairs user-owned files", () => {
+  const s = sandbox();
+  try {
+    const name = "settings.json";
+    let owner = "S-1-5-32-544";
+    const acl = fakeNative((path) =>
+      statSync(path).isDirectory() ? MINE : owner,
+    );
+    const files = openCloudFiles(
+      s.home,
+      undefined,
+      { native: () => acl },
+      true,
+    );
+    for (const offlineEdits of ["on", "off", "on"]) {
+      const text = JSON.stringify({ offlineEdits });
+      files.write(name, text);
+      expect(files.read(name)).toBe(text);
+    }
+    files.write(NAME, "{}");
+    owner = STRANGER;
+    integrity(() => files.write(name, "{}"));
+    owner = "S-1-5-32-544";
+    const read = acl.read.bind(acl);
+    acl.read = (path) =>
+      path.endsWith(".json") ? "D:P(A;;FA;;;WD)" : read(path);
+    integrity(() => files.write(name, "{}"));
+    owner = MINE;
+    expect(files.read(name)).toBe('{"offlineEdits":"on"}');
+    integrity(() => files.read(NAME));
+    integrity(() => files.write(NAME, "{}"));
+  } finally {
+    s.close();
+  }
+}, 20_000);

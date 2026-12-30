@@ -43,7 +43,7 @@
     },
     "cloud.remote-edits": {
       "title": "Inspect offline edits on this device",
-      "summary": "List edits for this Home, or all Homes when disconnected. Use --all for older connections. Review the reference before --discard. Sending requires offlineEdits set to on in the private cloud/settings.json file.",
+      "summary": "List edits for this Home, or all Homes when disconnected. Use --all for older connections. Review the reference before --discard. Use --offline on or --offline off on this device. Only --send sends saved edits.",
       "examples": [{ "command": "forge remote edits" }]
     },
     "cloud.remote-status": {

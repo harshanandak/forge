@@ -534,12 +534,7 @@ test("send shows Home receipts when local recording fails", async () => {
       project: "proj",
     }),
   );
-  mkdirSync(join(root, "cloud"), { mode: 0o700 });
-  writeFileSync(
-    join(root, "cloud", "settings.json"),
-    JSON.stringify({ offlineEdits: "on" }),
-    { mode: 0o600 },
-  );
+  await edits(root, { offline: "on" });
   const shipped = spyOn(capture, "captureShippedBlock").mockReturnValue({
     shipped: true,
   } as ReturnType<typeof capture.captureShippedBlock>);

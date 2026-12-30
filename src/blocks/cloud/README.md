@@ -37,9 +37,9 @@ The server does not send the token's expiry, so none is stored or shown. `forge 
 `configured`: it reports what is saved on this device and does not contact the server. Run
 `forge issue list` to check the connection. `forge remote disconnect` removes it and stops any tunnel supervisor.
 
-Offline sending defaults to off. To enable it on one device, put `{"offlineEdits":"on"}` in
-`~/.forge/cloud/settings.json` (private, mode 0600), then run `forge remote edits --send`
-for one pass to the connected Home. Set it to `"off"` to stop sending and retain saved edits.
+Offline edits default to off. Run `forge remote edits --offline on` on this device.
+Run `forge remote edits --send` for one pass to the connected Home.
+Run `forge remote edits --offline off` to stop sending and keep saved edits.
 Run `forge remote edits --text` to review local references, or add `--all` for earlier Homes.
 After checking the destination, `forge remote edits --discard Q1` removes the local entry.
 If an attempt may have reached Home, check there first and add `--maybe-sent` to discard.
