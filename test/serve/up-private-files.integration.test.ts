@@ -18,8 +18,16 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
-import { acquireServeSharedLock } from "../../src/assembly/serve/backup.ts";
-import { foreground } from "../../src/assembly/serve/commands.ts";
+import { reservePrivateFile } from "../../src/adapters/store-sqlite/file-ops.ts";
+import {
+  acquireServeSharedLock,
+  backupServeData,
+  restoreServeData,
+} from "../../src/assembly/serve/backup.ts";
+import {
+  foreground,
+  openDatabaseAt,
+} from "../../src/assembly/serve/commands.ts";
 import manifest from "../../src/blocks/serve/forge.block.json" with { type: "json" };
 import upInput from "../../src/blocks/serve/schemas/up-input.json" with { type: "json" };
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -746,4 +754,269 @@ test.skipIf(process.platform === "win32")(
       rmSync(root, { recursive: true, force: true });
     }
   },
+);
+
+test.skipIf(process.platform !== "win32")(
+  "serve up repairs a wide project database and its side files with admin.token",
+  withWideRoot(async (_root, data, native) => {
+    mkdirSync(data);
+    seedInitializedHome(data, native);
+    const wide = `D:P(A;;FA;;;${native.sid})(A;;FR;;;AU)`;
+    const files = [
+      join(data, "other.sqlite"),
+      join(data, "other.sqlite-wal"),
+      join(data, "other.sqlite-shm"),
+      join(data, "other.sqlite-journal"),
+      join(data, "admin.token.00000000-0000-4000-8000-000000000001.tmp"),
+    ];
+    for (const file of files) {
+      writeFileSync(file, "x");
+      native.protect(file, wide);
+    }
+    const guard = privateFileGuard(native, {
+      requireOwner: true,
+      verifyOnly: true,
+    });
+    for (const file of files) expect(() => guard.file(file)).toThrow();
+    const failure = await invokeUp(data, "proj").then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(ForgeFailure);
+    expect((failure as ForgeFailure).error.message).toContain(
+      "Different project",
+    );
+    for (const file of files) guard.file(file);
+  }),
+);
+
+test.skipIf(process.platform !== "win32")(
+  "serve up repairs a wide project database and its side files without admin.token",
+  withWideRoot(async (_root, data, native) => {
+    mkdirSync(data);
+    const wideDir = `D:P(A;OICI;FA;;;${native.sid})(A;OICI;0x1301bf;;;AU)`;
+    native.protect(data, wideDir);
+    const { metaPath } = seedRegistry(data);
+    const wide = `D:P(A;;FA;;;${native.sid})(A;;FR;;;AU)`;
+    const files = [
+      metaPath,
+      join(data, "other.sqlite"),
+      join(data, "other.sqlite-wal"),
+      join(data, "other.sqlite-shm"),
+    ];
+    for (const file of files) {
+      if (file !== metaPath) writeFileSync(file, "x");
+      native.protect(file, wide);
+    }
+    const guard = privateFileGuard(native, {
+      requireOwner: true,
+      verifyOnly: true,
+    });
+    expect(() => guard.directory(data)).toThrow();
+    for (const file of files) expect(() => guard.file(file)).toThrow();
+    const failure = await invokeUp(data, "proj").then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(ForgeFailure);
+    expect((failure as ForgeFailure).error.message).toContain(
+      "Restore your private copy of admin.token",
+    );
+    guard.directory(data);
+    for (const file of files) guard.file(file);
+  }),
+);
+
+test.skipIf(process.platform !== "win32")(
+  "serve up repairs restored project databases across the restore steps",
+  withWideRoot(async (root, data, native) => {
+    const source = join(root, "source");
+    const backup = join(root, "backup");
+    mkdirSync(source);
+    const { token } = seedRegistry(source);
+    const sourceProject = join(source, "other.sqlite");
+    const db = new DatabaseSync(sourceProject);
+    db.exec("CREATE TABLE probe (id INTEGER PRIMARY KEY)");
+    db.prepare("INSERT INTO probe (id) VALUES (7)").run();
+    db.close();
+    await backupServeData({
+      dataDir: source,
+      outDir: backup,
+      openDatabase: openDatabaseAt,
+    });
+    mkdirSync(data);
+    native.protect(
+      data,
+      `D:P(A;OICI;FA;;;${native.sid})(A;OICI;0x1301bf;;;AU)`,
+    );
+    await restoreServeData({
+      fromDir: backup,
+      dataDir: data,
+      openDatabase: openDatabaseAt,
+    });
+    const wide = `D:P(A;;FA;;;${native.sid})(A;;FR;;;AU)`;
+    const restoredProject = join(data, "other.sqlite");
+    native.protect(restoredProject, wide);
+    native.protect(join(data, "serve-meta.sqlite"), wide);
+    const guard = privateFileGuard(native, {
+      requireOwner: true,
+      verifyOnly: true,
+    });
+    expect(() => guard.directory(data)).toThrow();
+    expect(() => guard.file(restoredProject)).toThrow();
+    const first = await invokeUp(data, "other").then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(first).toBeInstanceOf(ForgeFailure);
+    expect((first as ForgeFailure).error.message).toContain(
+      "Restore your private copy of admin.token",
+    );
+    guard.directory(data);
+    guard.file(join(data, "serve-meta.sqlite"));
+    guard.file(join(data, "serve.lock.sqlite"));
+    guard.file(restoredProject);
+    const tokenPath = join(data, "admin.token");
+    writeFileSync(tokenPath, token);
+    guard.file(tokenPath);
+    const blocker = createServer();
+    blocker.listen({ host: "127.0.0.1", port: 0, exclusive: true });
+    await once(blocker, "listening");
+    try {
+      const address = blocker.address();
+      if (address === null || typeof address === "string")
+        throw new Error("Expected TCP address");
+      const second = await invokeUp(data, "other", address.port).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(second).toBeInstanceOf(ForgeFailure);
+      expect((second as ForgeFailure).error.message).toContain(
+        "Failed at start.",
+      );
+      guard.directory(data);
+      guard.file(tokenPath);
+      guard.file(join(data, "serve-meta.sqlite"));
+      guard.file(join(data, "serve.lock.sqlite"));
+      guard.file(restoredProject);
+    } finally {
+      await new Promise<void>((resolveClose, rejectClose) =>
+        blocker.close((error) => (error ? rejectClose(error) : resolveClose())),
+      );
+    }
+  }),
+);
+
+test.skipIf(process.platform !== "win32")(
+  "serve up refuses a hard-linked project database without changing folder or file access",
+  withWideRoot(async (root, data, native) => {
+    mkdirSync(data);
+    const wideDir = `D:P(A;OICI;FA;;;${native.sid})(A;OICI;0x1301bf;;;AU)`;
+    native.protect(data, wideDir);
+    const { metaPath } = seedRegistry(data);
+    const projectPath = join(data, "other.sqlite");
+    const walPath = join(data, "other.sqlite-wal");
+    const outsidePath = join(root, "outside.sqlite-wal");
+    writeFileSync(projectPath, "p");
+    writeFileSync(walPath, "w");
+    linkSync(walPath, outsidePath);
+    const wide = `D:P(A;;FA;;;${native.sid})(A;;FR;;;AU)`;
+    native.protect(metaPath, wide);
+    native.protect(projectPath, wide);
+    native.protect(walPath, wide);
+    const beforeData = native.read(data);
+    const beforeMeta = native.read(metaPath);
+    const beforeProject = native.read(projectPath);
+    const beforeWal = native.read(walPath);
+    const beforeOutside = native.read(outsidePath);
+    const failure = await invokeUp(data, "proj").then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(ForgeFailure);
+    const message = (failure as ForgeFailure).error.message;
+    expect(message).toContain(
+      "The Serve home folder could not be made private.",
+    );
+    expect(message).not.toContain(data);
+    expect(message).not.toContain(walPath);
+    expect(message).not.toContain(outsidePath);
+    expect(native.read(data)).toBe(beforeData);
+    expect(native.read(metaPath)).toBe(beforeMeta);
+    expect(native.read(projectPath)).toBe(beforeProject);
+    expect(native.read(walPath)).toBe(beforeWal);
+    expect(native.read(outsidePath)).toBe(beforeOutside);
+  }),
+);
+
+test.skipIf(process.platform !== "win32")(
+  "serve up treats a database with an invalid project name as non-Forge content",
+  withWideRoot(async (root, data, native) => {
+    const solo = join(root, "solo");
+    mkdirSync(solo);
+    const soloBad = join(solo, "BadName.sqlite");
+    writeFileSync(soloBad, "x");
+    const beforeSoloDir = native.read(solo);
+    const beforeSoloFile = native.read(soloBad);
+    const soloFailure = await invokeUp(solo, "proj").then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(soloFailure).toBeInstanceOf(ForgeFailure);
+    expect((soloFailure as ForgeFailure).error.message).toContain("not empty");
+    expect((soloFailure as ForgeFailure).error.message).toContain(
+      "new or empty folder",
+    );
+    expect(native.read(solo)).toBe(beforeSoloDir);
+    expect(native.read(soloBad)).toBe(beforeSoloFile);
+
+    mkdirSync(data);
+    seedInitializedHome(data, native);
+    const wide = `D:P(A;;FA;;;${native.sid})(A;;FR;;;AU)`;
+    const invalidFiles = [
+      join(data, "BadName.sqlite"),
+      join(data, "bad..name.sqlite"),
+    ];
+    for (const file of invalidFiles) {
+      writeFileSync(file, "x");
+      native.protect(file, wide);
+    }
+    const beforeInvalid = invalidFiles.map((file) => native.read(file));
+    const failure = await invokeUp(data, "proj").then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(ForgeFailure);
+    expect((failure as ForgeFailure).error.message).toContain(
+      "Different project",
+    );
+    expect(invalidFiles.map((file) => native.read(file))).toEqual(
+      beforeInvalid,
+    );
+  }),
+);
+
+test.skipIf(process.platform !== "win32")(
+  "new project database and side files created in a private home inherit private access",
+  withWideRoot((_root, data, native) => {
+    mkdirSync(data);
+    native.protect(data, `D:P(A;OICI;FA;;;${native.sid})`);
+    const projectPath = join(data, "other.sqlite");
+    reservePrivateFile(projectPath);
+    const db = new DatabaseSync(projectPath);
+    try {
+      db.exec("PRAGMA journal_mode=WAL");
+      db.exec("CREATE TABLE probe (id INTEGER PRIMARY KEY)");
+      db.prepare("INSERT INTO probe (id) VALUES (1)").run();
+      const guard = privateFileGuard(native, {
+        requireOwner: true,
+        verifyOnly: true,
+      });
+      guard.file(projectPath);
+      guard.file(`${projectPath}-wal`);
+      guard.file(`${projectPath}-shm`);
+    } finally {
+      db.close();
+    }
+  }),
 );

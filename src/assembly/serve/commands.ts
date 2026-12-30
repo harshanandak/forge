@@ -424,11 +424,26 @@ const SERVE_HOME_DATABASES = [
 
 const SQLITE_SIDE_SUFFIXES = ["-wal", "-shm", "-journal"] as const;
 
+const ADMIN_TOKEN_TEMP_FILE =
+  /^admin\.token\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
+
+const ACL_TARGET_LIMIT = 128;
+
+function isServeHomeDatabaseFile(name: string): boolean {
+  const suffix = SQLITE_SIDE_SUFFIXES.find((value) => name.endsWith(value));
+  const base = suffix ? name.slice(0, -suffix.length) : name;
+  if (!base.endsWith(".sqlite")) return false;
+  if ((SERVE_HOME_DATABASES as readonly string[]).includes(base)) return true;
+  return isServeProjectName(base.slice(0, -".sqlite".length));
+}
+
 function serveHomeDatabaseFiles(dataDir: string): string[] {
-  return SERVE_HOME_DATABASES.flatMap((name) => [
-    join(dataDir, name),
-    ...SQLITE_SIDE_SUFFIXES.map((suffix) => join(dataDir, name + suffix)),
-  ]);
+  return directoryEntries(dataDir)
+    .filter(
+      (name) =>
+        isServeHomeDatabaseFile(name) || ADMIN_TOKEN_TEMP_FILE.test(name),
+    )
+    .map((name) => join(dataDir, name));
 }
 
 async function secureServeUpHome(dataDir: string): Promise<void> {
@@ -440,9 +455,7 @@ async function secureServeUpHome(dataDir: string): Promise<void> {
     const hasToken = !created && pathExists(tokenPath);
     const protectDir = created || !hasToken;
     requirePrivateEntry(native, dataDir, true, true);
-    const databaseFiles = serveHomeDatabaseFiles(dataDir).filter((file) =>
-      pathExists(file),
-    );
+    const databaseFiles = serveHomeDatabaseFiles(dataDir);
     const checkedFiles = hasToken
       ? [...databaseFiles, tokenPath]
       : databaseFiles;
@@ -464,12 +477,16 @@ async function secureServeUpHome(dataDir: string): Promise<void> {
     }
     if (protectDir)
       privateFileGuard(native, { requireOwner: true }).directory(dataDir);
-    if (toHarden.length > 0)
-      await hardenPrivatePaths(
-        toHarden,
-        createProcessPort({ supervision: ACL_SUPERVISION }),
-        process.env as Readonly<Record<string, string>>,
-      );
+    if (toHarden.length > 0) {
+      const processPort = createProcessPort({ supervision: ACL_SUPERVISION });
+      const env = process.env as Readonly<Record<string, string>>;
+      for (let i = 0; i < toHarden.length; i += ACL_TARGET_LIMIT)
+        await hardenPrivatePaths(
+          toHarden.slice(i, i + ACL_TARGET_LIMIT),
+          processPort,
+          env,
+        );
+    }
     verify.directory(dataDir);
     for (const file of checkedFiles) verify.file(file);
   } catch {
