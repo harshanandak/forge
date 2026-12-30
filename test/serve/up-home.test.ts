@@ -1,5 +1,14 @@
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
+import { requirePrivateEntry } from "../../src/adapters/store-sqlite/private-files.ts";
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  openSync,
+  readdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as commands from "../../src/assembly/serve/commands.ts";
@@ -42,3 +51,37 @@ for (const name of [
       },
       3000,
     );
+test.skipIf(process.platform !== "win32")(
+  "a listed SQLite journal pending deletion no longer needs owner verification",
+  async () => {
+    const { default: koffi } = await import("koffi");
+    const kernel32 = koffi.load("kernel32.dll");
+    const open = kernel32.func(
+      "intptr_t __stdcall CreateFileW(str16,uint32_t,uint32_t,void*,uint32_t,uint32_t,void*)",
+    );
+    const dispose = kernel32.func(
+      "bool __stdcall SetFileInformationByHandle(intptr_t,int,void*,uint32_t)",
+    );
+    const close = kernel32.func("bool __stdcall CloseHandle(intptr_t)");
+    const root = mkdtempSync(join(tmpdir(), "side-"));
+    const file = join(root, "serve.lock.sqlite-journal");
+    const held = openSync(file, "w+");
+    try {
+      const handle: unknown = open(file, 0x10000, 7, null, 3, 0, null);
+      try {
+        expect(dispose(handle, 4, Buffer.from([1]), 1)).toBeTrue();
+      } finally {
+        close(handle);
+      }
+      expect(readdirSync(root)).toContain("serve.lock.sqlite-journal");
+      const native = windowsPrivateFiles();
+      const check = () => requirePrivateEntry(native, file, false, true);
+      expect(check).toThrow();
+      expect(commands.checkedEntry(file, check)).toBeUndefined();
+    } finally {
+      closeSync(held);
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  3000,
+);
