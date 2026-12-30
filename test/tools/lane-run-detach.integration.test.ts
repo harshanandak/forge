@@ -15,10 +15,8 @@ import {
 import { join } from "node:path";
 
 import { waitForExit } from "../../src/adapters/process/windows-job.ts";
-import { spawnBudget } from "../spawn-budget.ts";
 import { cliTopologyFixture } from "./cli-topology-fixture.ts";
 import {
-  DEFAULT_TIMEOUT_MS,
   EXIT_CONFIRM_STEP_MS,
   laneRunFixtures,
   OWNED_PROCESS,
@@ -462,14 +460,15 @@ for (const operation of ["reclaim", "rename"])
     );
     const lock = join(f.main, ".git", "forge-lane-one.lock");
     mkdirSync(lock);
-    const dead = spawnBudget(DEFAULT_TIMEOUT_MS).run(
-      "node -e (exited pid)",
-      process.execPath,
-      ["-e", ""],
-      {},
-      0,
-    );
-    const owner = join(lock, `owner-${dead.pid}-${randomUUID()}`);
+    const dead = 2_147_483_647;
+    let probe: NodeJS.ErrnoException | undefined;
+    try {
+      process.kill(dead, 0);
+    } catch (error) {
+      probe = error as NodeJS.ErrnoException;
+    }
+    expect(probe?.code).toBe("ESRCH");
+    const owner = join(lock, `owner-${dead}-${randomUUID()}`);
     writeFileSync(owner, "");
     const helper = join(f.root, "lock-error.ts");
     writeFileSync(
