@@ -1292,6 +1292,7 @@ async function assemble(
     captured(source: BlockSource): CapturedBlock;
     shipped: ReturnType<typeof shippedTemplates>;
     config: ReturnType<typeof createConfig>;
+    readonly showForListing: () => ShowResult;
     configOperations: ReturnType<typeof createConfigOperations>;
   };
   const checkedDocs = new WeakMap<CapturedBlock, DocsRecords>();
@@ -1642,10 +1643,7 @@ async function assemble(
       projectRoot: root,
       codec: yamlConfigCodec,
       clock: { now: () => Date.now() },
-      detect: (attached?: readonly string[]) =>
-        attached?.length === 0
-          ? derived
-          : [...projectObservations(), ...derived],
+      detect: () => [...projectObservations(), ...derived],
       templates: shipped,
       commandsFor: (declaredOp: string) =>
         commandsFor(snapshot(callScope()).candidates, declaredOp),
@@ -1719,6 +1717,13 @@ async function assemble(
         setupGeneration,
       ),
       configOperations: createConfigOperations(environment),
+      showForListing() {
+        const listed = createConfig({
+          ...environment,
+          detect: () => [],
+        }).show();
+        return listed.instances.length ? scope.config.show() : listed;
+      },
     };
     return scope;
   }
@@ -2261,7 +2266,7 @@ async function assemble(
     call: CallScope,
     deviceMemory = false,
     invalidMemoryConfig = false,
-    configuredShow?: ShowResult,
+    configuredShow?: ShowResult | (() => ShowResult),
     reportMode: "default" | "configured" = "default",
   ): {
     show: ShowResult;
@@ -2279,7 +2284,10 @@ async function assemble(
     let fallback = false;
     try {
       if (invalidMemoryConfig) refuse("INPUT_INVALID", "Invalid memory config");
-      configured = configuredShow ?? call.config.show();
+      configured =
+        typeof configuredShow === "function"
+          ? configuredShow()
+          : (configuredShow ?? call.config.show());
       if (deviceMemory && !configured.valid)
         refuse("INPUT_INVALID", "Invalid project config");
     } catch (error) {
@@ -3070,7 +3078,7 @@ async function assemble(
         const current = mcpSnapshot(call);
         return mcpListedCandidates(current);
       }
-      const current = snapshot(call, true);
+      const current = buildSnapshot(call, true, false, call.showForListing);
       const candidates = [...current.candidates];
       if (!current.fallback) {
         const missing = [...deviceRemote].filter(
