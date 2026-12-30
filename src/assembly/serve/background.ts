@@ -10,6 +10,7 @@ import {
   readPrivateText,
   replaceDurable,
   removePrivateTreeNow,
+  removePrivateTextIf,
   writePrivateTextAtomic,
 } from "../../adapters/fs/durable-io.ts";
 import {
@@ -104,6 +105,8 @@ export async function serveUntilStopped(
     );
   } finally {
     clearInterval(timer);
+    attempt(() => removePrivateTextIf(join(dir, log), record));
+    attempt(() => removePrivateTextIf(join(dir, "serve.stop"), id));
   }
 }
 

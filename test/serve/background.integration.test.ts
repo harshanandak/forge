@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -14,6 +14,10 @@ import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import {
+  control,
+  serveUntilStopped,
+} from "../../src/assembly/serve/background.ts";
 import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
 
 function fixture(noun = "serve") {
@@ -172,6 +176,8 @@ test("renamed Home starts a detached child and controls it", () => {
     expect(run("status")).toContain("demo");
     expect(run("stop")).toContain("stopped");
     expect(run("status")).toContain("not running");
+    expect(existsSync(log)).toBe(false);
+    expect(run("stop")).toContain("not running");
   } finally {
     try {
       if (existsSync(log)) run("stop");
@@ -231,3 +237,78 @@ test("a launcher reading the previous message cannot block startup confirmation"
     rmSync(root, { recursive: true, force: true });
   }
 }, 25000);
+
+test("foreground shutdown clears both files before another stop", async () => {
+  const { root, data, log } = fixture();
+  try {
+    mkdirSync(data, { mode: 0o700 });
+    const stop = join(data, "serve.stop");
+    await serveUntilStopped(data, "local", [], undefined, () => {
+      const { id } = JSON.parse(readFileSync(log, "utf8")) as { id: string };
+      writeFileSync(stop, id, { mode: 0o600 });
+      return Promise.resolve();
+    });
+    expect(existsSync(log)).toBe(false);
+    expect(existsSync(stop)).toBe(false);
+    expect(await control(data, true)).toMatchObject({ running: false });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 5000);
+
+test("an old foreground shutdown preserves a replacement Home and its stop request", async () => {
+  const { root, data, log } = fixture();
+  try {
+    mkdirSync(data, { mode: 0o700 });
+    const stop = join(data, "serve.stop");
+    await serveUntilStopped(data, "local", [], undefined, () => {
+      writeFileSync(log, JSON.stringify({ id: "next" }));
+      writeFileSync(stop, "next", { mode: 0o600 });
+      return Promise.resolve();
+    });
+    expect(readFileSync(log, "utf8")).toBe(JSON.stringify({ id: "next" }));
+    expect(readFileSync(stop, "utf8")).toBe("next");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 5000);
+
+test("two stops share one shutdown without leaving a stop request", async () => {
+  const { root, data, log } = fixture();
+  try {
+    mkdirSync(data, { mode: 0o700 });
+    const source = pathToFileURL(resolve("src/assembly/serve/background.ts"));
+    const home = spawn(
+      "node",
+      [
+        "--input-type=module",
+        "-e",
+        `
+      import { serveUntilStopped } from ${JSON.stringify(source.href)};
+      await serveUntilStopped(process.cwd(), "local", [], undefined, signal => new Promise(resolve => {
+        signal.addEventListener("abort", resolve);
+        console.log("ready");
+      }));
+    `,
+      ],
+      { cwd: data, timeout: 8000 },
+    );
+    const closed = once(home, "close");
+    try {
+      await once(home.stdout, "data");
+      const results = await Promise.all([
+        control(data, true),
+        control(data, true),
+      ]);
+      for (const result of results)
+        expect(result).toMatchObject({ running: false });
+      expect(existsSync(log)).toBe(false);
+      expect(existsSync(join(data, "serve.stop"))).toBe(false);
+    } finally {
+      if (home.exitCode === null && home.signalCode === null) home.kill();
+      await closed;
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 10000);
