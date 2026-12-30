@@ -736,10 +736,11 @@ export async function selectCloud(
           command: (...args) => {
             signal.throwIfAborted();
             budget.remaining();
+            const wasSent = sent;
             if (!checkpoint || args[1].op === "issue.comment") sent = true;
             return http.command(...args).catch((error: unknown) => {
               connection = cloudConnectionFailure(error);
-              if (connection === "refused") sent = false;
+              if (connection === "refused") sent = wasSent;
               throw error;
             });
           },

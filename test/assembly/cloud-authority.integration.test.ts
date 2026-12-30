@@ -3761,6 +3761,55 @@ for (const [op, input, first] of [
       },
     ));
 
+test("a refused later request keeps an earlier request's sent state", () =>
+  using({ steps: [() => answer(ISSUE), refusedConnection] }, async (r) => {
+    const result = await selectCloud(
+      {
+        root: r.s.root,
+        deviceRoot: r.s.deviceRoot,
+        scope: () => {},
+        env: { HOME: r.s.home, FORGE_DEVICE_ID: "dev-1" },
+        cloud: { fetch: r.net.fetch, now: () => NOW },
+      },
+      {
+        preflight: () => ({
+          block: {
+            manifest: { id: "forge/work" },
+            shipped: true,
+            validate: () => true,
+          },
+          operation: {
+            declaredOp: "issue.resume",
+            declaration: {
+              context: "leased",
+              output: "schemas/resume.output.json",
+              effects: [],
+            },
+          },
+          config: {},
+          context: {},
+        }),
+        deadline: () => ({
+          remaining: () => 5000,
+          message: () => "The Forge command timed out.",
+        }),
+      } as never,
+      r.request("issue.resume", { id: ISSUE.id }),
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(sent(r)).toEqual(["issue.show", "issue.comments"]);
+    expect(result).toBeInstanceOf(ForgeFailure);
+    expect((result as ForgeFailure).error).toMatchObject({
+      code: "UNAVAILABLE",
+      retry: "safe",
+    });
+    expect((result as ForgeFailure).error.message).not.toContain(
+      "Nothing was changed",
+    );
+  }));
+
 test("with no live lease in the cloud show the runtime's own CONTEXT_MISSING stands, and no update request is sent", () =>
   using({ steps: [() => answer()] }, async (r) => {
     const result = await edit(r, "issue.update", holding(r));
@@ -8077,6 +8126,29 @@ test("checkpoint needs a live claim before posting to a stopped Home", () =>
     });
     expect(sent(r)).toEqual(["issue.show"]);
   }));
+
+test("a refused checkpoint retry after a lost comment answer still needs reconciliation", () =>
+  using(
+    {
+      steps: [
+        () => answer(claimedIssue),
+        () => {
+          throw new Error("lost answer");
+        },
+        refusedConnection,
+      ],
+    },
+    async (r) => {
+      expect((await saveHandoff(r, "original")).ok).toBe(false);
+      const retry = await saveHandoff(r, "retry");
+      expect(sent(r)).toEqual(["issue.show", "issue.comment", "issue.comment"]);
+      expect(retry).toMatchObject({
+        ok: false,
+        error: { code: "UNAVAILABLE", retry: "reconcile_first" },
+      });
+      expect(JSON.stringify(retry)).not.toContain("Nothing was changed");
+    },
+  ));
 
 test("a lost claim response still needs reconciliation", () =>
   using(
