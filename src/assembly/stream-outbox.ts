@@ -72,11 +72,15 @@ function initialize(db: SqlDatabase, device: string, epoch: string) {
 function enqueue(db: SqlDatabase, device: string, edit: Edit) {
   const sequence = Number(db.get("SELECT sequence FROM cursor")?.sequence) + 1;
   const item = validateStreamItem({ ...edit, device, sequence });
-  const text = JSON.stringify(item);
+  function screen(key: string, value: unknown) {
+    if (secretShape(key) || (typeof value === "string" && secretShape(value)))
+      throw new Error("Refusing secret in offline edit");
+    return value;
+  }
+  const text = JSON.stringify(item, screen);
   if (
     secretShape(text) ||
-    secretShape(item.body) ||
-    secretShape(JSON.stringify(JSON.parse(item.body)))
+    secretShape(JSON.stringify(JSON.parse(item.body), screen))
   )
     throw new Error("Refusing secret in offline edit");
   const usage = db.get(

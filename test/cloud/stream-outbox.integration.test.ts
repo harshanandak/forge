@@ -4,7 +4,13 @@ import { streamSender } from "../../src/assembly/stream-sender.ts";
 import { entry } from "../assembly/cloud-fixture.ts";
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test, setDefaultTimeout } from "bun:test";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { storageOf } from "../../cloud/conformance/storage.ts";
@@ -85,6 +91,37 @@ function fixture() {
     return page.changes.slice(1).map((c) => c.item);
   };
   return { db, root, open, epoch, send, batches, changes, write };
+}
+
+for (const [label, secret] of [
+  ["AWS", "AKIA" + "A".repeat(16)],
+  ["GitHub", "ghp_" + "b".repeat(24)],
+  ["environment", "DB_PASSWORD=" + "c".repeat(16) + "1"],
+  ["assignment", 'api_key = "' + "d".repeat(16) + '2"'],
+] as const) {
+  test(`refuses multiline ${label} keys and values before persistence`, async () => {
+    const { root, open } = fixture();
+    const box = await open();
+    const text = "refused-note\n" + secret;
+    for (const value of [
+      text,
+      { [text]: true },
+      [{ note: text }],
+      [{ [text]: null }],
+    ]) {
+      const body = JSON.stringify(value);
+      expect(() => box.enqueue("queue", { ...log, body })).toThrow(
+        /^Refusing secret in offline edit$/,
+      );
+    }
+    expect(box.waiting()).toEqual([]);
+    const body = JSON.stringify("ordinary\nsecond line\nthird line");
+    expect(box.enqueue("queue", { ...log, body })).toBe(1);
+    await box.close();
+    const file = readFileSync(join(root, "stream-outbox.sqlite"));
+    expect(file.includes("refused-note")).toBe(false);
+    expect(file.includes(secret)).toBe(false);
+  });
 }
 
 test("refusal, oversized UTF-8, malformed JSON and secrets consume no sequence", async () => {
