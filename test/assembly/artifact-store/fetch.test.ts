@@ -15,6 +15,7 @@ import { offerSource } from "../../../src/assembly/artifact-transfer/approval.ts
 import type { DeviceConnection } from "../../../src/assembly/artifact-transfer/connect.ts";
 import {
   ARTIFACT_BYTES,
+  writePiece,
   writeRequest,
 } from "../../../src/assembly/artifact-transfer/format.ts";
 import { connectTrusted } from "../../../src/assembly/mesh-commands.ts";
@@ -88,9 +89,7 @@ const holding =
       exchange: (request) => {
         const at = Number(Buffer.from(request).toString().split(" ").at(-1));
         if (cut && at > 0) return Promise.reject(new Error("cut"));
-        const head = `forge-artifact/1 ${digest(body)} ${body.length}\n`;
-        const piece = body.subarray(at, cut ? at + 1 : undefined);
-        return Promise.resolve(Buffer.concat([Buffer.from(head), piece]));
+        return Promise.resolve(writePiece(digest(body), body, at));
       },
     });
 const service = (
@@ -203,19 +202,6 @@ const refusals: readonly [
         "The device that answered is not the one you named. Nothing was stored.",
     },
   ],
-  [
-    "a connection lost partway, even when closing it fails too",
-    async (...args) => {
-      await holding(bytes, true)(...args).catch(() => undefined);
-      throw new Error("close failed");
-    },
-    bytes,
-    {
-      code: "UNAVAILABLE",
-      message:
-        "The connection to the other device was lost during the download. Nothing was stored.",
-    },
-  ],
   ["a secret", holding(secret), secret, { code: "SECRET_FOUND" }],
   [
     "more bytes than the block allows",
@@ -230,6 +216,23 @@ for (const [name, connect, body, error] of refusals)
     expect(await failure(work)).toMatchObject(error);
     expect(stored()).toEqual([]);
   }, 20_000);
+
+test("a connection lost partway stores nothing even when closing it fails too", async () => {
+  const body = Buffer.alloc(1_048_576);
+  const connect: DeviceConnection = async (...args) => {
+    await holding(body, true)(...args).catch(() => undefined);
+    throw new Error("close failed");
+  };
+  const work = service(connect).fetch(digest(body), "hub", {
+    maxBytes: body.length,
+  });
+  expect(await failure(work)).toMatchObject({
+    code: "UNAVAILABLE",
+    message:
+      "The connection to the other device was lost during the download. Nothing was stored.",
+  });
+  expect(stored()).toEqual([]);
+}, 20_000);
 
 const desk = { nodeId: "desk", role: "hub" } as const;
 for (const [name, change, device, message, repair] of [
