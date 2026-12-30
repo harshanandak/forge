@@ -75,8 +75,8 @@ export async function drainCommands(options: Options): Promise<Report> {
       const uncertain = entry.state === "attempting";
       const row: Row = { ref, state: entry.state };
       entries.push(row);
-      function block(reason: string, maybeSent = false) {
-        box.block(ref, reason, maybeSent);
+      function block(reason: string) {
+        box.block(ref, reason, uncertain);
         row.state = "blocked";
       }
       let current: Awaited<ReturnType<typeof resolveCredential>> | undefined;
@@ -94,15 +94,15 @@ export async function drainCommands(options: Options): Promise<Report> {
       if (signal.aborted) return finish(stop());
       if (!current) return finish("sign_in_ended");
       if (entry.tokenId !== current.id || session.device !== current.device) {
-        block("sign-in changed, check before sending again", uncertain);
+        block("sign-in changed, check before sending again");
         continue;
       }
       if (epoch !== home.epoch) {
-        block("Home was restored, check it before sending again", uncertain);
+        block("Home was restored, check it before sending again");
         continue;
       }
       if (!validate(op, "input", input)) {
-        block("invalid saved command", uncertain);
+        block("invalid saved command");
         continue;
       }
       const deadline = uncertain
@@ -146,11 +146,10 @@ export async function drainCommands(options: Options): Promise<Report> {
             uncertain
               ? "may have arrived, check before sending again"
               : "not delivered in time",
-            uncertain,
           );
           break;
         case "epoch_changed":
-          block("Home was restored, check it before sending again", uncertain);
+          block("Home was restored, check it before sending again");
           return finish(answer.kind);
         default:
           return finish(signal.aborted ? stop() : answer.kind);

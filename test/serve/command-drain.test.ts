@@ -422,6 +422,34 @@ test("discard requires confirmation only for uncertain delivery", async () => {
   expect((await edits(root, { discard: refused })).discarded).toBe(refused);
 }, 30000);
 
+test("Home refusal keeps an attempting entry uncertain", async () => {
+  const { root, box, enqueue, run, now, expiresAt } = await fixture();
+  const ref = enqueue("work-999");
+  box.attempt(ref, now, expiresAt);
+  await run();
+  expect(box.get(ref)).toMatchObject({
+    state: "blocked",
+    reason: "Home refused the command",
+    maybeSent: true,
+  });
+  await expect(edits(root, { discard: ref })).rejects.toThrow("--maybe-sent");
+  expect((await edits(root, { discard: ref, maybeSent: true })).discarded).toBe(
+    ref,
+  );
+}, 30000);
+
+test("Home refusal leaves a waiting entry certain", async () => {
+  const { root, box, enqueue, run } = await fixture();
+  const ref = enqueue("work-999");
+  await run();
+  expect(box.get(ref)).toMatchObject({
+    state: "blocked",
+    reason: "Home refused the command",
+  });
+  expect(box.get(ref)).not.toHaveProperty("maybeSent");
+  expect((await edits(root, { discard: ref })).discarded).toBe(ref);
+}, 30000);
+
 test("sign-in changed keeps an attempting entry uncertain", async () => {
   const { root, box, enqueue, run, now, expiresAt } = await fixture();
   const ref = enqueue(undefined, "other");
