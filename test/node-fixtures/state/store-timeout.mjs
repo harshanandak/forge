@@ -98,6 +98,8 @@ async function faults(db, holder, write) {
   for (const name of ["budget", "sleep"])
     check(name, () => {
       fs.writeFileSync(signal, "");
+      const recent = Date.now() / 1000 - 1;
+      fs.utimesSync(signal, recent, recent);
       let now = 0;
       const sleeps = [];
       mock.method(performance, "now", () => now);
