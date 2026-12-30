@@ -206,7 +206,10 @@ function readSegments(text, body = false, depth = 0, budget = undefined) {
   return result;
 }
 export function segments(text, body = false) {
-  return readSegments(text, body, 0, createBudget(text.length));
+  const budget = createBudget(text.length);
+  const result = readSegments(text, body, 0, budget);
+  if (budget.exceeded) throw new Error("Command exceeded guard limits");
+  return result;
 }
 const basename = (word) => (word ?? "").split(/[\\/]/).pop().toLowerCase();
 const name = (word) => basename(word).replace(/\.exe$/, "");

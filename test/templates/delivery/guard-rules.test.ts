@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { powerShellArgs, powerShellGuardCases } from "../../powershell.ts";
-import { commandRule, pathRule } from "#guard-rules";
+import { commandRule, pathRule, segments } from "#guard-rules";
 
 test("command and path guards agree on credential files", () => {
   expect(pathRule("fixture.pem")).toBe("secret-file");
@@ -225,6 +225,18 @@ test("nested unquoted heredoc bodies stop after 32 levels", () => {
     "secret-variable",
   );
   expect(commandRule("$(cat <<E\n".repeat(33) + "echo ok")).toBe("unreadable");
+}, 5000);
+
+test("segments throws when nesting or work limits are exceeded", () => {
+  expect(() => segments("$(cat <<E\n".repeat(33) + "echo ok")).toThrow();
+  expect(() =>
+    segments("$(cat <<E\n".repeat(20) + "a".repeat(10_000) + "\necho ok"),
+  ).toThrow();
+  expect(
+    segments("$(cat <<E\n".repeat(32) + "$(echo ok)").some((tokens) =>
+      tokens.some((token) => token.text === "echo"),
+    ),
+  ).toBe(true);
 }, 5000);
 
 test("ordinary 250 KB script with quotes, heredocs and 5 levels is allowed", () => {

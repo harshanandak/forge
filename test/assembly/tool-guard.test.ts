@@ -148,6 +148,45 @@ test("other servers cannot bury arguments beyond the owner rule depth limit", ()
   });
 });
 
+test("other servers fail closed when owner rule checks hit guard limits", () => {
+  const rules = validateRules([ask]);
+  const otherStart = (command: string) => ({
+    ...start(command),
+    server: "other",
+  });
+  expect(
+    checkCall(otherStart("$(cat <<E\n".repeat(33) + "npm publish"), rules),
+  ).toMatchObject({
+    result: "block",
+    rule: "check-failed",
+    message: "could not check this command",
+  });
+  expect(
+    checkCall(
+      otherStart(
+        "$(cat <<E\n".repeat(20) + "a".repeat(10_000) + "\nnpm publish",
+      ),
+      rules,
+    ),
+  ).toMatchObject({
+    result: "block",
+    rule: "check-failed",
+    message: "could not check this command",
+  });
+  const body = Array.from(
+    { length: 4_000 },
+    (_, i) => `/usr/bin/echo "item ${i} $(printf %s ok)"`,
+  ).join("\n");
+  const longCommand =
+    "cat <<L1\n$(cat <<L2\n$(cat <<L3\n$(cat <<L4\n$(cat <<L5\n" +
+    body +
+    "\n$(npm publish)\nL5\n)\nL4\n)\nL3\n)\nL2\n)\nL1\n";
+  expect(checkCall(otherStart(longCommand), rules)).toMatchObject({
+    result: "require_approval",
+    rule: "user-1",
+  });
+});
+
 for (const [result, commands] of Object.entries({
   block: [
     "cat .\\.env",
