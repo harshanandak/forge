@@ -20,13 +20,22 @@ const fingerprint = (pem: string) =>
     .update(createPublicKey(pem).export({ format: "der", type: "spki" }))
     .digest("hex");
 function safeText(value: string, max = 64): string {
-  let out = "";
+  const parts: string[] = [];
+  let length = 0;
   for (const ch of value) {
     const escaped = escapeDisplayText(ch, "fragment");
-    if (out.length + escaped.length > max) break;
-    out += escaped;
+    if (length + escaped.length > max) {
+      let out = "";
+      for (const part of parts) {
+        if (out.length + part.length > max - 3) break;
+        out += part;
+      }
+      return out + "...";
+    }
+    parts.push(escaped);
+    length += escaped.length;
   }
-  return out || "unknown";
+  return parts.join("") || "unknown";
 }
 function safeRole(role: unknown): "hub" | "worker" | "unknown" {
   return role === "hub" || role === "worker" ? role : "unknown";

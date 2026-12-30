@@ -113,6 +113,7 @@ export function openInvite(d: InviteOptions): LiveInvite {
   void result.promise.catch(() => undefined);
   const stop = new AbortController();
   const waiting = new Set<(reply: JoinReply) => void>();
+  const delivering = new Set<Promise<void>>();
   let active = 0;
   let closing = false;
   let drain: ReturnType<typeof setTimeout> | undefined;
@@ -121,17 +122,22 @@ export function openInvite(d: InviteOptions): LiveInvite {
     if (final) return;
     final = reply;
     clearTimeout(timer);
-    if (reply.status === "done" && first)
-      result.resolve({
+    if (reply.status === "done" && first) {
+      const outcome: JoinResult = {
         peer: known ?? { ...first.peer, role: reply.grant.role },
         grant: { ...reply.grant },
         requestedRole: first.peer.role,
         repair: !!known,
-      });
-    else
-      result.reject(
-        new Error(reply.status === "refused" ? reply.reason : "invalid"),
-      );
+      };
+      const deliveries = [...delivering];
+      for (const send of waiting) send(reply);
+      waiting.clear();
+      void Promise.allSettled(deliveries).then(() => result.resolve(outcome));
+      return;
+    }
+    result.reject(
+      new Error(reply.status === "refused" ? reply.reason : "invalid"),
+    );
     for (const send of waiting) send(reply);
     waiting.clear();
   }
@@ -254,25 +260,41 @@ export function openInvite(d: InviteOptions): LiveInvite {
       if (error === invalid) finish(refused("invalid"));
       reply = refused("invalid");
     }
-    if (reply.status === "pending") {
-      link.arm(false);
-      await link.send(encode(reply), limit);
-      if (final) reply = final;
-      else {
-        link.over.throwIfAborted();
-        const next = Promise.withResolvers<JoinReply>();
-        waiting.add(next.resolve);
-        link.over.addEventListener("abort", () => next.reject(invalid), {
-          once: true,
-        });
-        try {
-          reply = await next.promise;
-        } finally {
-          waiting.delete(next.resolve);
+    const delivered =
+      reply.status === "pending" ? Promise.withResolvers<void>() : undefined;
+    const doneSending = () => {
+      if (!delivered) return;
+      link.over.removeEventListener("abort", doneSending);
+      delivering.delete(delivered.promise);
+      delivered.resolve();
+    };
+    if (delivered) {
+      delivering.add(delivered.promise);
+      link.over.addEventListener("abort", doneSending, { once: true });
+    }
+    try {
+      if (reply.status === "pending") {
+        link.arm(false);
+        await link.send(encode(reply), limit);
+        if (final) reply = final;
+        else {
+          link.over.throwIfAborted();
+          const next = Promise.withResolvers<JoinReply>();
+          waiting.add(next.resolve);
+          link.over.addEventListener("abort", () => next.reject(invalid), {
+            once: true,
+          });
+          try {
+            reply = await next.promise;
+          } finally {
+            waiting.delete(next.resolve);
+          }
         }
       }
+      await link.reply(encode(reply), limit);
+    } finally {
+      doneSending();
     }
-    await link.reply(encode(reply), limit);
     await link.close();
   }
   async function answer(raw: Duplex) {
@@ -312,7 +334,11 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
   let first: Buffer | undefined;
   let until = d.clock() + ttl;
   let unansweredSince: number | undefined;
-  let answered: boolean;
+  let answerTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearAnswer = () => {
+    clearTimeout(answerTimer);
+    answerTimer = undefined;
+  };
   const { privateKey } = d.identity;
   async function exchange(raw: Duplex, signal: AbortSignal) {
     let channel: { link: Link; n: Buffer } | undefined;
@@ -357,8 +383,8 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
     ]).catch(dropped);
     const reply = readJoinReply(response);
     if (reply.status !== "pending") return reply;
-    answered = true;
     unansweredSince = undefined;
+    clearAnswer();
     if (!first) {
       first = t;
       until = d.clock() + ttl;
@@ -368,8 +394,13 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
   }
   while (!d.signal.aborted && d.clock() < until) {
     let raw: Duplex | undefined;
-    answered = false;
     const end = new AbortController();
+    if (first) {
+      unansweredSince ??= d.clock();
+      const left = unansweredMs - (d.clock() - unansweredSince);
+      if (left <= 0) throw invalid;
+      answerTimer = setTimeout(() => end.abort(transport), left);
+    }
     const signal = AbortSignal.any([
       d.signal,
       end.signal,
@@ -381,13 +412,12 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
       reply = await exchange(raw, signal);
     } catch (error) {
       if (!first || (raw && error !== transport)) throw invalid;
-      if (!answered) {
-        const now = d.clock();
-        unansweredSince ??= now;
-        if (now - unansweredSince >= unansweredMs) throw invalid;
-      }
+      const now = d.clock();
+      unansweredSince ??= now;
+      if (now - unansweredSince >= unansweredMs) throw invalid;
       reply = { status: "pending" };
     } finally {
+      clearAnswer();
       end.abort();
       raw?.destroy();
     }
@@ -420,7 +450,16 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
         repair: !!known,
       };
     }
-    const ms = Math.min(250, until - d.clock());
+    const now = d.clock();
+    if (unansweredSince !== undefined && now - unansweredSince >= unansweredMs)
+      throw invalid;
+    const ms = Math.min(
+      250,
+      until - now,
+      unansweredSince === undefined
+        ? Infinity
+        : unansweredMs - (now - unansweredSince),
+    );
     if (ms <= 0) break;
     await timers
       .setTimeout(ms, undefined, { signal: d.signal })
