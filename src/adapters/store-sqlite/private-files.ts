@@ -207,9 +207,11 @@ export class PrivateAccessFailure extends Error {
 function refusePrivateAcl(
   path: string,
   kind: PrivateAccessFailure["kind"] = "shared",
+  cause?: unknown,
 ): never {
   const failure = new PrivateAccessFailure(
     `Private ACL refused: ${path}; remove unexpected ACL entries and grant only the current user full control before retrying`,
+    { cause },
   );
   failure.kind = kind;
   throw failure;
@@ -232,8 +234,8 @@ export function requirePrivateEntry(
     let owner: string | undefined;
     try {
       owner = native.owner(path);
-    } catch {
-      owner = undefined;
+    } catch (cause) {
+      refusePrivateAcl(path, "disk", cause);
     }
     const group =
       requireOwner === "device" ? native.defaultOwnerGroup : ADMINISTRATORS;

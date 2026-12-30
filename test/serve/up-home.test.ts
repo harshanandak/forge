@@ -42,3 +42,21 @@ for (const name of [
       },
       3000,
     );
+
+test("home details retain only the entry and system code", () => {
+  const root = join(tmpdir(), "account");
+  const error = Object.assign(new Error("S-1-5-18"), {
+    code: "EACCES",
+    path: join(root, "index.sqlite-wal"),
+  });
+  expect(commands.homeDetail(error, root)).toBe(" (index.sqlite-wal EACCES)");
+  expect(
+    commands.homeDetail(new Error("Windows security API failed (32)"), root),
+  ).toBe(" (Windows 32)");
+  expect(
+    commands.homeDetail(
+      Object.assign(error, { code: "E_ACCOUNT", path: root }),
+      root,
+    ),
+  ).toBe("");
+}, 3000);

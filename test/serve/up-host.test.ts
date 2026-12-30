@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import { join } from "node:path";
 import { foreground } from "../../src/assembly/serve/commands.ts";
 import manifest from "../../src/blocks/serve/forge.block.json" with { type: "json" };
 import upInput from "../../src/blocks/serve/schemas/up-input.json" with { type: "json" };
+import startInput from "../../src/blocks/serve/schemas/start-input.json" with { type: "json" };
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { McpCandidate } from "../../src/contract/mcp.ts";
 import type {
@@ -230,4 +232,54 @@ for (const kind of ["file", "lost+found"] as const)
       }
     },
     30000,
+  );
+
+for (const op of ["serve.start", "serve.up"] as const)
+  test.skipIf(process.platform === "win32")(
+    op + " keeps the home system error private",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "account-"));
+      try {
+        const link = join(root, "loop");
+        symlinkSync(link, link);
+        const dataDir = join(link, "home");
+        const target = {
+          ...upTarget,
+          op,
+          declaration: manifest.operations[
+            op
+          ] as unknown as OperationDeclaration,
+          inputSchema: op === "serve.up" ? upInput : startInput,
+        };
+        const request: InvocationRequest = {
+          schemaVersion: "forge.invocation/1",
+          requestId: "test-home-error",
+          op,
+          input:
+            op === "serve.up"
+              ? { dataDir, project: "proj", port: 0 }
+              : { dataDir, port: 0 },
+          caller: "human",
+          context: {},
+        };
+        const paths = {
+          root: "",
+          stateRoot: "",
+          manifestRoot: "",
+          deviceRoot: "",
+        };
+        const result = await withoutAgentEnv(() =>
+          foreground.get(op)!(request, target, paths),
+        ).catch((error: unknown) => error);
+        if (!(result instanceof ForgeFailure))
+          throw new Error("Expected home refusal");
+        expect(result.error.code).toBe("UNAVAILABLE");
+        expect(result.error.message).toContain("ELOOP");
+        expect(result.error.message).not.toContain(root);
+        if (op === "serve.up")
+          expect(result.error.message).toContain("Retry: forge serve up");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
   );

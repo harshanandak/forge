@@ -250,3 +250,29 @@ test("an ACL that reads back with any other entry is refused", () =>
       /^Private ACL application or verification failed \(unexpected ACL .*WD/,
     );
   }));
+
+for (const gone of [true, false])
+  test("ACL grant failure when side file disappears " + gone, () =>
+    withFile(async (file) => {
+      const commands = await import("../../../src/assembly/serve/commands.ts");
+      const side = join(file, "..", "index.sqlite-wal");
+      writeFileSync(side, "");
+      const { port } = fakePort(() => {
+        if (gone) rmSync(side);
+        return { exitCode: 5, stderr: "account S-1-5-18 " + side };
+      });
+      const result = await hardenPrivatePaths(
+        [side],
+        port,
+        env,
+        "win32",
+        commands.checkedEntry,
+      ).then(
+        () => "ok",
+        (error: unknown) => commands.homeDetail(error, join(file, "..")),
+      );
+      expect(result).toBe(
+        gone ? "ok" : " (index.sqlite-wal icacls.exe exit 5)",
+      );
+    }),
+  );

@@ -20,6 +20,7 @@ export async function hardenPrivatePaths(
   processPort: ProcessPort,
   env: Readonly<Record<string, string>>,
   platform: string = process.platform,
+  check?: (path: string, fail: () => never) => void,
 ): Promise<void> {
   if (paths.length === 0 || paths.length > 128)
     throw new Error("Invalid ACL target count");
@@ -34,7 +35,7 @@ export async function hardenPrivatePaths(
   // icacls /save writes the DACL as SDDL, which names SIDs whatever the system language.
   const scratch = mkdtempSync(join(storeTemp(), "forge-acl-"));
   try {
-    for (const path of paths) {
+    const harden = async (path: string) => {
       const directory = inspect(path);
       const grant = [
         path,
@@ -64,7 +65,14 @@ export async function hardenPrivatePaths(
       }
       if (!isPrivate(dacl, expected))
         throw failed(`unexpected ACL ${dacl.slice(0, 300)}`);
-    }
+    };
+    for (const path of paths)
+      await harden(path).catch((error: unknown) => {
+        if (!check) throw error;
+        check(path, () => {
+          throw error;
+        });
+      });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -123,9 +131,10 @@ function inspect(path: string): boolean {
   try {
     entry = lstatSync(path);
   } catch (error) {
-    throw failed(
+    const failure = failed(
       `${path}: ${(error as NodeJS.ErrnoException).code ?? "unreadable"}`,
     );
+    throw Object.assign(failure, { cause: error });
   }
   if (entry.isSymbolicLink()) throw failed("Reparse target refused");
   return entry.isDirectory();
