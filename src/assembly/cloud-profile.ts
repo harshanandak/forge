@@ -891,22 +891,14 @@ export function credentialStore(
         other.device === target.device &&
         other.id === target.id,
     );
-  const renewalPartners = (all: Entries, target: CredentialEntry) =>
-    Object.entries(all).filter(
-      ([, other]) =>
-        (other.identity === target.identity ||
-          other.origin === target.origin) &&
-        other.project === target.project &&
-        other.device === target.device &&
-        other.id === target.id,
-    );
   const renewalOf = (all: Entries, name: string) => {
     const e = all[name];
     if (!e) return;
     const states = renewals(all),
       r = states[name],
-      peer = renewalPartners(all, e)
-        .map(([k]) => states[k])
+      peer = Object.keys(all)
+        .filter((k) => all[k]!.id === e.id && all[k]!.project === e.project)
+        .map((k) => states[k])
         .find((s) => s?.pending);
     return r?.pending ? r : peer ? (r ? { ...peer, since: r.since } : peer) : r;
   };
@@ -1172,7 +1164,9 @@ export function credentialStore(
         const { resolveStoredCredential } =
           await import("./cloud-credential.ts");
         const handles = options.handles;
-        const peers = renewalPartners(all, entry).map(([k]) => k);
+        const peers = Object.keys(all).filter(
+          (k) => all[k]!.id === id && all[k]!.project === project,
+        );
         const save = (state: Renewal, pending?: Record<string, string>) =>
           writeRenewal(all, name, state, peers, pending);
         const refsOf = (pick: (k: string) => string) =>

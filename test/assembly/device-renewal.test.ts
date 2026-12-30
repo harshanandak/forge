@@ -2279,25 +2279,71 @@ test("a transition larger than the renewal file limit still allows sign-in", asy
     f.close();
   }
 });
-test("renewal isolates homes with identical project and device token ids", async () => {
-  const f = await fixture();
-  try {
-    const other = {
-      ...f.initial,
-      identity: OTHER_PROJECT_ID,
-      origin: "https://other.example.test",
-    };
-    await f.store().save(other);
-    f.state.fault = "lost";
-    await f.resolve();
-    expect(Boolean(f.store().pending!(other))).toBe(false);
-    f.state.fault = "";
-    await f.resolve();
-    expect(f.store().lookup(other, half)?.token === other.token).toBe(true);
-  } finally {
-    f.close();
-  }
-}, 10000);
+for (const mode of ["file", "handles"])
+  for (const linked of [true, false])
+    for (const from of [0, 1, 2])
+      test(`all saved addresses recover at each renewal write in ${mode}, ${linked ? "linked" : "independent"}, via ${from}`, async () => {
+        const secrets =
+          mode === "handles" ? new Map<string, string>() : undefined;
+        const f = await fixture({ origin: "http://127.0.0.1:4201" }, secrets);
+        try {
+          const second = {
+            ...f.initial,
+            origin: "http://127.0.0.1:4202",
+            identity: linked ? PROJECT_ID : OTHER_PROJECT_ID,
+          };
+          const third = {
+            ...f.initial,
+            origin: linked ? second.origin : "http://127.0.0.1:4203",
+            identity: linked ? OTHER_PROJECT_ID : randomUUID(),
+          };
+          const entries = [f.initial, second, third];
+          await f.store().save(second);
+          await f.store().save(third);
+          const write = f.files.write.bind(f.files);
+          const capture = () => ({
+            credentials: f.files.read(CREDENTIAL_FILE)!,
+            renewals: f.files.read("renewals.json")!,
+            handles: new Map(secrets),
+            live: f.state.live,
+            requests: [...f.state.requests],
+          });
+          const snapshots: ReturnType<typeof capture>[] = [];
+          f.files.write = (name, text) => {
+            write(name, text);
+            snapshots.push(capture());
+          };
+          await resolveCredential(f.store(), entries[from]!, half);
+          f.files.write = write;
+          expect(snapshots).toHaveLength(3);
+          const verify = async () => {
+            for (const offset of [1, 2, 0]) {
+              const current = await resolveCredential(
+                f.store(),
+                entries[(from + offset) % 3]!,
+                half,
+              );
+              expect(hash(current.token) === f.state.live).toBe(true);
+            }
+            expect(
+              f.state.requests.filter((request) => request === "renew"),
+            ).toHaveLength(1);
+          };
+          await verify();
+          for (const snapshot of snapshots) {
+            write(CREDENTIAL_FILE, snapshot.credentials);
+            write("renewals.json", snapshot.renewals);
+            secrets?.clear();
+            for (const [key, value] of snapshot.handles)
+              secrets?.set(key, value);
+            f.state.live = snapshot.live;
+            f.state.requests = snapshot.requests;
+            await verify();
+          }
+        } finally {
+          f.close();
+        }
+      });
 
 test("one invalid renewal warns once and preserves the later login", async () => {
   const f = await fixture();
