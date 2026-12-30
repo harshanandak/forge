@@ -6,6 +6,7 @@ import { nodeConfigFiles } from "../../adapters/fs/index.ts";
 import * as ops from "../../adapters/store-sqlite/file-ops.ts";
 import * as sec from "../../blocks/agent-config/secrets.ts";
 import { PIN_PATH, scanFileBytes } from "../../blocks/agent-config/source.ts";
+import { escapeDisplayText } from "../../contract/display-text.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { parseJsonWithUniqueNames } from "../../contract/json-unique-names.ts";
 import type { ProcessResult } from "../../ports/process.ts";
@@ -787,7 +788,7 @@ export async function fetchSettingsBundle(
     if (r.error)
       refuse(
         r.error === "too-large" ? "LIMIT_EXCEEDED" : "UNAVAILABLE",
-        `${SETTINGS_ERRORS[r.error]}${r.files?.length ? `: ${r.files.join(", ")}` : ""}`,
+        `${SETTINGS_ERRORS[r.error]}${r.files?.length ? `: ${r.files.map((file) => escapeDisplayText(file, "fragment")).join(", ")}` : ""}`,
       );
     if (r.same) return { kind: "same", commit: r.commit!, branch: r.branch! };
     if (r.size! > SETTINGS_BUNDLE_BYTES)
@@ -871,7 +872,9 @@ export async function fetchFromDevice(
     throw error;
   });
   if (got.branch !== branch)
-    bad(`Expected branch ${branch} from ${from}, got ${got.branch}.`);
+    bad(
+      `Expected branch ${escapeDisplayText(branch, "fragment")} from ${from}, got ${escapeDisplayText(got.branch, "fragment")}.`,
+    );
   if (got.kind === "same") {
     if (got.commit !== before)
       bad("Device reported a different commit as unchanged.");
@@ -892,7 +895,11 @@ export async function fetchFromDevice(
         .run("update-ref", [...HARDENED, "update-ref", "-d", tempRef])
         .catch(() => undefined);
     }
-    io.removePrivateTreeNow(runDir);
+    try {
+      io.removePrivateTreeNow(runDir);
+    } catch {
+      return;
+    }
   };
   try {
     ops.ensurePrivateDirectory(parent);

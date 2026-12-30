@@ -15,6 +15,7 @@ import * as os from "node:os";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import * as io from "../../../src/adapters/fs/durable-io.ts";
 import { GIT_LOCATION_VARIABLES } from "../../../src/adapters/vcs-git/index.ts";
 import { gitRunner } from "../../../src/assembly/agent-config/git-sync.ts";
 import { foreground as setupOps } from "../../../src/assembly/agent-config/commands.ts";
@@ -385,10 +386,26 @@ test("same commit by Git and by device gives same preview; apply from device the
     );
     expect(agentApply.ok).toBe(false);
 
+    const remove = io.removePrivateTreeNow;
+    let deferred = false;
+    using _cleanup = spyOn(io, "removePrivateTreeNow").mockImplementation(
+      (path) => {
+        if (
+          dirname(path) === join(w.laptopDevice, SETTINGS_PULL_DIR) &&
+          git(w.laptopRepo, w.gitHome, ["rev-parse", "HEAD"]).trim() ===
+            secondSha
+        ) {
+          deferred = true;
+          throw new Error("busy");
+        }
+        remove(path);
+      },
+    );
     const applied = await w.runSetup("setup.pull", {
       from: "desk",
       apply: true,
     });
+    expect(deferred).toBe(true);
     expect(applied).toMatchObject({
       ok: true,
       result: { before: w.seedSha, after: secondSha, changed: true },
@@ -689,16 +706,18 @@ test("a short settings piece is refused before asking for another", async () => 
   const body = Buffer.from("ab");
   await expect(
     fetchSettingsBundle(
-      async () => {
+      () => {
         calls++;
-        return bundleFrame(
-          {
-            commit: "a".repeat(40),
-            branch: "refs/heads/main",
-            digest: digest(body),
-            size: body.length,
-          },
-          body.subarray(calls - 1, calls),
+        return Promise.resolve(
+          bundleFrame(
+            {
+              commit: "a".repeat(40),
+              branch: "refs/heads/main",
+              digest: digest(body),
+              size: body.length,
+            },
+            body.subarray(calls - 1, calls),
+          ),
         );
       },
       undefined,
@@ -706,6 +725,67 @@ test("a short settings piece is refused before asking for another", async () => 
     ),
   ).rejects.toThrow("Invalid bundle piece size");
   expect(calls).toBe(1);
+});
+
+test("settings errors escape device file names and branch names", async () => {
+  const w = await makeWorld();
+  using _home = spyOn(os, "homedir").mockReturnValue(w.laptopHome);
+  try {
+    expect((await w.runSetup("setup.init")).ok).toBe(true);
+    for (const reply of [
+      { error: "secret", files: ["bad\u202ename\nfile"] },
+      { same: true, commit: w.seedSha, branch: "refs/heads/bad\u202ename" },
+    ]) {
+      const stop = await w.startServer(() =>
+        Promise.resolve(bundleFrame(reply)),
+      );
+      try {
+        const result = await w.runSetup("setup.pull", { from: "desk" });
+        expect(!result.ok && result.error.message).toContain("bad\\u202ename");
+        expect(!result.ok && result.error.message).not.toContain("\n");
+      } finally {
+        await stop();
+      }
+    }
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("the transfer deadline spans successive settings exchanges", async () => {
+  const w = await makeWorld();
+  using _home = spyOn(os, "homedir").mockReturnValue(w.laptopHome);
+  const deadline = new AbortController();
+  let calls = 0;
+  const stop = await w.startServer(() => {
+    if (++calls === 2) deadline.abort();
+    return Promise.resolve(
+      bundleFrame(
+        {
+          commit: "a".repeat(40),
+          branch: "refs/heads/main",
+          digest: digest(Buffer.alloc(MESSAGE_BYTES)),
+          size: MESSAGE_BYTES,
+        },
+        Buffer.alloc(calls === 1 ? MESSAGE_BYTES - 1024 : 1024),
+      ),
+    );
+  });
+  try {
+    expect((await w.runSetup("setup.init")).ok).toBe(true);
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    using _timer = spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+      ms === 60_000 ? deadline.signal : timeout(ms),
+    );
+    const result = await w.runSetup("setup.pull", { from: "desk" });
+    expect(calls).toBe(2);
+    expect(!result.ok && result.error.message).toContain(
+      "timed out after 60 seconds",
+    );
+  } finally {
+    await stop();
+    w.cleanup();
+  }
 });
 
 test("device import refuses a compressed Git object above the allocation limit and cleans up", async () => {
@@ -724,15 +804,17 @@ test("device import refuses a compressed Git object above the allocation limit a
       join(w.work, "large.bundle"),
     );
     const before = w.stateOf();
-    const stop = await w.startServer(async () =>
-      bundleFrame(
-        {
-          commit: bundle.commit,
-          branch: "refs/heads/main",
-          digest: bundle.digest,
-          size: bundle.body.length,
-        },
-        bundle.body,
+    const stop = await w.startServer(() =>
+      Promise.resolve(
+        bundleFrame(
+          {
+            commit: bundle.commit,
+            branch: "refs/heads/main",
+            digest: bundle.digest,
+            size: bundle.body.length,
+          },
+          bundle.body,
+        ),
       ),
     );
     try {
