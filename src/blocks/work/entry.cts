@@ -7058,7 +7058,7 @@ const cleanup = {
               refuse("INPUT_CONFLICT", "Lane changed during capture");
           const added = await git(["ls-files", "--stage", "-z"], temp.path);
           if (baseline && baseline.added !== added)
-            refuse("INPUT_CONFLICT", "Lane changed during capture");
+            refuse("INPUT_CONFLICT", "Lane changed after saving " + asideRef);
           const rows = added.split("\0");
           let rawRows = "";
           const batch: { row: string; path: string }[] = [];
@@ -7107,7 +7107,7 @@ const cleanup = {
           }
           await flush();
           if (baseline && baseline.raw !== rawRows)
-            refuse("INPUT_CONFLICT", "Lane bytes changed during capture");
+            refuse("INPUT_CONFLICT", "Lane changed after saving " + asideRef);
           const tree = baseline?.tree ?? (await write());
           baseline ??= {
             entries,
