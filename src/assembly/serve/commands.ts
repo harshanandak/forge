@@ -605,7 +605,7 @@ function requireServeHomeFolder(dataDir: string): void {
   )
     refuse(
       "UNAVAILABLE",
-      `Other accounts can read the names in this empty folder. Restrict access before starting. Run chmod 700 -- '${dataDir.replaceAll("'", "'\\''")}'`,
+      "Other accounts can read the names in this empty folder. Restrict access before starting: run chmod 700 on it.",
     );
   if (process.platform !== "win32" && folder.mode & 0o022n)
     refuse(

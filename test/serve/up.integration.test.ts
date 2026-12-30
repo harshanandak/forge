@@ -126,8 +126,7 @@ function fixture(nested = false, folder = "data") {
       if (existsSync(file))
         expect(output).not.toContain(readFileSync(file, "utf8").trim());
       expect(output).not.toContain("forge_admin_");
-      if (child.exitCode === 1 && folder === "data")
-        expect(output).not.toContain(data);
+      if (child.exitCode === 1) expect(output).not.toContain(data);
       return { code: child.exitCode, output };
     });
     return {
@@ -522,30 +521,29 @@ test("another process cannot start the same home on a different port", async () 
   }
 }, 30000);
 
-for (const mode of [0o755, 0o750])
-  test.skipIf(process.platform === "win32")(
-    `up gives a shell command for an empty ${mode.toString(8)} home`,
-    async () => {
-      const f = fixture(false, "Pat's home");
-      try {
-        mkdirSync(f.data);
-        chmodSync(f.data, mode);
-        const result = await f.run(0).closed;
-        expect(result.code).toBe(1);
-        expect(result.output).toContain("Other accounts can read");
-        const response = JSON.parse(result.output) as {
-          error: { message: string };
-        };
-        expect(response.error.message).toContain(
-          `chmod 700 -- '${f.root}/Pat'\\''s home'`,
-        );
-        expect(readdirSync(f.data)).toEqual([]);
-      } finally {
-        await f.cleanup();
-      }
-    },
-    30000,
-  );
+for (const folder of ["data", "with space", "Pat's home"])
+  for (const mode of [0o755, 0o750])
+    test.skipIf(process.platform === "win32")(
+      `up explains an empty readable ${mode.toString(8)} home named ${folder} without its path`,
+      async () => {
+        const f = fixture(false, folder);
+        try {
+          mkdirSync(f.data);
+          chmodSync(f.data, mode);
+          const result = await f.run(0).closed;
+          expect(result.code).toBe(1);
+          expect(result.output).toContain(
+            "Other accounts can read the names in this empty folder. Restrict access before starting: run chmod 700 on it.",
+          );
+          expect(result.output).not.toContain(f.data);
+          expect(result.output).not.toContain(f.root);
+          expect(readdirSync(f.data)).toEqual([]);
+        } finally {
+          await f.cleanup();
+        }
+      },
+      30000,
+    );
 
 for (const [mode, foreign, reason] of [
   [0o100, true, "not owned by you"],
