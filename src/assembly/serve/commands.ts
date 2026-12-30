@@ -580,6 +580,7 @@ function requireServeHomeFolder(dataDir: string): void {
   if (!folder) return;
   if (!folder.isDirectory() || folder.isSymbolicLink())
     refuse("UNAVAILABLE", homeFailure("link"));
+  requireServeHomeContents(dataDir);
   if (process.platform !== "win32" && folder.uid !== BigInt(process.geteuid!()))
     refuse("UNAVAILABLE", homeFailure("owner"));
   if (process.platform !== "win32" && folder.mode & 0o022n)
@@ -587,6 +588,9 @@ function requireServeHomeFolder(dataDir: string): void {
       "UNAVAILABLE",
       "Other accounts can write in this folder. Use a new folder name and Forge will create it privately. If this folder is empty, run chmod 700 on it. If it contains files, check who owns them first.",
     );
+}
+
+function requireServeHomeContents(dataDir: string): void {
   const entries = directoryEntries(dataDir);
   if (
     entries.length === 0 ||
