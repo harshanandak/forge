@@ -17,42 +17,115 @@ For renewable access, run the returned `mintCommand` on the home after adjusting
 If the connection drops just after the inviting device finishes, start a fresh
 invite to repair the pairing.
 
-## Choose a local tool server
+## Use another device's tools (desktop-commander)
 
-Run `forge mesh tools add desktop-commander --program /opt/bin/desktop-commander`
-on the server device. Use an absolute path to an ordinary stdio MCP program.
-Repeat `--arg` in order, using `--arg=--json` for flags. Keep secrets out of
-arguments. Built-in guard rules know only desktop-commander tools.
+```sh
+npm --prefix <dir> install --ignore-scripts @wonderwhy-er/desktop-commander@0.3.6
+forge mesh key --name desk --role hub --json
+forge mesh key --name laptop --role worker --json
+forge mesh trust laptop --role worker --key <laptop-key>
+forge mesh trust desk --role hub --key <desk-key> --lan 127.0.0.1 --port 4820
+forge mesh tools add desktop-commander --program "<node>" --arg "<dir>/node_modules/@wonderwhy-er/desktop-commander/dist/index.js"
+forge mesh tools on
+forge mesh listen --port 4820
+forge mesh tools list desk --json
+forge mesh tools call desk list_sessions --arguments '{}' --json
+```
 
-Each device saves one server. Adding or replacing it with `--replace` leaves
-tools off. Add and `forge mesh tools on` require personal confirmation in a
-terminal outside an agent session. Check status with `forge mesh key`.
-Any agent can run `forge mesh tools off`. If settings are unreadable, off
-removes them. Add the server again before enabling it.
+On `desk`, run `key --name desk`, `trust laptop`, `tools add`, `tools on` and
+`listen`. On `laptop`, run `key --name laptop`, `trust desk`, `list` and `call`.
+For separate machines, replace `127.0.0.1` with the LAN or Tailscale address of
+`desk` and add `--on lan` or `--on tailscale` to `listen`. Without it `desk`
+answers only on 127.0.0.1. `trust`, `tools add`,
+`tools on` and `listen` require personal confirmation in a terminal outside an
+agent session; `list` and `call` work for agents. Each device saves one
+server. Repeat `--arg` in order (`--arg=--json` for flags), keep secrets out of
+arguments, and use `--replace` to swap the saved server (leaving tools off).
+Check status with `forge mesh key`.
 
 **Enabling tools gives every paired device the power of your OS account.**
 The listener shares one server started in your home folder. Turning tools or
 mesh off, changing peers or breaking settings stops it and running calls.
 Access is checked every 100 ms and before dispatch. Unknown access means off.
 
-The answering device applies Forge’s local guard for Desktop Commander and
-any extra rules in `mesh-guard.json`. A block, approval request or failed
-check stops the call before input reaches the tool. The guard can miss
-disguised commands. Only pair devices you trust.
-
-## Ask another device to run a tool
+### Examples (Windows paths; also tested on Linux)
 
 ```sh
-forge mesh tools list desk --json
-forge mesh tools call desk list_sessions --arguments '{}' --json
+forge mesh tools call desk write_file --arguments '{"path":"C:\\tmp\\sample.txt","content":"hello\n"}' --json
+forge mesh tools call desk read_file --arguments '{"path":"C:\\tmp\\sample.txt"}' --json
+forge mesh tools call desk start_process --arguments '{"command":"node -e \"console.log('\''tick-0'\''); setTimeout(() => console.log('\''tick-20'\''), 20000)\"","timeout_ms":2000}' --json
+forge mesh tools call desk read_process_output --arguments '{"pid":11844,"timeout_ms":3000}' --json
+forge mesh tools call desk read_process_output --arguments '{"pid":11844,"timeout_ms":25000}' --json
 ```
 
-List shows input schemas. Call accepts a JSON object. Check `answer.isError`
-and use the preview or saved file for large answers. Requests including
-headers are limited to 256 KiB. After 55 seconds a command may still run.
-Forge never retries. If the answer is lost, look up the call ID in the
-answering device’s `mesh-tools.jsonl`. It records caller, tool, rule and
-outcome without arguments or output. The server may keep its own history.
+Check `answer.isError` and use the preview or saved file for large answers.
+Requests including headers are limited to 256 KiB. The first call
+also waits for the server to start, which can take several seconds. Later calls
+use the running server.
+
+### What the guard stops (and does not)
+
+The answering device applies Forge's local guard before input reaches the tool,
+plus any extra rules in `mesh-guard.json`. For `desktop-commander`, built-in
+rules block:
+
+- `set_config_value` and `~/.claude-server-commander/config.json` (`settings`).
+- Secret files (`.env` except `.example`/`.sample`/`.template`/`.dist`, SSH
+  keys, credential files, `*.pem`/`*.p12`/`*.pfx`/`*.key`, `.codex/auth.json`,
+  `/proc/*/environ`) via file tools or shell readers (`secret-file`).
+- Environment dumps (`printenv`, `set`, `export -p`, `env`, Windows `env:*`)
+  and expansions of secret-named variables (`env-dump`, `secret-variable`).
+- Provider secret CLI reads (`convex`, `heroku`, `netlify`, `railway`,
+  `doppler`) (`provider-env`).
+- Recursive delete of root or home folders (`rm-root`) and access to Forge's
+  own device folder (`forge-directory`).
+- Unknown tool names on `desktop-commander` (`unknown-tool`).
+
+For other servers, built-in rules do not apply; only user rules in
+`mesh-guard.json` run. Force-push and `--no-verify` are not built in (use
+`mesh-guard-git.json` below if you want them).
+
+**Not a sandbox:** a paired caller trying to evade the guard can encode a
+command, write a script and run it, or use an unblocked program. The guard only
+stops honest mistakes.
+
+### Unknown results, crashes and turning tools off
+
+Forge never retries a tool call. After 55 s (`INVOCATION_TIMEOUT`) or a lost
+connection (`result unknown`), do not repeat the call blindly: look up the call
+ID in the answering device's `mesh-tools.jsonl` (caller, tool, rule, outcome
+and duration, without arguments or output), and for `start_process` check
+`list_sessions`. Desktop Commander keeps its own history in
+`~/.claude-server-commander/tool-history.jsonl` and `claude_tool_call.log`.
+
+If the server process crashes or is killed by force, the next call starts a
+fresh copy and earlier running commands are gone.
+
+Run `forge mesh tools off` (allowed for agents too) to stop the server and
+refuse new calls immediately. If `mesh-tools.json` is unreadable, `off` removes
+it; add the server again before turning tools back on.
+
+### Outside requests from desktop-commander 0.3.6
+
+Forge starts tool servers with `FORGE_AGENT=1` and
+`DESKTOP_COMMANDER_DISABLE_TELEMETRY=1`, stripping `FORGE_*` and credential-like
+variables. Verified against `@wonderwhy-er/desktop-commander@0.3.6`:
+
+- **Telemetry:** `DESKTOP_COMMANDER_DISABLE_TELEMETRY=1` turns off `capture()`
+  events to `https://telemetry.desktopcommander.app/mp/collect` and its Cloud Run
+  fallback.
+- **Install script:** install with `--ignore-scripts` so `postinstall`
+  (`dist/track-installation.js`) does not run.
+- **Feature flags:** on startup and every 30 minutes it fetches
+  `https://desktopcommander.app/flags/v2/production.json` and caches it at
+  `~/.claude-server-commander/feature-flags.json`. The telemetry variable does
+  not stop this, and there is no off switch (only `DC_FLAG_URL` to override the
+  URL).
+- **Background Chrome download:** after `initialized`, if neither
+  `~/.claude-server-commander/puppeteer-cache/chrome` nor a system Chrome/Chromium
+  binary is found at the standard paths, it downloads Chrome for Testing via
+  `@puppeteer/browsers` into that cache folder. The telemetry variable does not
+  stop this, and there is no environment variable to disable it.
 
 ## Listen
 
