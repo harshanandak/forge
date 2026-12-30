@@ -1088,3 +1088,60 @@ test("beforeWrite runs before epoch check and epoch mismatch writes or reclaims 
   );
   expect(db.get("SELECT * FROM stream_home")).toEqual(beforeHome);
 });
+
+test("expected empty epoch creates home atomically and refuses when home already exists or on failure", () => {
+  const { sql, db, read } = fixture();
+  const emptyImage = sql.serialize();
+  expect(read().next.epoch).toBe("");
+  expect(sql.serialize()).toEqual(emptyImage);
+  expect(() =>
+    appendStreams(db, {}, [record], undefined, undefined, ""),
+  ).toThrow("disabled");
+  expect(sql.serialize()).toEqual(emptyImage);
+  expect(() =>
+    appendStreams(
+      db,
+      on,
+      [record],
+      undefined,
+      () => {
+        throw new Error("held");
+      },
+      "",
+    ),
+  ).toThrow("held");
+  expect(db.all("SELECT name FROM sqlite_schema")).toEqual([]);
+  expect(() =>
+    appendStreams(
+      db,
+      on,
+      [{ ...record, body: "[".repeat(65) + "]".repeat(65) }],
+      undefined,
+      undefined,
+      "",
+    ),
+  ).toThrow(StreamInputError);
+  expect(db.all("SELECT name FROM sqlite_schema")).toEqual([]);
+  expect(() =>
+    appendStreams(db, on, [record], undefined, undefined, "stale-epoch"),
+  ).toThrow(EPOCH_CHANGED);
+  expect(db.all("SELECT name FROM sqlite_schema")).toEqual([]);
+
+  const first = appendStreams(db, on, [record], undefined, undefined, "");
+  expect(first[0]?.epoch.length).toBeGreaterThan(0);
+  expect(first[0]?.txSeq).toBe(1);
+  const home = db.get("SELECT * FROM stream_home");
+  expect(home?.epoch).toBe(first[0]?.epoch);
+  expect(() =>
+    appendStreams(
+      db,
+      on,
+      [{ ...log, device: "other", sequence: 1 }],
+      undefined,
+      undefined,
+      "",
+    ),
+  ).toThrow(EPOCH_CHANGED);
+  expect(db.get("SELECT * FROM stream_home")).toEqual(home);
+  expect(read().changes).toHaveLength(1);
+});

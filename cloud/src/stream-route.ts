@@ -9,7 +9,7 @@ import {
   appendStreams,
   readStreams,
   BATCH_SIZE,
-  BODY_BYTES,
+  parseStreamBody,
   RevisionConflict,
   StreamBehind,
   StreamInputError,
@@ -92,10 +92,7 @@ export function streamReply(
       return { status: 200, body: { ok: true, value: page } };
     }
     const { items, expectedEpoch } = fields(input, ["items", "expectedEpoch"]);
-    if (
-      expectedEpoch !== undefined &&
-      (typeof expectedEpoch !== "string" || !expectedEpoch)
-    )
+    if (expectedEpoch !== undefined && typeof expectedEpoch !== "string")
       throw fail("INPUT_INVALID", "Invalid expected epoch");
     if (!Array.isArray(items) || !items.length || items.length > BATCH_SIZE)
       throw fail("INPUT_INVALID", "Invalid stream batch size");
@@ -123,7 +120,7 @@ export function streamReply(
         );
       if (typeof item.body !== "string" || typeof item.block !== "string")
         throw fail("INPUT_INVALID", "Invalid stream item");
-      parse(item.body, BODY_BYTES);
+      parseStreamBody(item.body);
       return { ...item, device: token.device, author } as StreamItem;
     });
     const value = appendStreams(

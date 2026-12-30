@@ -11,6 +11,7 @@ import { storageOf } from "../../cloud/conformance/storage.ts";
 import { writableStore } from "../../cloud/src/store.ts";
 import {
   appendStreams,
+  BODY_BYTES,
   readStreams,
   type StreamItem,
 } from "../../cloud/src/stream-store.ts";
@@ -465,4 +466,587 @@ test("large logs fit the route byte limit across multiple batches", async () => 
   expect(await box.drain(connected(f))).toBe(19);
   expect(f.changes().length).toBeGreaterThan(0);
   expect(box.waiting()).toEqual([]);
+});
+
+function freshFixture() {
+  const root = mkdtempSync(join(tmpdir(), "forge-outbox-fresh-"));
+  roots.push(root);
+  const sql = new Database(":memory:");
+  homes.push(sql);
+  const db = writableStore(storageOf(sql).storage);
+  const open = async (device = "me", epoch = "") => {
+    const box = await openStreamOutbox(root, device, epoch);
+    handles.push(box);
+    return box;
+  };
+  const connect = (
+    device = "me",
+    opts: {
+      beforeWrite?: () => void;
+      afterRead?: () => void;
+      afterAppend?: () => void;
+    } = {},
+  ) => {
+    const key = entry(Date.now(), { device });
+    const http = createCloudHttp({
+      origin: key.origin,
+      project: key.project,
+      fetch(url, init) {
+        const route = url.split("/").slice(-2).join("/");
+        const answer = streamReply(
+          db,
+          route,
+          init.body!,
+          { device, approver: "owner" },
+          true,
+          opts.beforeWrite,
+        );
+        if (route === "streams/read") opts.afterRead?.();
+        if (route === "streams/append") opts.afterAppend?.();
+        return Promise.resolve(
+          Response.json(answer.body, { status: answer.status }),
+        );
+      },
+    });
+    return streamSender({
+      key,
+      http,
+      credentials: { lookup: () => key },
+      now: Date.now,
+    });
+  };
+  const changes = () => {
+    const page = readStreams(db);
+    if (page.restart) throw new Error("restart");
+    return page.changes.map((c) => c.item);
+  };
+  return { root, sql, db, open, connect, changes };
+}
+
+test("queue and route agree on every odd edit", async () => {
+  const cases: readonly {
+    label: string;
+    accepted: boolean;
+    edit: Record<string, unknown>;
+    device?: string;
+    author?: string;
+  }[] = [
+    {
+      label: "depth-64-array",
+      accepted: true,
+      edit: { ...log, body: "[".repeat(64) + "]".repeat(64) },
+    },
+    {
+      label: "depth-65-array",
+      accepted: false,
+      edit: { ...log, body: "[".repeat(65) + "]".repeat(65) },
+    },
+    {
+      label: "depth-64-object",
+      accepted: true,
+      edit: { ...log, body: '{"a":'.repeat(63) + "[]" + "}".repeat(63) },
+    },
+    {
+      label: "depth-65-object",
+      accepted: false,
+      edit: { ...log, body: '{"a":'.repeat(64) + "[]" + "}".repeat(64) },
+    },
+    {
+      label: "depth-65-mixed",
+      accepted: false,
+      edit: {
+        ...log,
+        body: '{"a":['.repeat(32) + "{" + "}" + "]}".repeat(32),
+      },
+    },
+    {
+      label: "depth-65-in-string",
+      accepted: true,
+      edit: { ...log, body: JSON.stringify("[".repeat(65)) },
+    },
+    {
+      label: "body-exact-bytes",
+      accepted: true,
+      edit: { ...log, body: JSON.stringify("x".repeat(BODY_BYTES - 2)) },
+    },
+    {
+      label: "body-over-bytes",
+      accepted: false,
+      edit: { ...log, body: JSON.stringify("x".repeat(BODY_BYTES - 1)) },
+    },
+    {
+      label: "body-utf8-exact",
+      accepted: true,
+      edit: { ...log, body: JSON.stringify("é".repeat(BODY_BYTES / 2 - 1)) },
+    },
+    {
+      label: "body-utf8-over",
+      accepted: false,
+      edit: { ...log, body: JSON.stringify("é".repeat(BODY_BYTES / 2)) },
+    },
+    {
+      label: "duplicate-keys",
+      accepted: true,
+      edit: { ...log, body: '{"a":1,"a":2}' },
+    },
+    {
+      label: "body-empty",
+      accepted: false,
+      edit: { ...log, body: "" },
+    },
+    {
+      label: "body-whitespace",
+      accepted: false,
+      edit: { ...log, body: "   " },
+    },
+    {
+      label: "body-trailing-comma",
+      accepted: false,
+      edit: { ...log, body: "[1,]" },
+    },
+    {
+      label: "body-unquoted-key",
+      accepted: false,
+      edit: { ...log, body: "{a:1}" },
+    },
+    {
+      label: "body-escaped-surrogate",
+      accepted: true,
+      edit: { ...log, body: '"\\uD800"' },
+    },
+    {
+      label: "body-literal-surrogate",
+      accepted: true,
+      edit: { ...log, body: '"\uD800"' },
+    },
+    {
+      label: "deleted-null",
+      accepted: true,
+      edit: { ...record, deleted: true, body: "null" },
+    },
+    {
+      label: "deleted-spaced-null",
+      accepted: false,
+      edit: { ...record, deleted: true, body: " null " },
+    },
+    {
+      label: "deleted-non-null",
+      accepted: false,
+      edit: { ...record, deleted: true, body: '"x"' },
+    },
+    {
+      label: "deleted-type-null",
+      accepted: false,
+      edit: { ...record, deleted: null, body: "null" },
+    },
+    {
+      label: "name-empty",
+      accepted: false,
+      edit: { ...log, name: "" },
+    },
+    {
+      label: "name-upper",
+      accepted: false,
+      edit: { ...log, name: "Events" },
+    },
+    {
+      label: "name-digit-start",
+      accepted: false,
+      edit: { ...log, name: "1events" },
+    },
+    {
+      label: "name-double-hyphen",
+      accepted: false,
+      edit: { ...log, name: "a--b" },
+    },
+    {
+      label: "name-trailing-hyphen",
+      accepted: false,
+      edit: { ...log, name: "a-" },
+    },
+    {
+      label: "name-underscore",
+      accepted: false,
+      edit: { ...log, name: "a_b" },
+    },
+    {
+      label: "name-256",
+      accepted: true,
+      edit: { ...log, name: "a".repeat(256) },
+    },
+    {
+      label: "name-257",
+      accepted: false,
+      edit: { ...log, name: "a".repeat(257) },
+    },
+    {
+      label: "key-empty",
+      accepted: false,
+      edit: { ...record, key: "" },
+    },
+    {
+      label: "key-256",
+      accepted: true,
+      edit: { ...record, key: "k".repeat(256) },
+    },
+    {
+      label: "key-257",
+      accepted: false,
+      edit: { ...record, key: "k".repeat(257) },
+    },
+    {
+      label: "key-surrogate",
+      accepted: false,
+      edit: { ...record, key: "\uD800" },
+    },
+    {
+      label: "author-empty",
+      accepted: false,
+      author: "",
+      edit: { ...log, author: "" },
+    },
+    {
+      label: "author-256",
+      accepted: true,
+      author: "a".repeat(256),
+      edit: { ...log, author: "a".repeat(256) },
+    },
+    {
+      label: "author-257",
+      accepted: false,
+      author: "a".repeat(257),
+      edit: { ...log, author: "a".repeat(257) },
+    },
+    {
+      label: "author-surrogate",
+      accepted: false,
+      author: "\uD800",
+      edit: { ...log, author: "\uD800" },
+    },
+    {
+      label: "device-256",
+      accepted: true,
+      device: "d".repeat(256),
+      edit: { ...log },
+    },
+    {
+      label: "device-257",
+      accepted: false,
+      device: "d".repeat(257),
+      edit: { ...log },
+    },
+    {
+      label: "device-surrogate",
+      accepted: false,
+      device: "\uD800",
+      edit: { ...log },
+    },
+    {
+      label: "base-negative",
+      accepted: false,
+      edit: { ...record, base: -1 },
+    },
+    {
+      label: "base-float",
+      accepted: false,
+      edit: { ...record, base: 1.5 },
+    },
+    {
+      label: "base-unsafe",
+      accepted: false,
+      edit: { ...record, base: Number.MAX_SAFE_INTEGER + 1 },
+    },
+    {
+      label: "base-zero",
+      accepted: true,
+      edit: { ...record, base: 0 },
+    },
+    {
+      label: "block-bad",
+      accepted: false,
+      edit: { ...log, block: "bad" },
+    },
+    {
+      label: "block-number",
+      accepted: false,
+      edit: { ...log, block: 123 },
+    },
+    {
+      label: "scope-bad",
+      accepted: false,
+      edit: { ...log, scope: "other" },
+    },
+    {
+      label: "kind-bad",
+      accepted: false,
+      edit: { ...log, kind: "other" },
+    },
+    {
+      label: "log-with-key",
+      accepted: false,
+      edit: { ...log, key: "k" },
+    },
+    {
+      label: "log-with-base",
+      accepted: false,
+      edit: { ...log, base: 0 },
+    },
+    {
+      label: "log-with-deleted",
+      accepted: false,
+      edit: { ...log, deleted: false },
+    },
+    {
+      label: "extra-field",
+      accepted: false,
+      edit: { ...log, extra: true },
+    },
+  ];
+  for (const row of cases) {
+    const f = freshFixture();
+    const device = row.device ?? "me";
+    const author = row.author ?? "owner";
+    const box = await f.open(device, "");
+    let queueAccepted = true;
+    try {
+      box.enqueue("queue", row.edit as Parameters<StreamOutbox["enqueue"]>[1]);
+    } catch {
+      queueAccepted = false;
+    }
+    const { author: _a, ...wireItem } = row.edit;
+    let routeAccepted: boolean;
+    try {
+      const reply = streamReply(
+        f.db,
+        "streams/append",
+        JSON.stringify({
+          expectedEpoch: "",
+          items: [{ ...wireItem, sequence: 1 }],
+        }),
+        { device, approver: author },
+        true,
+      );
+      routeAccepted = reply.status === 200;
+    } catch {
+      routeAccepted = false;
+    }
+    expect({
+      label: row.label,
+      queueAccepted,
+      routeAccepted,
+    }).toEqual({
+      label: row.label,
+      queueAccepted: row.accepted,
+      routeAccepted: row.accepted,
+    });
+    if (!row.accepted) expect(box.waiting()).toEqual([]);
+  }
+});
+
+test("unbound queue reads without writing and binds atomically on first append to empty home", async () => {
+  const f = freshFixture();
+  const emptyImage = f.sql.serialize();
+  const sender = f.connect();
+  expect(await sender.epoch()).toBe("");
+  expect(f.sql.serialize()).toEqual(emptyImage);
+  const box = await f.open("me", "");
+  box.enqueue("queue", { ...log, body: '"first"' });
+  expect(await box.drain(sender)).toBe(1);
+  const createdEpoch = String(f.db.get("SELECT epoch FROM stream_home")?.epoch);
+  expect(createdEpoch.length).toBeGreaterThan(0);
+  expect(f.changes()).toMatchObject([{ body: '"first"', sequence: 1 }]);
+  expect(box.waiting()).toEqual([]);
+  await box.close();
+  await expect(f.open("me", "")).rejects.toThrow("epoch");
+  await expect(f.open("me", "other")).rejects.toThrow("epoch");
+  const rebound = await f.open("me", createdEpoch);
+  rebound.enqueue("queue", { ...log, body: '"second"' });
+  expect(await rebound.drain(sender)).toBe(2);
+  expect(f.changes()).toMatchObject([
+    { body: '"first"', sequence: 1 },
+    { body: '"second"', sequence: 2 },
+  ]);
+});
+
+test("unbound queue retries after lost first reply and stores once under the created epoch", async () => {
+  const f = freshFixture();
+  const box = await f.open("me", "");
+  box.enqueue("queue", { ...record, body: '"once"' });
+  await expect(
+    box.drain(
+      f.connect("me", {
+        afterAppend() {
+          throw new Error("answer lost");
+        },
+      }),
+    ),
+  ).rejects.toThrow("the request failed");
+  expect(f.changes()).toHaveLength(1);
+  const createdEpoch = String(f.db.get("SELECT epoch FROM stream_home")?.epoch);
+  expect(box.waiting()).toHaveLength(1);
+  await box.close();
+  const reopened = await f.open("me", "");
+  expect(await reopened.drain(f.connect("me"))).toBe(1);
+  expect(f.changes()).toMatchObject([
+    { body: '"once"', device: "me", sequence: 1 },
+  ]);
+  expect(String(f.db.get("SELECT epoch FROM stream_home")?.epoch)).toBe(
+    createdEpoch,
+  );
+  await reopened.close();
+  const bound = await f.open("me", createdEpoch);
+  expect(bound.waiting()).toEqual([]);
+});
+
+test("two unbound devices starting together both succeed under one epoch", async () => {
+  const f = freshFixture();
+  const rootB = mkdtempSync(join(tmpdir(), "forge-outbox-fresh-b-"));
+  roots.push(rootB);
+  const boxA = await f.open("dev-a", "");
+  const boxB = await openStreamOutbox(rootB, "dev-b", "");
+  handles.push(boxB);
+  boxA.enqueue("queue", { ...log, body: '"from-a"' });
+  boxB.enqueue("queue", { ...log, body: '"from-b"' });
+  const senderA = f.connect("dev-a");
+  const senderB = f.connect("dev-b");
+  expect(await senderA.epoch()).toBe("");
+  expect(await senderB.epoch()).toBe("");
+  expect(await boxA.drain(senderA)).toBe(1);
+  const createdEpoch = String(f.db.get("SELECT epoch FROM stream_home")?.epoch);
+  await expect(
+    boxB.drain({
+      epoch: () => Promise.resolve(""),
+      appendIfEpoch: (expected, items) =>
+        senderB.appendIfEpoch(expected, items),
+    }),
+  ).rejects.toThrow("epoch");
+  expect(boxB.waiting()).toHaveLength(1);
+  expect(await boxB.drain(senderB)).toBe(2);
+  expect(String(f.db.get("SELECT epoch FROM stream_home")?.epoch)).toBe(
+    createdEpoch,
+  );
+  expect(f.changes()).toMatchObject([
+    { device: "dev-a", body: '"from-a"', sequence: 1 },
+    { device: "dev-b", body: '"from-b"', sequence: 1 },
+  ]);
+});
+
+test("restore between read and append refuses unbound first write and never rebinds a bound queue", async () => {
+  const f = freshFixture();
+  const box = await f.open("me", "");
+  box.enqueue("queue", { ...log, body: '"from-me"' });
+  await expect(
+    box.drain(
+      f.connect("me", {
+        afterRead() {
+          appendStreams(f.db, { FORGE_HOME_STREAMS: "1" }, [
+            { ...log, device: "other", sequence: 1, body: '"restored"' },
+          ]);
+        },
+      }),
+    ),
+  ).rejects.toThrow("epoch");
+  expect(f.changes()).toMatchObject([{ device: "other", body: '"restored"' }]);
+  expect(box.waiting()).toHaveLength(1);
+  const restoredEpoch = String(
+    f.db.get("SELECT epoch FROM stream_home")?.epoch,
+  );
+  expect(await box.drain(f.connect("me"))).toBe(2);
+  await expect(
+    box.drain({
+      epoch: () => Promise.resolve(""),
+      appendIfEpoch: (expected, items) =>
+        f.connect("me").appendIfEpoch(expected, items),
+    }),
+  ).rejects.toThrow("epoch");
+  await box.close();
+  await expect(f.open("me", "")).rejects.toThrow("epoch");
+  const bound = await f.open("me", restoredEpoch);
+  expect(bound.waiting()).toEqual([]);
+});
+
+test("killed program after server commit and before local save recovers idempotently under the created epoch", async () => {
+  const f = freshFixture();
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      `
+    import {openStreamOutbox} from "./src/assembly/stream-outbox.ts";
+    const box=await openStreamOutbox(${JSON.stringify(f.root)},"me","");
+    box.enqueue("queue",${JSON.stringify({ ...log, body: '"saved"' })});
+    await box.drain({
+      epoch: async () => "",
+      appendIfEpoch: async () => {
+        console.log("committed");
+        setInterval(()=>{},1000);
+        return new Promise(()=>{});
+      },
+    });
+  `,
+    ],
+    { stdout: "pipe", stderr: "inherit" },
+  );
+  let createdEpoch: string;
+  try {
+    const ready = await child.stdout.getReader().read();
+    expect(new TextDecoder().decode(ready.value).trim()).toBe("committed");
+    createdEpoch = appendStreams(
+      f.db,
+      { FORGE_HOME_STREAMS: "1" },
+      [{ ...log, device: "me", sequence: 1, body: '"saved"' }],
+      undefined,
+      undefined,
+      "",
+    )[0]!.epoch;
+  } finally {
+    child.kill("SIGKILL");
+    await child.exited;
+  }
+  const reopened = await f.open("me", "");
+  expect(await reopened.drain(f.connect("me"))).toBe(1);
+  expect(f.changes()).toHaveLength(1);
+  expect(String(f.db.get("SELECT epoch FROM stream_home")?.epoch)).toBe(
+    createdEpoch,
+  );
+  await reopened.close();
+  await expect(f.open("me", "")).rejects.toThrow("epoch");
+  expect((await f.open("me", createdEpoch)).waiting()).toEqual([]);
+});
+
+test("unbound queue against held claim or disabled streams answers as before without creating home", async () => {
+  const f = freshFixture();
+  const box = await f.open("me", "");
+  box.enqueue("queue", log);
+  await expect(
+    box.drain(
+      f.connect("me", {
+        beforeWrite() {
+          throw new Error("held");
+        },
+      }),
+    ),
+  ).rejects.toThrow();
+  expect(f.db.all("SELECT name FROM sqlite_schema")).toEqual([]);
+  expect(box.waiting()).toHaveLength(1);
+});
+
+test("unbound queue bound to an existing epoch parks a conflict and binds on the first confirmed edit", async () => {
+  const f = freshFixture();
+  appendStreams(f.db, { FORGE_HOME_STREAMS: "1" }, [
+    { ...record, device: "other", sequence: 1, body: '"winner"' },
+  ]);
+  const existingEpoch = String(
+    f.db.get("SELECT epoch FROM stream_home")?.epoch,
+  );
+  const box = await f.open("me", "");
+  box.enqueue("queue", record);
+  box.enqueue("queue", { ...record, key: "b", body: '"ok"' });
+  expect(await box.drain(f.connect("me"))).toBe(2);
+  expect(box.waiting().map((w) => w.conflict)).toEqual([
+    { revision: 1, body: '"winner"' },
+  ]);
+  await box.close();
+  await expect(f.open("me", "")).rejects.toThrow("epoch");
+  expect((await f.open("me", existingEpoch)).waiting()).toHaveLength(1);
 });

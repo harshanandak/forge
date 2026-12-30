@@ -86,8 +86,8 @@ export async function openStreamOutbox(
   device: string,
   epoch: string,
 ): Promise<StreamOutbox> {
-  if (!epoch || !device || secretShape(device))
-    throw new Error("Expected a known home epoch and non-secret device");
+  if (typeof epoch !== "string" || !device || secretShape(device))
+    throw new Error("Expected a stream epoch string and non-secret device");
   const path = resolve(deviceRoot, "stream-outbox.sqlite");
   const opened = await openDeviceRecordStore(path, false, (verify) =>
     deviceStoreSecurity(!!verify),
@@ -117,7 +117,7 @@ export async function openStreamOutbox(
     async drain(send) {
       const lock = await acquireSqliteLock(path + ".lock", "exclusive");
       try {
-        return await drain(db, send, epoch, device);
+        return await drain(db, send, device);
       } finally {
         lock.release();
       }
@@ -125,16 +125,14 @@ export async function openStreamOutbox(
   };
 }
 
-async function drain(
-  db: SqlDatabase,
-  send: Sender,
-  epoch: string,
-  device: string,
-) {
+async function drain(db: SqlDatabase, send: Sender, device: string) {
   const cursor = db.get("SELECT * FROM cursor");
   let tx = Number(cursor?.tx);
+  let bound = String(cursor?.epoch ?? "");
   for (;;) {
-    if ((await send.epoch()) !== epoch) throw new Error(EPOCH_CHANGED);
+    const remote = await send.epoch();
+    if (bound && remote !== bound) throw new Error(EPOCH_CHANGED);
+    const expected = bound || remote;
     const rows = db.all(
       "SELECT item FROM pending p WHERE seq<=? AND winner IS NULL AND NOT EXISTS (SELECT 1 FROM pending c WHERE c.winner IS NOT NULL AND c.target=p.target) ORDER BY seq LIMIT ?",
       [Number(cursor?.sequence), BATCH_SIZE],
@@ -152,7 +150,7 @@ async function drain(
     const ids = batch.map((item) => item.sequence);
     let answers: readonly Receipt[];
     try {
-      answers = await send.appendIfEpoch(epoch, batch);
+      answers = await send.appendIfEpoch(expected, batch);
     } catch (error) {
       if (!(error instanceof RevisionConflict) || first.kind !== "record")
         throw error;
@@ -167,13 +165,16 @@ async function drain(
     }
     if (answers.length !== ids.length)
       throw new Error("Incomplete home response");
+    const nextEpoch = expected || answers[0]?.epoch;
+    if (typeof nextEpoch !== "string" || !nextEpoch)
+      throw new Error("Unexpected home receipt");
     for (const [index, id] of ids.entries()) {
       const answer = answers[index];
       if (
         !answer ||
         answer.device !== device ||
         answer.sequence !== id ||
-        answer.epoch !== epoch ||
+        answer.epoch !== nextEpoch ||
         !Number.isSafeInteger(answer.txSeq) ||
         answer.txSeq <= tx
       )
@@ -198,7 +199,8 @@ async function drain(
         }
       }
       for (const id of ids) db.run("DELETE FROM pending WHERE seq=?", [id]);
-      db.run("UPDATE cursor SET tx=?", [tx]);
+      db.run("UPDATE cursor SET epoch=?, tx=?", [nextEpoch, tx]);
     });
+    bound = nextEpoch;
   }
 }

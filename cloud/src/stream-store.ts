@@ -225,10 +225,14 @@ export function appendStreams(
     throw new StreamInputError("Stream batch size limit");
   return db.transaction(() => {
     beforeWrite?.();
+    if (expectedEpoch !== undefined) {
+      const existing = present(db)
+        ? String(db.get("SELECT epoch FROM stream_home")?.epoch)
+        : "";
+      if (existing !== expectedEpoch) throw new StreamInputError(EPOCH_CHANGED);
+    }
     initializeStreams(db);
     const epoch = String(db.get("SELECT epoch FROM stream_home")?.epoch);
-    if (expectedEpoch !== undefined && expectedEpoch !== epoch)
-      throw new StreamInputError(EPOCH_CHANGED);
     const valid = items.map(validateStreamItem);
     const needed = valid.reduce(
       (sum, item) => sum + Buffer.byteLength(JSON.stringify(item)),

@@ -137,8 +137,7 @@ export function streamSender({
         page.next &&
         typeof page.next === "object" &&
         "epoch" in page.next &&
-        typeof page.next.epoch === "string" &&
-        page.next.epoch
+        typeof page.next.epoch === "string"
       )
         return page.next.epoch;
       throw new Error("Missing home epoch");

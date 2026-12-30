@@ -167,3 +167,69 @@ for (const [status, value] of [
       status >= 500 ? "reconcile_first" : "never",
     );
   });
+
+test("epoch allows empty string for fresh home and rejects missing or non-string epoch", async () => {
+  const empty = make(200, {
+    ok: true,
+    value: { restart: false, changes: [], next: { epoch: "", txSeq: 0 } },
+  });
+  expect(await empty.sender.epoch()).toBe("");
+  for (const value of [
+    { ok: true, value: { restart: false, changes: [] } },
+    { ok: true, value: { next: { epoch: 123, txSeq: 0 } } },
+    { ok: true, value: { next: { epoch: null, txSeq: 0 } } },
+  ])
+    await expect(make(200, value).sender.epoch()).rejects.toThrow(
+      "Missing home epoch",
+    );
+});
+
+test("appendIfEpoch sends empty expectedEpoch for initial unbound append", async () => {
+  const key = entry(Date.now(), { device: "me" });
+  const sent: unknown[] = [];
+  const sender = streamSender({
+    key,
+    credentials: { lookup: () => key },
+    now: Date.now,
+    http: {
+      origin: key.origin,
+      project: key.project,
+      stream(_token, _op, body) {
+        sent.push(body);
+        return Promise.resolve({
+          status: 200,
+          value: {
+            ok: true,
+            value: [
+              {
+                device: "me",
+                sequence: 1,
+                epoch: "e-new",
+                txSeq: 1,
+                revision: 0,
+              },
+            ],
+          },
+        });
+      },
+    },
+  });
+  expect(await sender.appendIfEpoch("", [item])).toEqual([
+    { device: "me", sequence: 1, epoch: "e-new", txSeq: 1, revision: 0 },
+  ]);
+  expect(sent).toEqual([
+    {
+      expectedEpoch: "",
+      items: [
+        {
+          scope: item.scope,
+          block: item.block,
+          name: item.name,
+          sequence: item.sequence,
+          body: item.body,
+          kind: item.kind,
+        },
+      ],
+    },
+  ]);
+});
