@@ -816,3 +816,24 @@ test("commandV3 with readOnly refuses a write op and changes nothing", async () 
     expect(items[0]?.title).toBe("MCP read seed");
   });
 });
+
+test("serve command continues the stored issue order", async () => {
+  await useHarness(undefined, async (h) => {
+    const { token } = await mint(h);
+    const id = await createIssue(h, token);
+    expect(
+      (await command(h, token, "second", "issue.create", { title: "Second" }))
+        .status,
+    ).toBe(200);
+    const list = async (input: object) =>
+      (await (await command(h, token, "read", "issue.list", input)).json()) as {
+        result: { next?: string; items: Json[]; truncated: boolean };
+      };
+    const first = await list({ limit: 1 });
+    expect(first.result.items.map((item) => item.id)).toEqual([id]);
+    expect(first.result.next).toBeString();
+    const last = await list({ after: first.result.next });
+    expect(last.result.items.map((item) => item.title)).toEqual(["Second"]);
+    expect(last.result.truncated).toBe(false);
+  });
+}, 30000);

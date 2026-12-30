@@ -8,6 +8,7 @@ import {
   commentsAfter,
   validateCommentsInput,
 } from "./issue-comments.ts";
+import { checkIssueRows, issueWindow } from "./issue-cursor.ts";
 import { MAX_SCAN_BYTES, MAX_SCAN_ROWS } from "./issue-list.ts";
 import { commentSlotValid, linkSlotValid } from "./v3-authority.ts";
 import {
@@ -695,17 +696,21 @@ function list(
   forceReady = false,
   includeLeaseState = false,
   labelOrder: readonly string[] = [],
+  project?: string,
 ): { items: TrackerItem[]; truncated: boolean; next?: string } {
   configured(prefix);
   if (!isObject(input)) throw fail("INPUT_INVALID", "Invalid issue list input");
-  const { order, after, ...coreInput } = input;
+  const { order, ...query } = input;
+  const paged = project !== undefined && order === undefined;
+  const { after: supplied, ...coreInput } = query;
+  const after = paged ? undefined : supplied;
   if (
     (order !== undefined && order !== "updated" && order !== "id") ||
     (after !== undefined &&
       (typeof after !== "string" || (order !== "updated" && order !== "id")))
   )
     throw fail("INPUT_INVALID", "Invalid issue list input");
-  if (schemas().validate("#", coreInput).length > 0)
+  if (schemas().validate("#", paged ? query : coreInput).length > 0)
     throw fail("INPUT_INVALID", "Invalid issue list input");
   const listOrder = order;
   const cursor =
@@ -720,6 +725,7 @@ function list(
       ? undefined
       : storedId(by.parent, prefix, minted(image));
   const since = by.createdSince === undefined ? 0 : Date.parse(by.createdSince);
+  if (paged) checkIssueRows(image.entries.record.size);
   const index = issueReadIndex(db, image);
   const statusById = index.statusById;
   const closed = (dep: string) => statusById.get(dep) === "closed";
@@ -823,7 +829,7 @@ function list(
     for (const row of source) {
       if (!accepts(row)) continue;
       picked.push(row);
-      if (labelOrder.length === 0 && picked.length > limit) break;
+      if (!paged && labelOrder.length === 0 && picked.length > limit) break;
     }
     return labelOrder.length === 0
       ? picked
@@ -831,10 +837,18 @@ function list(
           (a, b) => rank(labelOrder, a.stored) - rank(labelOrder, b.stored),
         );
   })();
-  const page = ranked.slice(0, limit);
+  const window = paged
+    ? issueWindow(
+        project,
+        prefix,
+        query,
+        ranked.map((row) => row.id),
+      )
+    : undefined;
+  const page = ranked.slice(window?.start ?? 0, window?.end ?? limit);
   if (page.reduce((sum, row) => sum + row.size, 0) > MAX_SCAN_BYTES)
     throw fail("UNAVAILABLE", "Issue list is over its read budget");
-  const truncated = ranked.length > limit;
+  const truncated = ranked.length > (window?.end ?? limit);
   const last = page.at(-1);
   const next =
     truncated && listOrder !== undefined && last !== undefined
@@ -845,7 +859,7 @@ function list(
             ? Date.parse(indexedUpdatedAt(db, image, last))
             : 0,
         )
-      : undefined;
+      : window?.next;
   return {
     items: page.map((row) => {
       const value = store.readV3Value(db, image, "record", row.key);
@@ -883,8 +897,20 @@ export function listV3Issues(
   input: unknown,
   now: number,
   prefix: string,
+  project = prefix,
 ) {
-  return list(db, image, input, now, prefix);
+  return list(
+    db,
+    image,
+    input,
+    now,
+    prefix,
+    undefined,
+    false,
+    false,
+    [],
+    project,
+  );
 }
 
 export function readyV3Issues(

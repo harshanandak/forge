@@ -17,7 +17,12 @@ import { parseUntrustedJson } from "../../src/contract/untrusted.ts";
 import { SCHEMA_DOCUMENTS } from "../../src/generated/schemas.ts";
 import type { TrackerItem } from "../../src/generated/types.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
-import { INDEX_PAGE, INDEX_STATUS, MAX_RECORD_BYTES } from "./issue-index.ts";
+import {
+  INDEX_IDS,
+  INDEX_PAGE,
+  INDEX_STATUS,
+  MAX_RECORD_BYTES,
+} from "./issue-index.ts";
 const NAMESPACE = "forge/work";
 export { MAX_RECORD_BYTES };
 export const MAX_LEASE_BYTES = 16 * 1024;
@@ -56,6 +61,7 @@ export const RECORD_READS = [
   RECORD,
   SCAN,
   ROWS,
+  INDEX_IDS,
   INDEX_PAGE,
   INDEX_STATUS,
 ] as const;

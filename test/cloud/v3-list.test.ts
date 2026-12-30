@@ -662,6 +662,11 @@ test(
       for (const n of [1, 2, 3])
         expect((await b.run(create(n, { kind: "bug" }))).status).toBe(200);
     const list = (input: object) => same(v2, v3, read("issue.list", input));
+    const plain = resultOf(await list({ limit: 1 }));
+    expect(plain.next).toMatch(/^1:[a-f0-9]{64}$/);
+    const middle = resultOf(await list({ limit: 1, after: plain.next }));
+    expect(idsOf(middle)).toBe("2+");
+    expect(idsOf(resultOf(await list({ after: middle.next })))).toBe("3");
     const first = resultOf(await list({ kind: "bug", limit: 1 }));
     expect(first.next).toMatch(/^1:[a-f0-9]{64}$/);
     const after = first.next;
@@ -669,7 +674,13 @@ test(
       expect(codeOf(await list(input))).toBe("INPUT_INVALID");
     for (const b of [v2, v3])
       expect((await b.run(create(4, { kind: "task" }))).status).toBe(200);
+    expect(codeOf(await list({ after: plain.next }))).toBe("INPUT_INVALID");
+    for (const b of [v2, v3]) {
+      expect((await b.run(claim(2))).status).toBe(200);
+      expect((await b.run(update(2, { title: "Revised" }))).status).toBe(200);
+    }
     const last = resultOf(await list({ after, kind: "bug", limit: 2 }));
+    expect(last.items[0]).toMatchObject({ title: "Revised" });
     expect(idsOf(last)).toBe("2,3");
     expect(last.next).toBeUndefined();
     for (const b of [v2, v3])

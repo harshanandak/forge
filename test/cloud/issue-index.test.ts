@@ -315,3 +315,29 @@ test("only a missing issue index asks for the upgrade", () => {
     ),
   ).toThrow(/POST \/p\/<project>\/upgrade/);
 }, 30_000);
+
+test("identical issue IDs in another project cannot resume a hosted cursor", () => {
+  const f = fixture(3);
+  const views = { records: f.sql, leases: f.sql };
+  const page = listIssues(
+    views,
+    { limit: 1 },
+    now,
+    "forge",
+    undefined,
+    undefined,
+    "alpha",
+  );
+  expect(page.next).toMatch(/^1:[a-f0-9]{64}$/);
+  expect(() =>
+    listIssues(
+      views,
+      { after: page.next },
+      now,
+      "forge",
+      undefined,
+      undefined,
+      "beta",
+    ),
+  ).toThrow("Invalid or stale after cursor");
+}, 30000);
