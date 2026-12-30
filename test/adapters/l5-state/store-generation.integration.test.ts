@@ -171,3 +171,16 @@ for (const runtime of [process.execPath, Bun.which("node")!]) {
     expect(await child.exited, errors).toBe(0);
   }, 10_000);
 }
+
+test("Node writer preserves SQLite outcomes across marker and timeout faults", async () => {
+  const child = Bun.spawn(
+    [
+      Bun.which("node")!,
+      join(import.meta.dirname, "../../node-fixtures/state/store-timeout.mjs"),
+      "faults",
+    ],
+    { stdout: "ignore", stderr: "pipe", windowsHide: true },
+  );
+  const errors = await new Response(child.stderr).text();
+  expect(await child.exited, errors).toBe(0);
+}, 10_000);

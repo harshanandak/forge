@@ -63,7 +63,155 @@ try {
     assert.equal(timeout(), 0);
   });
   assert.equal(timeout(), 37);
+  if (process.argv.includes("faults")) await faults(db, holder, write);
 } finally {
   for (const handle of handles.reverse()) await handle.close();
   rmSync(directory, { recursive: true, force: true });
+}
+
+async function faults(db, holder, write) {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { mock } = await import("node:test");
+  const { syncBuiltinESMExports } = await import("node:module");
+  const { default: fs } = await import("node:fs");
+  const { createHash } = await import("node:crypto");
+  const key =
+    process.platform === "win32" ? options.path.toLowerCase() : options.path;
+  const signal = join(
+    tmpdir(),
+    `forge-${process.getuid?.() ?? "user"}-${createHash("sha256").update(key).digest("hex")}.waiting`,
+  );
+  const cases = [];
+  function check(name, run) {
+    try {
+      run();
+    } catch (error) {
+      cases.push(new Error(name, { cause: error }));
+    } finally {
+      mock.restoreAll();
+      syncBuiltinESMExports();
+      rmSync(signal, { force: true });
+    }
+  }
+  db.exec("PRAGMA busy_timeout=100");
+  holder.exec("PRAGMA busy_timeout=0");
+  for (const name of ["budget", "sleep"])
+    check(name, () => {
+      fs.writeFileSync(signal, "");
+      let now = 0;
+      const sleeps = [];
+      mock.method(performance, "now", () => now);
+      mock.method(Atomics, "wait", (_a, _b, _c, ms) => {
+        sleeps.push(now + ms);
+        now += ms + (now === 0 && name === "sleep" ? 0.5 : 0);
+        return "timed-out";
+      });
+      write();
+      assert.ok(sleeps.length);
+      assert.ok(sleeps.at(-1) <= 50, String(sleeps.at(-1)));
+    });
+  const platform = process.platform;
+  const marker = join(directory, "sync-marker");
+  try {
+    Object.defineProperty(process, "platform", { value: "linux" });
+    mock.method(fs, "fsyncSync", () => {
+      throw new Error("sync");
+    });
+    const open = fs.openSync;
+    mock.method(fs, "openSync", (path, ...args) =>
+      open(path === directory ? options.path : path, ...args),
+    );
+    syncBuiltinESMExports();
+    const { announceWait } =
+      await import("../../../src/adapters/store-sqlite/file-ops.ts?sync");
+    check("sync", () => {
+      const withdraw = announceWait(marker);
+      withdraw();
+      assert.equal(fs.existsSync(marker), false);
+    });
+  } finally {
+    Object.defineProperty(process, "platform", { value: platform });
+  }
+  const exec = DatabaseSync.prototype.exec;
+  for (const fault of [
+    "extended",
+    "lstatSync",
+    "restore",
+    "closeSync",
+    "fstatSync",
+  ]) {
+    if (fault === "fstatSync" && platform === "win32") continue;
+    for (const busy of [true, false]) {
+      db.exec("PRAGMA busy_timeout=100");
+      check(fault + busy, () => {
+        let attempts = 0,
+          injected = false,
+          sqliteError,
+          marker;
+        const open = fs.openSync;
+        mock.method(fs, "openSync", (...args) => {
+          const fd = open(...args);
+          if (args[0] === signal) marker = fd;
+          return fd;
+        });
+        if (fault.endsWith("Sync")) {
+          const original = fs[fault];
+          mock.method(fs, fault, (...args) => {
+            const result = original(...args);
+            if (
+              attempts === 2 &&
+              !injected &&
+              args[0] === (fault === "lstatSync" ? signal : marker)
+            ) {
+              injected = true;
+              throw new Error(fault);
+            }
+            return result;
+          });
+        }
+        syncBuiltinESMExports();
+        mock.method(DatabaseSync.prototype, "exec", function (sql) {
+          if (sql === "BEGIN IMMEDIATE" && ++attempts === 1)
+            throw Object.assign(new Error("first"), {
+              errcode: fault === "extended" ? 517 : 5,
+            });
+          if (
+            fault === "restore" &&
+            attempts === 2 &&
+            sql === "PRAGMA busy_timeout=100"
+          ) {
+            injected = true;
+            throw new Error("restore");
+          }
+          try {
+            return exec.call(this, sql);
+          } catch (error) {
+            sqliteError = error;
+            throw error;
+          }
+        });
+        const run = () => {
+          attempts = 0;
+          if (busy)
+            assert.throws(
+              write,
+              (error) =>
+                error === sqliteError && /locked|busy/i.test(error.message),
+            );
+          else if (fault === "restore") assert.throws(write, /restore/);
+          else write();
+          assert.equal(attempts, 2);
+          if (fault !== "extended") assert.ok(injected);
+        };
+        if (busy) {
+          attempts = 10;
+          holder.transaction(run);
+        } else run();
+        mock.restoreAll();
+        syncBuiltinESMExports();
+        holder.exec("INSERT INTO entries VALUES (2)");
+      });
+    }
+  }
+  if (cases.length) throw new AggregateError(cases, "writer faults");
 }

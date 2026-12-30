@@ -152,8 +152,7 @@ function requireBusy(error: unknown): void {
   const sqlite = error as NodeJS.ErrnoException & { errcode?: number };
   if (
     sqlite.code !== "SQLITE_BUSY" &&
-    sqlite.errcode !== 5 &&
-    sqlite.errno !== 5
+    ((sqlite.errcode ?? sqlite.errno ?? 0) & 255) !== 5
   )
     throw error;
 }
@@ -181,12 +180,16 @@ function beginWrite(raw: Binding, signal: string | undefined): void {
   if (!signal) return begin();
   const timeout = busyTimeout(raw);
   if (!timeout) return begin();
-  const deadline = performance.now() + timeout;
+  const start = performance.now();
+  const deadline = start + timeout;
   if (existsSync(signal) && waiting(signal)) {
-    const until = Math.min(deadline, performance.now() + 125);
+    const until = start + Math.min(timeout / 2, 125);
     const sleep = new Int32Array(new SharedArrayBuffer(4));
-    while (performance.now() < until && waiting(signal))
-      Atomics.wait(sleep, 0, 0, 2);
+    while (waiting(signal)) {
+      const left = until - performance.now();
+      if (left <= 0) break;
+      Atomics.wait(sleep, 0, 0, Math.min(2, left));
+    }
   }
   raw.exec("PRAGMA busy_timeout=0");
   let acquired = false;
@@ -219,7 +222,8 @@ function restoreTimeout(
   try {
     raw.exec(`PRAGMA busy_timeout=${timeout}`);
   } catch (error) {
-    if (acquired) raw.exec("ROLLBACK");
+    if (!acquired) return;
+    raw.exec("ROLLBACK");
     throw error;
   }
 }

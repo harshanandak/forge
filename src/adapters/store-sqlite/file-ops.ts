@@ -790,6 +790,14 @@ function removeMarker(signal: string, held: BigIntStats): boolean {
   return true;
 }
 
+function releaseMarker(fd: number): void {
+  try {
+    releaseFile(fd);
+  } catch {
+    return;
+  }
+}
+
 export function announceWait(
   signal: string,
   beforeReplace?: () => void,
@@ -801,7 +809,7 @@ export function announceWait(
       beforeReplace?.();
       if (!removeMarker(signal, stale)) return () => {};
     }
-    const fd = createPrivateFile(signal, "wx");
+    const fd = openSync(signal, "wx", 0o600);
     try {
       const held = fstatSync(fd, { bigint: true });
       return () => {
@@ -810,7 +818,7 @@ export function announceWait(
         } catch {
           return;
         } finally {
-          releaseFile(fd);
+          releaseMarker(fd);
         }
       };
     } catch (error) {
