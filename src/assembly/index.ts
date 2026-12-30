@@ -112,8 +112,7 @@ import {
   SURFACE_NOUNS,
 } from "../contract/naming.ts";
 import { checkBlockDocs } from "./block-docs.ts";
-import { validateConfiguration } from "../blocks/check/budget.ts";
-import type { CheckConfig } from "../blocks/check/types.ts";
+import { requireCheck, type CheckConfig } from "../registration.ts";
 import {
   validateConfigDocument,
   validateInvocationRequest,
@@ -2180,7 +2179,7 @@ async function assemble(
       configured = { ...instance, config: checked.config };
     }
     if (block.shipped && block.manifest.id === "forge/check")
-      validateConfiguration(
+      requireCheck().validateConfiguration(
         configured.config as unknown as CheckConfig,
         `blocks.${name}.config`,
       );
@@ -5302,6 +5301,7 @@ async function assemble(
         }
         const checkOp =
           target?.blockId === "forge/check" ? target.declaredOp : undefined;
+        if (checkOp) requireCheck();
         const runtimeCatalog =
           checkOp === "check.run"
             ? (await loadCheckBudget()).withCheckRunBudget(

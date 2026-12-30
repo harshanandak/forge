@@ -1,15 +1,12 @@
 import type { Catalog } from "../core/catalog/index.ts";
 import { DEFAULT_RUNTIME_LIMITS } from "../core/runtime/index.ts";
 import { parseUntrustedJson } from "../contract/untrusted.ts";
-import type { MergeResult } from "../blocks/check/types.ts";
-import type { CatalogServices } from "../blocks/check/services.ts";
+import {
+  requireCheck,
+  type MergeResult,
+  type CatalogServices,
+} from "../registration.ts";
 import type { ProcessPort } from "../ports/process.ts";
-import entry from "../blocks/check/entry.cts";
-
-type Readback = NonNullable<MergeResult["readbackProcess"]>;
-const { readbackRecord } = entry as unknown as {
-  readbackRecord: (read: Readback) => Readback;
-};
 
 /** Keep evidence outside the evaluator, whose cancellation discards pending output. */
 export function createMergeOutcome(
@@ -87,7 +84,7 @@ export function createMergeOutcome(
             )
               retainMergeOutcome({
                 ...retained,
-                readbackProcess: readbackRecord(read),
+                readbackProcess: requireCheck().readbackRecord(read),
               });
             return read;
           });

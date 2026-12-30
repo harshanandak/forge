@@ -1,7 +1,10 @@
 import { Catalog, type CapturedBlock } from "../core/catalog/index.ts";
 import type { InvocationRequest } from "../generated/types.ts";
-import { runTimeoutMs } from "../blocks/check/budget.ts";
-import type { CheckConfig, RunInput } from "../blocks/check/types.ts";
+import {
+  requireCheck,
+  type CheckConfig,
+  type RunInput,
+} from "../registration.ts";
 import {
   ASSEMBLY_PROVIDES,
   processCleanupBudgetMs,
@@ -28,7 +31,7 @@ export function withCheckRunBudget(
     !block.validate(block.manifest.configSchema!, instance.config ?? {})
   )
     return catalog;
-  const timeoutMs = runTimeoutMs(
+  const timeoutMs = requireCheck().runTimeoutMs(
     instance.config as unknown as CheckConfig,
     request.input as RunInput,
     {

@@ -14,6 +14,7 @@ const RULE = "v3-evidence-storage-neutral";
 const ROOT = "cloud/src/v3-evidence.ts";
 const EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"] as const;
 const BANNED = [
+  /^src\/registration\.ts$/,
   /^cloud\/src\/issue-[^/]+\.ts$/,
   /^cloud\/src\/command-write\.ts$/,
   /^cloud\/src\/receipt-admission\.ts$/,
@@ -74,7 +75,7 @@ function violations(
       found.push({
         rule: RULE,
         file: path,
-        message: `v2 storage module is in the v3 evidence closure; chain: ${chain.join(" -> ")}`,
+        message: `forbidden module is in the v3 evidence closure; chain: ${chain.join(" -> ")}`,
       });
     const file = byPath.get(path);
     if (file === undefined) continue;
@@ -105,6 +106,7 @@ for (const [name, path] of [
   ["the receipt admission coordinator", "cloud/src/receipt-admission.ts"],
   ["the evidence receipt store", "cloud/src/evidence-receipts.ts"],
   ["the SQL store port", "src/ports/store.ts"],
+  ["block registration", "src/registration.ts"],
   ["the state owner", "src/core/state/index.ts"],
 ] as const) {
   test(`the storage-neutral guard refuses ${name}`, () => {

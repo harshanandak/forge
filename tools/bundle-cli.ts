@@ -12,7 +12,13 @@ const SHARED_WITH_SERVE_BRIDGE = [
   "../ports/identity-mint.js",
 ];
 const VERSION = "../version.js";
-const KEPT_APART = [VERSION, "../../bin/forge.js", ...SHARED_WITH_SERVE_BRIDGE];
+const REGISTRATION = "../registration.js";
+const KEPT_APART = [
+  REGISTRATION,
+  VERSION,
+  "../../bin/forge.js",
+  ...SHARED_WITH_SERVE_BRIDGE,
+];
 
 export async function bundleCli(dist: string): Promise<readonly string[]> {
   const assembly = join(dist, "src/assembly");
@@ -65,10 +71,11 @@ export async function bundleCli(dist: string): Promise<readonly string[]> {
   const builds = [
     await build(SPLIT_ENTRIES, true, KEPT_APART),
     await build(SINGLE_FILE_ENTRIES, false, [
+      REGISTRATION,
       VERSION,
       "./daemon-windows-key.js",
     ]),
-    await build(LAZY_SINGLE_ENTRIES, false, []),
+    await build(LAZY_SINGLE_ENTRIES, false, [REGISTRATION]),
   ];
   for (const { success, logs } of builds)
     if (!success) throw new AggregateError(logs, "bundling the CLI failed");
