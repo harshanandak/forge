@@ -1,7 +1,4 @@
-import {
-  formatOrientPacket,
-  type OrientPacket,
-} from "../blocks/work/context-docs/index.ts";
+import { requireWorkReads, type OrientPacket } from "../registration.ts";
 import { buildProjectOrientPacket } from "./context-resources.ts";
 
 export interface OrientClaim {
@@ -140,7 +137,7 @@ export function formatIssueOrientPack(
     );
   let pack = `${lines.join("\n")}\n`;
   if (packet !== undefined && packet.entries.length > 0)
-    pack += `\n${formatOrientPacket(packet)}`;
+    pack += `\n${requireWorkReads().context.formatOrientPacket(packet)}`;
   if (recheck !== undefined) pack += `\n${recheck}`;
   return pack;
 }

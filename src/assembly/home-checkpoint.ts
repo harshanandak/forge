@@ -10,7 +10,7 @@ import {
   normalizeForClassification,
 } from "../core/classify/classify.ts";
 import { wireDeviceId } from "./wire-device.ts";
-import entry from "../blocks/work/entry.cts";
+import { requireWorkHome } from "../registration.ts";
 
 const marker = "forge.issue.checkpoint:";
 const limit = 50;
@@ -208,11 +208,7 @@ export async function homeResume(
     now,
     acquire: () => refuse("Resume is read-only."),
   };
-  const handlers = entry as unknown as Record<
-    "issue.resume",
-    (call: unknown) => Record<string, unknown>
-  >;
-  return handlers["issue.resume"]({
+  return requireWorkHome().readHomeIssue("issue.resume", {
     input: { id },
     config: { idPrefix: id.replace(/-\d+$/, "") },
     services: { state },

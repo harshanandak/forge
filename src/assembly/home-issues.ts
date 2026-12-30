@@ -1,6 +1,6 @@
 import type { ListItemsOutput, TrackerItem } from "../generated/types.ts";
 import { ForgeFailure } from "../contract/failure.ts";
-import entry from "../blocks/work/entry.cts";
+import { requireWorkHome } from "../registration.ts";
 
 const pageSize = 100;
 const maxPages = 50;
@@ -94,11 +94,7 @@ function analyze(
     lease: () => undefined,
     acquire: () => refuse("The issue scan is read-only."),
   };
-  const handlers = entry as unknown as Record<
-    Advisory,
-    (call: unknown) => Record<string, unknown>
-  >;
-  return handlers[op]({
+  return requireWorkHome().readHomeIssue(op, {
     input,
     config: { ...(config as object), idPrefix: prefix },
     services: { state },

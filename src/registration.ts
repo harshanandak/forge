@@ -124,6 +124,23 @@ export const requireLaneState: () => typeof LaneState = registration(
 export type BoundProject = LaneState.BoundProject;
 export type BoundLaneRecord = LaneState.BoundLaneRecord;
 
+import type * as WorkReads from "./blocks/work/read-host.ts";
+export const requireWorkReads: () => typeof WorkReads = registration(
+  "forge/work",
+  new URL("./blocks/work/read-host.ts", import.meta.url),
+);
+export type GeneratedFileRule = WorkReads.GeneratedFileRule;
+export type ContextDocReader = WorkReads.context.ContextDocReader;
+export type ContextFrontmatter = WorkReads.context.ContextFrontmatter;
+export type ContextIndex = WorkReads.context.ContextIndex;
+export type OrientPacket = WorkReads.context.OrientPacket;
+
+import type * as WorkHome from "./blocks/work/home-host.ts";
+export const requireWorkHome: () => typeof WorkHome = registration(
+  "forge/work",
+  new URL("./blocks/work/home-host.ts", import.meta.url),
+);
+
 import type * as WorkState from "./blocks/work/state-host.ts";
 export const requireWorkState: () => typeof WorkState = registration(
   "forge/work",

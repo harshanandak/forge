@@ -1,13 +1,7 @@
 import { promisorConfigPattern } from "../contract/git-config.ts";
 import { Buffer } from "node:buffer";
 import { yamlConfigCodec } from "../adapters/config-yaml/index.ts";
-import { normalizeFileDeclarations } from "../blocks/work/file-declarations.ts";
-import {
-  resolveFileOverlap,
-  type GeneratedFileRule,
-} from "../blocks/work/file-overlap.ts";
-import workConfig from "../blocks/work/schemas/config.json" with { type: "json" };
-import { validateWithSchema } from "../contract/schema.ts";
+import { requireWorkReads, type GeneratedFileRule } from "../registration.ts";
 import { DEFAULT_PARSE_LIMITS } from "../contract/untrusted.ts";
 import { isObject } from "../core/config/pointer.ts";
 import { expandShortForm } from "../core/config/short.ts";
@@ -133,10 +127,7 @@ function generatedPolicy(text: string, instance: string) {
     ? blocks[instance]?.config
     : undefined;
   const { generatedFiles = [] } = config ?? {};
-  const rules = workConfig.properties.generatedFiles;
-  if (validateWithSchema(rules, generatedFiles).length > 0)
-    throw new Error("Invalid generated file policy");
-  return generatedFiles as GeneratedFileRule[];
+  return requireWorkReads().generatedFileRules(generatedFiles);
 }
 
 export async function readWorkMap(
@@ -394,7 +385,7 @@ export async function readWorkMap(
     checkCancellation();
     if (issue.status === "closed") continue;
     if (issue.id === candidateId) snapshot.candidate = issue;
-    const declaration = normalizeFileDeclarations(issue);
+    const declaration = requireWorkReads().normalizeFileDeclarations(issue);
     if (declaration.ok) {
       for (const path of declaration.patch.expectedFiles ?? [])
         if (!wildcard.test(path)) literalPaths.add(path);
@@ -465,7 +456,7 @@ export async function readWorkMap(
     activeIssues.push(snapshot.candidate);
   for (const issue of activeIssues) {
     checkCancellation();
-    const declaration = normalizeFileDeclarations(issue);
+    const declaration = requireWorkReads().normalizeFileDeclarations(issue);
     if (!declaration.ok) {
       note("invalid-declarations", { issue: issue.id });
       continue;
@@ -483,7 +474,7 @@ export async function readWorkMap(
       continue;
     }
     patternWork -= work;
-    const resolved = resolveFileOverlap({
+    const resolved = requireWorkReads().resolveFileOverlap({
       left: { expectedFiles: patterns },
       right: { expectedFiles: [] },
       trackedPaths: universe,
