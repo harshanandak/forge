@@ -58,3 +58,28 @@ test("a changed command immediately replaces its members", () => {
   expect(expand(group(`bun test ${a} ${b}`)).tests).toEqual([a, b]);
   expect(expand(group(`bun test ${a} ${c}`)).tests).toEqual([a, c]);
 }, 5000);
+test("Bun filters include sibling folders unless explicitly relative", () => {
+  const sibling = "test/x-config/a.test.ts";
+  const inventory = ["test/x/a.test.ts", sibling];
+  expect(
+    selection.regressionGroups(group("bun test test/x"), inventory),
+  ).toEqual([inventory]);
+  expect(
+    selection.regressionGroups(group("bun test ./test/x"), inventory),
+  ).toEqual([[inventory[0]!]]);
+}, 5000);
+
+test("agent-regression covers agent-config", () => {
+  const commands = selection.regressionCommands(
+    readFileSync(".forge/config.yaml", "utf8"),
+  );
+  const members = selection
+    .regressionGroups(
+      group(String(commands["agent-regression"])),
+      discoverSourceFiles(),
+    )
+    .flat();
+  expect(
+    members.some((file) => file.startsWith("test/blocks/agent-config/")),
+  ).toBe(true);
+}, 5000);

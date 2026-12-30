@@ -9,7 +9,7 @@ import {
 } from "./affected-selection.ts";
 import { changeScopeCases } from "./change-scope-cases.ts";
 import { packedScope } from "./packed-scope.ts";
-import { subsystemScope } from "./subsystem-scope.ts";
+import { inactiveSubsystemRoots, subsystemScope } from "./subsystem-scope.ts";
 import { isSharedCiInput, windowsRisk } from "./windows-risk.ts";
 
 export type Scope = "docs" | "full";
@@ -453,6 +453,19 @@ function finalizeManifest(
   });
 }
 
+function configuredGroups(
+  testedSha: string,
+  cwd: string,
+  files: readonly string[],
+) {
+  return regressionGroups(
+    regressionCommands(
+      git(["show", testedSha + ":.forge/config.yaml"], cwd).toString("utf8"),
+    ),
+    files,
+  );
+}
+
 type SelectionInput = ChangeManifestInput & { selectAffected?: boolean };
 
 export function classifyChangeManifest(
@@ -471,16 +484,7 @@ export function classifyChangeManifest(input: SelectionInput, cwd: string) {
   const { files, paths, testedBase, data } = prepareManifest(input, cwd);
   if (input.selectAffected !== true) return finalizeManifest(data);
   const groups =
-    data.scope === "full"
-      ? regressionGroups(
-          regressionCommands(
-            git(["show", data.testedSha + ":.forge/config.yaml"], cwd).toString(
-              "utf8",
-            ),
-          ),
-          files,
-        )
-      : [];
+    data.scope === "full" ? configuredGroups(data.testedSha, cwd, files) : [];
   if (
     !data.mergeBaseSha ||
     !data.reasons.includes("affected-selection-inactive")
@@ -724,6 +728,29 @@ if (import.meta.main) {
       }
       return null;
     });
+    if (
+      process.env.EVENT === "pull_request" &&
+      result.scope === "full" &&
+      tested &&
+      git(["ls-tree", tested, "--", ".forge/config.yaml"], cwd).length
+    ) {
+      const members = configuredGroups(
+        tested,
+        cwd,
+        allTests(tested, cwd),
+      ).flat();
+      result.packed ||= members.some((file) =>
+        file.endsWith("packed.integration.test.ts"),
+      );
+      for (const job of ["cloud", "team"] as const) {
+        const roots = inactiveSubsystemRoots(
+          job === "cloud" ? { CI_CLOUD: "false" } : { CI_TEAM: "false" },
+        );
+        result[job] ||= members.some((file) =>
+          roots.some((root) => file === root || file.startsWith(root + "/")),
+        );
+      }
+    }
     for (const [key, value] of Object.entries(result))
       console.log(`${key}=${value}`);
   }

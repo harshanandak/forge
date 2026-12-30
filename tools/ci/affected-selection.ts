@@ -34,15 +34,19 @@ export function regressionGroups(
     if (!name.endsWith("-regression")) continue;
     const match =
       typeof command === "string" &&
-      /^bun test(?: --timeout [1-9]\d*)?((?: (?:test|src|field-reports\/test)\/[\w./-]+)+)( --path-ignore-patterns '\*\*\/packed\.integration\.test\.ts')?$/.exec(
+      /^bun test(?: --timeout [1-9]\d*)?((?: (?:\.\/)?(?:test|src|field-reports\/test)\/[\w./-]+)+)( --path-ignore-patterns '\*\*\/packed\.integration\.test\.ts')?$/.exec(
         command,
       );
     if (!match) throw new Error(`Unsupported regression command: ${name}`);
     const members = new Set<string>();
     for (const path of match[1]!.trim().split(" ")) {
+      const relative = path.startsWith("./");
+      const target = relative ? path.slice(2).replace(/\/+$/, "") : path;
       const found = files.filter(
         (file) =>
-          (file === path || file.startsWith(path + "/")) &&
+          (relative
+            ? file === target || file.startsWith(target + "/")
+            : file.includes(target)) &&
           !(match[2] && file.endsWith("/packed.integration.test.ts")),
       );
       if (!found.length) throw new Error(`${name}: missing test path ${path}`);

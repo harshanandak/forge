@@ -1275,3 +1275,37 @@ for (const command of ["npm test", "bun test test/missing.test.ts"])
       );
     });
   }, 30000);
+for (const [job, member] of [
+  ["packed", packed],
+  ["team", "test/team/group.test.ts"],
+  ["cloud", "test/cloud/group.test.ts"],
+] as const)
+  test(`regression enables ${job} in changes output`, async () => {
+    await withRepo(async ({ cwd, git, ancestor, manifest }) => {
+      const source = "test/assembly/board/direct.test.ts";
+      const files = treeWith({
+        [configPath]: configured({
+          "board-regression": `bun test ${source} ${member}`,
+        }),
+        [member]: "export {};",
+        [source]: "export {};",
+      });
+      const at = importHistory(cwd, [
+        { name: "base", message: "group", parents: [ancestor], files },
+        {
+          name: "edit",
+          message: "edit",
+          parents: ["base"],
+          files: { ...files, [source]: "export const value = 2;" },
+        },
+      ]);
+      git("checkout", "-q", "--detach", at("edit"));
+      const result = await manifest(at("base"), at("edit"));
+      expect(result.linuxMode).toBe("affected");
+      if (job === "packed") expect(result.linuxPacked).toBe("all");
+      else expect(result.tests).toContain(member);
+      const output = runChanges(cwd, at("base"), at("edit"), at("edit"));
+      expect(output.status).toBe(0);
+      expect(output.stdout).toContain(`${job}=true`);
+    });
+  }, 30000);
