@@ -624,10 +624,21 @@ async function waitForPids(file: string, processState?: { exit?: string }) {
 
 test("slow start returns still starting and the second call reuses the same process", async () => {
   const pidFile = join(root, randomUUID() + ".pids");
-  const d = answering("fixture", "fixture", undefined, {
-    args: ["350", pidFile],
-    callMs: 100,
-    startupMs: 3000,
+  const release = Promise.withResolvers<void>();
+  const callMs = 10000;
+  let now = 0;
+  const realOpen = toolServer.open;
+  const spy = spyOn(toolServer, "open").mockImplementationOnce(
+    async (...args) => {
+      now += callMs;
+      const server = await realOpen(...args);
+      await release.promise;
+      return server;
+    },
+  );
+  const d = answering("fixture", "fixture", () => now, {
+    args: ["0", pidFile],
+    callMs,
   });
   try {
     d.access(true);
@@ -638,15 +649,16 @@ test("slow start returns still starting and the second call reuses the same proc
     expect(first.error).not.toContain("result unknown");
     const pids = await waitForPids(pidFile);
     expect(pids).toHaveLength(1);
-    let second = await d.ask("count");
-    for (let i = 0; i < 40 && second.error?.includes("still starting"); i++)
-      second = await d.ask("count");
+    release.resolve();
+    const second = await d.ask("count");
     expect(second.result?.count).toBe(1);
     expect(second.result?.pid).toBe(pids[0]);
     expect(await waitForPids(pidFile)).toEqual(pids);
     await d.close();
     expect(await waitUntilGone(pids)).toBe(true);
   } finally {
+    release.resolve();
+    spy.mockRestore();
     await d.close();
   }
 });
