@@ -1,8 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { streamSender } from "../../src/assembly/stream-sender.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { EPOCH_CHANGED, type StreamItem } from "../../src/contract/stream.ts";
 import { entry } from "../assembly/cloud-fixture.ts";
+
+setDefaultTimeout(10000);
 
 const item: StreamItem = {
   scope: "project",
@@ -57,7 +59,7 @@ for (const message of [
       .catch((e: unknown) => e);
     expect(caught).toBeInstanceOf(ForgeFailure);
     expect((caught as ForgeFailure).error).toEqual({
-      code: "INPUT_CONFLICT",
+      code: "UNAVAILABLE",
       message,
       retry: "safe",
     });

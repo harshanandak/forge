@@ -82,7 +82,7 @@ export function streamSender({
       WAIT_CONFLICTS.has(message)
     )
       throw new ForgeFailure({
-        code: "INPUT_CONFLICT",
+        code: "UNAVAILABLE",
         message,
         retry: "safe",
       });

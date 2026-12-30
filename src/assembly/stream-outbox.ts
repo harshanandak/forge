@@ -35,7 +35,7 @@ export class OutboxRecordFailure extends ForgeFailure {
   constructor(
     code: "OUTBOX_ACK_NOT_RECORDED" | "OUTBOX_CONFLICT_NOT_RECORDED",
     message: string,
-    receipts: readonly Receipt[],
+    receipts: ReadonlyArray<Receipt>,
     cause: unknown,
     observed: Record<string, unknown>,
   ) {
