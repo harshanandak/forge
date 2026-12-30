@@ -5,7 +5,7 @@ import { initializeStreams, PAGE_BYTES } from "./stream-store.ts";
 import type { Member } from "./v3-seal.ts";
 import { digestBytes } from "../../src/core/config/pointer.ts";
 
-const tables = [
+export const STREAM_TABLES = [
   "stream_home",
   "stream_kinds",
   "stream_changes",
@@ -29,17 +29,14 @@ export const streamState = (db: SqlDatabase) =>
     ? JSON.stringify(db.get("SELECT * FROM stream_home"))
     : undefined;
 
-export function* streamPages(db: SqlDatabase) {
-  if (!streamState(db)) return;
-  let lines: string[] = [];
-  let size = 2;
-  let ordinal = 0;
-  const counts = tables.map(() => 0);
-  const page = () => ({
-    id: `stream:${ordinal++}`,
-    body: "[" + lines.join(",") + "]",
-  });
-  for (const [index, table] of tables.entries()) {
+export const streamTableCount = (db: SqlDatabase) =>
+  db.all(
+    `SELECT name FROM sqlite_schema WHERE type='table' AND name IN (${STREAM_TABLES.map(() => "?").join()})`,
+    STREAM_TABLES,
+  ).length;
+
+export function* streamRows(db: SqlDatabase): Generator<[number, unknown[]]> {
+  for (const [index, table] of STREAM_TABLES.entries()) {
     let cursor = 0;
     for (;;) {
       const rows = db.all(
@@ -49,26 +46,116 @@ export function* streamPages(db: SqlDatabase) {
       if (!rows.length) break;
       for (const { cursor: next, ...row } of rows) {
         cursor = Number(next);
-        counts[index]!++;
-        const line = JSON.stringify([index, ...Object.values(row)]);
-        const bytes = Buffer.byteLength(line) + 1;
-        if (lines.length && size + bytes > PAGE_BYTES) {
-          yield page();
-          lines = [];
-          size = 2;
-        }
-        lines.push(line);
-        size += bytes;
+        yield [index, Object.values(row)];
       }
     }
   }
-  const end = JSON.stringify([tables.length, ...counts]);
+}
+
+export function* streamPages(db: SqlDatabase) {
+  if (!streamState(db)) return;
+  let lines: string[] = [];
+  let size = 2;
+  let ordinal = 0;
+  const counts = STREAM_TABLES.map(() => 0);
+  const page = () => ({
+    id: `stream:${ordinal++}`,
+    body: "[" + lines.join(",") + "]",
+  });
+  for (const [index, values] of streamRows(db)) {
+    counts[index]!++;
+    const line = JSON.stringify([index, ...values]);
+    const bytes = Buffer.byteLength(line) + 1;
+    if (lines.length && size + bytes > PAGE_BYTES) {
+      yield page();
+      lines = [];
+      size = 2;
+    }
+    lines.push(line);
+    size += bytes;
+  }
+  const end = JSON.stringify([STREAM_TABLES.length, ...counts]);
   if (lines.length && size + Buffer.byteLength(end) + 1 > PAGE_BYTES) {
     yield page();
     lines = [];
   }
   lines.push(end);
   yield page();
+}
+
+export interface StreamCheckState {
+  epoch: string | undefined;
+  done: boolean;
+  last: number;
+  readonly counts: number[];
+}
+
+export const newStreamCheckState = (): StreamCheckState => ({
+  epoch: undefined,
+  done: false,
+  last: -1,
+  counts: STREAM_TABLES.map(() => 0),
+});
+
+export function visitStreamPage(
+  body: string,
+  state: StreamCheckState,
+  reject: () => never,
+  visit: (
+    index: number,
+    values: (string | number | null)[],
+    epoch: string,
+  ) => void,
+) {
+  let rows: unknown;
+  try {
+    rows = JSON.parse(body);
+  } catch {
+    reject();
+  }
+  if (!Array.isArray(rows) || !rows.length) reject();
+  for (const row of rows) {
+    if (
+      state.done ||
+      !Array.isArray(row) ||
+      !row.every(
+        (v: unknown) =>
+          typeof v === "string" || Number.isSafeInteger(v) || v === null,
+      )
+    )
+      reject();
+    const [index, ...values] = row as (string | number | null)[];
+    if (typeof index !== "number") reject();
+    if (index === STREAM_TABLES.length) {
+      if (
+        state.epoch === undefined ||
+        values.length !== STREAM_TABLES.length ||
+        !state.counts.every((n, i) => values[i] === n)
+      )
+        reject();
+      state.done = true;
+      continue;
+    }
+    const shape = index === 4 && values.length === 6 ? "snsnno" : shapes[index];
+    if (
+      !shape ||
+      index < state.last ||
+      values.length !== shape.length ||
+      !values.every((v, i) => fits(v, shape[i]!))
+    )
+      reject();
+    state.last = index;
+    state.counts[index]!++;
+    if (index === 0) {
+      if (state.epoch !== undefined || Number(values[2]) > Number(values[1]))
+        reject();
+      state.epoch = String(values[0]);
+      visit(index, values, state.epoch);
+    } else {
+      if (state.epoch === undefined) reject();
+      visit(index, values, state.epoch);
+    }
+  }
 }
 
 export function invalidStream() {
@@ -84,58 +171,18 @@ export function restoreStreams(
   members: readonly Member[],
   read: (id: string) => string | undefined,
 ) {
-  let epoch: string | undefined;
-  let [seen, done, last] = [false, false, -1];
-  const counts = tables.map(() => 0);
+  const state = newStreamCheckState();
+  let seen = false;
+  const reject = (): never => {
+    throw invalidStream();
+  };
   for (const member of members) {
     if (!member.id.startsWith("stream:")) continue;
     seen = true;
     const body = read(member.id);
     if (!body || digestBytes(body) !== member.hash) throw invalidStream();
-    let rows: unknown;
-    try {
-      rows = JSON.parse(body);
-    } catch {
-      throw invalidStream();
-    }
-    if (!Array.isArray(rows) || !rows.length) throw invalidStream();
-    for (const row of rows) {
-      if (
-        done ||
-        !Array.isArray(row) ||
-        !row.every(
-          (v: unknown) =>
-            typeof v === "string" || Number.isSafeInteger(v) || v === null,
-        )
-      )
-        throw invalidStream();
-      const [index, ...values] = row as (string | number | null)[];
-      if (typeof index !== "number") throw invalidStream();
-      if (index === tables.length) {
-        if (
-          epoch === undefined ||
-          values.length !== tables.length ||
-          !counts.every((n, i) => values[i] === n)
-        )
-          throw invalidStream();
-        done = true;
-        continue;
-      }
-      const shape =
-        index === 4 && values.length === 6 ? "snsnno" : shapes[index];
-      if (
-        !shape ||
-        index < last ||
-        values.length !== shape.length ||
-        !values.every((v, i) => fits(v, shape[i]!))
-      )
-        throw invalidStream();
-      last = index;
-      counts[index]!++;
+    visitStreamPage(body, state, reject, (index, values, epoch) => {
       if (index === 0) {
-        if (epoch !== undefined || Number(values[2]) > Number(values[1]))
-          throw invalidStream();
-        epoch = String(values[0]);
         initializeStreams(db);
         db.exec("ALTER TABLE stream_requests ADD COLUMN epoch TEXT");
         db.run(
@@ -143,19 +190,18 @@ export function restoreStreams(
           values.slice(1),
         );
       } else {
-        if (epoch === undefined) throw invalidStream();
         if (index === 4) values[5] ??= epoch;
         try {
           db.run(
-            `INSERT INTO ${tables[index]} VALUES (${values.map(() => "?").join()})`,
+            `INSERT INTO ${STREAM_TABLES[index]} VALUES (${values.map(() => "?").join()})`,
             values,
           );
         } catch (error) {
-          if (isConstraint(error)) throw invalidStream();
+          if (isConstraint(error)) reject();
           throw error;
         }
       }
-    }
+    });
   }
-  if (seen && !done) throw invalidStream();
+  if (seen && !state.done) throw invalidStream();
 }
