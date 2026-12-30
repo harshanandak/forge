@@ -581,9 +581,20 @@ function requireServeHomeFolder(dataDir: string): void {
   if (!folder) return;
   if (!folder.isDirectory() || folder.isSymbolicLink())
     refuse("UNAVAILABLE", homeFailure("link"));
-  requireServeHomeContents(dataDir);
+  const entries = directoryEntries(dataDir);
+  requireServeHomeContents(entries);
   if (process.platform !== "win32" && folder.uid !== BigInt(process.geteuid!()))
     refuse("UNAVAILABLE", homeFailure("owner"));
+  if (
+    process.platform !== "win32" &&
+    folder.mode & 0o044n &&
+    !(folder.mode & 0o022n) &&
+    entries.length === 0
+  )
+    refuse(
+      "UNAVAILABLE",
+      `Other accounts can read the names in this empty folder. Restrict access before starting. Run chmod 700 -- '${dataDir.replaceAll("'", "'\\''")}'`,
+    );
   if (process.platform !== "win32" && folder.mode & 0o022n)
     refuse(
       "UNAVAILABLE",
@@ -591,8 +602,7 @@ function requireServeHomeFolder(dataDir: string): void {
     );
 }
 
-function requireServeHomeContents(dataDir: string): void {
-  const entries = directoryEntries(dataDir);
+function requireServeHomeContents(entries: readonly string[]): void {
   if (
     entries.length === 0 ||
     entries.some((name) => {

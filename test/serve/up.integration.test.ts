@@ -24,10 +24,10 @@ const cli = resolve(import.meta.dirname, "../../dist/bin/forge.js");
 const registry = new URL("../../dist/src/serve/registry.js", import.meta.url)
   .href;
 
-function fixture(nested = false) {
+function fixture(nested = false, folder = "data") {
   const root = mkdtempSync(join(tmpdir(), "forge-serve-up-"));
   const home = join(root, "home");
-  const data = join(root, nested ? "parent" : ".", "data");
+  const data = join(root, nested ? "parent" : ".", folder);
   const file = join(data, "admin.token");
   mkdirSync(join(root, ".forge"));
   writeFileSync(
@@ -123,7 +123,8 @@ function fixture(nested = false) {
       if (existsSync(file))
         expect(output).not.toContain(readFileSync(file, "utf8").trim());
       expect(output).not.toContain("forge_admin_");
-      if (child.exitCode === 1) expect(output).not.toContain(data);
+      if (child.exitCode === 1 && folder === "data")
+        expect(output).not.toContain(data);
       return { code: child.exitCode, output };
     });
     return {
@@ -427,7 +428,7 @@ test.skipIf(process.platform === "win32")(
     const f = fixture();
     try {
       mkdirSync(f.data);
-      chmodSync(f.data, 0o755);
+      chmodSync(f.data, 0o711);
       expect((await f.run(0).closed).code).toBe(1);
       expect(existsSync(f.file)).toBeFalse();
     } finally {
@@ -517,3 +518,28 @@ test("another process cannot start the same home on a different port", async () 
     await f.cleanup();
   }
 }, 30000);
+
+for (const mode of [0o755, 0o750])
+  test.skipIf(process.platform === "win32")(
+    `up gives a shell command for an empty ${mode.toString(8)} home`,
+    async () => {
+      const f = fixture(false, "Pat's home");
+      try {
+        mkdirSync(f.data);
+        chmodSync(f.data, mode);
+        const result = await f.run(0).closed;
+        expect(result.code).toBe(1);
+        expect(result.output).toContain("Other accounts can read");
+        const response = JSON.parse(result.output) as {
+          error: { message: string };
+        };
+        expect(response.error.message).toContain(
+          `chmod 700 -- '${f.root}/Pat'\\''s home'`,
+        );
+        expect(readdirSync(f.data)).toEqual([]);
+      } finally {
+        await f.cleanup();
+      }
+    },
+    30000,
+  );
