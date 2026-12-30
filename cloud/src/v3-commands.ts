@@ -197,6 +197,7 @@ export type CloseProof = Readonly<{
 
 type Host = api.CommandHost &
   CommandOptions & {
+    commandEpoch?: (root: store.V3Image["root"]) => string;
     approvalConfig?: Readonly<Record<string, unknown>>;
     evidence?: EvidencePorts &
       Readonly<{ repository: Repository; verifierVersion?: string }>;
@@ -1052,8 +1053,24 @@ const HELD_LEASE_MCP_OPS: ReadonlySet<string> = new Set([
 
 const MAX_REPLAY_GENERATIONS = 64;
 
+function checkGuard(
+  call: api.PreparedCommand,
+  host: Host,
+  root: store.V3Image["root"],
+) {
+  const guard = call.guard;
+  if (!guard) return;
+  if (!host.commandEpoch)
+    throw store.fail("INPUT_INVALID", "Command guards require a Home");
+  if (host.commandEpoch(root) !== guard.epoch)
+    throw store.fail("INPUT_CONFLICT", "Home epoch changed");
+  if (Math.max(host.now, Date.now()) >= guard.deadline)
+    throw store.fail("INPUT_CONFLICT", "Command deadline passed");
+}
+
 function receiptPayload(call: api.PreparedCommand, host: Host) {
   return {
+    ...(call.guard === undefined ? {} : { guard: call.guard }),
     op: call.op,
     input: call.input,
     context: call.context,
@@ -1283,6 +1300,8 @@ export function commandV3(
         ? reads[op]
         : undefined;
   if (read) {
+    if (call.guard)
+      throw store.fail("INPUT_INVALID", "Command guards require a write");
     if (call.snapshotRev !== undefined)
       throw store.fail(
         "INPUT_INVALID",
@@ -1393,6 +1412,9 @@ export function commandV3(
   if (requestId === "resume" || requestId === "promotion")
     throw store.fail("INPUT_INVALID", "requestId is reserved");
   if (call.replayOnly) expiredReplay(false, intent);
+  checkGuard(call, host, image.root);
+  if (reopening && call.guard)
+    throw store.fail("INPUT_INVALID", "Guarded claims cannot reopen issues");
   if (reopening) reopenForClaim(state, seal, fingerprint);
   if (op === "issue.close") checkCloseCancellation(host);
   let effect: Effect;
@@ -1439,7 +1461,8 @@ export function commandV3(
         ...(refusal && { basis: refusal.basis }),
       },
     ],
-    (txDb, txImage, incarnation) => {
+    (txDb, txImage, incarnation, root) => {
+      checkGuard(call, host, root);
       if (call.snapshotRev !== undefined)
         assertSnapshotRev(txDb, txImage, incarnation, call.snapshotRev);
       if (op === "issue.dep" && !refusal) stampFormat(txDb, 3);
@@ -1486,21 +1509,11 @@ export async function prepareCloseProof(
     "command",
     host.principal,
     call.requestId,
-    {
-      op: call.op,
-      input,
-      context: call.context,
-      device: host.device,
-      ...(typeof call.closeRevision === "number"
-        ? { closeRevision: call.closeRevision }
-        : {}),
-      ...(call.snapshotRev === undefined
-        ? {}
-        : { snapshotRev: call.snapshotRev }),
-    },
+    receiptPayload(call, host),
   );
   if (store.readV3Value(db, image, "outcome", outcomeId) !== undefined)
     return undefined;
+  checkGuard(call, host, image.root);
   let id: string;
   try {
     id = storedId(fields.id, host.prefix, minted(image));
