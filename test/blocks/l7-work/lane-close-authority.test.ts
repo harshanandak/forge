@@ -105,6 +105,8 @@ async function fixture(seedLink = true, pullUrl = url) {
     deniedRemove: false,
     lateWrite: false,
     moved: "",
+    moveFailure: "",
+    submodule: false,
     latest: "",
     editOnMove: false,
     denied: false,
@@ -188,6 +190,8 @@ async function fixture(seedLink = true, pullUrl = url) {
       temporaryIndex: () => ({ path: "index.tmp", release() {} }),
       lane: (path: string, lanes: string) => {
         flags.lanes = lanes;
+        if (path.includes(".closing-") && path !== flags.moved)
+          return "missing" as const;
         if (flags.denied || (path !== lane.worktree && path !== flags.moved))
           throw new Error("EACCES: permission denied");
         if (!flags.present) return "missing" as const;
@@ -270,6 +274,9 @@ async function fixture(seedLink = true, pullUrl = url) {
         } else if (args[0] === "worktree" && args[1] === "list")
           stdout =
             "worktree /project\0branch refs/heads/main\0\0" +
+            (flags.moveFailure && flags.present
+              ? `worktree /lane\0HEAD ${head}\0branch refs/heads/feature\0\0`
+              : "") +
             (flags.listed
               ? "worktree /lane\0prunable gitdir file points to non-existent location\0\0"
               : "") +
@@ -311,11 +318,19 @@ async function fixture(seedLink = true, pullUrl = url) {
         } else if (args[0] === "ls-files") {
           if (options?.maxOutputBytes !== undefined)
             flags.lsFilesLimits.push(options.maxOutputBytes);
-          stdout = flags.indexEntries;
+          stdout =
+            flags.submodule && args.includes("--stage")
+              ? `160000 ${head} 0\tmodule\0`
+              : flags.indexEntries;
         } else if (args[0] === "status" && args.includes("--ignored"))
           stdout = flags.ignored;
         else if (args[0] === "worktree") {
-          if (args[1] === "move") flags.moved = args[3]!;
+          if (args[1] === "move") {
+            if (flags.moveFailure !== "held") flags.moved = args[3]!;
+            if (flags.moveFailure === "interrupted")
+              throw new Error("stopped after rename");
+            if (flags.moveFailure) exitCode = 1;
+          } else if (flags.submodule && !args.includes("--force")) exitCode = 1;
           else if (flags.lateWrite && args.includes("--force")) {
             flags.latest = args.at(-1) === lane.worktree ? "" : "draft";
             flags.present = false;
@@ -725,6 +740,41 @@ test("a retry from another worktree finishes cleanup after the lane directory wa
     await f.dispose();
   }
 }, 30000);
+
+test("a held lane can be set aside in place", async () => {
+  const f = await fixture();
+  try {
+    f.flags.moveFailure = "held";
+    expect(await f.close({ setAside: true })).toMatchObject({ removed: true });
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("an interruption after rename names the surviving folder on retry", async () => {
+  const f = await fixture();
+  try {
+    f.flags.moveFailure = "interrupted";
+    await f.close({ setAside: true }).catch(() => undefined);
+    expect(f.flags.moved).toContain(".closing-");
+    const error = await refusal(() => f.close({ setAside: true }));
+    expect(error.message).toContain(f.flags.moved.slice("/project/".length));
+    expect(f.flags.calls.some((args) => args[1] === "remove")).toBe(false);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("a plain close with ignored files can remove a submodule", async () => {
+  const f = await fixture();
+  try {
+    f.flags.submodule = true;
+    f.flags.ignored = "!! node_modules/\0";
+    expect(await f.close()).toMatchObject({ removed: true });
+  } finally {
+    await f.dispose();
+  }
+});
 
 test("set aside rechecks the moved files before allowing removal", async () => {
   const f = await fixture();

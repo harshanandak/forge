@@ -6615,6 +6615,34 @@ const cleanup = {
       runLock = files.lock([`forge-lane-${lockId}.lock`], {
         recoverDeadOwner: true,
       });
+      checkout = (await run(["worktree", "list", "--porcelain", "-z"]))
+        .split("\0")[0]!
+        .slice(9);
+      if (progress?.closing !== undefined) {
+        const name = progress.closing;
+        if (
+          typeof name !== "string" ||
+          !/^\.closing-[a-f0-9-]{36}$/i.test(name)
+        )
+          return refuse(
+            "INPUT_CONFLICT",
+            "Invalid closing directory in lane journal",
+          );
+        const lanes = slash(checkout) + "/.worktrees";
+        let missing = false;
+        try {
+          missing = files.lane(lanes + "/" + name, lanes) === "missing";
+        } catch {
+          missing = false;
+        }
+        if (!missing)
+          refuse(
+            "INPUT_CONFLICT",
+            "Inspect .worktrees/" +
+              name +
+              " and git worktree list before resuming the interrupted close.",
+          );
+      }
       if (laneMarker !== -1 && progress?.cleanup !== "remove-attempted") {
         const lanesRoot = normalizedWorktree.slice(
           0,
@@ -6632,9 +6660,6 @@ const cleanup = {
             `Issue ${current.id} is ${current.status}, but the lane directory ${lanePath} is not proven empty; remove its contents yourself, then resume`,
           );
       }
-      checkout = (await run(["worktree", "list", "--porcelain", "-z"]))
-        .split("\0")[0]!
-        .slice(9);
       async function originPin() {
         const expanded = await run(
           ["remote", "get-url", "origin"],
@@ -7437,6 +7462,8 @@ const cleanup = {
             ".closing-" +
             (bound.crypto?.randomUUID() ??
               fail("UNAVAILABLE", "Lane close requires crypto"));
+          progressState.closing = name;
+          save();
           removalPath = lanes + "/" + name;
           const moved = await execute(
             ["worktree", "move", worktree, removalPath],
@@ -7444,16 +7471,46 @@ const cleanup = {
             false,
             worktree,
           );
-          if (moved.exitCode !== 0 || moved.timedOut)
-            refuse(
-              "INPUT_CONFLICT",
-              "Could not isolate the lane for removal. Close open editors and check git worktree list before retrying. Saved work: " +
-                asideRef,
-            );
-          next = [
-            ["git", "worktree", "move", ".worktrees/" + name, lanePath],
-            resume,
-          ];
+          if (moved.exitCode !== 0 || moved.timedOut) {
+            if (!exists() || files.lane(removalPath, lanes) !== "missing")
+              refuse(
+                "INPUT_CONFLICT",
+                "Inspect .worktrees/" +
+                  name +
+                  " and git worktree list before resuming the interrupted close.",
+              );
+            const registered = (
+              await run(["worktree", "list", "--porcelain", "-z"], checkout)
+            )
+              .split("\0\0")
+              .map((record) => record.split("\0"))
+              .find(
+                (fields) =>
+                  pathKey(porcelain(fields, "worktree") ?? "") ===
+                  pathKey(worktree),
+              );
+            if (
+              !registered ||
+              porcelain(registered, "branch") !== ref ||
+              porcelain(registered, "HEAD") !== head ||
+              registered.some((field) => /^prunable(?: |$)/.test(field))
+            )
+              refuse(
+                "INPUT_CONFLICT",
+                "Cannot verify the registered lane after git worktree move failed",
+              );
+            if (registered?.some((field) => /^locked(?: |$)/.test(field)))
+              refuse(
+                "INPUT_CONFLICT",
+                "Git kept the locked worktree. Unlock the lane before retrying.",
+              );
+            removalPath = worktree;
+          } else {
+            next = [
+              ["git", "worktree", "move", ".worktrees/" + name, lanePath],
+              resume,
+            ];
+          }
           try {
             const currentIgnored = await checkClean(
               removalPath,
@@ -7467,14 +7524,28 @@ const cleanup = {
           } catch {
             refuse(
               "INPUT_CONFLICT",
-              "The lane changed or could not be verified. Inspect .worktrees/" +
-                name +
+              "The lane changed or could not be verified. Inspect " +
+                laneWorktreePath(removalPath) +
                 " and " +
                 asideRef +
                 " before retrying.",
             );
           }
         }
+        const forceSubmodule =
+          !input.setAside &&
+          ignored.length > 0 &&
+          (
+            await run(
+              ["ls-files", "--stage", "-z"],
+              worktree,
+              false,
+              false,
+              RELEASE_INDEX_OUTPUT_BYTES,
+            )
+          )
+            .split("\0")
+            .some((entry) => entry.startsWith("160000 "));
         let discardTrash: string | undefined;
         if (ignored.length)
           discardTrash = files.laneDiscard(
@@ -7486,7 +7557,7 @@ const cleanup = {
           [
             "worktree",
             "remove",
-            ...(input.setAside ? ["--force"] : []),
+            ...(input.setAside || forceSubmodule ? ["--force"] : []),
             removalPath,
           ],
           checkout,
@@ -7495,7 +7566,7 @@ const cleanup = {
         );
         removed = removal.exitCode === 0 && !removal.timedOut;
         if (
-          input.setAside &&
+          removalPath !== worktree &&
           (!removed || files.lane(removalPath, lanes) !== "missing")
         )
           refuse(
