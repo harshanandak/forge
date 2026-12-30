@@ -12,8 +12,6 @@ const original =
 const followUp =
   "Owner 2026-11-21: service tier rule for every model and delegate (Sol, Terra, Codex CLI, delegate_task serviceTier, Claude fast mode). Default tier always. Use fast, priority or ultrafast only when the owner says in the current conversation there are spare limits to burn, only for that conversation or the window he names. Never turn it on from an older note.";
 
-const topic = (ids: string) =>
-  `Notes ${ids} cover the same topic. Pass replaces to retire them or coexistsWith to keep both. Either option needs a nonblank single-line reason.`;
 const destination = { level: "device", scope: "general" };
 type Added = { id: string; note: { revision: number } };
 
@@ -33,39 +31,68 @@ function fixture(config: object = {}) {
   return { state, call, add };
 }
 
-test("the full service-tier notes require a reason to coexist", async () => {
-  const { add, state } = fixture();
-  const { id } = await add(original, { tags: ["fact"] });
-  const writes = state.counts.puttedRecords;
-  await expect(add(followUp)).rejects.toMatchObject({
-    error: { message: topic(id) },
+test("a close match is saved with a fenced first line and scope", async () => {
+  const { add } = fixture();
+  const { id } = await add(original);
+  expect(await add(followUp)).toMatchObject({
+    status: "added",
+    similar: [{ id, scope: "general", firstLine: { text: original } }],
   });
-  expect(state.counts.puttedRecords).toBe(writes);
-  expect(
-    await add(followUp, { coexistsWith: [id], reason: "Keep the dated rule." }),
-  ).toMatchObject({ status: "added" });
 });
 
-test("an agent must name and explain how to handle the same-topic note", async () => {
-  const { add, state } = fixture();
+test("an agent can keep both notes without explaining their overlap", async () => {
+  const { add } = fixture();
   const { id } = await add(older);
-  const writes = state.counts.puttedRecords;
-  for (const fields of [
-    {},
-    { replaces: [id] },
-    { coexistsWith: [id], reason: "  " },
-    { replaces: [id], reason: "First line\nSecond line" },
-    { replaces: ["device/note-2"], reason: "Other note." },
-    {
-      coexistsWith: ["project/0123456789abcdef/note-01"],
-      reason: "Other store.",
-    },
-  ]) {
-    await expect(add(later, fields)).rejects.toMatchObject({
-      error: { message: topic(id) },
-    });
+  expect(await add(later)).toMatchObject({
+    status: "added",
+    similar: [{ id }],
+  });
+});
+
+test("ten related notes yield three hints and a repeat returns the same id", async () => {
+  const { add } = fixture({ conflictThreshold: 0 });
+  for (let i = 0; i < 10; i++) await add("falcon guide version " + i);
+  const result = (await add("falcon guide review")) as Added & {
+    similar: unknown[];
+  };
+  expect(result.similar).toHaveLength(3);
+  expect(await add("falcon guide review")).toMatchObject({
+    status: "exists",
+    id: result.id,
+  });
+  expect(await add("falcon guide review", { scope: "app" })).toMatchObject({
+    status: "added",
+  });
+});
+
+test("agent rule requests remain current evidence under the rollback rule filter", async () => {
+  const { add, call, state } = fixture();
+  const first = await add(older, { tags: ["preference", "rule"] });
+  expect(first).toMatchObject({
+    notice: expect.stringContaining("evidence") as unknown,
+    note: { tags: ["preference"] },
+  });
+  const edited = await add(later, {
+    id: first.id,
+    expectRevision: first.note.revision,
+    tags: ["decision", "rule"],
+  });
+  expect(edited).toMatchObject({
+    status: "updated",
+    note: { tags: ["decision"] },
+  });
+  expect(state.list("note/")).toHaveLength(1);
+  for (const record of state.list("note/")) {
+    const value = record.value as { tags: string[]; status?: string };
+    expect(value.status === undefined && value.tags.includes("rule")).toBe(
+      false,
+    );
   }
-  expect(state.counts.puttedRecords).toBe(writes);
+  expect(edited.note).not.toHaveProperty("status");
+  expect(edited.note).not.toHaveProperty("proposal");
+  expect(
+    JSON.stringify(await call("memory.rules", { notes: true })),
+  ).not.toContain(later);
 });
 
 test.each([
@@ -108,7 +135,7 @@ test("the configured threshold overrides the starting value", async () => {
   expect(await add(later)).toMatchObject({ status: "added" });
 });
 
-test("the conflict message names only the top three matches in score order", async () => {
+test("the save response names only the top three matches in score order", async () => {
   const { add, call } = fixture({ conflictThreshold: 0 });
   const inputs = [
     "falcon orchard releases",
@@ -132,7 +159,176 @@ test("the conflict message names only the top three matches in score order", asy
     scope: "general",
     limit: 3,
   })) as { hits: { id: string }[] };
-  await expect(add(query)).rejects.toMatchObject({
-    error: { message: topic(search.hits.map(({ id }) => id).join(", ")) },
+  expect(await add(query)).toMatchObject({
+    similar: search.hits.map(({ id }) => ({ id })),
   });
+});
+
+test("a general replacement leaves the project match visible and first", async () => {
+  const { add, call } = fixture();
+  const project = await add("falcon handbook", { scope: "app" });
+  const general = await add("falcon reference", { replaces: [project.id] });
+  const found = (await call("memory.search", {
+    query: "falcon",
+    level: "device",
+  })) as { hits: { id: string }[] };
+  expect(found.hits.map((hit) => hit.id)).toEqual([project.id, general.id]);
+});
+
+test("two agents saving concurrently keep distinct notes and share an exact copy", async () => {
+  const { add, state } = fixture();
+  const [a, b, c] = await Promise.all([add(older), add(later), add(older)]);
+  expect(a.id).toBe(c.id);
+  expect(b.id).not.toBe(a.id);
+  expect(state.list("note/")).toHaveLength(2);
+});
+
+test.each([
+  "replaced",
+  "rejected",
+  "withdrawn",
+  "forgotten",
+  "expired",
+] as const)(
+  "saving the exact text of a %s note creates a new current note",
+  async (kind) => {
+    const entry = loadEntry("memory");
+    const state = memoryState();
+    const call = (
+      op: string,
+      input: object,
+      caller: "agent" | "human" = "agent",
+    ) =>
+      Promise.resolve(
+        entry[op]!({
+          input,
+          config: {},
+          services: { state, levels: { ...state, caller } },
+        }),
+      );
+    const text = `unique ${kind} note text`;
+    const isRule = kind === "rejected" || kind === "withdrawn";
+    const first = (await call(
+      "memory.add",
+      {
+        ...destination,
+        text,
+        ...(isRule ? { tags: ["rule"] } : {}),
+        ...(kind === "expired" ? { validTo: "2020-01-01T00:00:00Z" } : {}),
+      },
+      isRule ? "human" : "agent",
+    )) as Added;
+    if (kind === "replaced")
+      await call("memory.add", {
+        ...destination,
+        text: "replacement note text",
+        replaces: [first.id],
+      });
+    if (kind === "forgotten")
+      await call("memory.forget", {
+        id: first.id,
+        approval: { by: "agent", reason: "Retire old note" },
+      });
+    if (kind === "rejected")
+      await call(
+        "memory.reject",
+        {
+          items: [{ id: first.id, revision: first.note.revision, text }],
+          approval: { by: "owner", reason: "Declined" },
+        },
+        "human",
+      );
+    if (kind === "withdrawn")
+      await call(
+        "memory.withdraw",
+        {
+          items: [{ id: first.id, revision: first.note.revision }],
+          reason: "Withdrawn",
+        },
+        "human",
+      );
+    const again = (await call("memory.add", {
+      ...destination,
+      text,
+      ...(kind === "expired" ? { validTo: "2099-01-01T00:00:00Z" } : {}),
+    })) as { status: string; id: string };
+    expect(again.status).toBe("added");
+    expect(again.id).not.toBe(first.id);
+    if (kind === "replaced" || kind === "forgotten" || kind === "expired") {
+      const found = (await call("memory.search", {
+        query: text,
+        level: "device",
+        scope: "general",
+      })) as { hits: { id: string }[] };
+      expect(found.hits.map((hit) => hit.id)).toContain(again.id);
+      expect(found.hits.map((hit) => hit.id)).not.toContain(first.id);
+    }
+  },
+);
+
+test("saving again skips a replaced duplicate and matches a later visible copy", async () => {
+  const { add, call } = fixture();
+  const text = "alpha beta gamma";
+  const first = await add(text);
+  await add("delta epsilon zeta", { replaces: [first.id] });
+  const live = await add(text);
+  expect(live.id).not.toBe(first.id);
+  expect(await call("memory.add", { ...destination, text })).toEqual({
+    status: "exists",
+    id: live.id,
+  });
+});
+
+test("editing metadata on a duplicate note applies and editing text hints the duplicate", async () => {
+  const { add, call } = fixture();
+  const shared = "use pnpm";
+  const other = "use npm";
+  const a = await add(shared);
+  const b = await add(other);
+  const c = (await add(shared, {
+    id: b.id,
+    expectRevision: b.note.revision,
+  })) as {
+    status: string;
+    id: string;
+    note: { revision: number; text: { text: string } };
+    similar?: { id: string }[];
+  };
+  expect(c.status).toBe("updated");
+  expect(c.id).toBe(b.id);
+  expect(c.note.text.text).toBe(shared);
+  expect(c.similar?.map((item) => item.id)).toContain(a.id);
+  const byTags = (await call("memory.add", {
+    id: b.id,
+    expectRevision: c.note.revision,
+    text: shared,
+    tags: ["tool"],
+  })) as { status: string; note: { revision: number; tags: string[] } };
+  expect(byTags.status).toBe("updated");
+  expect(byTags.note.tags).toEqual(["tool"]);
+  const byLinks = (await call("memory.add", {
+    id: b.id,
+    expectRevision: byTags.note.revision,
+    text: shared,
+    links: [a.id],
+  })) as { status: string; note: { revision: number; links: string[] } };
+  expect(byLinks.status).toBe("updated");
+  expect(byLinks.note.links).toEqual([a.id]);
+  const validTo = "2099-01-01T00:00:00Z";
+  const byValidTo = (await call("memory.add", {
+    id: b.id,
+    expectRevision: byLinks.note.revision,
+    validTo,
+  })) as { status: string; note: { revision: number; validTo?: string } };
+  expect(byValidTo.status).toBe("updated");
+  expect(byValidTo.note.validTo).toBe(validTo);
+  const byRule = (await call("memory.add", {
+    id: b.id,
+    expectRevision: byValidTo.note.revision,
+    text: shared,
+    tags: ["rule", "tool"],
+  })) as { status: string; notice?: string; note: { tags: string[] } };
+  expect(byRule.status).toBe("updated");
+  expect(byRule.note.tags).toEqual(["tool"]);
+  expect(byRule.notice).toContain("evidence");
 });

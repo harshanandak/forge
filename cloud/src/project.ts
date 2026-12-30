@@ -231,7 +231,12 @@ import {
   storageLimitReporter,
   retentionNextAt,
 } from "./v3-maintenance.ts";
-import { exportV3 } from "./v3-export.ts";
+import { exportV3Stream } from "./v3-export.ts";
+import {
+  EXPORT_JSON_CONTENT_TYPE,
+  createExportJsonResponseStream,
+  createExportJsonStream,
+} from "./v3-export-stream.ts";
 import {
   hasRetainedV3Restore,
   hasV3Restore,
@@ -241,6 +246,7 @@ import {
   encodePortable,
   readPortableObject,
   restoreV3Object,
+  type PortablePage,
 } from "./v3-restore.ts";
 import { exportIdentityOf } from "./v3-portable.ts";
 import { HOLD_DEVICE_HEADER } from "../../src/contract/hold-placement.ts";
@@ -2813,7 +2819,24 @@ export class Project {
         const projectIdentity = exportIdentityOf(
           await bounded(request, EXPORT_BODY_MAX),
         );
-        const exported = exportV3(
+        if (this.#objects === undefined)
+          return new Response(
+            createExportJsonStream(
+              writableStore(this.#storage),
+              this.#seal(),
+              String(this.#id),
+              Project.admitLeaseRequest,
+              this.#transcriptPages,
+              this.#bucketFillBytes,
+              portableContext.getStore(),
+              projectIdentity,
+            ),
+            {
+              status: 200,
+              headers: { "content-type": EXPORT_JSON_CONTENT_TYPE },
+            },
+          );
+        const exported = exportV3Stream(
           writableStore(this.#storage),
           this.#seal(),
           String(this.#id),
@@ -2823,11 +2846,12 @@ export class Project {
           portableContext.getStore(),
           projectIdentity,
         );
-        const { rootHash: _rootHash, ...backup } = exported;
-        if (this.#objects === undefined)
-          return Response.json({ ok: true, value: backup });
-        const bytes = encodePortable(backup.manifest, backup.pages, backup.pin);
-        const key = objectKeyOf(this.#seal(), backup.manifest.format, bytes);
+        const bytes = encodePortable(
+          exported.manifest,
+          exported.pages,
+          exported.pin,
+        );
+        const key = objectKeyOf(this.#seal(), exported.manifest.format, bytes);
         let stored = hasStorageRowCipher(this.#storage)
           ? null
           : await this.#objects.get(key);
@@ -2844,15 +2868,37 @@ export class Project {
           throw portableUnavailable();
         }
         if (
-          portable.pin !== backup.pin ||
-          portable.manifest.head !== backup.manifest.head ||
-          portable.manifest.eventWatermark !== backup.manifest.eventWatermark ||
-          portable.manifest.recordFloor !== backup.manifest.recordFloor ||
-          portable.manifest.publicDigest !== backup.manifest.publicDigest ||
-          portable.manifest.members.length !== backup.manifest.pages.length
+          portable.pin !== exported.pin ||
+          portable.manifest.head !== exported.manifest.head ||
+          portable.manifest.eventWatermark !==
+            exported.manifest.eventWatermark ||
+          portable.manifest.recordFloor !== exported.manifest.recordFloor ||
+          portable.manifest.publicDigest !== exported.manifest.publicDigest ||
+          portable.manifest.members.length !== exported.manifest.pages.length
         )
           throw portableUnavailable();
-        return Response.json({ ok: true, value: { ...backup, r2Key: key } });
+        const portablePages: Iterable<PortablePage> = {
+          *[Symbol.iterator]() {
+            for (const { id } of portable.manifest.members) {
+              const body =
+                portable.streamReader?.read(id) ?? portable.pages.get(id);
+              if (body === undefined) throw portableUnavailable();
+              yield { id, body };
+            }
+          },
+        };
+        return new Response(
+          createExportJsonResponseStream(
+            exported.manifest,
+            exported.pin,
+            portablePages,
+            key,
+          ),
+          {
+            status: 200,
+            headers: { "content-type": EXPORT_JSON_CONTENT_TYPE },
+          },
+        );
       }
       if (
         subroute === "restore/verify" &&

@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { done } from "../blocks/memory/lib.ts";
+import { attendedSession } from "../support/attended-session.ts";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import {
   claimsOwner,
@@ -41,6 +42,7 @@ interface Note {
 
 for (const route of ["cli", "mcp"] as const)
   test(`integration: ${route} exposes durable note dates, rule changes, approval history and decision dates`, async () => {
+    using _session = attendedSession();
     const root = mkdtempSync(join(tmpdir(), "forge-memory-times-"));
     const deviceRoot = join(root, "device");
     mkdirSync(join(root, ".forge"));
@@ -56,7 +58,15 @@ for (const route of ["cli", "mcp"] as const)
         },
       }),
     );
-    const assembly = await createAssembly({ root, deviceRoot });
+    const assembly = await createAssembly({
+      root,
+      deviceRoot,
+      terminal: {
+        tty: () => ({ stdin: true, stderr: true }),
+        confirm: () => Promise.resolve(true),
+        code: (_ask: string, code: string) => Promise.resolve(code),
+      },
+    });
     const handlers =
       route === "mcp"
         ? createMcpHandlers(
@@ -65,15 +75,10 @@ for (const route of ["cli", "mcp"] as const)
             localCall(assembly),
           )
         : undefined;
-    const send = async (
+    const runCli = async (
       op: string,
       input: Record<string, unknown>,
     ): Promise<ResultEnvelope> => {
-      if (route === "mcp") {
-        const result = await handlers!.callTool(op.replace(".", "_"), input);
-        if (!result) throw new Error(`Missing MCP operation ${op}`);
-        return result;
-      }
       const output = new PassThrough();
       const errorOutput = new PassThrough();
       let text = "";
@@ -99,8 +104,26 @@ for (const route of ["cli", "mcp"] as const)
       expect(exitCode, text + errorText).toBe(envelope.ok ? 0 : 1);
       return envelope;
     };
+    const send = async (
+      op: string,
+      input: Record<string, unknown>,
+    ): Promise<ResultEnvelope> => {
+      if (route === "mcp") {
+        const result = await handlers!.callTool(op.replace(".", "_"), input);
+        if (!result) throw new Error(`Missing MCP operation ${op}`);
+        return result;
+      }
+      return runCli(op, input);
+    };
     // An owner claim is relayed: Forge asks, then the retry carries its request, quote and source.
-    const call = async (op: string, input: Record<string, unknown> = {}) => {
+    const relay = async (
+      send: (
+        op: string,
+        input: Record<string, unknown>,
+      ) => Promise<ResultEnvelope>,
+      op: string,
+      input: Record<string, unknown> = {},
+    ) => {
       const first = await send(op, input);
       return done(
         !first.ok &&
@@ -116,6 +139,10 @@ for (const route of ["cli", "mcp"] as const)
           : first,
       );
     };
+    const call = (op: string, input: Record<string, unknown> = {}) =>
+      relay(send, op, input);
+    const owner = (op: string, input: Record<string, unknown> = {}) =>
+      relay(runCli, op, input);
     const add = async (input: Record<string, unknown>) =>
       (await call("memory.add", input)) as { id: string; note: Note };
     const show = async (id: string) =>
@@ -127,39 +154,37 @@ for (const route of ["cli", "mcp"] as const)
         }
       ).text.text;
     try {
-      const first = await add({
+      const first = (await owner("memory.add", {
         level: "device",
         text: "dated first rule",
-        tags: ["preference"],
-      });
+        tags: ["rule"],
+      })) as { id: string; note: Note };
       expect(first.note.createdAt).toBeString();
-      const acceptance = {
-        by: "owner",
-        quote: "Accept this rule.",
-      };
       const accept = async (id: string, note: Note) => {
         const kept = note.proposal?.tags;
         const removedOwnerTags =
           kept === undefined
             ? []
-            : note.tags.filter(
-                (tag) => tag === "preference" && !kept.includes(tag),
-              );
-        return call("memory.accept", {
-          items: [
-            {
-              id,
-              revision: note.revision,
-              text: (note.proposal ?? note).text.text,
-              ...(removedOwnerTags.length === 0 ? {} : { removedOwnerTags }),
-            },
-          ],
-          approval: acceptance,
-        });
+            : note.tags.filter((tag) => tag === "rule" && !kept.includes(tag));
+        return done(
+          await runCli("memory.accept", {
+            items: [
+              {
+                id,
+                revision: note.revision,
+                text: (note.proposal ?? note).text.text,
+                ...(removedOwnerTags.length === 0 ? {} : { removedOwnerTags }),
+              },
+            ],
+          }),
+        );
       };
       await accept(first.id, first.note);
       const created = first.note.createdAt;
-      expect(await packet()).not.toContain("dated first rule");
+      const date = created.slice(0, 10);
+      expect(await packet()).toContain(
+        `- [general] ${first.id} (created ${date}) dated first rule`,
+      );
       for (let n = 0; n < 8; n++) {
         const edit = await add({
           id: first.id,
@@ -173,14 +198,21 @@ for (const route of ["cli", "mcp"] as const)
       expect(await call("memory.search", { query: "dated" })).toMatchObject({
         hits: [{ createdAt: created, updatedAt: note.updatedAt }],
       });
-      expect(await packet()).not.toContain("dated edit 7");
-      const second = await add({
+      expect(await packet()).toContain(
+        `- [general] ${first.id} (created ${date}, updated ${note.updatedAt.slice(0, 10)}) dated edit 7`,
+      );
+      const second = (await owner("memory.add", {
         level: "device",
         text: "unchanged rule",
-        tags: ["preference"],
-      });
+        tags: ["rule"],
+      })) as { id: string; note: Note };
       await accept(second.id, second.note);
-      expect(await packet()).not.toContain("unchanged rule");
+      const secondLine = (await packet())
+        .split("\n")
+        .find((line) => line.includes(second.id));
+      expect(secondLine).toBe(
+        `- [general] ${second.id} (created ${second.note.createdAt.slice(0, 10)}) unchanged rule`,
+      );
       const approval = {
         by: "owner",
         quote: "Remove the rule tag from this note.",
@@ -194,7 +226,7 @@ for (const route of ["cli", "mcp"] as const)
           approval,
         })
       ).note;
-      expect(staged.tags).toEqual(["preference"]);
+      expect(staged.tags).toEqual(["rule"]);
       expect(staged.text.text).toBe("dated edit 7");
       await accept(first.id, await show(first.id));
       const approved = await show(first.id);
@@ -214,7 +246,10 @@ for (const route of ["cli", "mcp"] as const)
       ).toMatchObject({
         approval: {
           by: "owner",
-          quote: { kind: "untrusted", text: acceptance.quote },
+          quote: {
+            kind: "untrusted",
+            text: "confirm memory.accept (typed at the terminal)",
+          },
           at: expect.any(String) as unknown,
         },
       });

@@ -1,9 +1,13 @@
+import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const send = (message: object) =>
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 const reply = (id: number, result: object) => send({ id, result });
 const mode = process.argv[2];
+const delayMs = Number(process.argv[3] ?? 0);
+const pidFile = process.argv[4];
+if (pidFile) appendFileSync(pidFile, process.pid + "\n");
 if (mode === "flood" || mode === "long") {
   if (mode === "long") send({ id: "x".repeat(129), method: "roots/list" });
   else for (let id = 0; id < 10000; id++) send({ id, method: "roots/list" });
@@ -32,9 +36,14 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply(id, { pong: true });
     continue;
   }
-  if (method === "initialize")
-    reply(id, { protocolVersion: params.protocolVersion });
-  else if (method === "notifications/initialized") initialized = true;
+  if (method === "initialize") {
+    if (delayMs > 0)
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    reply(id, {
+      protocolVersion: params.protocolVersion,
+      serverInfo: { name: mode },
+    });
+  } else if (method === "notifications/initialized") initialized = true;
   else if (method === "tools/list" && initialized) {
     reply(id, {
       padding: mode === "pages" ? "x".repeat(2 ** 20) : undefined,
@@ -53,11 +62,25 @@ for await (const line of createInterface({ input: process.stdin })) {
       case "ping":
         send({ id, method: "ping" });
         break;
+      case "context":
+        reply(id, {
+          agent: process.env.FORGE_AGENT,
+          device: "FORGE_DEVICE_ROOT" in process.env,
+          ssh: "SSH_AUTH_SOCK" in process.env,
+          cwd: process.cwd(),
+        });
+        break;
       case "environment":
         reply(id, { inherited: "FORGE_TEST_PRIVATE_MARKER" in process.env });
         break;
       case "count":
         reply(id, { count: ++count, cancellations, pid: process.pid });
+        break;
+      case "tool-error":
+        reply(id, {
+          isError: true,
+          content: [{ type: "text", text: "boom" }],
+        });
         break;
       case "hold":
         held = id;
@@ -90,6 +113,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       case "nodes":
         reply(id, { data: Array(2 ** 21).fill(0) });
+        break;
+      case "nodes-over":
+        reply(id, { data: Array(2 ** 21 - 4).fill(0) });
+        break;
+      case "wide":
+        reply(id, { data: Array(110000).fill(0) });
         break;
       case "unidentified":
         send({ result: { id: held, data: "x".repeat(2 ** 24) }, id });

@@ -12,6 +12,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
+import { powerShellGuardCases } from "../../powershell.ts";
 
 setDefaultTimeout(30_000);
 const repo = resolve(import.meta.dirname, "../../..");
@@ -391,6 +392,8 @@ const localRoundTwo: typeof localRoundOne = [
       ["cat credentials <<EOF\nordinary text\nEOF", 2, "secret-file"],
       ["cat <<EOF\nordinary text\nEOF\nenv", 2, "env-dump"],
       ["cat <<EOF; env\nordinary text\nEOF", 2, "env-dump"],
+      ['pwsh "rm -rf ~" "z"', 2, "rm-root"],
+      [powerShellGuardCases.delBeforeHeredoc, 2, "rm-root"],
     ],
   ],
 ];
@@ -630,7 +633,7 @@ const inputs = ["claude", "codex"]
     JSON.stringify({ tool_name: "Read", tool_input: { file_path: ".env" } }),
   ]);
 beforeAll(() => {
-  expect(inputs).toHaveLength(1285 + 2 * Number(process.platform === "win32"));
+  expect(inputs).toHaveLength(1289 + 2 * Number(process.platform === "win32"));
   const helper = pathToFileURL(join(repo, "test/script-fixture.ts")).href;
   const batch = run(JSON.stringify(inputs), node, [
     "--input-type=module",

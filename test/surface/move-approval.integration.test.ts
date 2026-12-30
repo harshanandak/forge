@@ -71,15 +71,10 @@ for (const route of ["cli", "mcp"] as const)
             localCall(assembly),
           )
         : undefined;
-    const send = async (
+    const runCli = async (
       op: string,
       input: Record<string, unknown>,
     ): Promise<ResultEnvelope> => {
-      if (route === "mcp") {
-        const result = await handlers!.callTool(op.replace(".", "_"), input);
-        if (!result) throw new Error(`Missing MCP operation ${op}`);
-        return result;
-      }
       const output = new PassThrough();
       const errorOutput = new PassThrough();
       let text = "";
@@ -105,8 +100,26 @@ for (const route of ["cli", "mcp"] as const)
       expect(exitCode, text + errorText).toBe(envelope.ok ? 0 : 1);
       return envelope;
     };
+    const send = async (
+      op: string,
+      input: Record<string, unknown>,
+    ): Promise<ResultEnvelope> => {
+      if (route === "mcp") {
+        const result = await handlers!.callTool(op.replace(".", "_"), input);
+        if (!result) throw new Error(`Missing MCP operation ${op}`);
+        return result;
+      }
+      return runCli(op, input);
+    };
     // An owner claim is relayed: Forge asks, then the retry carries its request, quote and source.
-    const call = async (op: string, input: Record<string, unknown> = {}) => {
+    const relay = async (
+      send: (
+        op: string,
+        input: Record<string, unknown>,
+      ) => Promise<ResultEnvelope>,
+      op: string,
+      input: Record<string, unknown> = {},
+    ) => {
       const first = await send(op, input);
       return done(
         !first.ok &&
@@ -122,6 +135,10 @@ for (const route of ["cli", "mcp"] as const)
           : first,
       );
     };
+    const call = (op: string, input: Record<string, unknown> = {}) =>
+      relay(send, op, input);
+    const owner = (op: string, input: Record<string, unknown> = {}) =>
+      relay(runCli, op, input);
     const show = async (id: string, revision?: number) =>
       (
         (await call("memory.show", {
@@ -144,7 +161,7 @@ for (const route of ["cli", "mcp"] as const)
     });
     try {
       let note = (
-        (await call("memory.add", {
+        (await owner("memory.add", {
           level: "device",
           text: "original protected text",
           tags: ["rule"],

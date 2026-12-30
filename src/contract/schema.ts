@@ -829,6 +829,11 @@ export class SchemaRegistry {
         ) {
           fail("type must name JSON types");
         }
+        const seen = new Set<string>();
+        for (const t of types as string[]) {
+          if (seen.has(t)) fail(`type has duplicate member "${t}"`);
+          seen.add(t);
+        }
         return;
       }
       case "enum":

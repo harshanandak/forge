@@ -9,7 +9,10 @@ const day = (n: number) =>
   `2026-10-${String(n).padStart(2, "0")}T12:00:00.000Z`;
 function setup() {
   let now = day(1);
-  const state = memoryState(undefined, { defaultScope: "resolved" });
+  const state = memoryState(undefined, {
+    caller: "human",
+    defaultScope: "resolved",
+  });
   const events: StateEvent[] = [];
   const put = state.put.bind(state);
   const stamp = (record: StateRecord) => {

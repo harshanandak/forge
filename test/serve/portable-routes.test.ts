@@ -84,7 +84,11 @@ async function exported(
 ) {
   const reply = await host.handler(admin(db, seal, "export", "POST", body));
   expect(reply.status).toBe(200);
-  return (reply.body as { value: Exported }).value;
+  const bodyOf =
+    reply.stream === undefined
+      ? reply.body
+      : await new Response(reply.stream).json();
+  return (bodyOf as { value: Exported }).value;
 }
 
 async function refused(

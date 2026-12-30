@@ -299,17 +299,13 @@ for (const [name, open] of [
     const state = memoryState();
     const entry = loadEntry("memory");
     const local = async (input: object) => {
-      try {
-        await entry["memory.add"]!({
-          input: { level: "device", ...input },
-          config: {},
-          services: { state, levels: state },
-        });
-        return [];
-      } catch (error) {
-        const { message } = (error as { error: { message: string } }).error;
-        return noteIds(message);
-      }
+      const reply = (await entry["memory.add"]!({
+        input: { level: "device", ...input },
+        config: {},
+        services: { state, levels: state },
+      })) as { status: string; id: string; similar?: { id: string }[] };
+      if (reply.status === "exists") return noteIds(reply.id);
+      return (reply.similar ?? []).flatMap(({ id }) => noteIds(id));
     };
     const near = `${older} It holds for each project and machine we own today, with no exception for anyone.`;
     const notes = [
@@ -335,11 +331,6 @@ for (const [name, open] of [
       found.push(ids);
       if (!ids.length) continue;
       const reason = "Keep both.";
-      await local({
-        ...input,
-        coexistsWith: ids.map((id) => `device/${id}`),
-        reason,
-      });
       await api.add({ ...input, checkVersion: 1, coexistsWith: ids, reason });
     }
     expect(found.filter((ids) => ids.length > 1).length).toBeGreaterThan(1);

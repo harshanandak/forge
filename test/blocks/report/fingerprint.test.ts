@@ -55,3 +55,40 @@ test("FR-FP3 hashes the complete redacted text beyond a display limit", () => {
     first,
   );
 }, 30_000);
+
+test.each([
+  ["Support UTF-8", "Support UTF-16"],
+  ["Support utf-8", "Support utf-16"],
+  ["Use SHA-256", "Use SHA-512"],
+  ["Use AES-128", "Use AES-256"],
+  ["Use TLS-1.2", "Use TLS-1.3"],
+  ["Support IPv4", "Support IPv6"],
+  ["Support v1.2", "Support v1.3"],
+  ["Need 1.2.3", "Need 1.2.4"],
+])(
+  "forge-1963 keeps meaningful version-like tokens distinct (%j vs %j)",
+  (left, right) => {
+    expect(reportFingerprint(sha256, dimensions, left)).not.toBe(
+      reportFingerprint(sha256, dimensions, right),
+    );
+  },
+  30_000,
+);
+
+test.each([
+  ["Failed job-934", "Failed job-910"],
+  ["See forge-1963", "See forge-1964"],
+  ["Ticket ENG-123 failed", "Ticket ENG-456 failed"],
+  ["Failed at 17", "Failed at 312"],
+  ["Ratio 1.5 failed", "Ratio 9.2 failed"],
+  ["Count 1,000 failed", "Count 2,000 failed"],
+  ["Step 1.", "Step 2."],
+])(
+  "forge-1963 still groups changing ids and standalone numbers (%j vs %j)",
+  (left, right) => {
+    expect(reportFingerprint(sha256, dimensions, left)).toBe(
+      reportFingerprint(sha256, dimensions, right),
+    );
+  },
+  30_000,
+);

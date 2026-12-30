@@ -953,13 +953,21 @@ function indexNotes(notes: Note[], index: Replacements = new Map()) {
   return index;
 }
 
-function replacers(index: Replacements, note: Target, config: MemoryConfig) {
+function replacers(
+  index: Replacements,
+  note: Target,
+  config: MemoryConfig,
+  sameScope = false,
+) {
   const candidates = index.get(note.id);
   if (!candidates || ownerTag(note.value.tags ?? [], config)) return [];
   return candidates
     .filter(
       ({ value }) =>
-        replacementScope(value, note.value) && replacementMatches(value, note),
+        (sameScope
+          ? value.scope === note.value.scope
+          : replacementScope(value, note.value)) &&
+        replacementMatches(value, note),
     )
     .map(({ id }) => id)
     .sort();
@@ -1408,7 +1416,8 @@ async function ftsQuerySources(
 
 function addedNote(source: Source, record: StateRecord, config: MemoryConfig) {
   const { id, value } = noteOf(source, record);
-  const tag = ownerTag(value.tags, config);
+  const tag =
+    value.status === "proposed" ? ownerTag(value.tags, config) : undefined;
   return {
     status: "added" as const,
     id,
@@ -1420,21 +1429,62 @@ function addedNote(source: Source, record: StateRecord, config: MemoryConfig) {
         }),
   };
 }
+interface Fact {
+  subject: string;
+  predicate: string;
+  number: number;
+  revision: number;
+}
+
+function factFields(source: Source, record: StateRecord) {
+  const number = numberOf(record);
+  const key = numberKey("fact-index/", number);
+  if (!source.state.count(key)) return;
+  const pointer = source.state.get(key)?.value;
+  if (typeof pointer !== "string" || !pointer.startsWith("fact/")) return;
+  const fact = source.state.get(pointer)?.value as Fact | undefined;
+  if (fact?.number === number && fact.revision === record.revision)
+    return { subject: fact.subject, predicate: fact.predicate };
+}
+
+function factNotice(dropped: boolean) {
+  return dropped
+    ? {
+        notice:
+          "The destination note has no subject or predicate because fact keys stay in their original store.",
+      }
+    : {};
+}
+
+function isShownInScope(
+  note: Target,
+  index: Replacements,
+  config: MemoryConfig,
+  nowMs: number,
+  validTo?: string,
+) {
+  const { deleted, status } = note.value;
+  return (
+    !deleted &&
+    status !== "rejected" &&
+    status !== "withdrawn" &&
+    !isExpired({ validTo }, nowMs) &&
+    !replacers(index, note, config, true).length
+  );
+}
 function checkNewNote(
   source: Source,
   value: NoteValue,
   config: MemoryConfig,
-  input: {
-    replaces?: readonly string[];
-    coexistsWith?: readonly string[];
-    reason?: string;
-  },
-  nowMs = Date.now(),
+  nowMs: number,
+  except?: number,
 ) {
+  const exact: { note: Note; validTo: string | undefined }[] = [];
   const matches = textMatcher(value.text);
   const wanted = new Set(terms(value.text).map(stem));
   const replacements: Replacements = new Map();
   const overlaps = new Set<Note>();
+  const previews = new Map<Note, NoteValue | Proposal>();
   const documents: (DocumentTerms & { note: Note })[] = [];
   const readSet: { key: string; expectRevision: number }[] = [];
   let after = 0;
@@ -1448,7 +1498,7 @@ function checkNewNote(
     for (const note of page) {
       const { record, value: old } = note;
       readSet.push({ key: record.key, expectRevision: record.revision });
-      if (old.deleted) continue;
+      if (old.deleted || note.number === except) continue;
       const texts: string[] = [];
       for (const candidate of [old, old.proposal]) {
         if (candidate === undefined || candidate.scope !== value.scope)
@@ -1459,11 +1509,9 @@ function checkNewNote(
             : (candidate.validTo ?? undefined);
         if (isExpired({ validTo }, nowMs)) continue;
         const match = matches(candidate.text);
-        if (match === "duplicate")
-          fail(
-            "INPUT_INVALID",
-            `Note ${note.id} says the same thing; revise it with id and expectRevision instead.`,
-          );
+        if (match === "duplicate") exact.push({ note, validTo });
+        if (!previews.has(note) || match === "overlap" || match === "duplicate")
+          previews.set(note, candidate);
         if (match === "overlap") overlaps.add(note);
         texts.push(candidate.text, ...candidate.tags);
       }
@@ -1474,6 +1522,9 @@ function checkNewNote(
     if (page.length < LIST_LIMIT || last === undefined) break;
     after = last.number;
   }
+  const shown = (n: Target, v?: string) =>
+    isShownInScope(n, replacements, config, nowMs, v);
+  const matchExact = exact.find((e) => shown(e.note, e.validTo))?.note;
   const scored = scoreDocuments(
     documents,
     termStatistics(documents, wanted),
@@ -1485,23 +1536,22 @@ function checkNewNote(
     overlaps,
     config.conflictThreshold,
   );
-  if (!conflicts.length) return readSet;
-  const acknowledged = new Set(
-    [...(input.replaces ?? []), ...(input.coexistsWith ?? [])].map((id) =>
-      noteNumberIn(source, id),
-    ),
-  );
-  const reason = input.reason ?? "";
-  if (
-    !reason.trim() ||
-    /[\r\n\u0085\u2028\u2029]/u.test(reason) ||
-    conflicts.some(({ number }) => !acknowledged.has(number))
-  )
-    fail(
-      "INPUT_INVALID",
-      `Notes ${conflicts.map(({ id }) => id).join(", ")} cover the same topic. Pass replaces to retire them or coexistsWith to keep both. Either option needs a nonblank single-line reason.`,
-    );
-  return readSet;
+  if (except !== undefined && matchExact) conflicts.unshift(matchExact);
+  const similar = [...new Set(conflicts)].slice(0, 3).map((note) => {
+    const { id } = note;
+    const value = previews.get(note)!;
+    return {
+      id,
+      firstLine: fence(
+        value.text.split(/[\r\n\u0085\u2028\u2029]/u, 1)[0]!,
+        `memory:${id}`,
+        "at" in value ? value.at : value.changedAt,
+      ),
+      scope: value.scope ?? null,
+    };
+  });
+  const hints = similar.length ? { similar } : {};
+  return { readSet, exact: matchExact?.id, replacements, hints };
 }
 function snippet(text: string, query: readonly string[]): string {
   const lower = text.toLowerCase();
@@ -2638,6 +2688,8 @@ module.exports = {
       expectRevision?: number;
       approval?: Approval;
       replaces?: readonly string[];
+      subject?: string;
+      predicate?: string;
       coexistsWith?: readonly string[];
       reason?: string;
     };
@@ -2659,6 +2711,38 @@ module.exports = {
       input.validTo === undefined
     )
       fail("INPUT_INVALID", "text or validTo is required when editing a note");
+    const { subject, predicate } = input;
+    const keyed = subject !== undefined || predicate !== undefined;
+    if (keyed) {
+      if (input.id !== undefined || input.tags?.includes("rule"))
+        fail(
+          "INPUT_INVALID",
+          "Only a new ordinary note can have a subject and predicate.",
+        );
+      const owned = [
+        ...new Set(
+          (input.tags ?? []).filter(
+            (tag) => ownerTag([tag], config) !== undefined,
+          ),
+        ),
+      ];
+      if (owned.length)
+        fail(
+          "INPUT_INVALID",
+          `Keyed facts cannot carry owner tag${owned.length === 1 ? "" : "s"} ${owned.join(", ")}; save it without subject and predicate or without the tag${owned.length === 1 ? "" : "s"}.`,
+        );
+      for (const name of [subject, predicate])
+        if (
+          typeof name !== "string" ||
+          !name.trim() ||
+          [...name].length > 120 ||
+          /[\p{Cc}\p{Zl}\p{Zp}]/u.test(name)
+        )
+          fail(
+            "INPUT_INVALID",
+            "Supply both subject and predicate as single-line names of at most 120 characters without control characters.",
+          );
+    }
     if (input.id !== undefined && input.replaces !== undefined)
       fail("INPUT_INVALID", "Only a new note can replace other notes");
     if (input.id !== undefined && retrying(services.state).keyed)
@@ -2677,6 +2761,14 @@ module.exports = {
     // An edit is a partial update: a field left out keeps its stored value, and clearing is said
     // outright (null for the scope, an empty list for tags or links). A new note has nothing to keep.
     const at = new Date().toISOString();
+    const evidence =
+      services.levels.caller === "agent" && input.tags?.includes("rule");
+    const evidenceNotice = evidence
+      ? {
+          notice:
+            "Saved as ordinary evidence without the rule tag because only the owner can confirm a rule at a terminal.",
+        }
+      : {};
     const fields = (
       previous: readonly Version[],
       kept?: NoteValue,
@@ -2694,7 +2786,10 @@ module.exports = {
           : (input.validTo ?? undefined);
       const text = input.text ?? kept?.text ?? "";
       const metadataOnly = kept !== undefined && input.text === undefined;
-      const tags = input.tags ?? kept?.tags ?? [];
+      const tags =
+        evidence && !kept?.tags.includes("rule")
+          ? input.tags!.filter((tag) => tag !== "rule")
+          : (input.tags ?? kept?.tags ?? []);
       const kind = input.kind ?? kept?.kind;
       const date = input.date ?? kept?.date;
       const rawTrail = input.rawTrail ?? kept?.rawTrail;
@@ -2767,8 +2862,13 @@ module.exports = {
         });
         if (problem) fail("INPUT_INVALID", problem);
       };
-      const newTags = input.tags ?? old.tags;
-      const dropped = removedOwnerTags(old.tags, newTags, config);
+      const newTags = fields([], old).tags;
+      const dropped =
+        old.tags.includes("rule") ||
+        newTags.includes("rule") ||
+        old.status !== undefined
+          ? removedOwnerTags(old.tags, newTags, config)
+          : [];
       const removed = dropped[0];
       if (
         input.approval !== undefined &&
@@ -2783,10 +2883,6 @@ module.exports = {
         removed === undefined || old.status === undefined
           ? old.approval
           : approved(input.approval, "memory.add", removed);
-      const taggedNow = ownerTag(
-        newTags.filter((tag) => !old.tags.includes(tag)),
-        config,
-      );
       const scope =
         input.scope === undefined ? old.scope : (input.scope ?? undefined);
       const nextText = input.text ?? old.text;
@@ -2798,13 +2894,7 @@ module.exports = {
         input.validTo === undefined ? old.validTo : input.validTo;
       if (
         old.status === undefined &&
-        (old.tags.includes("rule") ||
-          taggedNow !== undefined ||
-          removed !== undefined ||
-          (ownerTag(old.tags, config) !== undefined &&
-            (nextText !== old.text ||
-              scope !== old.scope ||
-              nextValidTo !== old.validTo)))
+        (old.tags.includes("rule") || newTags.includes("rule"))
       ) {
         const twins =
           ownerTag(newTags, config) === undefined
@@ -2867,6 +2957,7 @@ module.exports = {
             : { similarTo: hint.similarTo }),
         };
       }
+      if (old.proposal !== undefined) checkEdit(old.proposal);
       const stamps = shown(source.state, existing, old);
       const value = fields(
         input.text === undefined
@@ -2879,7 +2970,7 @@ module.exports = {
               }))
               .slice(-MAX_VERSIONS),
         {
-          ...(removed === undefined ? old : withoutProposal(old)),
+          ...withoutProposal(old),
           ...dates(source.state, existing, old),
           changedAt: contentTime(source.state, existing, old),
           ...(input.text === undefined
@@ -2927,6 +3018,10 @@ module.exports = {
         (old.textRevision ?? 0) > existing.revision
       )
         Object.assign(value, { textRevision: old.textRevision! + 1 });
+      const related =
+        old.status === undefined && nextText !== old.text
+          ? checkNewNote(source, value, config, Date.parse(at), number)
+          : undefined;
       const expected = canonical(value);
       const record = source.state.put(key, value, {
         expectRevision: input.expectRevision ?? existing.revision,
@@ -2943,6 +3038,8 @@ module.exports = {
       return {
         status: "updated" as const,
         id: editing,
+        ...related?.hints,
+        ...(old.status === undefined ? evidenceNotice : {}),
         ...(services.levels.memoryProblem?.(value)
           ? {}
           : {
@@ -2984,7 +3081,8 @@ module.exports = {
     // The number and the note it numbers commit together.
     return committed(() => {
       const prior = retrying(target.state).prior?.(NOTE_PREFIX);
-      if (prior) return addedNote(target, prior, config);
+      if (prior)
+        return { ...addedNote(target, prior, config), ...evidenceNotice };
       const counter = readCounter(target.state, NOTE_COUNTER);
       const number = counter.last + 1;
       const value = fields(
@@ -2994,20 +3092,82 @@ module.exports = {
           ? resolvedScope(config, services)
           : undefined,
       );
-      const problem = services.levels.memoryProblem?.(value);
+      const problem = services.levels.memoryProblem?.({
+        ...value,
+        subject,
+        predicate,
+      });
       if (problem) fail("INPUT_INVALID", problem);
-      let readSet: ReturnType<typeof checkNewNote>;
+      let matches: ReturnType<typeof checkNewNote>;
       try {
-        readSet = checkNewNote(target, value, config, input, Date.parse(at));
+        matches = checkNewNote(target, value, config, Date.parse(at));
       } catch (error) {
         const concurrent = retrying(target.state).prior?.(NOTE_PREFIX);
-        if (concurrent) return addedNote(target, concurrent, config);
+        if (concurrent)
+          return {
+            ...addedNote(target, concurrent, config),
+            ...evidenceNotice,
+          };
         throw error;
       }
+      const { readSet, exact, replacements, hints } = matches;
+      const factKey = keyed
+        ? "fact/" +
+          services.crypto.sha256(
+            JSON.stringify([value.scope, subject, predicate]),
+          )
+        : undefined;
+      const row = factKey ? target.state.get(factKey) : undefined;
+      const current = row?.value as Fact | undefined;
+      let previous: string | undefined;
+      if (current) {
+        const record = target.state.get(noteKey(current.number));
+        const old = record?.value as NoteValue | undefined;
+        if (
+          record &&
+          old &&
+          !old.deleted &&
+          record.revision === current.revision &&
+          old.scope === value.scope
+        ) {
+          if (old.tags?.includes("rule"))
+            fail("INPUT_INVALID", "A fact cannot replace a rule.");
+          previous = idIn(target, current.number);
+          const currentNote = noteOf(target, record);
+          if (
+            old.text === value.text &&
+            isShownInScope(
+              currentNote,
+              replacements,
+              config,
+              Date.parse(at),
+              old.validTo,
+            )
+          )
+            return { status: "exists" as const, id: previous };
+          if (current.number >= number)
+            fail("REVISION_CONFLICT", "The fact changed during this save.");
+          const protectedTag = ownerTag(old.tags, config);
+          if (protectedTag)
+            fail(
+              "INPUT_INVALID",
+              `Cannot replace owner-tagged note ${previous} (${protectedTag}); edit ${previous} with id and expectRevision to update it (which drops its fact key), forget it with owner approval first, or save this note without subject and predicate.`,
+            );
+          readSet.push({ key: record.key, expectRevision: current.revision });
+        }
+      }
+      if (exact && !keyed) {
+        const replay = retrying(target.state).prior?.(NOTE_PREFIX);
+        return replay
+          ? { ...addedNote(target, replay, config), ...evidenceNotice }
+          : { status: "exists" as const, id: exact };
+      }
       const targets = new Map<number, number>();
-      if ((input.replaces?.length ?? 0) > 8)
+      const requested = [...(input.replaces ?? [])];
+      if (previous && !requested.includes(previous)) requested.push(previous);
+      if (requested.length > 8)
         fail("INPUT_INVALID", "A note can replace at most eight notes");
-      for (const id of input.replaces ?? []) {
+      for (const id of requested) {
         const n = noteNumberIn(target, id);
         if (!n || n >= number)
           fail(
@@ -3027,9 +3187,9 @@ module.exports = {
       }
       const replaces = [...targets.keys()].map((n) => idIn(target, n));
       if (replaces.length) Object.assign(value, { replaces });
-      const tag = ownerTag(value.tags, config);
-      const stored: NoteValue =
-        tag === undefined ? value : { ...value, status: "proposed" };
+      const stored: NoteValue = value.tags.includes("rule")
+        ? { ...value, status: "proposed" }
+        : value;
       const expected = canonical(stored);
       const entries: BatchEntry[] = [
         {
@@ -3043,6 +3203,19 @@ module.exports = {
           expectRevision: 0,
         },
       ];
+      if (factKey && subject && predicate)
+        entries.push(
+          {
+            key: factKey,
+            value: { subject, predicate, number, revision: 1 } satisfies Fact,
+            expectRevision: row?.revision ?? 0,
+          },
+          {
+            key: numberKey("fact-index/", number),
+            value: factKey,
+            expectRevision: 0,
+          },
+        );
       for (const [n, expectRevision] of targets) {
         const key = numberKey(numberKey(REPLACED_BY, n) + "/", number);
         entries.push({ key, value: number, expectRevision: 0 });
@@ -3062,7 +3235,11 @@ module.exports = {
           "INTERNAL",
           "memory.add write did not match its readback; reconcile with memory.show before retrying",
         );
-      return addedNote(target, record, config);
+      return {
+        ...addedNote(target, record, config),
+        ...hints,
+        ...evidenceNotice,
+      };
     });
   },
 
@@ -3374,6 +3551,10 @@ module.exports = {
       }
     }
     scored.sort((a, b) => {
+      const general =
+        Number(a.document.note.value.scope === "general") -
+        Number(b.document.note.value.scope === "general");
+      if (general) return general;
       if (wanted.length > 1) {
         const difference =
           ranks.get(b.document.note)! - ranks.get(a.document.note)!;
@@ -3403,7 +3584,7 @@ module.exports = {
           ? indexNotes(page.records)
           : readReplacements(page.source, targets, page.records);
       for (const target of targets) {
-        if (replacers(replacements, target, config).length > 0)
+        if (replacers(replacements, target, config, true).length > 0)
           hidden.add(target);
       }
     }
@@ -3442,6 +3623,7 @@ module.exports = {
         const served = document.served ?? searchText(note, wanted);
         return {
           ...row(source, note),
+          ...factFields(source, note.record),
           ...(pendingNotices.has(note) ? { pendingProposal: true } : {}),
           score: Math.round(score * 1000) / 1000,
           trust: served.trust,
@@ -3591,16 +3773,19 @@ module.exports = {
     )
       return {
         status: "found" as const,
-        note: present(
-          source,
-          id,
-          record,
-          value,
-          value.text,
-          shown(source.state, record, value),
-          movedFrom,
-          replacedBy,
-        ),
+        note: {
+          ...present(
+            source,
+            id,
+            record,
+            value,
+            value.text,
+            shown(source.state, record, value),
+            movedFrom,
+            replacedBy,
+          ),
+          ...factFields(source, record),
+        },
       };
     const older = value.previous.find(
       (entry) => entry.revision === input.revision,
@@ -3803,6 +3988,7 @@ module.exports = {
       let after = 0;
       let end = false;
       const moved: { id: string; to: string }[] = [];
+      let droppedFact = false;
       let skipped = 0;
       let stopped: { id: string; code: string } | undefined;
       let slowestMoveMs = 0;
@@ -4052,6 +4238,7 @@ module.exports = {
               stopped ??= { id: note.id, code: "VERIFY_FAILED" };
               break;
             }
+            droppedFact ||= !!factFields(source, note.record);
             moved.push({ id: note.id, to });
             const ref = parseRef(to);
             const destination =
@@ -4102,6 +4289,7 @@ module.exports = {
       return {
         status: "moved" as const,
         moved,
+        ...factNotice(droppedFact),
         complete,
         ...(skipped > 0 ? { skipped } : {}),
         ...(refused.length ? { refused } : {}),
@@ -4141,6 +4329,7 @@ module.exports = {
         "REVISION_CONFLICT",
         `${qualified(input.id)} is at revision ${existing.revision}; read it again and move that revision`,
       );
+    const notice = factNotice(!!factFields(source, existing));
     const copy = moveCopy(source, existing, value, input.id);
     const problem = services.levels.memoryProblem?.(copy);
     if (problem) fail("INPUT_INVALID", qualified(input.id) + ": " + problem);
@@ -4230,6 +4419,7 @@ module.exports = {
     if (input.keep === true)
       return {
         status: "copied" as const,
+        ...notice,
         id: qualified(input.id),
         to,
         transfer: qualified(input.id),
@@ -4243,6 +4433,7 @@ module.exports = {
     await services.searchIndex?.purge(source.prefix);
     return {
       status: "moved" as const,
+      ...notice,
       id: qualified(input.id),
       to,
       transfer: qualified(input.id),

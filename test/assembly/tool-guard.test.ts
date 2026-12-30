@@ -1,6 +1,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { powerShellArgs } from "../powershell.ts";
+import starter from "../../templates/mesh-guard-git.json" with { type: "json" };
+import { powerShellArgs, powerShellGuardCases } from "../powershell.ts";
 import { commandRule } from "#guard-rules";
+import { commandSegments } from "../../src/assembly/command-words.ts";
 import { checkCall, validateRules } from "../../src/assembly/tool-guard.ts";
 
 setDefaultTimeout(5000);
@@ -120,6 +122,75 @@ test("owner words respect quotes and segment boundaries", () => {
   );
   for (const text of ['echo "npm publish"', "npm test && echo publish"])
     expect(checkCall(start(text), rules).result).toBe("run");
+});
+test("option words match attached values without matching longer options", () => {
+  const lease = validateRules([
+    { ...ask, words: ["git", "push", "--force-with-lease"] },
+  ]);
+  for (const text of [
+    "git push --force-with-lease",
+    "git push --force-with-lease=refs/heads/main",
+    'git push --force-with-lease="refs/heads/main:abc123"',
+  ])
+    expect(checkCall(start(text), lease).result).toBe("require_approval");
+  expect(
+    checkCall(start("git push --force-with-lease-other"), lease).result,
+  ).toBe("run");
+  const force = validateRules([{ ...ask, words: ["git", "push", "--force"] }]);
+  expect(checkCall(start("git push --force=true"), force).result).toBe(
+    "require_approval",
+  );
+  for (const text of [
+    "git push --force-with-lease",
+    "git push --force-if-includes",
+    "git push --forced",
+    "git=1 push --force",
+  ])
+    expect(checkCall(start(text), force).result).toBe("run");
+  for (const [words, text] of [
+    [["git", "--"], "git --=x"],
+    [["git", "-"], "git -=x"],
+    [["git", "--opt=a"], "git --opt=a=b"],
+  ] as [string[], string][])
+    expect(
+      checkCall(start(text), validateRules([{ ...ask, words }])).result,
+    ).toBe("run");
+});
+test("owner rules inspect nested shells unwrapped by the built-in guard", () => {
+  const rules = validateRules([
+    { ...ask, words: ["git", "push", "--force-with-lease"] },
+    { ...ask, words: ["git", "push", "--force"] },
+    { ...ask, words: ["cat"] },
+  ]);
+  for (const text of [
+    'bash -c "git push --force"',
+    'sh -lc "git push --force-with-lease=refs/heads/main"',
+    'sudo bash -c "git push --force"',
+    'command -v bash -c "git push --force"',
+    `bash -c "sh -c 'git push --force'"`,
+    'powershell -c "git push --force"',
+    'cmd /c "echo ok && git push --force-with-lease=refs/heads/main"',
+  ])
+    expect(checkCall(start(text), rules).result).toBe("require_approval");
+  for (const text of [
+    `echo "bash -c 'git push --force'"`,
+    `bash -c "echo 'git push --force'"`,
+    `bash -c "bash -c \\"bash -c 'bash -c git\\\\ push\\\\ --force'\\""`,
+  ])
+    expect(checkCall(start(text), rules).result).toBe("run");
+  expect(checkCall(start('bash -c "cat .env"'), rules)).toMatchObject({
+    result: "block",
+    rule: "secret-file",
+  });
+  expect(
+    checkCall(start('cmd /k pwsh -c "cmd /c pwsh -c git push --force"'), rules),
+  ).toMatchObject({ result: "block", rule: "unreadable" });
+  expect(
+    checkCall(
+      { ...start('env && bash -c "git push --force"'), server: "other" },
+      rules,
+    ).result,
+  ).toBe("require_approval");
 });
 test("owner rules can only tighten decisions", () => {
   expect(() => validateRules([{ ...ask, result: "run" }])).toThrow(
@@ -257,3 +328,157 @@ for (const [result, commands] of Object.entries({
       ).toMatchObject({ result });
     });
 }
+
+test("deeply nested Windows shells end without blowing up", () => {
+  const rules = validateRules([{ ...ask, words: ["git", "push", "--force"] }]);
+  for (const prefix of ["pwsh (", "pwsh -c $(", "cmd /c $("]) {
+    const command = prefix.repeat(150) + "x" + ")".repeat(150);
+    expect(checkCall(start(command), rules).result).toBe("run");
+  }
+  expect(checkCall(start("echo ok\n".repeat(20000)), rules).result).toBe("run");
+  expect(checkCall(start("echo " + "a".repeat(100000)), rules).result).toBe(
+    "run",
+  );
+  expect(checkCall(start('bash -c "git push --force=x"'), rules).result).toBe(
+    "require_approval",
+  );
+});
+
+test("nested shells stop on character and segment budgets", () => {
+  const rules = validateRules([{ ...ask, words: ["git", "push", "--force"] }]);
+  const big = "pwsh $(".repeat(90) + "a".repeat(62000) + ")".repeat(90);
+  expect(checkCall(start(big), rules).result).toBe("run");
+  const bomb = "echo " + "pwsh -c ".repeat(20) + "a".repeat(62000);
+  expect(checkCall(start(bomb), rules)).toMatchObject({
+    result: "block",
+    rule: "check-failed",
+  });
+  expect(() => commandSegments(bomb)).toThrow("too many command characters");
+  const nestedLines = 'bash -c "' + "echo ok\n".repeat(20000) + '"';
+  expect(checkCall(start(nestedLines), rules)).toMatchObject({
+    result: "block",
+    rule: "check-failed",
+  });
+  expect(checkCall(start("echo " + "a".repeat(256 * 1024)), rules).result).toBe(
+    "run",
+  );
+  expect(
+    checkCall(start('bash -c "echo ' + "a".repeat(256 * 1024) + '"'), rules)
+      .result,
+  ).toBe("run");
+});
+
+test("heredoc bodies do not repeat or slice the outer command", () => {
+  const rules = validateRules(starter);
+  const win = (command: string) =>
+    checkCall(
+      { ...start(command), platform: "win32", homeDir: "D:/owner" },
+      rules,
+    );
+  for (const k of [20, 30]) {
+    const command = "cat" + " <<E".repeat(k) + "\n/pwsh";
+    expect(win(command).result).toBe("run");
+  }
+  expect(
+    win('echo "git push --force" && cat <<EOF\n$(pwsh xxxxxxxxxxxxxxxx)\nEOF')
+      .result,
+  ).toBe("run");
+});
+
+test("separate quoted arguments stay quoted for every Windows shell", () => {
+  const rules = validateRules(starter);
+  const win = (command: string) =>
+    checkCall(
+      { ...start(command), platform: "win32", homeDir: "D:/owner" },
+      rules,
+    );
+  for (const command of [
+    powerShellGuardCases.fileCheck,
+    powerShellGuardCases.fileNotify,
+    powerShellGuardCases.fileLog,
+    'powershell -c "C:\\Program Files\\Git\\bin\\git.exe" commit -m "fix: avoid git push --force"',
+    'cmd /c "" "do not git push --force"',
+    powerShellGuardCases.fileNoVerify,
+    powerShellGuardCases.fileApostrophe,
+    `cmd /c echo "don't" "avoid git push --force"`,
+    `powershell -c "C:\\Program Files\\Git\\bin\\git.exe" commit -m "it's" -m "fix: avoid git push --force"`,
+    powerShellGuardCases.fileAuthor,
+    powerShellGuardCases.fileTag,
+    powerShellGuardCases.fileShortF,
+    powerShellGuardCases.fileShortFi,
+    powerShellGuardCases.fileShortFil,
+    powerShellGuardCases.fileWithCommandFlag,
+    powerShellGuardCases.fileMixedQuotes,
+  ])
+    expect(win(command).result).toBe("run");
+  for (const command of [
+    'pwsh -c "git push --force=x"',
+    'cmd /c "git push --force=x"',
+  ])
+    expect(win(command).result).toBe("require_approval");
+});
+
+test("own rule matches nested shells and unquoted heredoc shell substitutions", () => {
+  const rules = validateRules([{ ...ask, words: ["git", "push", "--force"] }]);
+  for (const command of [
+    "git push --force",
+    'bash -c "git push --force"',
+    'sudo -u x bash -lc "git push --force"',
+    powerShellGuardCases.commandForce,
+    "pwsh -c git push '--force'",
+    "cmd /c git push --force",
+    'cmd /c "git push --force"',
+    powerShellGuardCases.commandNestedBash,
+    'cat <<EOF\n$(pwsh -c "git push --force")\nEOF',
+    'cat <<EOF\n$(bash -c "git push --force")\nEOF',
+  ])
+    expect(checkCall(start(command), rules).result).toBe("require_approval");
+  expect(checkCall(start("git push"), rules).result).toBe("run");
+});
+
+test("repeated shell names at 250 KB finish within budget without stalling", () => {
+  const rules = validateRules([{ ...ask, words: ["git", "push", "--force"] }]);
+  const repeated = (prefix: string, unit: string) =>
+    prefix + unit.repeat(Math.floor((250_000 - prefix.length) / unit.length));
+  for (const command of [
+    repeated("echo ", "sh "),
+    repeated("pwsh pwsh echo ", "sh "),
+    repeated("", "cmd /c "),
+    repeated("", "bash -c "),
+    repeated("", "sh -c echo;"),
+    "cmd ".repeat(10_000),
+    "cmd ".repeat(60_000),
+    "-/pwsh ".repeat(10_000),
+    "/bin/cmd ".repeat(10_000),
+    "sh ".repeat(80_000),
+  ]) {
+    const decision = checkCall(start(command), rules);
+    expect(["run", "block"]).toContain(decision.result);
+    if (decision.result === "block")
+      expect(["check-failed", "unreadable"]).toContain(decision.rule);
+  }
+  expect(checkCall(start('bash -lc "npm test"'), rules).result).toBe("run");
+  expect(checkCall(start("git push"), rules).result).toBe("run");
+});
+
+test("built-in commandRule refuses delete before a heredoc mentioning pwsh", () => {
+  expect(commandRule(powerShellGuardCases.delBeforeHeredoc)).toBe("rm-root");
+});
+
+test("PowerShell leaves quoted text literals alone while cmd strips inner quotes", () => {
+  const rules = validateRules([
+    ask,
+    { ...ask, words: ["git", "push", "--force"] },
+  ]);
+  for (const command of [
+    powerShellGuardCases.commandLiteralNpm,
+    powerShellGuardCases.powershellCommandLiteralNpm,
+  ])
+    expect(checkCall(start(command), rules).result).toBe("run");
+  for (const command of [
+    `cmd /c '"git push --force"'`,
+    'pwsh -c "git push --force"',
+    powerShellGuardCases.commandCallForce,
+  ])
+    expect(checkCall(start(command), rules).result).toBe("require_approval");
+});

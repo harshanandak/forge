@@ -21,8 +21,8 @@ let operations: Record<string, Handler>;
 const globals = globalThis as Record<string, unknown>;
 const previousFail = globals.fail;
 beforeAll(() => {
-  globals.fail = (code: string) => {
-    throw new Error(code);
+  globals.fail = (code: string, message: string) => {
+    throw Object.assign(new Error(code), { detail: message });
   };
   operations = require(
     resolve(import.meta.dirname, "../../../src/blocks/work/entry.cts"),
@@ -373,6 +373,7 @@ async function fixture(seedLink = true, pullUrl = url) {
     files,
     flags,
     time,
+    services,
     close,
     comments,
     expire: () => {
@@ -1163,6 +1164,30 @@ const snapshot = (f: Awaited<ReturnType<typeof fixture>>) =>
   });
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
+test("GitHub check IDs direct callers to the appropriate close command", async () => {
+  const f = await fixture(false, hostedUrl);
+  const receipt = `github-actions:check-run:18:${head}:success`;
+  try {
+    await expect(f.close({ receipt })).rejects.toMatchObject({
+      message: "RECEIPT_INVALID",
+      detail: expect.stringContaining("--hosted-evidence") as unknown,
+    });
+    await expect(
+      operations["issue.close"]!({
+        input: { id, receipt },
+        services: f.services,
+        signal: new AbortController().signal,
+        deadline: Number.MAX_SAFE_INTEGER,
+      }),
+    ).rejects.toMatchObject({
+      message: "RECEIPT_INVALID",
+      detail: expect.stringContaining("forge issue close") as unknown,
+    });
+  } finally {
+    await f.dispose();
+  }
+}, 30_000);
+
 const hostedInput = { hostedEvidence: true, receipt: undefined };
 test("lane close accepts exactly one evidence mode and requires a PR for hosted evidence", () => {
   const schemaId = "https://test.invalid/lane-close";

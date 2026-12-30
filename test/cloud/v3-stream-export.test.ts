@@ -8,11 +8,8 @@ import {
   pack,
   roster,
 } from "../../cloud/src/v3-checkpoint.ts";
-import {
-  EXPORT_BYTES,
-  exportV3,
-  exportV3Stream,
-} from "../../cloud/src/v3-export.ts";
+import { EXPORT_BYTES, exportV3Stream } from "../../cloud/src/v3-export.ts";
+import { exportV3 } from "./v3-export-helper.ts";
 import { commentEffect } from "../../cloud/src/v3-record-transitions.ts";
 import {
   encodePortable,

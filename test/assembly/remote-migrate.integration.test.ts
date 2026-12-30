@@ -13,6 +13,12 @@ import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { expect, setSystemTime, test } from "bun:test";
 import { createV3Host, type V3Call } from "../../cloud/src/serve-bridge.ts";
+import {
+  appendStreams,
+  initializeStreams,
+  readStreams,
+  type StreamItem,
+} from "../../cloud/src/stream-store.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { validateWithSchema } from "../../src/contract/schema.ts";
 import {
@@ -251,6 +257,11 @@ function hostFetch(
             }
           : {}),
       });
+      if (reply.stream !== undefined)
+        return new Response(reply.stream, {
+          status: reply.status,
+          ...(reply.headers === undefined ? {} : { headers: reply.headers }),
+        });
       return Response.json(reply.body, { status: reply.status });
     } catch (error) {
       return failureBody(error);
@@ -2359,6 +2370,389 @@ test(
       message: "The source and target are the same project on the same host.",
     });
     expect(shared.requests).toEqual([]);
+  },
+  timeout,
+);
+
+const streamsOn = { FORGE_HOME_STREAMS: "1" };
+
+function pruneStreamFixture(db: TestDatabase) {
+  return db.transaction(() => {
+    const removed = db.all(
+      "DELETE FROM stream_changes WHERE deleted=1 OR (revision>0 AND txSeq NOT IN (SELECT txSeq FROM stream_heads)) RETURNING txSeq, item",
+    );
+    for (const row of removed) {
+      db.run("UPDATE stream_home SET floor=max(floor,?), bytes=bytes-?", [
+        Number(row.txSeq),
+        Buffer.byteLength(String(row.item)),
+      ]);
+    }
+    return removed.length;
+  });
+}
+const streamRecord: StreamItem = {
+  scope: "project",
+  block: "io.example/test",
+  name: "some-keys",
+  device: "dev-a",
+  sequence: 1,
+  author: "owner",
+  body: JSON.stringify({ state: "v1" }),
+  kind: "record",
+  key: "k1",
+  base: 0,
+};
+
+test(
+  "cloud to serve migration moves records, logs, sequences and deletion floor with streams",
+  async () => {
+    const rig = await createRig();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      const firstReceipt = appendStreams(rig.source, streamsOn, [
+        streamRecord,
+        {
+          ...streamRecord,
+          sequence: 2,
+          base: 1,
+          body: JSON.stringify({ state: "v2" }),
+        },
+        {
+          scope: "user",
+          block: "io.example/test",
+          name: "events",
+          device: "dev-b",
+          sequence: 1,
+          author: "owner",
+          body: JSON.stringify({ event: "kept" }),
+          kind: "log",
+        },
+        {
+          ...streamRecord,
+          key: "gone",
+          sequence: 3,
+          base: 0,
+          deleted: true,
+          body: "null",
+        },
+      ]);
+      expect(pruneStreamFixture(rig.source)).toBe(2);
+      const sourceHome = rig.source.get("SELECT * FROM stream_home")!;
+      const sourceLive = readStreams(rig.source);
+      expect(sourceLive.restart).toBe(false);
+      if (sourceLive.restart) throw new Error("unexpected restart");
+
+      let lastPage: { page: number; id: string; body: string } | undefined;
+      let replayedBeforePromote: number | undefined;
+      let replayError: unknown;
+      let homeBeforeReplay: Record<string, unknown> | undefined;
+      let homeAfterReplay: Record<string, unknown> | undefined;
+      const intercept = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const url = new URL(
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url,
+        );
+        if (
+          url.origin === "http://target.test" &&
+          url.pathname === "/p/proj/restore" &&
+          typeof init?.body === "string"
+        ) {
+          const parsed = JSON.parse(init.body) as {
+            page: number;
+            id: string;
+            body: string;
+          };
+          lastPage = {
+            page: parsed.page,
+            id: parsed.id,
+            body: parsed.body,
+          };
+        }
+        if (
+          url.origin === "http://target.test" &&
+          url.pathname === "/p/proj/restore/promote" &&
+          lastPage !== undefined &&
+          replayedBeforePromote === undefined
+        ) {
+          homeBeforeReplay = rig.target.get("SELECT * FROM stream_home");
+          try {
+            const replay = await rig.host.handler(
+              admin(
+                rig.target,
+                targetSeal,
+                "restore",
+                "POST",
+                JSON.stringify(lastPage),
+              ),
+            );
+            replayedBeforePromote = replay.status;
+            homeAfterReplay = rig.target.get("SELECT * FROM stream_home");
+          } catch (error) {
+            replayError = error;
+          }
+        }
+        return rig.fetch(input, init);
+      }) as typeof fetch;
+
+      const result = await migrateCloudToServe({
+        ...migrationInput(rig),
+        fetch: intercept,
+      });
+      expect(result.status).toBe("migrated");
+      expect(replayError).toBeUndefined();
+      expect(replayedBeforePromote).toBe(200);
+      expect(homeAfterReplay).toEqual({
+        ...homeBeforeReplay,
+        epoch: String(homeAfterReplay!.epoch),
+      });
+
+      const targetHome = rig.target.get("SELECT * FROM stream_home")!;
+      expect(targetHome).toEqual({
+        ...sourceHome,
+        epoch: String(targetHome.epoch),
+      });
+      expect(targetHome.epoch).not.toBe(sourceHome.epoch);
+
+      const targetLive = readStreams(rig.target);
+      expect(targetLive.restart).toBe(false);
+      if (targetLive.restart) throw new Error("unexpected restart");
+      expect(targetLive.changes).toEqual(sourceLive.changes);
+      expect(targetLive.tombstoneWatermarkSeq).toBe(
+        sourceLive.tombstoneWatermarkSeq,
+      );
+      expect(readStreams(rig.target, firstReceipt[0])).toEqual({
+        restart: true,
+        tombstoneWatermarkSeq: sourceLive.tombstoneWatermarkSeq,
+      });
+
+      for (const table of [
+        "stream_kinds",
+        "stream_changes",
+        "stream_heads",
+        "stream_requests",
+      ]) {
+        const columns =
+          table === "stream_requests"
+            ? "device,sequence,digest,txSeq,revision"
+            : "*";
+        const query = `SELECT ${columns} FROM ${table} ORDER BY rowid`;
+        expect(rig.target.all(query)).toEqual(rig.source.all(query));
+      }
+      expect(appendStreams(rig.target, streamsOn, [streamRecord])).toEqual([
+        firstReceipt[0]!,
+      ]);
+      expect(
+        rig.target.get(
+          "SELECT value FROM domain_cloud_pragma WHERE name='min_reader_version'",
+        )?.value,
+      ).toBe(5);
+
+      expect(lastPage).toBeDefined();
+      const afterPromote = await rig.host
+        .handler(
+          admin(
+            rig.target,
+            targetSeal,
+            "restore",
+            "POST",
+            JSON.stringify(lastPage),
+          ),
+        )
+        .catch((error: unknown) => error);
+      expect(afterPromote).toBeInstanceOf(ForgeFailure);
+      expect((afterPromote as ForgeFailure).error.code).toBe(
+        "RESTORE_TARGET_NOT_EMPTY",
+      );
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "cloud to serve migration moves an empty stream home",
+  async () => {
+    const rig = await createRig();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      initializeStreams(rig.source);
+      const sourceHome = rig.source.get("SELECT * FROM stream_home")!;
+
+      const result = await migrateCloudToServe(migrationInput(rig));
+      expect(result.status).toBe("migrated");
+
+      const targetHome = rig.target.get("SELECT * FROM stream_home")!;
+      expect(targetHome).toEqual({
+        epoch: String(targetHome.epoch),
+        txSeq: 0,
+        floor: 0,
+        owner: null,
+        bytes: 0,
+      });
+      expect(targetHome.epoch).not.toBe(sourceHome.epoch);
+      expect(rig.target.all("SELECT * FROM stream_changes")).toEqual([]);
+      expect(readStreams(rig.target)).toMatchObject({
+        restart: false,
+        changes: [],
+        tombstoneWatermarkSeq: 0,
+        more: false,
+      });
+      expect(
+        rig.target.get(
+          "SELECT value FROM domain_cloud_pragma WHERE name='min_reader_version'",
+        )?.value,
+      ).toBe(5);
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "cloud to serve migration refuses a cut stream page before writing to target",
+  async () => {
+    const rig = await createRig();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      appendStreams(rig.source, streamsOn, [streamRecord]);
+      const cutFetch = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const url = new URL(
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url,
+        );
+        if (
+          url.origin === "http://target.test" &&
+          url.pathname === "/p/proj/restore" &&
+          typeof init?.body === "string"
+        ) {
+          const parsed = JSON.parse(init.body) as {
+            id: string;
+            body: string;
+          };
+          if (parsed.id.startsWith("stream:"))
+            return rig.fetch(input, {
+              ...init,
+              body: JSON.stringify({ ...parsed, body: parsed.body.slice(1) }),
+            });
+        }
+        return rig.fetch(input, init);
+      }) as typeof fetch;
+
+      const failure = await migrateCloudToServe({
+        ...migrationInput(rig),
+        fetch: cutFetch,
+      }).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(ForgeFailure);
+      expect((failure as ForgeFailure).error.code).toBe("RESTORE_INVALID_ROW");
+      expect((failure as ForgeFailure).error.message).toContain(
+        "damaged stream",
+      );
+      expect(
+        rig.target.all(
+          "SELECT name FROM sqlite_schema WHERE name IN ('stream_home','cloud_v3_root','cloud_v3_restore')",
+        ),
+      ).toEqual([]);
+    } finally {
+      await rig.close();
+    }
+  },
+  timeout,
+);
+
+test(
+  "cloud to serve migration leaves a home without streams unchanged",
+  async () => {
+    const rig = await createRig();
+    try {
+      await populate(rig.host, rig.source, rig.sourceToken);
+      let exportPages: { id: string }[] = [];
+      let verifyPages: { id: string }[] = [];
+      const observe = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const response = await rig.fetch(input, init);
+        const url = new URL(
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url,
+        );
+        if (
+          url.origin === "http://source.test" &&
+          url.pathname === "/p/proj/export"
+        ) {
+          const text = await response.text();
+          exportPages = (
+            JSON.parse(text) as {
+              value: { manifest: { pages: { id: string }[] } };
+            }
+          ).value.manifest.pages;
+          return new Response(text, {
+            status: response.status,
+            headers: response.headers,
+          });
+        }
+        if (
+          url.origin === "http://target.test" &&
+          url.pathname === "/p/proj/restore/verify" &&
+          response.status === 200
+        ) {
+          const text = await response.text();
+          const body = JSON.parse(text) as {
+            value: { pages?: { id: string }[] };
+          };
+          if (body.value.pages !== undefined) verifyPages = body.value.pages;
+          return new Response(text, {
+            status: response.status,
+            headers: response.headers,
+          });
+        }
+        return response;
+      }) as typeof fetch;
+
+      const result = await migrateCloudToServe({
+        ...migrationInput(rig),
+        fetch: observe,
+      });
+      expect(result.status).toBe("migrated");
+      expect(exportPages.some(({ id }) => id.startsWith("stream:"))).toBe(
+        false,
+      );
+      expect(verifyPages).toEqual(exportPages);
+      expect(
+        rig.target.all(
+          "SELECT name FROM sqlite_schema WHERE name='stream_home'",
+        ),
+      ).toEqual([]);
+      const hasPragma = rig.target.get(
+        "SELECT name FROM sqlite_schema WHERE name='domain_cloud_pragma'",
+      );
+      expect(
+        hasPragma === undefined
+          ? undefined
+          : rig.target.get(
+              "SELECT value FROM domain_cloud_pragma WHERE name='min_reader_version'",
+            )?.value,
+      ).not.toBe(5);
+    } finally {
+      await rig.close();
+    }
   },
   timeout,
 );

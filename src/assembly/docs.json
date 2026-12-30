@@ -37,17 +37,17 @@
     },
     "catalog.describe": {
       "title": "Describe a command",
-      "summary": "Show the full declaration and schemas for a command.",
+      "summary": "Show a command's full declaration and schemas.",
       "examples": [{ "input": { "op": "catalog.list" } }]
     },
     "catalog.list": {
       "title": "List commands",
-      "summary": "List the available commands with a one-sentence summary each. Use catalog.describe for one command's full contract, or full for all of them.",
+      "summary": "List commands with one-sentence summaries. Use catalog.describe for one command's contract, or full for all.",
       "examples": [{ "input": {} }, { "input": { "full": true } }]
     },
     "catalog.search": {
       "title": "Search commands",
-      "summary": "Find commands matching plain words in their names, summaries and docs. Use catalog.describe for schemas and catalog.call to run one.",
+      "summary": "Find commands by words in names, summaries and docs. Use catalog.describe for schemas and catalog.call to run one.",
       "examples": [{ "input": { "query": "orient issue", "limit": 5 } }]
     },
     "catalog.batch": {
@@ -57,7 +57,7 @@
     },
     "catalog.call": {
       "title": "Call a command",
-      "summary": "Invoke a command by its operation name.",
+      "summary": "Invoke a command by operation name.",
       "examples": [{ "input": { "op": "config.show", "input": {} } }]
     },
     "block.add": {

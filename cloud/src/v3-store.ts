@@ -2637,6 +2637,22 @@ export function checkLocalSourceWrite() {
     );
 }
 
+export function assertV3WriteOpen(
+  db: SqlDatabase,
+  seal: Seal,
+  image: V3Image,
+  checkRoot = true,
+) {
+  if (checkRoot && readV3Root(db, seal).activationDigest) throw stopped();
+  if (
+    image.entries.control.has("global") &&
+    readV3GlobalControl(db, image).stopAll !== null
+  )
+    throw fail("INPUT_CONFLICT", "The project is stopped");
+  if (isV3Held(db, seal))
+    throw fail("INPUT_CONFLICT", "The project is held for migration");
+}
+
 function append(
   db: SqlDatabase,
   seal: Seal,
@@ -2673,13 +2689,7 @@ function append(
         (frame) => !isObject(frame) || frame.operation !== "lease.release",
       )
     ) {
-      if (
-        image.entries.control.has("global") &&
-        readV3GlobalControl(db, image).stopAll !== null
-      )
-        throw fail("INPUT_CONFLICT", "The project is stopped");
-      if (isV3Held(db, seal))
-        throw fail("INPUT_CONFLICT", "The project is held for migration");
+      assertV3WriteOpen(db, seal, image, false);
       checkLocalSourceWrite();
     }
     if (bodies.some((body) => Buffer.byteLength(body) > PAGE_BYTES))

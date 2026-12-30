@@ -9,7 +9,10 @@ import {
 } from "../../src/assembly/cloud-login.ts";
 import {
   credentialStore,
+  LOCAL_BINDING_PATH,
   openCloudFiles,
+  readRemovableBinding,
+  removeBinding,
 } from "../../src/assembly/cloud-profile.ts";
 import { cloudBinding } from "../../src/assembly/cloud-binding.ts";
 import {
@@ -2088,3 +2091,474 @@ test("a token in a wrong-typed connect field is never quoted and the block schem
     r.sb.close();
   }
 }, 10_000);
+
+for (const mode of ["file", "handles"] as const)
+  test(`reconnect refuses to overwrite a token renewed during proof in ${mode}`, async () => {
+    const renewed = tokenFor("0123456789abcdef", "R".repeat(43));
+    const storeValues = new Map<string, string>();
+    const handles: ForgeHandleStore | undefined =
+      mode === "handles"
+        ? {
+            backend: "memory",
+            get: (name) => Promise.resolve(storeValues.get(name)),
+            set: (name, value) => {
+              storeValues.set(name, value);
+              return Promise.resolve(true);
+            },
+            delete: (name) => {
+              storeValues.delete(name);
+              return Promise.resolve(true);
+            },
+          }
+        : undefined;
+    const noHandles = {
+      kind: "unavailable" as const,
+      reason: "none",
+      remedy: "none",
+    };
+    let renewOnProof = false;
+    const sizeAfterRenew = { count: 0 };
+    const { rig: r, service } = rig({
+      handles: handles ?? noHandles,
+      fetch: async (url, init) => {
+        if (renewOnProof) {
+          renewOnProof = false;
+          const store = credentialStore(openCloudFiles(r.sb.home), {
+            handles: handles ?? noHandles,
+          });
+          await store.save({
+            origin: LAN_ORIGIN,
+            identity: PROJECT_ID,
+            project: PROJECT,
+            localDevice: "dev-1",
+            device: "dev-1",
+            id: "0123456789abcdef",
+            token: renewed,
+          });
+          sizeAfterRenew.count = storeValues.size;
+        }
+        return readEmptyProject(url, init);
+      },
+    });
+    try {
+      await service.remoteConnect({
+        url: LAN_ORIGIN,
+        project: PROJECT,
+        tokenStdin: true,
+      });
+      renewOnProof = true;
+      const refused = await failure(() =>
+        service.remoteConnect({
+          url: LAN_ORIGIN,
+          project: PROJECT,
+          tokenStdin: true,
+        }),
+      );
+      expect(refused.error.code).toBe("INPUT_CONFLICT");
+      expect(refused.error.message).toContain("renewed meanwhile");
+      expect(refused.error.message).toContain("Nothing was changed");
+      expect(refused.error.repair).toContain("still works");
+      expect(refused.error.repair).not.toContain("connect again");
+      expectNoToken(JSON.stringify(refused.error));
+      expect(JSON.stringify(refused.error)).not.toContain(renewed);
+      const store = credentialStore(openCloudFiles(r.sb.home), {
+        handles: handles ?? noHandles,
+      });
+      const saved = await resolveCredential(
+        store,
+        { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
+        r.clk.now(),
+      );
+      expect(saved.token).toBe(renewed);
+      if (handles) expect(storeValues.size).toBe(sizeAfterRenew.count);
+    } finally {
+      r.sb.close();
+    }
+  }, 10_000);
+
+test("connecting with a different token id still replaces an entry renewed during proof", async () => {
+  const renewedOld = tokenFor("0123456789abcdef", "R".repeat(43));
+  const replacement = tokenFor("fedcba9876543210", "N".repeat(43));
+  let incoming = TOKEN;
+  let renewOnProof = false;
+  const { rig: r, service } = rig({
+    readStdin: () => Promise.resolve(`${incoming}\n`),
+    fetch: async (url, init) => {
+      if (renewOnProof) {
+        renewOnProof = false;
+        const store = credentialStore(openCloudFiles(r.sb.home), {
+          handles: r.handles,
+        });
+        await store.save({
+          origin: LAN_ORIGIN,
+          identity: PROJECT_ID,
+          project: PROJECT,
+          localDevice: "dev-1",
+          device: "dev-1",
+          id: "0123456789abcdef",
+          token: renewedOld,
+        });
+      }
+      return readEmptyProject(url, init);
+    },
+  });
+  try {
+    await service.remoteConnect({
+      url: LAN_ORIGIN,
+      project: PROJECT,
+      tokenStdin: true,
+    });
+    incoming = replacement;
+    renewOnProof = true;
+    const connected = await service.remoteConnect({
+      url: LAN_ORIGIN,
+      project: PROJECT,
+      tokenStdin: true,
+    });
+    expect(connected.tokenId).toBe("fedcba9876543210");
+    const store = credentialStore(openCloudFiles(r.sb.home), {
+      handles: r.handles,
+    });
+    const saved = await resolveCredential(
+      store,
+      { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
+      r.clk.now(),
+    );
+    expect(saved.token).toBe(replacement);
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("reconnect with a handle store accepts a save of the same token during proof", async () => {
+  const storeValues = new Map<string, string>();
+  const handles: ForgeHandleStore = {
+    backend: "memory",
+    get: (name) => Promise.resolve(storeValues.get(name)),
+    set: (name, value) => {
+      storeValues.set(name, value);
+      return Promise.resolve(true);
+    },
+    delete: (name) => {
+      storeValues.delete(name);
+      return Promise.resolve(true);
+    },
+  };
+  let resaveOnProof = false;
+  let refAfterResave = "";
+  const { rig: r, service } = rig({
+    handles,
+    fetch: async (url, init) => {
+      if (resaveOnProof) {
+        resaveOnProof = false;
+        const store = credentialStore(openCloudFiles(r.sb.home), { handles });
+        await store.save({
+          origin: LAN_ORIGIN,
+          identity: PROJECT_ID,
+          project: PROJECT,
+          localDevice: "dev-1",
+          device: "dev-1",
+          id: "0123456789abcdef",
+          token: TOKEN,
+        });
+        refAfterResave =
+          store.lookup(
+            { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
+            -Infinity,
+          )?.token ?? "";
+      }
+      return readEmptyProject(url, init);
+    },
+  });
+  try {
+    await service.remoteConnect({
+      url: LAN_ORIGIN,
+      project: PROJECT,
+      tokenStdin: true,
+    });
+    const store = credentialStore(openCloudFiles(r.sb.home), { handles });
+    const refBefore = store.lookup(
+      { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
+      -Infinity,
+    )?.token;
+    const snapshot = readRemovableBinding(r.sb.root);
+    if (snapshot !== undefined)
+      removeBinding(r.sb.root, snapshot.bytes, snapshot.path);
+    resaveOnProof = true;
+    const connected = await service.remoteConnect({
+      url: LAN_ORIGIN,
+      project: PROJECT,
+      tokenStdin: true,
+    });
+    expect(refAfterResave).not.toBe(refBefore);
+    expect(connected.binding).toBe("created");
+    expect(existsSync(join(r.sb.root, LOCAL_BINDING_PATH))).toBe(true);
+    const saved = await resolveCredential(
+      store,
+      { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
+      r.clk.now(),
+    );
+    expect(saved.token).toBe(TOKEN);
+    expect(storeValues.size).toBe(1);
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("reconnect with a handle store refuses when the new handle cannot be resolved", async () => {
+  const storeValues = new Map<string, string>();
+  const handles: ForgeHandleStore = {
+    backend: "memory",
+    get: (name) => Promise.resolve(storeValues.get(name)),
+    set: (name, value) => {
+      storeValues.set(name, value);
+      return Promise.resolve(true);
+    },
+    delete: (name) => {
+      storeValues.delete(name);
+      return Promise.resolve(true);
+    },
+  };
+  let breakHandleOnProof = false;
+  const { rig: r, service } = rig({
+    handles,
+    fetch: async (url, init) => {
+      if (breakHandleOnProof) {
+        breakHandleOnProof = false;
+        const store = credentialStore(openCloudFiles(r.sb.home), { handles });
+        await store.save({
+          origin: LAN_ORIGIN,
+          identity: PROJECT_ID,
+          project: PROJECT,
+          localDevice: "dev-1",
+          device: "dev-1",
+          id: "0123456789abcdef",
+          token: TOKEN,
+        });
+        storeValues.clear();
+      }
+      return readEmptyProject(url, init);
+    },
+  });
+  try {
+    await service.remoteConnect({
+      url: LAN_ORIGIN,
+      project: PROJECT,
+      tokenStdin: true,
+    });
+    const snapshot = readRemovableBinding(r.sb.root);
+    if (snapshot !== undefined)
+      removeBinding(r.sb.root, snapshot.bytes, snapshot.path);
+    breakHandleOnProof = true;
+    const refused = await failure(() =>
+      service.remoteConnect({
+        url: LAN_ORIGIN,
+        project: PROJECT,
+        tokenStdin: true,
+      }),
+    );
+    expect(refused.error.code).toBe("INPUT_CONFLICT");
+    expect(refused.error.message).toContain("Nothing was changed");
+    expect(refused.error.repair).toContain("new token");
+    expect(refused.error.repair).toContain("home");
+    expect(existsSync(join(r.sb.root, LOCAL_BINDING_PATH))).toBe(false);
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+for (const mode of ["file", "handles"] as const)
+  test(`first connect refuses when another connect saves and renews the token during proof in ${mode}`, async () => {
+    const renewed = tokenFor("0123456789abcdef", "R".repeat(43));
+    const storeValues = new Map<string, string>();
+    const handles: ForgeHandleStore | undefined =
+      mode === "handles"
+        ? {
+            backend: "memory",
+            get: (name) => Promise.resolve(storeValues.get(name)),
+            set: (name, value) => {
+              storeValues.set(name, value);
+              return Promise.resolve(true);
+            },
+            delete: (name) => {
+              storeValues.delete(name);
+              return Promise.resolve(true);
+            },
+          }
+        : undefined;
+    const noHandles = {
+      kind: "unavailable" as const,
+      reason: "none",
+      remedy: "none",
+    };
+    let saveAndRenewOnProof = true;
+    const { rig: r, service } = rig({
+      handles: handles ?? noHandles,
+      fetch: async (url, init) => {
+        if (saveAndRenewOnProof) {
+          saveAndRenewOnProof = false;
+          const store = credentialStore(openCloudFiles(r.sb.home), {
+            handles: handles ?? noHandles,
+          });
+          await store.save({
+            origin: LAN_ORIGIN,
+            identity: PROJECT_ID,
+            project: PROJECT,
+            localDevice: "dev-1",
+            device: "dev-1",
+            id: "0123456789abcdef",
+            token: renewed,
+          });
+        }
+        return readEmptyProject(url, init);
+      },
+    });
+    try {
+      const refused = await failure(() =>
+        service.remoteConnect({
+          url: LAN_ORIGIN,
+          project: PROJECT,
+          tokenStdin: true,
+        }),
+      );
+      expect(refused.error.code).toBe("INPUT_CONFLICT");
+      expect(refused.error.message).toContain("renewed meanwhile");
+      expect(refused.error.message).toContain("Nothing was changed");
+      expect(refused.error.repair).toContain("still works");
+      expect(refused.error.repair).not.toContain("connect again");
+      expectNoToken(JSON.stringify(refused.error));
+      expect(JSON.stringify(refused.error)).not.toContain(renewed);
+      expect(existsSync(join(r.sb.root, LOCAL_BINDING_PATH))).toBe(false);
+      const store = credentialStore(openCloudFiles(r.sb.home), {
+        handles: handles ?? noHandles,
+      });
+      const saved = await resolveCredential(
+        store,
+        { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
+        r.clk.now(),
+      );
+      expect(saved.token).toBe(renewed);
+    } finally {
+      r.sb.close();
+    }
+  }, 10_000);
+
+for (const mode of ["file", "handles"] as const)
+  test(`tunnel reconnect refuses and stops the new tunnel when the earlier address renewed during proof in ${mode}`, async () => {
+    const renewed = tokenFor("0123456789abcdef", "R".repeat(43));
+    const storeValues = new Map<string, string>();
+    const handles: ForgeHandleStore | undefined =
+      mode === "handles"
+        ? {
+            backend: "memory",
+            get: (name) => Promise.resolve(storeValues.get(name)),
+            set: (name, value) => {
+              storeValues.set(name, value);
+              return Promise.resolve(true);
+            },
+            delete: (name) => {
+              storeValues.delete(name);
+              return Promise.resolve(true);
+            },
+          }
+        : undefined;
+    const noHandles = {
+      kind: "unavailable" as const,
+      reason: "none",
+      remedy: "none",
+    };
+    const proc = fakeProcess();
+    const probe = rig({ process: proc.port });
+    const r = probe.rig;
+    const handoff = fakeHandoff(r.sb, { alive: r.alive });
+    const ports = [18787, 18788];
+    let renewOnProof = false;
+    const service = createCloudLogin({
+      fetch: async (url, init) => {
+        if (renewOnProof) {
+          renewOnProof = false;
+          const store = credentialStore(openCloudFiles(r.sb.home), {
+            handles: handles ?? noHandles,
+          });
+          await store.save({
+            origin: "http://127.0.0.1:18787",
+            identity: PROJECT_ID,
+            project: PROJECT,
+            localDevice: "dev-1",
+            device: "dev-1",
+            id: "0123456789abcdef",
+            token: renewed,
+          });
+        }
+        return readEmptyProject(url, init);
+      },
+      root: r.sb.root,
+      home: r.sb.home,
+      deviceRoot: r.sb.deviceRoot,
+      handles: handles ?? noHandles,
+      env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1" },
+      signal: new AbortController().signal,
+      now: r.clk.now,
+      wait: (ms) => {
+        r.clk.advance(ms);
+        return Promise.resolve();
+      },
+      readStdin: () => Promise.resolve(`${TOKEN}\n`),
+      readTokenFile: () => TOKEN,
+      healthCheck: () => Promise.resolve(true),
+      pickPort: () => Promise.resolve(ports.shift() ?? 18788),
+      processAlive: (pid) => r.alive.has(pid),
+      processIdentity: () => ({
+        startedAt: FAKE_STARTED_AT,
+        command: FAKE_COMMAND,
+      }),
+      killProcess: (pid) => {
+        r.killed.push(pid);
+        r.alive.delete(pid);
+      },
+      process: proc.port,
+      handoff,
+    });
+    try {
+      const first = await service.remoteConnect({
+        url: "ssh://user@serve.example.test",
+        project: PROJECT,
+        tokenStdin: true,
+      });
+      expect(first.origin).toBe("http://127.0.0.1:18787");
+      renewOnProof = true;
+      const refused = await failure(() =>
+        service.remoteConnect({
+          url: "ssh://user@serve.example.test",
+          tokenStdin: true,
+        }),
+      );
+      expect(refused.error.code).toBe("INPUT_CONFLICT");
+      expect(refused.error.message).toContain("renewed meanwhile");
+      expect(refused.error.message).toContain("Nothing was changed");
+      expect(refused.error.repair).toContain("new token");
+      expect(refused.error.repair).toContain("home");
+      expectNoToken(JSON.stringify(refused.error));
+      expect(JSON.stringify(refused.error)).not.toContain(renewed);
+      expect(r.killed).toContain(SUPERVISOR_PID + 1);
+      const binding = JSON.parse(
+        readFileSync(r.sb.localBinding, "utf8"),
+      ) as Record<string, unknown>;
+      expect(binding.origin).toBe("http://127.0.0.1:18787");
+      const store = credentialStore(openCloudFiles(r.sb.home), {
+        handles: handles ?? noHandles,
+      });
+      const saved = await resolveCredential(
+        store,
+        {
+          origin: "http://127.0.0.1:18787",
+          identity: PROJECT_ID,
+          project: PROJECT,
+        },
+        r.clk.now(),
+      );
+      expect(saved.token).toBe(renewed);
+    } finally {
+      r.sb.close();
+    }
+  }, 10_000);

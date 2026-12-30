@@ -1,3 +1,6 @@
+import { enableTools, listenLimits } from "../../src/assembly/mesh-commands.ts";
+import { askTools, toolsPrefix } from "../../src/assembly/mesh-tool-request.ts";
+import type { DeviceConnection } from "../../src/assembly/artifact-transfer/connect.ts";
 import { checkCall, validateRules } from "../../src/assembly/tool-guard.ts";
 import starter from "../../templates/mesh-guard-git.json" with { type: "json" };
 import { expect, spyOn, test } from "bun:test";
@@ -82,7 +85,7 @@ test("mesh reads are CLI only and attended commands stay human only", () => {
   const previous = entries.filter(
     (entry) => !/^mesh\.(tools|guard)-/.test(entry.op),
   );
-  expect(entries.length - previous.length).toBe(5);
+  expect(entries.length - previous.length).toBe(7);
   expect(JSON.stringify(selectMcpTools(entries))).toBe(
     JSON.stringify(selectMcpTools(previous)),
   );
@@ -98,6 +101,8 @@ test("mesh reads are CLI only and attended commands stay human only", () => {
   expect(cli).toContain("`mesh.list`");
   expect(cli).toContain("CLI only");
   expect(cli).toContain("mesh.guard-check");
+  expect(cli).toContain("mesh.tools-call");
+  expect(cli).toContain("mesh.tools-list");
   expect(human).toContain("mesh.guard-set");
   expect(human).toContain("mesh.files");
   expect(human).toContain("mesh.trust");
@@ -278,22 +283,160 @@ test("tool settings record the supplied clock and fail closed on damage", () => 
 
 test("the Git starter requests approval only when loaded", () => {
   const rules = validateRules(starter);
+  const callFor = (command: string) => ({
+    server: "desktop-commander",
+    tool: "start_process",
+    arguments: { shell: "bash", command },
+    homeDir: "/home/owner",
+    forgeDir: "/home/owner/.forge",
+    platform: "linux",
+  });
   for (const command of [
     "git push --force",
     "git push -f",
     "git push --force-with-lease",
+    "git push --force-with-lease=refs/heads/main",
+    "git push --force-with-lease=refs/heads/main:0123",
+    'bash -c "git push --force-with-lease=refs/heads/main"',
     "git commit --no-verify",
     "git push --no-verify",
   ]) {
-    const call = {
-      server: "desktop-commander",
-      tool: "start_process",
-      arguments: { shell: "bash", command },
-      homeDir: "/home/owner",
-      forgeDir: "/home/owner/.forge",
-      platform: "linux",
-    };
+    const call = callFor(command);
     expect(checkCall(call).result).toBe("run");
     expect(checkCall(call, rules).result).toBe("require_approval");
   }
+  for (const command of [
+    "git push --force-if-includes",
+    "git push origin +HEAD:main",
+  ])
+    expect(checkCall(callFor(command), rules).result).toBe("run");
 }, 5000);
+
+test("tool request sizes include the prefix and lost results are never retried", async () => {
+  let calls = 0;
+  let id = "";
+  const connection: DeviceConnection = async (_, _signal, use) =>
+    use({
+      exchange(request) {
+        calls++;
+        const body = JSON.parse(
+          Buffer.from(request).subarray(toolsPrefix.length).toString(),
+        ) as { id: string };
+        id = body.id;
+        return Promise.reject(new Error("lost"));
+      },
+    });
+  const ask = (tool: string, value: string) =>
+    askTools(connection, "desk", tool, { value }, new AbortController().signal);
+  await expect(ask("bad\n", "")).rejects.toThrow("control");
+  await expect(ask("count", "\u00e9".repeat(131071))).rejects.toThrow(
+    "256 KiB",
+  );
+  expect(calls).toBe(0);
+  const error = await ask("count", "").catch((cause: unknown) => cause);
+  expect(error).toMatchObject({
+    error: {
+      retry: "never",
+      observed: { id },
+      message: expect.stringContaining("result unknown") as string,
+    },
+  });
+  expect(id).toHaveLength(36);
+  expect(calls).toBe(1);
+  expect(listenLimits.requests?.[toolsPrefix]).toEqual({
+    bytes: 262144,
+    exchangeMs: 60000,
+  });
+  expect(listenLimits.exchangeMs).toBe(30000);
+}, 5000);
+test("tool request depth and node limits are refused before sending", async () => {
+  let calls = 0;
+  const connection: DeviceConnection = async (_, _signal, use) => {
+    calls++;
+    return use({
+      exchange: () => Promise.reject(new Error("should not send")),
+    });
+  };
+  let deep: Record<string, unknown> = { leaf: true };
+  for (let i = 0; i < 64; i++) deep = { next: deep };
+  await expect(
+    askTools(connection, "desk", "count", deep, new AbortController().signal),
+  ).rejects.toMatchObject({
+    error: {
+      code: "LIMIT_EXCEEDED",
+      message: expect.stringContaining("maxDepth") as string,
+    },
+  });
+  await expect(
+    askTools(
+      connection,
+      "desk",
+      "count",
+      { data: Array(100000).fill(0) },
+      new AbortController().signal,
+    ),
+  ).rejects.toMatchObject({
+    error: {
+      code: "LIMIT_EXCEEDED",
+      message: expect.stringContaining("maxNodes") as string,
+    },
+  });
+  expect(calls).toBe(0);
+}, 5000);
+test("owner cancellation preserves the invocation id and never retries", async () => {
+  const stop = new AbortController();
+  const connection: DeviceConnection = async (_, _signal, use) =>
+    use({
+      exchange() {
+        stop.abort();
+        return Promise.reject(new Error("ended"));
+      },
+    });
+  const error = await askTools(
+    connection,
+    "desk",
+    "count",
+    {},
+    stop.signal,
+  ).catch((cause: unknown) => cause);
+  expect(error).toMatchObject({
+    error: {
+      code: "INVOCATION_CANCELLED",
+      retry: "never",
+      observed: { id: expect.any(String) as string },
+    },
+  });
+}, 5000);
+
+test("settings failures preserve the operating system cause after publication", () => {
+  const fleet = devices();
+  const { root } = fleet.device("desk");
+  const write = io.writePrivateTextAtomic;
+  const cause = Object.assign(new Error("sync failed"), { code: "EIO" });
+  const spy = spyOn(io, "writePrivateTextAtomic").mockImplementationOnce(
+    (...args) => {
+      write(...args);
+      throw cause;
+    },
+  );
+  try {
+    let failure: unknown;
+    try {
+      writeMeshTools(root, server, true);
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toMatchObject({
+      cause,
+      message: expect.stringContaining("EIO") as string,
+    });
+    expect(readMeshTools(root)?.enabled).toBe(true);
+    spy.mockImplementationOnce(() => {
+      throw cause;
+    });
+    expect(() => enableTools(root, server)).toThrow(/access may be on.*EIO/);
+  } finally {
+    spy.mockRestore();
+    fleet.remove();
+  }
+}, 15000);

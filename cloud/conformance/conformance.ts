@@ -139,11 +139,13 @@ async function issue(
   return reply.body.value!;
 }
 // Admin read: whether the project has a database yet. It never creates one.
+type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 async function initialized(
   project: string,
   checkHeaders: HeaderCheck = unchangedHeaders,
+  transport: FetchLike = fetch,
 ): Promise<boolean> {
-  const response = await fetch(`${base}/p/${project}/status`, {
+  const response = await transport(`${base}/p/${project}/status`, {
     headers: checkHeaders({ authorization: `Bearer ${adminToken}` }),
     signal: AbortSignal.timeout(20_000),
   });
@@ -194,9 +196,10 @@ async function adminCall(
   route: string,
   body?: string,
   token = adminToken,
+  transport: FetchLike = fetch,
 ): Promise<{ status: number; body: AdminBody }> {
   const started = Date.now();
-  const response = await fetch(`${base}/p/${project}/${route}`, {
+  const response = await transport(`${base}/p/${project}/${route}`, {
     method,
     headers: token === "" ? {} : { authorization: `Bearer ${token}` },
     ...(body === undefined ? {} : { body }),
@@ -694,6 +697,7 @@ async function walk(
   label: string,
   budget: number,
   each: (page: DumpPage, text: string) => Promise<void> | void,
+  transport: FetchLike = fetch,
 ): Promise<{ bytes: number[]; urls: number[] }> {
   const trip = { bytes: [] as number[], urls: [] as number[] };
   const seen = new Set<string>();
@@ -705,7 +709,7 @@ async function walk(
     const route = `dump?cursor=${encodeURIComponent(cursor)}`;
     trip.urls.push(Buffer.byteLength(`${base}/p/${project}/${route}`));
     const page = okValue<DumpPage>(
-      await adminCall(project, "GET", route),
+      await adminCall(project, "GET", route, undefined, adminToken, transport),
       `${label} export`,
     );
     const received = pageWire.get(page);
@@ -740,16 +744,23 @@ export async function roundTrip(
     seed?: StopDelta | (() => StopDelta | undefined) | false;
     target?: StopDelta | (() => StopDelta | undefined);
   },
+  transport: FetchLike = fetch,
 ) {
   const { digester, digestOf, expectedCuts } = await import("./budget.ts");
   let sourceRows: Tables | undefined;
   if (comparison && comparison.seed !== false) {
     assert.equal(expected, source, "stop comparison uses the original fixture");
     const proof = digester();
-    await walk(source, `${label} seed`, budget, (page) => {
-      for (const [table, rows] of Object.entries(page.tables))
-        proof.add(table, rows);
-    });
+    await walk(
+      source,
+      `${label} seed`,
+      budget,
+      (page) => {
+        for (const [table, rows] of Object.entries(page.tables))
+          proof.add(table, rows);
+      },
+      transport,
+    );
     const seed = stopPlan(
       comparison.fixture,
       typeof comparison.seed === "function"
@@ -764,41 +775,55 @@ export async function roundTrip(
     );
   }
   const sent = digester();
-  assert.equal(await initialized(target), false, `${label}: target is empty`);
-  const trip = await walk(source, label, budget, async (page, text) => {
-    each(page, text);
-    const reply = okValue<{
-      restored: Record<string, number>;
-      page: number;
-      done: boolean;
-    }>(
-      await adminCall(target, "POST", "restore", text),
-      `${label} restore of page ${page.page}`,
-    );
-    assert.equal(reply.page, page.page, `${label}: page acknowledgement`);
-    assert.equal(reply.done, page.last, `${label}: done only on the last page`);
-    assert.deepEqual(
-      reply.restored,
-      Object.fromEntries(
-        Object.entries(page.tables).map(([table, rows]) => [
-          table,
-          rows.length,
-        ]),
-      ),
-      `${label}: restored counts of page ${page.page}`,
-    );
-    assert.equal(
-      await initialized(target),
-      page.last,
-      `${label}: provisioned only after the last page`,
-    );
-    for (const [table, rows] of Object.entries(page.tables))
-      sent.add(table, rows);
-  });
+  assert.equal(
+    await initialized(target, unchangedHeaders, transport),
+    false,
+    `${label}: target is empty`,
+  );
+  const trip = await walk(
+    source,
+    label,
+    budget,
+    async (page, text) => {
+      each(page, text);
+      const reply = okValue<{
+        restored: Record<string, number>;
+        page: number;
+        done: boolean;
+      }>(
+        await adminCall(target, "POST", "restore", text, adminToken, transport),
+        `${label} restore of page ${page.page}`,
+      );
+      assert.equal(reply.page, page.page, `${label}: page acknowledgement`);
+      assert.equal(
+        reply.done,
+        page.last,
+        `${label}: done only on the last page`,
+      );
+      assert.deepEqual(
+        reply.restored,
+        Object.fromEntries(
+          Object.entries(page.tables).map(([table, rows]) => [
+            table,
+            rows.length,
+          ]),
+        ),
+        `${label}: restored counts of page ${page.page}`,
+      );
+      assert.equal(
+        await initialized(target, unchangedHeaders, transport),
+        page.last,
+        `${label}: provisioned only after the last page`,
+      );
+      for (const [table, rows] of Object.entries(page.tables))
+        sent.add(table, rows);
+    },
+    transport,
+  );
   // The grown journey already proved its seed; its independently timed fixture supplies cuts and stop identity.
   let targetStop;
   if (comparison?.seed === false) {
-    await walk(target, `${label} metadata`, budget, () => {});
+    await walk(target, `${label} metadata`, budget, () => {}, transport);
     targetStop = stopPlan(
       comparison.fixture,
       typeof comparison.target === "function"
@@ -807,10 +832,16 @@ export async function roundTrip(
     );
   }
   const back = digester(false, targetStop);
-  const read = await walk(target, `${label} readback`, budget, (page) => {
-    for (const [table, rows] of Object.entries(page.tables))
-      back.add(table, rows);
-  });
+  const read = await walk(
+    target,
+    `${label} readback`,
+    budget,
+    (page) => {
+      for (const [table, rows] of Object.entries(page.tables))
+        back.add(table, rows);
+    },
+    transport,
+  );
   const digests = sent.done();
   if (comparison?.seed === false) {
     assert.deepEqual(
@@ -862,10 +893,16 @@ export async function roundTrip(
   const image = digester();
   if (typeof expected === "string") {
     if (expected !== source)
-      await walk(expected, `${label} expected image`, budget, (page) => {
-        for (const [table, rows] of Object.entries(page.tables))
-          image.add(table, rows);
-      });
+      await walk(
+        expected,
+        `${label} expected image`,
+        budget,
+        (page) => {
+          for (const [table, rows] of Object.entries(page.tables))
+            image.add(table, rows);
+        },
+        transport,
+      );
   } else {
     const sequence = imageSequence();
     for await (const page of expected) {

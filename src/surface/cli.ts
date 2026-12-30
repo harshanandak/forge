@@ -5,7 +5,12 @@ import { inputError } from "../contract/input-error.ts";
 import { readGlobalFlags } from "../contract/command-line.ts";
 import { propertyFromFlag } from "../contract/naming.ts";
 import { pointerFragment } from "../contract/schema.ts";
-import { formerTarget, warnFormer, type SurfaceCatalog } from "./catalog.ts";
+import {
+  listedCatalog,
+  formerTarget,
+  warnFormer,
+  type SurfaceCatalog,
+} from "./catalog.ts";
 import {
   dispatch,
   notifyReportFailure,
@@ -235,9 +240,8 @@ export async function runCli(
           : JSON.parse(rawInput);
     }
     const describedOp = record(input)?.op;
-    const entries = catalog.list(
-      typeof describedOp === "string" ? describedOp : op,
-    );
+    const listedOp = typeof describedOp === "string" ? describedOp : op;
+    const entries = catalog.list(listedOp);
     const former = formerTarget(entries, op);
     if (former) op = cliOperation(former);
     const commands = entries.map((entry) => ({
@@ -316,33 +320,9 @@ export async function runCli(
       op === undefined ||
       entry?.declaration.effects.length === 0
     ) {
-      const source = catalog;
       // One read uses one discovery view for arguments, visibility and dispatch.
       // The next CLI call asks the host again, including after config or trust edits.
-      catalog = {
-        list: () => entries,
-        invoke: (request, signal, invokeOptions) =>
-          source.invoke(request, signal, invokeOptions),
-        ...(source.admit === undefined
-          ? {}
-          : {
-              admit: (
-                blockId: string,
-                op: string,
-                dryRun: boolean | undefined,
-                input: unknown,
-              ) => source.admit!(blockId, op, dryRun, input),
-            }),
-        ...(source.diagnose === undefined
-          ? {}
-          : { diagnose: (name: string) => source.diagnose!(name) }),
-        ...(source.disabledBlockHint === undefined
-          ? {}
-          : {
-              disabledBlockHint: (noun: string) =>
-                source.disabledBlockHint!(noun),
-            }),
-      };
+      catalog = listedCatalog(catalog, entries);
     }
     if (helpRequested || op === undefined) {
       const result = help({ ...catalog, list: () => commands }, options, op);
@@ -417,6 +397,7 @@ export async function runCli(
             op,
             {},
             dryRun === undefined ? options : { ...options, dryRun },
+            listedOp === op ? entries : undefined,
           );
       if (unknown)
         notifyReportFailure(
@@ -446,12 +427,22 @@ export async function runCli(
       }
       input = mapArguments(tokens, entry);
     }
-    const dispatched = await dispatch(catalog, target ?? op, input, {
-      ...options,
-      foreground: true,
-      cacheReplies: true,
-      ...(dryRun === undefined ? {} : { dryRun }),
-    });
+    const dispatchOp = target ?? op;
+    const dispatched = await dispatch(
+      catalog,
+      dispatchOp,
+      input,
+      {
+        ...options,
+        foreground: true,
+        cacheReplies: true,
+        ...(dryRun === undefined ? {} : { dryRun }),
+      },
+      listedOp === dispatchOp ||
+        entries.some((candidate) => candidate.op === dispatchOp)
+        ? entries
+        : undefined,
+    );
     const envelope = warnFormer(
       dispatched,
       former,

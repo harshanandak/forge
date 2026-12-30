@@ -38,7 +38,7 @@ interface Queue {
 }
 function setup() {
   const entry = loadEntry("memory");
-  const state = memoryState();
+  const state = memoryState(undefined, { caller: "human" });
   const services = { state, levels: state };
   const call = <T = unknown>(op: string, input: unknown) =>
     entry[op]!({ input, services }) as Promise<T>;
@@ -145,7 +145,10 @@ test("similar proposals are grouped and unrelated ones stand alone", async () =>
 test("every item carries what memory.accept needs and is valid input for it", async () => {
   const { call, queue } = setup();
   await propose(call, "Write the test first.", ["rule", "testing"]);
-  await propose(call, "Merge only when hosted CI is green.", ["decision"]);
+  await propose(call, "Merge only when hosted CI is green.", [
+    "rule",
+    "decision",
+  ]);
   const batch = await queue();
   const [item] = batch.groups[0]!.items;
   expect(item).toMatchObject({
@@ -462,7 +465,7 @@ test("an agent reads the queue through the runtime without approval", async () =
     await h.call(
       "memory.add",
       { level: "device", text: "Write the test first.", tags: ["rule"] },
-      { caller: "agent" },
+      { caller: "human" },
     ),
   );
   const queue = done(

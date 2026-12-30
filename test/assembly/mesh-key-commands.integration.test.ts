@@ -234,6 +234,9 @@ test("off distinguishes missing, damaged and irremovable settings", async () => 
   });
   expect(existsSync(file)).toBe(false);
   await Bun.write(file, "{");
+  expect(
+    (await desk.run("mesh", "key", "--name", "desk")).result,
+  ).toMatchObject({ tools: { enabled: "unknown" } });
   for (const args of [add, [...tools, "on"]])
     expect(await desk.run(...args)).toMatchObject({
       ok: false,
@@ -391,6 +394,9 @@ test.if(posix)(
     });
     await Bun.write(file, "{");
     expect(readMeshTools(desk.root)).toBeUndefined();
+    expect((await desk.run("mesh", "key")).result).toMatchObject({
+      tools: { enabled: "unknown" },
+    });
   },
 );
 

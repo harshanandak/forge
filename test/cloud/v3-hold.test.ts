@@ -406,7 +406,13 @@ async function serveHost(): Promise<HoldHost> {
         presented: undefined,
         ...extra,
       });
-      return answerOf(reply.body);
+      const text =
+        reply.stream === undefined
+          ? undefined
+          : await new Response(reply.stream).text();
+      return answerOf(
+        text === undefined ? reply.body : (JSON.parse(text) as unknown),
+      );
     } catch (error) {
       if (!(error instanceof ForgeFailure)) throw error;
       return { code: error.error.code, message: error.error.message };

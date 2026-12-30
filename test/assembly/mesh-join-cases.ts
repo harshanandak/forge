@@ -70,8 +70,8 @@ async function setup(lookup = options.lookup) {
   const invite = openInvite({
     ...config,
     acceptedRole: "worker",
-    pending(_peer, role) {
-      roles.push(role);
+    pending(peer) {
+      roles.push(peer.role);
     },
   });
   handler = invite.answer;

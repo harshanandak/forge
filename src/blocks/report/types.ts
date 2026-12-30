@@ -41,11 +41,13 @@ export interface ReportSharingHost {
   sharing(): Promise<unknown>;
 }
 
+export type DebugSaveOutcome = "saved" | "not-attempted" | "unknown";
+
 export interface ReportHost {
   readonly labels: readonly string[];
   readonly context: Readonly<Record<string, string>>;
   readonly project?: string;
-  saveDebug?(occurrence: PreparedOccurrence): boolean;
+  saveDebug?(occurrence: PreparedOccurrence): DebugSaveOutcome;
   observe?(fingerprint: string, kind: ReportKind): void;
   now(): number;
 }
