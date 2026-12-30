@@ -116,9 +116,6 @@ const third =
 const same = (ids: string) =>
   `Notes ${ids} cover the same topic. Pass coexistsWith to keep both, with a nonblank single-line reason.`;
 
-const noteIds = (message = ""): string[] =>
-  Array.from(message.matchAll(/note-\d+/g), ([id]) => id);
-
 const actor = { kind: "agent", id: "fixture" };
 function client(server: Server) {
   let sent = 0;
@@ -183,42 +180,65 @@ for (const [name, open] of [
     expect(await api.ids()).toEqual(["note-3", "note-2", "note-1"]);
   });
 
-  check("similar notes need every id and a one-line reason", async (api) => {
+  check("similar notes are saved and named in the answer", async (api) => {
     const checked = { checkVersion: 1, reason: "Both still apply." };
     await api.add({ text: older });
-    await api.refused({ text: later, checkVersion: 1 }, same("note-1"));
-    for (const reason of ["  ", "one\ntwo", "one\u2028two"])
+    for (const reason of ["", "  ", "one\ntwo", "one\u2028two"])
       await api.refused(
         { text: later, checkVersion: 1, coexistsWith: ["note-1"], reason },
         same("note-1"),
       );
+    await api.refused(
+      {
+        text: later,
+        ...checked,
+        coexistsWith: ["note-1", "note-9"],
+      },
+      "Notes note-9 in coexistsWith do not exist in this project. Nothing was saved.",
+    );
     const kept = await api.add({
       text: later,
       ...checked,
       coexistsWith: ["note-1"],
     });
-    expect(kept.body.result).toMatchObject({ id: "note-2" });
+    expect(kept.status).toBe(200);
+    expect(kept.body.result).toMatchObject({
+      id: "note-2",
+      similar: [
+        {
+          id: "note-1",
+          firstLine: {
+            kind: "untrusted",
+            source: "memory:note-1",
+            text: older,
+          },
+          scope: null,
+        },
+      ],
+    });
     for (const field of ["checkVersion", "coexistsWith", "reason"])
       expect(kept.body.result).not.toHaveProperty(field);
     const both = await api.add({ text: third, checkVersion: 1 });
-    const named = noteIds(both.body.error?.message);
+    expect(both.status).toBe(200);
+    expect(both.body.result).toMatchObject({ id: "note-3" });
+    const named = ((both.body.result?.similar ?? []) as { id: string }[]).map(
+      ({ id }) => id,
+    );
     expect(named.toSorted()).toEqual(["note-1", "note-2"]);
-    await api.refused(
-      { text: third, ...checked, coexistsWith: ["note-1"] },
-      same(named.join(", ")),
-    );
-    await api.refused(
-      { text: third, ...checked, coexistsWith: [...named, "note-9"] },
-      "Notes note-9 in coexistsWith do not exist in this project. Nothing was saved.",
-    );
+    const fourth = `${third} Extra.`;
     expect(
-      (await api.add({ text: third, ...checked, coexistsWith: named })).status,
+      (await api.add({ text: fourth, ...checked, coexistsWith: named })).status,
     ).toBe(200);
   });
 
   check("a caller without checkVersion can add a similar note", async (api) => {
-    await api.add({ text: older });
-    expect((await api.add({ text: later })).status).toBe(200);
+    expect((await api.add({ text: older, level: "project" })).status).toBe(200);
+    const reply = await api.add({ text: later, level: "project" });
+    expect(reply.status).toBe(200);
+    expect(reply.body.result).toMatchObject({
+      id: "note-2",
+      similar: [{ id: "note-1" }],
+    });
   });
 
   check("two adds at once leave one note", async (api) => {
@@ -236,8 +256,13 @@ for (const [name, open] of [
     expect(await api.add({ text: older }, retry)).toEqual(first);
     const refused = { requestId: "refused" };
     await api.refused(
-      { text: later, checkVersion: 1 },
-      same("note-1"),
+      {
+        text: later,
+        checkVersion: 1,
+        coexistsWith: ["note-9"],
+        reason: "Both still apply.",
+      },
+      "Notes note-9 in coexistsWith do not exist in this project. Nothing was saved.",
       refused,
     );
     const fixed = {
@@ -259,9 +284,18 @@ for (const [name, open] of [
     expect((await api.add({ text: older }, { requestId: "dry" })).status).toBe(
       200,
     );
-    await api.refused({ text: later, checkVersion: 1 }, same("note-1"), {
-      dryRun: true,
+    const plannedSimilar = await api.add(
+      { text: later, checkVersion: 1 },
+      {
+        dryRun: true,
+      },
+    );
+    expect(plannedSimilar.status).toBe(200);
+    expect(plannedSimilar.body.result).toMatchObject({
+      id: "note-2",
+      similar: [{ id: "note-1" }],
     });
+    expect(await api.ids()).toEqual(["note-1"]);
     const invalid = { requestId: "invalid" };
     await api.refused({ text: "" }, MEMORY_ADD_INVALID, {
       ...invalid,
@@ -298,15 +332,20 @@ for (const [name, open] of [
   check("the local check and the server name the same notes", async (api) => {
     const state = memoryState();
     const entry = loadEntry("memory");
-    const local = async (input: object) => {
-      const reply = (await entry["memory.add"]!({
+    const local = async (input: object) =>
+      (await entry["memory.add"]!({
         input: { level: "device", ...input },
         config: {},
         services: { state, levels: state },
-      })) as { status: string; id: string; similar?: { id: string }[] };
-      if (reply.status === "exists") return noteIds(reply.id);
-      return (reply.similar ?? []).flatMap(({ id }) => noteIds(id));
-    };
+      })) as {
+        status: string;
+        id: string;
+        similar?: {
+          id: string;
+          firstLine: { text: string };
+          scope: string | null;
+        }[];
+      };
     const near = `${older} It holds for each project and machine we own today, with no exception for anyone.`;
     const notes = [
       { text: older, tags: ["fact"] },
@@ -324,14 +363,40 @@ for (const [name, open] of [
     const found: string[][] = [];
     for (const { scope = "general", ...note } of notes) {
       const input = { ...note, scope };
-      const expected = await local(input);
-      const reply = await api.add({ ...input, checkVersion: 1 });
-      const ids = noteIds(reply.body.error?.message);
-      expect(ids).toEqual(expected);
+      const saved = await local(input);
+      const reply = await api.add(input);
+      if (reply.status === 400) {
+        const message = reply.body.error?.message ?? "";
+        expect(saved.status).toBe("exists");
+        expect(
+          `Note ${saved.id.replace(/^device\//, "")} says the same thing. Nothing was saved.`,
+        ).toBe(message);
+        found.push([]);
+        continue;
+      }
+      expect(reply.status).toBe(200);
+      expect(saved.status).toBe("added");
+      const similar = (reply.body.result?.similar ?? []) as {
+        id: string;
+        firstLine: { text: string };
+        scope: string | null;
+      }[];
+      const ids = similar.map(({ id }) => id);
+      expect(ids).toEqual(
+        (saved.similar ?? []).map(({ id }) => id.replace(/^device\//, "")),
+      );
+      expect(
+        similar.map(({ firstLine, scope }) => ({
+          text: firstLine.text,
+          scope,
+        })),
+      ).toEqual(
+        (saved.similar ?? []).map(({ firstLine, scope }) => ({
+          text: firstLine.text,
+          scope,
+        })),
+      );
       found.push(ids);
-      if (!ids.length) continue;
-      const reason = "Keep both.";
-      await api.add({ ...input, checkVersion: 1, coexistsWith: ids, reason });
     }
     expect(found.filter((ids) => ids.length > 1).length).toBeGreaterThan(1);
     expect(found.filter((ids) => ids.length === 0).length).toBeGreaterThan(1);

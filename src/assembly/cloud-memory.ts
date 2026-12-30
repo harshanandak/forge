@@ -306,7 +306,35 @@ export function memoryCall(
       if (declared === "memory.show")
         return { connected: true, status: "found", note: note(raw) };
       const added = note(raw);
-      return { connected: true, status: "added", id: added.id, note: added };
+      const similar =
+        raw.similar === undefined
+          ? undefined
+          : Array.isArray(raw.similar)
+            ? raw.similar.map((entry) => {
+                const item = entry as Json;
+                const id =
+                  typeof item.id === "string" ? own + item.id : item.id;
+                return {
+                  ...item,
+                  id,
+                  ...(typeof id === "string" && isObject(item.firstLine)
+                    ? {
+                        firstLine: {
+                          ...item.firstLine,
+                          source: `memory:${id}`,
+                        },
+                      }
+                    : {}),
+                };
+              })
+            : raw.similar;
+      return {
+        connected: true,
+        status: "added",
+        id: added.id,
+        note: added,
+        ...(similar === undefined ? {} : { similar }),
+      };
     },
     failed(error: unknown): unknown {
       if (
