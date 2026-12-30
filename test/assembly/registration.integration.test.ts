@@ -99,6 +99,7 @@ const registeredBlocks = [
   "work",
   "agent",
   "mesh",
+  "routing",
 ];
 
 for (const block of registeredBlocks) {
@@ -287,5 +288,17 @@ test("missing adapter schema refuses derived observations", () => {
     assert.throws(() => agentAdapterObservation("router"),
       (error) => error.error.code === "UNAVAILABLE");
   `,
+  ]);
+}, 15_000);
+
+test("missing routing refuses before reading applied policy", () => {
+  withoutBlock("routing", [
+    "--input-type=module",
+    "-e",
+    `
+    import assert from "node:assert/strict";
+    import { routingSource } from "./src/assembly/agent-config/commands.ts";
+    assert.throws(() => routingSource(".", ".", {}), error => error.error.code === "UNAVAILABLE");
+    `,
   ]);
 }, 15_000);

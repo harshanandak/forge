@@ -147,3 +147,11 @@ export const requireWorkState: () => typeof WorkState = registration(
   "forge/work",
   new URL("./blocks/work/state-host.ts", import.meta.url),
 );
+
+import type * as Routing from "./blocks/routing/host.ts";
+export const requireRouting: () => typeof Routing = registration(
+  "forge/routing",
+  new URL("./blocks/routing/host.ts", import.meta.url),
+);
+export type CheckedRouting = Routing.CheckedRouting;
+export type SnapshotParse = Routing.SnapshotParse;
