@@ -12,7 +12,16 @@ const stateUrl = new URL("../../../src/core/state/index.ts", import.meta.url)
 const { createSqliteStore } = await import(storeUrl);
 const { StateOwner } = await import(stateUrl);
 
-const opened = await createSqliteStore(directory).open({
+let running = false;
+let announced = false;
+const opened = await createSqliteStore(directory, {
+  step(name) {
+    if (!running || label !== "slow" || name !== "write-locked") return;
+    if (!announced) process.send("locked");
+    announced = true;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120);
+  },
+}).open({
   path: join(directory, "state.sqlite"),
   readOnly: false,
 });
@@ -25,6 +34,7 @@ try {
       else reject(new Error("unexpected start message"));
     });
   });
+  running = true;
   const owner = new StateOwner(opened.handle.value, { now: () => 1000 });
   const actor = { kind: "agent", id: label };
   for (let index = 0; index < 12; index++)

@@ -38,6 +38,8 @@ import {
 import { inspectRecoveryFile } from "./recovery.ts";
 import { probeFilesystem, type FilesystemProbe } from "./filesystem.ts";
 import {
+  announceWait,
+  waiting,
   ensureIgnoredDirectory,
   acquireFile,
   releaseFile,
@@ -146,13 +148,97 @@ function advanceStoreGeneration(raw: Binding): void {
   }
 }
 
+function requireBusy(error: unknown): void {
+  const sqlite = error as NodeJS.ErrnoException & { errcode?: number };
+  if (
+    sqlite.code !== "SQLITE_BUSY" &&
+    sqlite.errcode !== 5 &&
+    sqlite.errno !== 5
+  )
+    throw error;
+}
+
+function waitSignal(path: string): string {
+  const key = process.platform === "win32" ? path.toLowerCase() : path;
+  const hash = createHash("sha256").update(key).digest("hex");
+  return join(
+    storeTemp(),
+    `forge-${process.getuid?.() ?? "user"}-${hash}.waiting`,
+  );
+}
+
+function beginWrite(
+  raw: Binding,
+  signal: string | undefined,
+  timeout: number,
+): void {
+  const begin = () => {
+    try {
+      raw.exec("BEGIN IMMEDIATE");
+    } catch (error) {
+      requireBusy(error);
+      throw Object.assign(
+        new ForgeFailure({
+          code: "UNAVAILABLE",
+          retry: "safe",
+          message: "Store is busy and nothing was saved. Try again.",
+        }),
+        { errcode: 5 },
+      );
+    }
+  };
+  if (!timeout || !signal) return begin();
+  const deadline = performance.now() + timeout;
+  if (existsSync(signal) && waiting(signal)) {
+    const until = Math.min(deadline, performance.now() + 125);
+    const sleep = new Int32Array(new SharedArrayBuffer(4));
+    while (performance.now() < until && waiting(signal))
+      Atomics.wait(sleep, 0, 0, 2);
+  }
+  raw.exec("PRAGMA busy_timeout=0");
+  let acquired = false;
+  try {
+    try {
+      raw.exec("BEGIN IMMEDIATE");
+    } catch (error) {
+      requireBusy(error);
+      const withdraw = announceWait(signal);
+      try {
+        raw.exec(
+          `PRAGMA busy_timeout=${Math.max(0, Math.floor(deadline - performance.now()))}`,
+        );
+        begin();
+      } finally {
+        withdraw();
+      }
+    }
+    acquired = true;
+  } finally {
+    restoreTimeout(raw, timeout, acquired);
+  }
+}
+
+function restoreTimeout(
+  raw: Binding,
+  timeout: number,
+  acquired: boolean,
+): void {
+  try {
+    raw.exec(`PRAGMA busy_timeout=${timeout}`);
+  } catch (error) {
+    if (acquired) raw.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 function transactionWithGeneration<T>(
   raw: Binding,
   body: () => T,
   locked?: () => void,
   beforeCommit?: () => void,
+  begin = () => raw.exec("BEGIN IMMEDIATE"),
 ): T {
-  raw.exec("BEGIN IMMEDIATE");
+  begin();
   try {
     locked?.();
     const before = transactionState(raw);
@@ -1358,6 +1444,11 @@ export function createSqliteStore(
           `PRAGMA busy_timeout=${storeTimeout(options.busyTimeoutMs)}; PRAGMA foreign_keys=ON;`,
         );
         if (!options.readOnly) applyDurability(binding, path);
+        const signal =
+          options.readOnly || path === ":memory:"
+            ? undefined
+            : waitSignal(path);
+        let writeTimeout = storeTimeout(options.busyTimeoutMs);
         let db = binding;
         let restoring = false;
         let ownsFence = false;
@@ -1458,6 +1549,7 @@ export function createSqliteStore(
                 assertOpen();
                 exit?.verify?.();
               },
+              () => beginWrite(db, signal, writeTimeout),
             );
           } finally {
             active = false;
@@ -1605,7 +1697,7 @@ export function createSqliteStore(
               step("validated");
               candidate = connect(candidatePath, false);
               candidate.exec(
-                "PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON",
+                `PRAGMA busy_timeout=${writeTimeout}; PRAGMA foreign_keys=ON`,
               );
               applyDurability(candidate, candidatePath);
               prepareCandidate(wrap(candidate));
@@ -1686,7 +1778,9 @@ export function createSqliteStore(
                 step("renamed");
                 db = connect(path, false);
               }
-              db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
+              db.exec(
+                `PRAGMA busy_timeout=${writeTimeout}; PRAGMA foreign_keys=ON`,
+              );
               applyDurability(db, memory ? candidatePath : path);
               check(wrap(db));
               validate(wrap(db));
@@ -1726,7 +1820,9 @@ export function createSqliteStore(
                     }
                   }
                   db = connect(path, false);
-                  db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
+                  db.exec(
+                    `PRAGMA busy_timeout=${writeTimeout}; PRAGMA foreign_keys=ON`,
+                  );
                   applyDurability(db, path);
                   identity = statSync(path, { bigint: true });
                 }
@@ -1899,9 +1995,11 @@ export function createSqliteStore(
               throw new Error("Could not read the SQLite busy timeout");
             const connection = db;
             connection.exec("PRAGMA busy_timeout=0");
+            writeTimeout = 0;
             try {
               return withoutAuthorityBusyWait(body);
             } finally {
+              writeTimeout = timeout;
               connection.exec(`PRAGMA busy_timeout=${timeout}`);
             }
           },

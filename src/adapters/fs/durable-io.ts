@@ -1,3 +1,4 @@
+import { sameEntry } from "../../contract/file-identity.ts";
 import {
   type BigIntStats,
   type Dir,
@@ -250,15 +251,6 @@ function conflict(
   return new ForgeFailure(
     { code: "ACCOUNT_INTEGRITY", message, retry: "never" },
     reason,
-  );
-}
-
-function sameEntry(found: BigIntStats | undefined, held: BigIntStats) {
-  return (
-    found !== undefined &&
-    found.ino !== 0n &&
-    found.ino === held.ino &&
-    found.dev === held.dev
   );
 }
 
