@@ -1,9 +1,11 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { canonicalJson, isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase, SqlValue } from "../../src/ports/store.ts";
-import { HOSTED_ROUTING_KIND } from "./v3-reseal.ts";
+import {
+  HOSTED_ROUTING_KIND,
+  HOSTED_ROUTING_TABLE,
+} from "./hosted-routing-schema.ts";
 import { openBody, sealBody } from "./v3-rows.ts";
-import { HOSTED_ROUTING_TABLE } from "./v3-store.ts";
 
 const SCHEMA = `(id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision>0), body BLOB NOT NULL) WITHOUT ROWID`;
 
