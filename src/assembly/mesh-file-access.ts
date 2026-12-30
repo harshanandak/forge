@@ -121,6 +121,9 @@ export function meshFiles(
   copy = false,
   lifetime?: AbortSignal,
   writes?: Set<Promise<unknown>>,
+  operations?: Parameters<typeof io.writeVerified>[7] & {
+    report?(message: string): void;
+  },
 ): (peer: Peer, signal: AbortSignal) => Access {
   return (peer, signal) => {
     function access<T>(
@@ -170,6 +173,11 @@ export function meshFiles(
           }),
         );
       } catch (error) {
+        if (error instanceof io.FileCleanupError) {
+          if (operations?.report) operations.report(error.message);
+          else process.stderr.write(error.message + "\n");
+          deny("failed");
+        }
         if (signal.aborted || lifetime?.aborted) deny("cancelled");
         const code =
           error instanceof Error && "code" in error ? error.code : undefined;
@@ -239,6 +247,7 @@ export function meshFiles(
             check,
             acl,
             lifetime ? AbortSignal.any([signal, lifetime]) : signal,
+            operations,
           ),
         ),
     };

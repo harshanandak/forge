@@ -561,3 +561,81 @@ linux(
   },
   5000,
 );
+
+const supported = test.skipIf(!["win32", "linux"].includes(process.platform));
+for (const code of ["EEXIST", "ENOENT"]) {
+  supported(
+    `source ${code} stays private`,
+    async () => {
+      const { open, path } = setup();
+      function* source() {
+        yield data;
+        throw Object.assign(new Error(path), { code });
+      }
+      await expect(
+        open(true).create(path, source(), 5, hash),
+      ).rejects.toMatchObject({
+        code: "failed",
+        message: "File access refused.",
+      });
+    },
+    15000,
+  );
+}
+for (const [code, reason] of [
+  ["ENOSPC", "no-space"],
+  ["EEXIST", "exists"],
+  ["EACCES", "permission"],
+] as const) {
+  supported(
+    `local ${code} returns ${reason}`,
+    async () => {
+      const { root, peer, path } = setup();
+      const files = meshFiles(root, true, undefined, undefined, {
+        write() {
+          throw Object.assign(new Error(path), { code });
+        },
+      })(peer, new AbortController().signal);
+      await expect(files.create(path, [data], 5, hash)).rejects.toMatchObject({
+        code: reason,
+        message: "File access refused.",
+      });
+    },
+    15000,
+  );
+}
+supported(
+  "listener shutdown reports failed removal after cancellation",
+  async () => {
+    const { root, peer, path } = setup();
+    const lifetime = new AbortController();
+    const writes = new Set<Promise<unknown>>();
+    const reports: string[] = [];
+    const ready = Promise.withResolvers<void>();
+    const files = meshFiles(root, true, lifetime.signal, writes, {
+      remove() {
+        throw Object.assign(new Error(path), { code: "EACCES" });
+      },
+      report(message) {
+        reports.push(message);
+      },
+    })(peer, new AbortController().signal);
+    async function* source() {
+      ready.resolve();
+      await new Promise<never>(() => {});
+      yield data;
+    }
+    const result = files
+      .create(path, source(), 5, hash)
+      .catch((error: unknown) => error);
+    await ready.promise;
+    lifetime.abort();
+    await Promise.allSettled(writes);
+    expect(await result).toMatchObject({
+      code: "failed",
+      message: "File access refused.",
+    });
+    expect(reports).toEqual(["Device file cleanup failed."]);
+  },
+  15000,
+);

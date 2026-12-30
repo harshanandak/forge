@@ -1081,6 +1081,23 @@ async function* interruptible(
   }
 }
 
+export class FileCleanupError extends Error {}
+
+async function* sourceChunks(
+  source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
+  signal?: AbortSignal,
+) {
+  try {
+    const chunks =
+      signal && Symbol.asyncIterator in source
+        ? interruptible(source, signal)
+        : source;
+    for await (const chunk of chunks) yield chunk;
+  } catch {
+    throw new Error("File source failed.");
+  }
+}
+
 export async function writeVerified(
   target: string,
   source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
@@ -1093,6 +1110,10 @@ export async function writeVerified(
     holdDirectory?(path: string): () => void;
   },
   signal?: AbortSignal,
+  operations?: {
+    remove?: typeof removeSameEntry;
+    write?: (fd: number, chunk: Uint8Array) => number;
+  },
 ): Promise<void> {
   const parent = dirname(target);
   const info = statSync(parent);
@@ -1127,15 +1148,12 @@ export async function writeVerified(
     if (windows) guard!.file(temp);
     const hash = createHash("sha256");
     let total = 0;
-    const chunks =
-      signal && Symbol.asyncIterator in source
-        ? interruptible(source, signal)
-        : source;
-    for await (const chunk of chunks) {
+    const write = operations?.write ?? writeSync;
+    for await (const chunk of sourceChunks(source, signal)) {
       check();
       total += chunk.length;
       if (total > bytes) throw changed;
-      if (writeSync(fd, chunk) !== chunk.length)
+      if (write(fd, chunk) !== chunk.length)
         throw new Error("Incomplete write.");
       hash.update(chunk);
     }
@@ -1146,13 +1164,21 @@ export async function writeVerified(
     if (!sameEntry(inspect(temp), held) || held.nlink !== 1n) throw refused;
     publishExclusive(temp, target);
   } finally {
+    cleanup();
+  }
+  function cleanup() {
     try {
-      if (fd !== undefined && removeSameEntry(temp, linuxDeviceFs.fstat(fd)))
-        syncParentDirectory(target);
-    } finally {
-      if (fd !== undefined) closeSync(fd);
-      release?.();
-      if (folder && sameEntry(inspect(stage), folder)) rmdirSync(stage);
+      const remove = operations?.remove ?? removeSameEntry;
+      try {
+        if (fd !== undefined && remove(temp, linuxDeviceFs.fstat(fd)))
+          syncParentDirectory(target);
+      } finally {
+        if (fd !== undefined) closeSync(fd);
+        release?.();
+        if (folder && sameEntry(inspect(stage), folder)) rmdirSync(stage);
+      }
+    } catch {
+      throw new FileCleanupError("Device file cleanup failed.");
     }
   }
 }

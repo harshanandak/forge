@@ -186,6 +186,7 @@ supported(
     } finally {
       await server.close();
     }
+    expect(stages()).toEqual([]);
     for (const write of writes)
       expect(await write.result).toMatchObject({ code: "cancelled" });
     expect(stages()).toEqual([]);
