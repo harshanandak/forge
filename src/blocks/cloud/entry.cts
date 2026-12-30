@@ -7,6 +7,7 @@ interface CloudCall {
       login(input: unknown): Promise<unknown>;
       logout(input: unknown): Promise<unknown>;
       remoteConnect(input: unknown): Promise<unknown>;
+      remoteEdits(input: unknown): Promise<unknown>;
       remoteStatus(input: unknown): Promise<unknown>;
       remoteDisconnect(input: unknown): Promise<unknown>;
       remoteAdmin(
@@ -24,6 +25,8 @@ module.exports = {
   "cloud.logout": (call: CloudCall) => call.services.cloud.logout(call.input),
   "cloud.remote-connect": (call: CloudCall) =>
     call.services.cloud.remoteConnect(call.input),
+  "cloud.remote-edits": (call: CloudCall) =>
+    call.services.cloud.remoteEdits(call.input),
   "cloud.remote-status": (call: CloudCall) =>
     Object.keys(call.input ?? {}).length
       ? call.services.cloud.remoteAdmin("status", call.input)

@@ -229,7 +229,7 @@ test.each([
   30_000,
 );
 
-test("only status, dump, restore, hold, provision and revoke are discoverable from cloud on a device-only host", async () => {
+test("only edits, status, dump, restore, hold, provision and revoke are discoverable from cloud on a device-only host", async () => {
   const { createAssembly } = await import("#built-assembly");
   const root = mkdtempSync(join(tmpdir(), "forge-device-hold-"));
   const assembly = await createAssembly({
@@ -241,6 +241,7 @@ test("only status, dump, restore, hold, provision and revoke are discoverable fr
     const operations = assembly.catalog.list().map(({ op }) => op);
     expect(operations.filter((op) => op.startsWith("cloud."))).toEqual([
       "cloud.remote-dump",
+      "cloud.remote-edits",
       "cloud.remote-hold",
       "cloud.remote-provision",
       "cloud.remote-restore",
@@ -252,7 +253,9 @@ test("only status, dump, restore, hold, provision and revoke are discoverable fr
       tools
         .listTools()
         .filter(({ name }) =>
-          /remote[-_](dump|restore|hold|provision|revoke|status)/.test(name),
+          /remote[-_](dump|edits|restore|hold|provision|revoke|status)/.test(
+            name,
+          ),
         ),
     ).toEqual([]);
     for (const op of [

@@ -965,6 +965,11 @@ export function createAssemblyProviders(
             }).remoteMigrate(input);
           });
         },
+        remoteEdits(input) {
+          if (!options.deviceRoot)
+            refuse("UNAVAILABLE", "Offline edits require a device folder");
+          return adminClient(true).then((client) => client.remoteEdits(input));
+        },
         remoteStatus(input) {
           active(scope);
           if (options.deviceRoot === undefined)

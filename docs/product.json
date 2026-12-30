@@ -819,6 +819,12 @@
         },
         {
           "blockId": "forge/cloud",
+          "declaredOp": "cloud.remote-edits",
+          "cli": "forge remote edits",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/cloud",
           "declaredOp": "cloud.remote-status",
           "cli": "forge remote status",
           "mcp": { "exposure": "human-only" }

@@ -41,6 +41,11 @@
         }
       ]
     },
+    "cloud.remote-edits": {
+      "title": "Inspect offline edits on this device",
+      "summary": "List edits for this Home, or all Homes when disconnected. Use --all for older connections. Review the reference before --discard. Sending requires offlineEdits set to on in the private cloud/settings.json file.",
+      "examples": [{ "command": "forge remote edits" }]
+    },
     "cloud.remote-status": {
       "title": "Show the remote serve connection",
       "summary": "With an origin and admin credential, read the project state from the server. Without arguments, show the connection saved on this device without contacting the server; run forge issue list to check it. Never prints the token and writes nothing.",

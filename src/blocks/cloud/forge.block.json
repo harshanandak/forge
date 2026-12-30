@@ -47,6 +47,17 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "cloud.remote-edits": {
+      "cli": "remote.edits",
+      "input": "schemas/edits-input.json",
+      "output": "schemas/edits-output.json",
+      "context": "device",
+      "timeoutMs": 60000,
+      "effects": ["files:read", "files:write", "external:network"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "cloud.remote-status": {
       "cli": "remote.status",
       "args": ["url"],

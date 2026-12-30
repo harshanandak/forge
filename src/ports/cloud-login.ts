@@ -86,6 +86,7 @@ export interface CloudLogin {
   login(input: unknown): Promise<CloudLoginResult>;
   logout(input: unknown): Promise<CloudLogoutResult>;
   remoteConnect(input: unknown): Promise<RemoteConnectResult>;
+  remoteEdits(input: unknown): Promise<unknown>;
   remoteStatus(input: unknown): Promise<RemoteStatusResult>;
   remoteDisconnect(input: unknown): Promise<RemoteDisconnectResult>;
   remoteMigrate(

@@ -1,3 +1,6 @@
+import { resolve } from "node:path";
+import { openDeviceRecordStore } from "../adapters/store-sqlite/index.ts";
+import { deviceStoreSecurity } from "./state.ts";
 import type { Actor, Session } from "../generated/types.ts";
 import type { SqlRow } from "../ports/store.ts";
 import { checkCapacity, openOutbox } from "./outbox-store.ts";
@@ -81,6 +84,25 @@ function decode(row: SqlRow): Entry {
     ...(JSON.parse(String(row.status)) as Status),
     ref: `Q${Number(row.id)}`,
   };
+}
+
+export async function inspectCommands(root: string): Promise<Entry[]> {
+  const opened = await openDeviceRecordStore(
+    resolve(root, "command-outbox.sqlite"),
+    true,
+    () => deviceStoreSecurity(true),
+    true,
+  );
+  if (!opened) return [];
+  if (!opened.ok) throw new Error("Command outbox unavailable");
+  try {
+    const db = opened.handle.value;
+    if (Number(db.get("PRAGMA user_version")?.user_version) !== 1)
+      throw new Error("Unsupported command outbox schema");
+    return db.all("SELECT * FROM commands ORDER BY id").map(decode);
+  } finally {
+    await opened.handle.close();
+  }
 }
 
 class Refusal extends Error {}

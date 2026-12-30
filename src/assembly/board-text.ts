@@ -25,6 +25,12 @@ export const boardText: Renderer = (entry, input, result) => {
     entry.declaredOp === "mesh.status"
   )
     return overviewLines(result);
+  if (
+    entry.builtin &&
+    entry.blockId === "forge/cloud" &&
+    entry.declaredOp === "cloud.remote-edits"
+  )
+    return (result as { lines: string[] }).lines;
   if (!entry.builtin || entry.declaredOp !== "issue.board") return;
   if (entry.blockId !== "forge/work") return;
   const { items, cursor } = result as { items: Row[]; cursor?: string };
