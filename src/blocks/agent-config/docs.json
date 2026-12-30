@@ -30,7 +30,7 @@
     },
     "setup.pull": {
       "title": "Pull agent configuration from its git upstream",
-      "summary": "Use --preview to inspect upstream settings without changing this folder or device trust. Use --apply to preview, fast-forward, trust and apply after one typed confirmation. Plain pull updates the folder only. Refuses a dirty working tree and diverged history."
+      "summary": "Use --preview to inspect changes without modifying the folder or trust, --from <device> to fetch from a paired device (preview by default), or --apply for one confirmed fast-forward, trust and apply. Plain pull updates the folder only. Refuses dirty trees and diverged history."
     },
     "setup.push": {
       "title": "Push agent configuration to its git upstream",

@@ -1,7 +1,9 @@
+import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as io from "../../adapters/fs/durable-io.ts";
 import { nodeConfigFiles } from "../../adapters/fs/index.ts";
+import * as ops from "../../adapters/store-sqlite/file-ops.ts";
 import * as sec from "../../blocks/agent-config/secrets.ts";
 import { PIN_PATH, scanFileBytes } from "../../blocks/agent-config/source.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
@@ -11,10 +13,21 @@ import { digest, refuse } from "../../core/trust/index.ts";
 import { MESSAGE_BYTES } from "../artifact-transfer/format.ts";
 import { readLiveMeshNodeConfig } from "../mesh-config.ts";
 import type { MeshAnswer } from "../mesh-exchange.ts";
-import { COMMIT_SHA, gitRunner, type GitRunner } from "./git-sync.ts";
+import {
+  COMMIT_SHA,
+  currentBranchUpstream,
+  gitRunner,
+  upstreamKey,
+  type GitRunner,
+} from "./git-sync.ts";
+import { upstreamRecord } from "./trust-store.ts";
 
 export const settingsPrefix = "forge.mesh-settings/1 ";
 export const SETTINGS_BUNDLE_BYTES: number = 8 * 1024 * 1024;
+export const SETTINGS_PULL_DIR = "agent-config-pull";
+export const SETTINGS_PULL_REF_PREFIX = "refs/forge-settings-pull/";
+const PULL_ENTRY = /^pull-([1-9]\d*)-[0-9a-f]{16}$/;
+const PULL_REF = /^refs\/forge-settings-pull\/([1-9]\d*)-[0-9a-f]{16}$/;
 export const SHA256_RE: RegExp = /^sha256:[0-9a-f]{64}$/;
 const BRANCH_RE = /^refs\/heads\/[^\0\r\n ]+$/;
 export const SETTINGS_ERRORS: Record<string, string> = {
@@ -608,6 +621,16 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
   };
 }
 
+export interface DeviceUpstream {
+  target: string | null;
+  remote: string | null;
+  branch: string;
+  accept: (c: string) => Promise<void>;
+  acceptLocked: (c: string) => void;
+  ref?: string;
+  same?: true;
+  cleanup?: () => Promise<void>;
+}
 type R = {
   error?: string;
   files?: string[];
@@ -634,6 +657,31 @@ const ok = (r: {
 }) => r.exitCode === 0 && !r.timedOut && !r.truncated;
 const bad = (m: string): never => refuse("VERIFY_FAILED", m);
 const str = (v: unknown) => (typeof v === "string" ? v : "");
+export const dead = (n: string, re: RegExp): boolean => {
+  const pid = Number(re.exec(n)?.[1]);
+  if (!Number.isSafeInteger(pid) || pid < 1 || pid > 0x7fffffff) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return io.errorCode(e) === "ESRCH";
+  }
+};
+export const rmEmpty = (p: string): void => {
+  try {
+    ops.removeEmptyDirectory(p);
+  } catch {
+    return;
+  }
+};
+const cleanDeadDirs = (parent: string, re: RegExp, dropEmpty = false) => {
+  if (!ops.pathIsDirectory(parent)) return;
+  for (const n of ops.directoryEntries(parent)) {
+    const t = join(parent, n);
+    if (dead(n, re) && ops.pathIsDirectory(t)) io.removePrivateTreeNow(t);
+  }
+  if (dropEmpty) rmEmpty(parent);
+};
 const F_OPTS = [
   ...HARDENED,
   "-c",
@@ -768,5 +816,98 @@ export async function fetchSettingsBundle(
     if (body.length !== sz || digest(body) !== d)
       bad("Bundle digest does not match.");
     return { kind: "bundle", commit: c, branch: b, digest: d, body };
+  }
+}
+
+export async function fetchFromDevice(
+  git: GitRunner,
+  root: string,
+  deviceRoot: string,
+  before: string,
+  localBranch: string,
+  from: string,
+  signal?: AbortSignal,
+): Promise<DeviceUpstream> {
+  const run = (s: string, a: string[], o: string[] = []) =>
+    git.run(s, [...o, ...a]);
+  const parent = join(deviceRoot, SETTINGS_PULL_DIR);
+  cleanDeadDirs(parent, PULL_ENTRY, true);
+  const refs = await run("for-each-ref", [
+    "for-each-ref",
+    "--format=%(refname)",
+    SETTINGS_PULL_REF_PREFIX,
+  ]);
+  if (ok(refs))
+    for (const ref of refs.stdout.split(/\r?\n/))
+      if (dead(ref, PULL_REF))
+        await run("update-ref", ["update-ref", "-d", ref]);
+  const up = await currentBranchUpstream(git);
+  const remote =
+    up.remote && up.branch?.startsWith("refs/heads/") ? up.remote : null;
+  const branch = remote ? up.branch! : `refs/heads/${localBranch}`;
+  const { previous, accept, acceptLocked } = upstreamRecord(
+    deviceRoot,
+    upstreamKey(root, remote, branch),
+  );
+  const checkAnc = async (t: string) => {
+    if (
+      previous &&
+      !ok(await run("merge-base", ["merge-base", "--is-ancestor", previous, t]))
+    )
+      refuse(
+        "INPUT_CONFLICT",
+        `Device history no longer proves ancestry from ${previous}. Inspect the history with git log and verify it with the owner.`,
+      );
+  };
+  const cancel = signal ?? new AbortController().signal;
+  const { connectTrusted } = await import("../mesh-commands.ts");
+  const got = await connectTrusted(deviceRoot)(from, cancel, (ch) =>
+    fetchSettingsBundle((q, s) => ch.exchange(q, s), before, cancel),
+  );
+  if (got.branch !== branch)
+    bad(`Expected branch ${branch} from ${from}, got ${got.branch}.`);
+  if (got.kind === "same") {
+    if (got.commit !== before)
+      bad("Device reported a different commit as unchanged.");
+    await checkAnc(before);
+    return { target: before, remote, branch, accept, acceptLocked, same: true };
+  }
+  const id = `${process.pid}-${randomBytes(8).toString("hex")}`;
+  const [runDir, tempRef] = [
+    join(parent, `pull-${id}`),
+    `${SETTINGS_PULL_REF_PREFIX}${id}`,
+  ];
+  const file = join(runDir, "b");
+  let added = false;
+  const cleanup = async () => {
+    if (added) {
+      added = false;
+      await gitRunner(root, 10_000, undefined, true)
+        .run("update-ref", [...HARDENED, "update-ref", "-d", tempRef])
+        .catch(() => undefined);
+    }
+    io.removePrivateTreeNow(runDir);
+    rmEmpty(parent);
+  };
+  try {
+    ops.ensurePrivateDirectory(parent);
+    io.createPrivateDirectory(runDir);
+    nodeConfigFiles(runDir, { strict: true }).write("b", got.body, undefined);
+    await importBundle(run, from, branch, got.commit, file, tempRef, () => {
+      added = true;
+    });
+    await checkAnc(got.commit);
+    return {
+      target: got.commit,
+      remote,
+      branch,
+      accept,
+      acceptLocked,
+      ref: tempRef,
+      cleanup,
+    };
+  } catch (e) {
+    await cleanup();
+    throw e;
   }
 }

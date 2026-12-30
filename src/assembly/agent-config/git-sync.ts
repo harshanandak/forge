@@ -386,10 +386,7 @@ export async function runMutation(
   throw await interruptedHead(probe, mutation, mutation.delivery?.started);
 }
 
-export async function commitSha(
-  git: GitRunner,
-  ref: "HEAD" | "@{upstream}" | "FETCH_HEAD" = "HEAD",
-): Promise<string> {
+export async function commitSha(git: GitRunner, ref = "HEAD"): Promise<string> {
   const step = `rev-parse ${ref}`;
   const result = await git.run(step, ["rev-parse", ref]);
   mustSucceed(step, result);
@@ -590,6 +587,37 @@ async function branchSetting(git: GitRunner, args: string[]) {
   return value;
 }
 
+export function upstreamKey(
+  root: string,
+  remote: string | null,
+  branch: string,
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify([upstreamRoot(root), remote, branch]))
+    .digest("hex");
+}
+
+export async function currentBranchUpstream(git: GitRunner): Promise<{
+  remote: string | undefined;
+  branch: string | undefined;
+  tracking: string | undefined;
+}> {
+  const step = "for-each-ref";
+  const refs = await git.run(step, [
+    step,
+    "--format=%(HEAD)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)",
+    "refs/heads",
+  ]);
+  mustSucceed(step, refs);
+  if (refs.truncated || refs.stdout.includes("\uFFFD")) stepFailure(step, refs);
+  const current =
+    refs.stdout
+      .split(/\r?\n/)
+      .find((line) => line.startsWith("*\0"))
+      ?.split("\0") ?? [];
+  return { remote: current[1], branch: current[2], tracking: current[3] };
+}
+
 export async function fetchUpstream(
   git: GitRunner,
   root: string,
@@ -604,21 +632,9 @@ export async function fetchUpstream(
 }> {
   const pushing = mode === "push";
   const preview = mode === "preview";
-  const step = "for-each-ref";
-  const refs = await git.run(step, [
-    step,
-    "--format=%(HEAD)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)",
-    "refs/heads",
-  ]);
-  mustSucceed(step, refs);
-  if (refs.truncated || refs.stdout.includes("\uFFFD")) stepFailure(step, refs);
-  const current =
-    refs.stdout
-      .split(/\r?\n/)
-      .find((line) => line.startsWith("*\0"))
-      ?.split("\0") ?? [];
-  let [, remote, branch] = current;
-  const tracking = current[3];
+  const up = await currentBranchUpstream(git);
+  let { remote, branch } = up;
+  const { tracking } = up;
   if (pushing && !remote && (await provenUnborn(git))) {
     const ref = await branchSetting(git, ["symbolic-ref", "HEAD"]);
     if (!ref.startsWith("refs/heads/"))
@@ -641,10 +657,10 @@ export async function fetchUpstream(
       "Configuration repository has no upstream branch configured.",
       { repair: "Set one with git branch --set-upstream-to <branch>." },
     );
-  const key = createHash("sha256")
-    .update(JSON.stringify([upstreamRoot(root), remote, branch]))
-    .digest("hex");
-  const { previous, accept, acceptLocked } = upstreamRecord(deviceRoot, key);
+  const { previous, accept, acceptLocked } = upstreamRecord(
+    deviceRoot,
+    upstreamKey(root, remote, branch),
+  );
   if (pushing && !previous) {
     const listing = await git.run("ls-remote", [
       "ls-remote",
