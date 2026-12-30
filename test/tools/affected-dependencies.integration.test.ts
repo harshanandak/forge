@@ -679,3 +679,39 @@ test("indirect module loader use forces full source selection", async () => {
     });
   }
 }, 10_000);
+
+test("a registered block selects callers even without a type import", async () => {
+  const registration = await Bun.file(
+    "test/structure/fixtures/registration.txt",
+  ).text();
+  const snapshot = tree({
+    "src/registration.ts": registration.replace(
+      '"./blocks/check/host.ts", import.meta.url',
+      '"./blocks/example/host.ts", import.meta.url',
+    ),
+    "src/contract/failure.ts": "",
+    "src/blocks/check/host.ts": "",
+    "src/blocks/example/host.ts": "",
+    "test/caller.test.ts": 'import "../src/registration.ts";',
+  });
+  const graph = await inventoryDependencies(snapshot, snapshot);
+  expect(graph.uncertainties).toEqual([]);
+  expect(graph.consumersOf(["src/blocks/example/host.ts"]).consumers).toContain(
+    "test/caller.test.ts",
+  );
+}, 5000);
+
+test("an additional registration loader keeps affected selection uncertain", async () => {
+  const registration = await Bun.file(
+    "test/structure/fixtures/registration.txt",
+  ).text();
+  const snapshot = tree({
+    "src/registration.ts": registration + "load(other);",
+    "src/contract/failure.ts": "",
+    "src/blocks/check/host.ts": "",
+  });
+  const graph = await inventoryDependencies(snapshot, snapshot);
+  expect(graph.uncertainties.map(({ reason }) => reason)).toContain(
+    "unsupported-loader",
+  );
+}, 5000);

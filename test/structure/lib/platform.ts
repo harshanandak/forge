@@ -1,3 +1,8 @@
+import { posix } from "node:path";
+import {
+  registrationEntries,
+  registrationPath,
+} from "../../../tools/ci/registration.ts";
 import { builtinModules } from "node:module";
 import * as ts from "typescript/unstable/ast";
 import { member, parseFiles } from "./syntax.ts";
@@ -241,6 +246,8 @@ export async function findPlatformViolations(
   files: readonly SourceFile[],
 ): Promise<Violation[]> {
   const violations: Violation[] = [];
+  const registration = files.find((file) => file.path === registrationPath);
+  const entries = registration && registrationEntries(registration.text);
   await parseFiles(
     files.filter((f) => isPureFile(f.path)),
     async (file, source, project) => {
@@ -264,6 +271,19 @@ export async function findPlatformViolations(
               "dynamic import or require with a computed specifier cannot be checked; name the module literally",
             );
           else {
+            const target = posix
+              .join(posix.dirname(file.path), ref.text.split(/[?#]/)[0]!)
+              .replace(/\.js$/, ".ts");
+            if (
+              target === registrationPath ||
+              target + ".ts" === registrationPath
+            ) {
+              for (const entry of entries ?? ["unverified loader"])
+                report(
+                  node,
+                  "block registration loads " + entry + " through node:module",
+                );
+            }
             const why =
               /^(?:node:)?crypto(?:\/|$)/.test(ref.text) && !pureCrypto(node)
                 ? "only named pure crypto operations are allowed"

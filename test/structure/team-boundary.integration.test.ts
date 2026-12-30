@@ -612,3 +612,59 @@ test("public sources compile in a copy with team removed and emit no team files"
     else removeQuietly(scratch);
   }
 }, 30_000);
+
+const registrationPath = "src/registration.ts";
+const registrationSource = readRepoFiles([
+  "test/structure/fixtures/registration.txt",
+])[0]!.text;
+const entry = '"./blocks/check/host.ts", import.meta.url';
+const host = { path: "src/blocks/check/host.ts", text: "" };
+function registered(text: string) {
+  return boundary([{ path: registrationPath, text }, host]);
+}
+
+test("the inventoried block loader accepts existing literal entries", () => {
+  expect(registered(registrationSource)).toEqual([]);
+}, 5000);
+
+for (const [name, text] of Object.entries({
+  computed: registrationSource.replace(entry, "path, import.meta.url"),
+  base: registrationSource.replace(entry, '"./blocks/check/host.ts", base'),
+  traversal: registrationSource.replace(
+    entry,
+    '"./blocks/check/../check/host.ts", import.meta.url',
+  ),
+  missing: registrationSource.replace(
+    entry,
+    '"./blocks/check/missing.ts", import.meta.url',
+  ),
+  factory: registrationSource + "const other = createRequire(import.meta.url);",
+  loader: registrationSource + "load(path);",
+  redirect: registrationSource.replace("load(resolved)", "load(path)"),
+  team: registrationSource.replace(
+    entry,
+    '"../team/private.ts", import.meta.url',
+  ),
+})) {
+  test(
+    "registration refuses " + name,
+    () => {
+      expect(
+        registered(text).some(({ message }) =>
+          message.includes("registration"),
+        ),
+      ).toBe(true);
+    },
+    5000,
+  );
+}
+
+test("a registered entry cannot import removable team code", () => {
+  const files = [
+    { path: registrationPath, text: registrationSource },
+    { ...host, text: 'import "../../../team/private.ts";' },
+  ];
+  expect(boundary(files).map((violation) => violation.file)).toEqual([
+    host.path,
+  ]);
+}, 5000);

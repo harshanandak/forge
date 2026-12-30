@@ -1,3 +1,7 @@
+import {
+  registrationEntries,
+  registrationPath,
+} from "../../../tools/ci/registration.ts";
 import { builtinModules, isBuiltin } from "node:module";
 import { posix } from "node:path";
 import { FILESYSTEM_OWNERS } from "./filesystem-owners.ts";
@@ -91,7 +95,9 @@ export function importsOf(
   onNonliteral?: (loader?: "getBuiltinModule") => void,
 ): string[] {
   if (!CODE_FILE.test(file.path)) return [];
-  const found = new Set<string>();
+  const found = new Set<string>(
+    file.path === registrationPath ? registrationEntries(file.text) : undefined,
+  );
   // Keep type-only dependencies visible in JavaScript-named inputs too.
   const loader = /\.[jt]sx$/.test(file.path) ? "tsx" : "ts";
   const source = file.text.replace(/^\uFEFF/, "").replace(/^#![^\r\n]*/, "");
@@ -364,7 +370,16 @@ export function findDependencyViolations(
       }
     }
     if (publicCode) {
-      if (
+      if (file.path === registrationPath) {
+        const entries = registrationEntries(file.text);
+        if (!entries)
+          reportTeam("Uninventoried registration loader or block entry");
+        for (const entry of entries ?? []) {
+          const target = posix.join(posix.dirname(file.path), entry);
+          if (!files.some((candidate) => candidate.path === target))
+            reportTeam("Missing registration target " + target);
+        }
+      } else if (
         !(file.path in TEAM_LOADING_SITES) &&
         /\bcreateRequire\b/.test(maskSource(file.text, true))
       )
@@ -741,6 +756,11 @@ export function blockImports(edges: ReadonlyMap<string, Edge[]>) {
   for (const [file, refs] of edges) {
     if (!guarded.test(file)) continue;
     function follow(target: string, seen: Set<string>): void {
+      if (
+        /^src\/(core|surface)\//.test(file) &&
+        /^src\/registration(?:\.[jt]s)?$/.test(target)
+      )
+        throw new Error(file + " cannot import registration");
       const block = /^(?:src\/)?blocks\/([^/]+)(?:\/|$)/.exec(target)?.[1];
       if (
         block &&

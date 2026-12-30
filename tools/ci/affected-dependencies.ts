@@ -1,3 +1,4 @@
+import { registrationEntries, registrationPath } from "./registration.ts";
 import { isBuiltin } from "node:module";
 import { posix, resolve } from "node:path";
 import * as ts from "typescript/unstable/ast";
@@ -846,6 +847,9 @@ async function scanTree(
       const configurations = [
         ...new Set([nearest, ...compilerConfigs.values()]),
       ];
+      const registered =
+        importer === registrationPath &&
+        registrationEntries(files.get(absolute)!);
       scanDependencies(
         source,
         importer,
@@ -872,7 +876,9 @@ async function scanTree(
           else if (paths.has(path)) edge(path, importer);
           else report(importer, "unresolved-asset");
         },
-        () => report(importer, "unsupported-loader"),
+        () => {
+          if (!registered) report(importer, "unsupported-loader");
+        },
       );
     }
   } finally {
