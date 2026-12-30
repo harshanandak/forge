@@ -247,26 +247,3 @@ export function exportV3Stream(
   };
   return { manifest, pin, pages, rootHash };
 }
-
-export function exportV3(
-  db: SqlDatabase,
-  seal: Seal,
-  source: string,
-  admit: AdmitLeaseRequest,
-  transcriptPages = TRANSCRIPT_PAGES,
-  bucketFillBytes = BUCKET_FILL_BYTES,
-  backing?: PortableBackingPages,
-  projectIdentity?: string,
-) {
-  const { manifest, pin, pages, rootHash } = exportV3Stream(
-    db,
-    seal,
-    source,
-    admit,
-    transcriptPages,
-    bucketFillBytes,
-    backing,
-    projectIdentity,
-  );
-  return { manifest, pin, pages: [...pages], rootHash };
-}

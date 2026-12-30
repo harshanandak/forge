@@ -251,6 +251,11 @@ function hostFetch(
             }
           : {}),
       });
+      if (reply.stream !== undefined)
+        return new Response(reply.stream, {
+          status: reply.status,
+          ...(reply.headers === undefined ? {} : { headers: reply.headers }),
+        });
       return Response.json(reply.body, { status: reply.status });
     } catch (error) {
       return failureBody(error);

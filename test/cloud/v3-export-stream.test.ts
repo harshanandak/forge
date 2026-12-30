@@ -12,13 +12,15 @@ import {
   pack,
   roster,
 } from "../../cloud/src/v3-checkpoint.ts";
-import { exportV3 } from "../../cloud/src/v3-export.ts";
 import {
+  EXPORT_JSON_CONTENT_TYPE,
   EXPORT_STREAM_CONTENT_TYPE,
   EXPORT_STREAM_FORMAT,
   type ExportFrame,
+  createExportJsonStream,
   createExportNdjsonStream,
 } from "../../cloud/src/v3-export-stream.ts";
+import { exportV3 } from "./v3-export-helper.ts";
 import { restoreV3Page } from "../../cloud/src/v3-restore.ts";
 import { sealOf, signRoot } from "../../cloud/src/v3-seal.ts";
 import {
@@ -462,6 +464,79 @@ test("serve POST /export with Accept application/x-ndjson streams a >4 MiB proje
     targetDb.close();
   }
 }, 120_000);
+
+test("JSON export streams identical bytes with one page read ahead and stops on midway write", async () => {
+  const db = makeDatabase();
+  const host = createV3Host();
+  try {
+    const { seal } = await seed(host, db, "B".repeat(43));
+    const { rootHash: _rootHash, ...expectedValue } = exportV3(
+      db,
+      seal,
+      PROJECT,
+      Project.admitLeaseRequest,
+    );
+    const expectedJson = JSON.stringify({ ok: true, value: expectedValue });
+    const get = db.get.bind(db);
+    let reads = 0;
+    db.get = (sql, params) => {
+      if (
+        sql.includes(PAGES) &&
+        !/AS bytes/i.test(sql) &&
+        /\bbody\b/.test(sql) &&
+        /WHERE id=\?/i.test(sql)
+      )
+        reads++;
+      return get(sql, params);
+    };
+    const open = () =>
+      createExportJsonStream(
+        db,
+        seal,
+        PROJECT,
+        Project.admitLeaseRequest,
+      ).getReader();
+    const reader = open();
+    expect(reads).toBeGreaterThan(0);
+    reads = 0;
+    const decoder = new TextDecoder();
+    const chunks: string[] = [];
+    chunks.push(decoder.decode((await reader.read()).value));
+    expect(reads).toBe(0);
+    for (let i = 0; i < expectedValue.pages.length; i += 1) {
+      chunks.push(decoder.decode((await reader.read()).value));
+      expect(reads).toBe(i + 1);
+    }
+    chunks.push(decoder.decode((await reader.read()).value));
+    expect((await reader.read()).done).toBe(true);
+    expect(chunks.join("")).toBe(expectedJson);
+
+    const cancel = open();
+    reads = 0;
+    await cancel.read();
+    await cancel.read();
+    await cancel.cancel();
+    expect((await cancel.read()).done).toBe(true);
+    expect(reads).toBe(1);
+
+    const changed = open();
+    const partial: string[] = [];
+    partial.push(decoder.decode((await changed.read()).value));
+    partial.push(decoder.decode((await changed.read()).value));
+    write(db, seal);
+    await expect(changed.read()).rejects.toMatchObject({
+      error: { code: "INPUT_CONFLICT" },
+    });
+    expect(() => {
+      JSON.parse(partial.join(""));
+    }).toThrow();
+    expect(partial.join("").endsWith("]}}")).toBe(false);
+    expect(EXPORT_JSON_CONTENT_TYPE).toBe("application/json; charset=utf-8");
+  } finally {
+    await host.close();
+    db.close();
+  }
+}, 60_000);
 
 test("serve POST /export without stream header preserves existing JSON export contract", async () => {
   const db = makeDatabase();

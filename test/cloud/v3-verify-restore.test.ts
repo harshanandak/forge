@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { Project } from "../../cloud/src/project.ts";
 import { writableStore } from "../../cloud/src/store.ts";
-import { exportV3 } from "../../cloud/src/v3-export.ts";
+import { exportV3 } from "./v3-export-helper.ts";
 import type { Portable6 } from "../../cloud/src/v3-portable.ts";
 import { isAdminRoute, routeOf } from "../../cloud/src/worker.ts";
 import { ADMIN_ROUTES } from "../../src/serve/router.ts";
