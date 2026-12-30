@@ -1247,7 +1247,7 @@ test("export and restore keep proposed and rejected state and never accept a new
       restoreInput,
     ),
   ).toMatchObject({
-    added: 5,
+    added: 6,
     conflicts: [],
     notice: "4 owner-tagged notes restored as evidence.",
   });
@@ -1274,6 +1274,15 @@ test("export and restore keep proposed and rejected state and never accept a new
     text: { text: "accepted text" },
   });
   expect(restoredEdited.note.proposal).toBeUndefined();
+  expect(await into.call("memory.show", { id: "device/note-6" })).toMatchObject(
+    {
+      note: {
+        status: "proposed",
+        text: { text: "pending edit text" },
+        links: [edited.id],
+      },
+    },
+  );
   // Rejection history survives; so does a pending revision on a note that is not owner-tagged.
   expect(await into.call("memory.show", { id: history.id })).toMatchObject({
     note: {

@@ -5157,6 +5157,14 @@ module.exports = {
               },
             }),
       });
+      const counter = readCounter(state, NOTE_COUNTER);
+      let nextNumber = Math.max(counter.last, highest);
+      const editsKey = `${restoreKey}/waiting-edits`;
+      const priorEdits = continuation ? state.get(editsKey) : undefined;
+      type WaitingEdit = { number: number; proposal: RestoredProposal };
+      const edits: WaitingEdit[] = priorEdits
+        ? [...(priorEdits.value as WaitingEdit[])]
+        : [];
       let restoredEvidence = 0;
       for (const { key, note, source, number, replacements } of adding) {
         const sourceId = `${source}/note-${number}`;
@@ -5190,7 +5198,17 @@ module.exports = {
             "RESTORE_TEXT_TOO_LONG",
             `${qualified(note.id)} has text longer than the ${MAX_TEXT_CHARS} character restore limit; nothing was restored. Shorten it in the export and retry.`,
           );
-        if (ownerTagged && status === "proposed") restoredEvidence += 1;
+        if (ownerTagged && status === "proposed") {
+          restoredEvidence += 1;
+          if (note.proposal) {
+            if (overLimit(note.proposal.text.text))
+              fail(
+                "RESTORE_TEXT_TOO_LONG",
+                `The waiting edit for ${qualified(note.id)} exceeds the restore limit.`,
+              );
+            edits.push({ number, proposal: note.proposal });
+          }
+        }
         const replaces: string[] = [];
         const pendingLinks: string[] = [];
         for (const replaced of replacements) {
@@ -5344,12 +5362,45 @@ module.exports = {
             });
         }
       }
-      const added = adding.length;
-      const counter = readCounter(state, NOTE_COUNTER);
+      if (input.truncated !== true) {
+        for (const { number, proposal } of edits) {
+          const editNumber = ++nextNumber;
+          const edit = restoredProposal(proposal, editNumber);
+          entries.push({
+            key: noteKey(editNumber),
+            expectRevision: 0,
+            value: {
+              text: edit.text,
+              createdAt: edit.at,
+              changedAt: edit.at,
+              textAt: edit.at,
+              status: "proposed",
+              ...(edit.scope === undefined ? {} : { scope: edit.scope }),
+              ...(edit.validTo == null ? {} : { validTo: edit.validTo }),
+              ...(edit.kind === undefined ? {} : { kind: edit.kind }),
+              ...(edit.date === undefined ? {} : { date: edit.date }),
+              ...(edit.rawTrail === undefined
+                ? {}
+                : { rawTrail: edit.rawTrail }),
+              tags: edit.tags,
+              links: [...new Set([idIn(target, number), ...edit.links])],
+              previous: [],
+            } satisfies NoteValue,
+          });
+        }
+      }
+      if (priorEdits || (input.truncated && edits.length)) {
+        entries.push({
+          key: editsKey,
+          value: input.truncated ? edits : [],
+          expectRevision: priorEdits?.revision ?? 0,
+        });
+      }
+      const added = adding.length + (input.truncated ? 0 : edits.length);
       if (added > 0 || counter.last < highest)
         entries.push({
           key: NOTE_COUNTER,
-          value: { last: Math.max(counter.last, highest) },
+          value: { last: nextNumber },
           expectRevision: counter.revision,
         });
       if (entries.length > 0) state.putMany(entries, { readSet: read });

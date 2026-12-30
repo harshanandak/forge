@@ -388,3 +388,118 @@ for (const legacy of [false, true]) {
     },
   );
 }
+
+for (const tag of ["preference", "rule"])
+  test(
+    `restore keeps waiting ${tag} edits separately`,
+    { timeout },
+    async () => {
+      const a = fixture(sourceId);
+      await a.add("orchard", "project");
+      const page = await a.exported();
+      const notes = page.notes.map((note) => ({
+        ...note,
+        tags: [tag],
+        proposal: {
+          text: { kind: "untrusted", text: "meadow" },
+          tags: ["rule", "pending"],
+          links: [],
+          at: "2026-01-01T00:00:00Z",
+        },
+      }));
+      const b = fixture(targetId);
+      expect(
+        await b.call("memory.restore", {
+          ...page,
+          notes,
+          approval: ownerApproval,
+        }),
+      ).toMatchObject({ added: 2, conflicts: [] });
+      expect(await b.show(1)).toMatchObject({
+        note: { text: { text: "orchard" } },
+      });
+      expect(await b.show(2)).toMatchObject({
+        note: {
+          text: { text: "meadow" },
+          tags: ["pending"],
+          links: [id],
+          status: "proposed",
+        },
+      });
+    },
+  );
+
+test(
+  "a waiting edit leaves the next restore page's note number free",
+  { timeout },
+  async () => {
+    const a = fixture(sourceId);
+    await a.add("orchard", "project");
+    await a.add("river", "project");
+    const page = await a.exported();
+    const b = fixture(targetId);
+    const first = (await b.call("memory.restore", {
+      ...page,
+      truncated: true,
+      notes: [
+        {
+          ...page.notes[0],
+          tags: ["rule"],
+          proposal: {
+            text: { kind: "untrusted", text: "meadow" },
+            tags: [],
+            links: [],
+            at: "2026-01-01T00:00:00Z",
+          },
+        },
+      ],
+      approval: ownerApproval,
+    })) as { restoreId: string };
+    expect(
+      await b.call("memory.restore", {
+        ...page,
+        restoreId: first.restoreId,
+        notes: page.notes.slice(1),
+        approval: ownerApproval,
+      }),
+    ).toMatchObject({ added: 2, conflicts: [] });
+    expect(await b.show(2)).toMatchObject({
+      note: { text: { text: "river" } },
+    });
+    expect(await b.show(3)).toMatchObject({
+      note: { text: { text: "meadow" }, links: [id], status: "proposed" },
+    });
+  },
+);
+
+for (const status of ["rejected", "withdrawn", "proposed"])
+  test(
+    `old ${status} preferences remain readable without approval after restore and later writes`,
+    { timeout },
+    async () => {
+      const a = fixture(sourceId);
+      await a.add("orchard", "project");
+      Object.assign(a.project.get("note/000000001")!.value as object, {
+        tags: ["preference"],
+        status,
+      });
+      expect(await a.show(1)).toMatchObject({ note: { status } });
+      const b = fixture(targetId);
+      expect(
+        await b.call("memory.restore", {
+          ...(await a.exported()),
+          approval: ownerApproval,
+        }),
+      ).toMatchObject({ added: 1, conflicts: [] });
+      expect(await b.show(1)).toMatchObject({
+        note: {
+          status: status === "withdrawn" ? "withdrawn" : "proposed",
+          text: { text: "orchard" },
+        },
+      });
+      await b.add("river", "project");
+      expect(await b.show(2)).toMatchObject({
+        note: { text: { text: "river" } },
+      });
+    },
+  );
