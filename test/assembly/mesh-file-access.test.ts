@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { setupAccess } from "./mesh-file-access.fixture.ts";
 import { expect, test, afterEach } from "bun:test";
 import { createHash } from "node:crypto";
@@ -771,3 +772,67 @@ for (const stage of [
     3000,
   );
 }
+const copyGuard = { directory() {}, file() {}, holdDirectory: () => () => {} };
+for (const [name, value] of [
+  ["null", null],
+  ["null without signal", null],
+  ["string", "hello"],
+  ["array", [...data]],
+  ["promise", Promise.resolve(data)],
+  ["throwing return", null],
+  ["failed write", data],
+] as const) {
+  supported(
+    `copy refuses ${name} without waiting for source cleanup`,
+    async () => {
+      const { path, dir } = setup();
+      let closed = 0;
+      const source: AsyncIterable<Uint8Array> = {
+        [Symbol.asyncIterator]: () => ({
+          next: () =>
+            Promise.resolve({ done: false, value: value as Uint8Array }),
+          return() {
+            closed++;
+            if (name === "throwing return") throw new Error(path);
+            return new Promise<never>(() => {});
+          },
+        }),
+      };
+      const signal = name.endsWith("without signal")
+        ? undefined
+        : new AbortController().signal;
+      await expect(
+        writeVerified(path, source, 5, hash, () => {}, copyGuard, signal, {
+          write: () => 0,
+        }),
+      ).rejects.toThrow(
+        name === "failed write" ? "Incomplete write." : "File source failed.",
+      );
+      expect(closed).toBe(1);
+      expect(readdirSync(dir)).toEqual([]);
+    },
+    3000,
+  );
+}
+supported(
+  "copies synchronous and asynchronous bytes from another realm",
+  async () => {
+    const { path } = setup();
+    const bytes = runInNewContext(
+      "new Uint8Array([104,101,108,108,111])",
+    ) as Uint8Array;
+    for (const source of [
+      [bytes],
+      {
+        async *[Symbol.asyncIterator]() {
+          yield await Promise.resolve(bytes);
+        },
+      },
+    ]) {
+      await writeVerified(path, source, 5, hash, () => {}, copyGuard);
+      expect(readFileSync(path)).toEqual(data);
+      rmSync(path);
+    }
+  },
+  3000,
+);
