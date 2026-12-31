@@ -184,23 +184,30 @@ export interface DeviceFileChecks {
 export function homeMachineFile(
   deviceRoot: string,
   security: DeviceFileChecks | undefined,
-  processStartTime: (pid: number) => string | undefined,
 ): {
   read(): string | undefined;
   write(text: string): void;
-  lock: DeviceFiles["lock"];
+  lockPath(): string;
 } {
-  const files = createDeviceFiles(
-    { deviceRoot },
-    security,
-    "device-access",
-    processStartTime,
-  );
+  const files = createDeviceFiles({ deviceRoot }, security, "device-access");
   const file = "home.json";
   return {
     read: () => files.read(file),
     write: (text) => files.write(file, text),
-    lock: () => files.lock(),
+    lockPath() {
+      const name = "home.lock.sqlite";
+      const path = join(deviceRoot, "device-access", name);
+      if (files.read(name) === undefined) {
+        files.scratch().remove();
+        try {
+          createPrivateEmptyFile(path);
+        } catch (error) {
+          if (code(error) !== "EEXIST") refuse();
+        }
+        if (files.read(name) === undefined) refuse();
+      }
+      return path;
+    },
   };
 }
 export function createDeviceFiles(

@@ -1,7 +1,8 @@
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import { homeMachineFile } from "../../adapters/fs/device-identity.ts";
-import { processStartTime } from "../../adapters/process/index.ts";
+import { acquireSqliteLock } from "../../adapters/store-sqlite/index.ts";
+import { isBusy } from "../../serve/wal.ts";
 import { windowsPrivateFiles } from "../../adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../../adapters/store-sqlite/private-files.ts";
 import { clockSkewMs } from "../../contract/home-start.ts";
@@ -91,21 +92,25 @@ export async function homeMachine(
     process.platform === "win32"
       ? privateFileGuard(windowsPrivateFiles(), { requireOwner: true })
       : undefined,
-    processStartTime,
   );
-  async function locked<T>(run: () => T) {
+  async function locked<T>(run: () => T, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const path = files.lockPath();
     for (let attempt = 0; ; attempt++) {
       let lock;
       try {
-        lock = files.lock();
+        signal?.throwIfAborted();
+        lock = await acquireSqliteLock(path, "exclusive");
       } catch (error) {
-        if (
-          !(error instanceof ForgeFailure) ||
-          error.error.code !== "INPUT_CONFLICT" ||
-          attempt >= 200
-        )
-          throw error;
-        await wait(25);
+        if (!isBusy(error)) throw error;
+        if (attempt >= 200)
+          throw new ForgeFailure({
+            code: "INPUT_CONFLICT",
+            message:
+              "Another Forge command is using the Home machine record. Try again.",
+            retry: "safe",
+          });
+        await wait(25, undefined, { signal });
         continue;
       }
       try {
@@ -158,8 +163,9 @@ export async function homeMachine(
             "This Home approval was already used. Request a new approval.",
           );
         spent[approved.nonce] = until;
+        signal?.throwIfAborted();
         files.write(encode({ ...current, pin, spent }));
         return current.pin ? undefined : pin.ownerHash;
-      }),
+      }, signal),
   };
 }

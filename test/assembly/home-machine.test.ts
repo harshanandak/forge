@@ -1,5 +1,12 @@
+import { acquireSqliteLock } from "../../src/adapters/store-sqlite/index.ts";
 import { test, expect, setDefaultTimeout, afterEach } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  readFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { homeMachine } from "../../src/assembly/serve/home-machine.ts";
@@ -87,3 +94,93 @@ test("a damaged machine record is never replaced", async () => {
     expect(readFileSync(file, "utf8")).toBe(text);
   }
 });
+
+function contender(root: string, crash = false) {
+  return Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      `
+    import { homeMachine } from "./src/assembly/serve/home-machine.ts";
+    const machine = await homeMachine(process.env.FORGE_DEVICE_ROOT, ${JSON.stringify(target)}, () => {
+      if (${crash}) process.exit(73);
+      return Date.now();
+    });
+    console.log("ready");
+    await Bun.stdin.text();
+    try {
+      await machine.commit(${JSON.stringify(pin)});
+    } catch (error) {
+      if (!error.message.includes("already used")) throw error;
+      process.exit(42);
+    }
+  `,
+    ],
+    {
+      env: {
+        ...process.env,
+        HOME: root,
+        FORGE_HOME: root,
+        FORGE_DEVICE_ROOT: root,
+      },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "inherit",
+    },
+  );
+}
+test("a hard exit during commit and an abandoned legacy lock folder allow reopening", async () => {
+  const { root, file } = setup();
+  const first = await homeMachine(root, target);
+  const child = contender(root, true);
+  await child.stdin.end();
+  expect(await child.exited).toBe(73);
+  mkdirSync(join(root, "device-access", "lock"), { recursive: true });
+  writeFileSync(join(root, "device-access", "lock", "abandoned"), "");
+  expect((await homeMachine(root, target)).deviceKeyId).toBe(first.deviceKeyId);
+  expect(readFileSync(file, "utf8")).not.toContain(pin.nonce);
+}, 30000);
+test("two processes committing one nonce together have exactly one winner", async () => {
+  const { root } = setup();
+  await homeMachine(root, target);
+  const children = [contender(root), contender(root)];
+  try {
+    await Promise.all(
+      children.map(async (child) => {
+        const reader = child.stdout.getReader();
+        const ready = await reader.read();
+        reader.releaseLock();
+        expect(new TextDecoder().decode(ready.value).trim()).toBe("ready");
+      }),
+    );
+    for (const child of children) void child.stdin.end();
+    const results = await Promise.all(children.map((child) => child.exited));
+    expect(results.sort()).toEqual([0, 42]);
+  } finally {
+    for (const child of children) if (child.exitCode === null) child.kill();
+    await Promise.all(children.map((child) => child.exited));
+  }
+}, 30000);
+test("aborting a blocked commit promptly leaves the record untouched", async () => {
+  const { root, file } = setup();
+  const machine = await homeMachine(root, target);
+  const before = readFileSync(file, "utf8");
+  const lock = await acquireSqliteLock(
+    join(root, "device-access", "home.lock.sqlite"),
+    "exclusive",
+  );
+  try {
+    const controller = new AbortController();
+    const start = performance.now();
+    const pending = machine.commit(pin, controller.signal);
+    setTimeout(() => controller.abort(), 50);
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    await expect(machine.commit(pin, controller.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    expect(performance.now() - start).toBeLessThan(1000);
+    expect(readFileSync(file, "utf8")).toBe(before);
+  } finally {
+    lock.release();
+  }
+}, 30000);
