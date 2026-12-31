@@ -292,8 +292,8 @@ export function decideRerun(
       rerun: false,
       scope: "failed",
       reason: mainHead
-        ? "A newer main commit exists; keep CI failed"
-        : "Main's head commit could not be read; keep CI failed",
+        ? `A newer ${current.head_branch} commit exists; keep CI failed`
+        : `${current.head_branch === "dev" ? "Dev" : "Main"}'s head commit could not be read; keep CI failed`,
     };
   if (rerun && missing.length > 0)
     return {

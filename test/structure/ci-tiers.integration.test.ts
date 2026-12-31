@@ -1299,8 +1299,8 @@ for (const flag of [
   "NATIVE_CHANGED",
   "PACKED_CHANGED",
 ]) {
-  test(`CI Gate rejects a malformed ${flag}`, () => {
-    for (const [, passed, env] of expectedJobs) {
+  for (const [event, passed, env] of expectedJobs) {
+    test(`${event} CI Gate rejects a malformed ${flag}`, () => {
       for (const value of ["", "False", "0"]) {
         const result = evaluateGate(passed, { ...env, [flag]: value });
         assert.match(
@@ -1309,8 +1309,8 @@ for (const flag of [
         );
         assert.equal(result.exit, 1, result.log);
       }
-    }
-  }, 10_000);
+    }, 10_000);
+  }
 }
 
 test("cloud conformance redacts and uploads worker logs on failure and cancellation", () => {

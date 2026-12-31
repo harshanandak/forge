@@ -203,6 +203,10 @@ test("head moved", () =>
 test("draft", () =>
   expect(run(green, { draft: true }).verdict).toBe("NOT_READY"));
 test("docs need gate", () => {
+  expect(run([...green, job("CI Gate")], { base: "dev" }).verdict).toBe(
+    "NOT_READY",
+  );
+  expect(run([...green, job("CI Gate (dev)")]).verdict).toBe("NOT_READY");
   expect(run([...cheap, job("CI Gate (dev)")]).verdict).toBe("NOT_READY");
   expect(run([...cheap, job("CI Gate (dev)")], { base: "dev" }).verdict).toBe(
     "READY",

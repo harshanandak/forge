@@ -378,13 +378,13 @@ test("reconciliation covers a failed first attempt under a green rerun and the n
     .map((path) => new URL(path, "https://api.github.com").searchParams);
   expect(sources.map((query) => query.get("event"))).toEqual([
     "push",
-    "push",
     "schedule",
+    "push",
   ]);
   expect(sources.map((query) => query.get("branch"))).toEqual([
     "main",
-    "dev",
     "main",
+    "dev",
   ]);
   for (const query of sources) {
     expect(query.get("created")).toBe(">=2026-10-31T11:00:00.000Z");

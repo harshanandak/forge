@@ -286,20 +286,24 @@ export async function report(
   if (triggered) return reconcile(triggered);
   const failures: string[] = [];
   const created = `>=${new Date(now - rerunSearchDays * day).toISOString()}`;
-  for (const [file, event] of Object.entries(workflows)) {
-    for (const branch of event === "push" ? ["main", "dev"] : ["main"]) {
-      const filters = new URLSearchParams({ branch, event, created });
-      const path = `workflows/${file}/runs`;
-      const runs = await pages<Run>(path, "workflow_runs", `&${filters}`);
-      const admittedRuns = runs.filter(
-        (run) => run.head_branch === branch && admitted(run),
-      );
-      for (const run of admittedRuns)
-        if (completion(run) >= cutoff)
-          await reconcile(run, admittedRuns).catch((error) =>
-            failures.push(diagnostic(error)),
-          );
-    }
+  const targets = Object.entries(workflows).map(([file, event]) => ({
+    file,
+    event,
+    branch: "main",
+  }));
+  targets.push({ file: "ci.yml", event: "push", branch: "dev" });
+  for (const { file, event, branch } of targets) {
+    const filters = new URLSearchParams({ branch, event, created });
+    const path = `workflows/${file}/runs`;
+    const runs = await pages<Run>(path, "workflow_runs", `&${filters}`);
+    const admittedRuns = runs.filter(
+      (run) => run.head_branch === branch && admitted(run),
+    );
+    for (const run of admittedRuns)
+      if (completion(run) >= cutoff)
+        await reconcile(run, admittedRuns).catch((error) =>
+          failures.push(diagnostic(error)),
+        );
   }
   if (failures.length) throw new ReportError(failures.join("\n"));
 }

@@ -4,7 +4,7 @@ Pull requests into `dev` and pushes to it use `CI Gate (dev)`. A clean pull requ
 
 Other runs use `CI Gate`. It requires success for each selected job
 and a skip for each unselected job. Missing results, invalid selection flags,
-and failed or cancelled required jobs fail the gate.
+and failed or cancelled required jobs fail the gate. The table and edit rules below describe pull requests outside `dev`.
 
 | Event                            | Checks selected                                                                                                                      |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -19,7 +19,7 @@ and failed or cancelled required jobs fail the gate.
 
 Title and description edits share the pull request concurrency group. CI Gate
 checks the title again and skips the other checks only when the newest other
-CI run for this PR, head repository and commit completed successfully with a
+CI run for this PR, base branch, head repository and commit completed successfully with a
 green CI Gate. Missing or ambiguous results, including an unfinished run,
 trigger normal checks. Base changes always run normal checks. Drafts keep
 the quick tier and cannot pass CI Gate.

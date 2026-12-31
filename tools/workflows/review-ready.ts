@@ -294,12 +294,9 @@ export function readiness(
       )
         throw Error();
     }
-    if (
-      reads.some(
-        (item) =>
-          item.headRefOid !== head || item.baseRefName !== snapshot.baseRefName,
-      )
-    )
+    if (live.baseRefName !== snapshot.baseRefName)
+      block("base_changed", "Base branch changed");
+    if (reads.some((item) => item.headRefOid !== head))
       block("head_changed", "Head changed");
     if (reads.some((item) => item.state !== "OPEN" || item.isDraft))
       block("pr_unavailable", "Closed or draft");
@@ -358,7 +355,12 @@ export function readiness(
           ))
       )
         required.add(job.name);
-    if (required.size === 2 && gateState(pull) !== "success")
+    if (
+      (required.size === 2 ||
+        snapshot.baseRefName === "dev" ||
+        jobs.some((job) => job.name === "CI Gate (dev)")) &&
+      gateState(pull) !== "success"
+    )
       required.add(gateName(snapshot.baseRefName));
     for (const job of jobs) {
       const { name, startedAt, completedAt } = job,
