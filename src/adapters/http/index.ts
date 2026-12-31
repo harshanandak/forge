@@ -487,8 +487,13 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
           parsed = parseRestoreJson(text);
         } else parsed = JSON.parse(text);
       } catch (error) {
-        if (error instanceof ForgeFailure) throw error;
         if (signal.aborted) throw error;
+        if (
+          path === "capabilities" &&
+          [502, 503, 504].includes(response.status)
+        )
+          return { status: response.status, value: {} };
+        if (error instanceof ForgeFailure) throw error;
         if (path === "capabilities" && error instanceof SyntaxError)
           return { status: response.status, value: {} };
         throw unavailable("the answer is not JSON");
@@ -690,8 +695,12 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         COMMAND_STATUS[code as keyof typeof COMMAND_STATUS] === status
       )
         return { kind: "refused", code };
-      if (status >= 500 || status === 429)
-        throw unavailable("the Home is unavailable");
+      if (status >= 500 || status === 429) {
+        const failure = unavailable("the Home is unavailable");
+        if ([502, 503, 504].includes(status))
+          connectionFailures.set(failure, "unknown");
+        throw failure;
+      }
       const value = object(body.value);
       if (
         status !== 200 ||

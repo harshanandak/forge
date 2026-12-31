@@ -21,6 +21,7 @@ type Entry = {
 async function locked<T>(
   files: DeviceFiles,
   signal: AbortSignal | undefined,
+  immediate: boolean,
   run: (entries: Entry[]) => T,
 ) {
   for (let attempt = 0; ; attempt++) {
@@ -34,7 +35,7 @@ async function locked<T>(
         error.error.code !== "INPUT_CONFLICT"
       )
         throw error;
-      if (attempt >= 100)
+      if (immediate || attempt >= 100)
         throw new Error("Device lock unavailable", { cause: error });
       await wait(25, undefined, { signal });
       continue;
@@ -58,6 +59,8 @@ export async function pendingWrite(
   warnings: Warning[],
   signal?: AbortSignal,
   retainUnknown = false,
+  existingOnly = false,
+  immediate = false,
 ): Promise<
   | {
       requestId: string;
@@ -65,6 +68,7 @@ export async function pendingWrite(
       clear(outcome?: "unconfirmed" | "delivered"): Promise<void>;
     }
   | undefined
+  | null
 > {
   const key = hash(scope);
   const context = hash(actor);
@@ -79,7 +83,7 @@ export async function pendingWrite(
     if (kept.length !== entries.length) files.write(file, JSON.stringify(kept));
   };
   try {
-    return await locked(files, signal, (entries) => {
+    return await locked(files, signal, immediate, (entries) => {
       const old = entries.find((e) => e.key === key);
       if (
         old &&
@@ -101,6 +105,7 @@ export async function pendingWrite(
         old.shared = true;
         files.write(file, JSON.stringify(entries));
       }
+      if (!old && existingOnly) return null;
       if (!old) {
         if (entries.length >= 128) {
           const oldest = entries
@@ -137,6 +142,7 @@ export async function pendingWrite(
             await locked(
               files,
               outcome === "delivered" ? undefined : signal,
+              false,
               (rows) => {
                 if (
                   outcome === "unconfirmed" &&

@@ -1,3 +1,5 @@
+import { ForgeFailure } from "../../src/contract/failure.ts";
+import { admitComment } from "../../src/assembly/comment-admission.ts";
 import { Database } from "bun:sqlite";
 import {
   afterEach,
@@ -151,7 +153,59 @@ test("refusals never echo payloads or save secrets, unsupported operations or in
   expect(readFileSync(path).includes(body)).toBeFalse();
 });
 
-test("the byte and entry limits never evict earlier commands", () => {
+function saveComment(directory = root, body = "comment") {
+  return admitComment(
+    directory,
+    { epoch: command.epoch },
+    dest,
+    { id: command.tokenId, device: command.session.device },
+    {
+      schemaVersion: "forge.invocation/1",
+      requestId: command.requestId,
+      op: command.op,
+      caller: "human",
+      context: { actor: command.actor, session: command.session },
+      input: { id: command.input.id, body },
+    },
+    1,
+    new AbortController().signal,
+    valid,
+  );
+}
+
+test("comment admission fails closed on locked, unreadable or unsafe storage", async () => {
+  const lock = await box.lock();
+  try {
+    await expect(saveComment()).rejects.toThrow("Nothing was saved or sent");
+  } finally {
+    lock.release();
+  }
+  const broken = join(root, "broken");
+  mkdirSync(broken);
+  writeFileSync(join(broken, "command-outbox.sqlite"), "unreadable", {
+    mode: 0o600,
+  });
+  await expect(saveComment(broken)).rejects.toThrow(
+    "Nothing was saved or sent",
+  );
+  await expect(saveComment(root, "ghp_" + "a".repeat(30))).rejects.toThrow(
+    "Nothing was saved or sent",
+  );
+  expect(box.count(dest)).toBe(0);
+});
+
+test("offline admission retains the original actor and request on reopen", async () => {
+  await expect(saveComment()).rejects.toThrow(
+    "Saved on this device as Q1. Run `forge remote edits --send` when Home is reachable.",
+  );
+  expect(box.get("Q1")).toMatchObject({
+    ...command,
+    input: { id: command.input.id, body: "comment" },
+    state: "waiting",
+  });
+});
+
+test("the byte and entry limits never evict earlier commands", async () => {
   const first = box.enqueue(command, valid);
   expect(() =>
     box.enqueue(
@@ -189,6 +243,7 @@ test("the byte and entry limits never evict earlier commands", () => {
   const last = box.enqueue({ ...command, requestId: "last" }, valid);
   expect(last).toBe("Q1000");
   expect(() => box.enqueue(command, valid)).toThrow(/full/);
+  await expect(saveComment()).rejects.toThrow("Nothing was saved or sent");
   expect(box.count(dest)).toBe(1000);
   expect(box.get(first)).toMatchObject(command);
   expect(box.list(dest).map((entry) => String(entry.ref))).toEqual(
@@ -225,3 +280,81 @@ test("a newer schema is refused byte for byte", async () => {
   await expect(openCommandOutbox(root)).rejects.toThrow();
   expect(readFileSync(path)).toEqual(before);
 });
+
+function repeatComment(seen?: ReturnType<CommandOutbox["get"]>) {
+  return admitComment(
+    root,
+    {
+      epoch: command.epoch,
+      home: { epoch: command.epoch, now: 1, expiresAt: 100 },
+    },
+    dest,
+    { id: command.tokenId, device: command.session.device },
+    {
+      schemaVersion: "forge.invocation/1",
+      requestId: "repeat",
+      op: command.op,
+      caller: "human",
+      context: { actor: command.actor, session: command.session },
+      input: command.input,
+    },
+    1,
+    new AbortController().signal,
+    valid,
+    seen,
+  );
+}
+
+for (const cleared of [true, false]) {
+  test(
+    "repeat remembers a delivered comment, cleared " + cleared,
+    async () => {
+      const ref = box.enqueue(command, valid);
+      const seen = box.get(ref);
+      box.attempt(ref, 1, 100);
+      if (cleared) box.discard(ref);
+      else box.sent(ref, "delivered");
+      await expect(repeatComment(seen)).rejects.toThrow(
+        /Q1.*probably delivered.*forge issue comments/,
+      );
+      expect(box.count(dest)).toBe(cleared ? 0 : 1);
+    },
+    10000,
+  );
+}
+
+test("cancel before sending keeps a saved comment", async () => {
+  const ref = box.enqueue(command, valid);
+  const edit = await repeatComment(box.get(ref));
+  try {
+    expect(() => edit.finish(false, new Error("cancelled"))).toThrow(
+      /Q1.*still saved/,
+    );
+    expect(box.get(ref)?.state).toBe("blocked");
+  } finally {
+    await edit.close();
+  }
+}, 10000);
+
+test("discard failure preserves the Home refusal", async () => {
+  const edit = await repeatComment();
+  const sql = new Database(path);
+  try {
+    sql.exec(
+      "CREATE TRIGGER fail BEFORE DELETE ON commands BEGIN SELECT RAISE(ABORT,'failed'); END",
+    );
+    expect(() =>
+      edit.finish(
+        false,
+        new ForgeFailure({
+          code: "INPUT_CONFLICT",
+          retry: "never",
+          message: "Home refused",
+        }),
+      ),
+    ).toThrow(/Home refused.*Q1/);
+  } finally {
+    sql.close();
+    await edit.close();
+  }
+}, 10000);

@@ -20,6 +20,7 @@ import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { freePort } from "../serve/support.ts";
 import { commandReply } from "./command-reply.fixture.ts";
 import { spawnCapture } from "../spawn-capture.ts";
+import { openCloudFiles } from "../../src/assembly/cloud-profile.ts";
 import { PROJECT_ID } from "./cloud-fixture.ts";
 import { until } from "./remote-ssh-host.fixture.ts";
 
@@ -99,6 +100,15 @@ function profile(dir: string, name: string, blocks: string[]) {
 }
 
 for (const scenario of [
+  "offline",
+  "reconnect",
+  "temporary",
+  "saved-output",
+  "saved-send",
+  "proxy",
+  "damaged",
+  "lost-answer",
+  "legacy",
   "drop",
   "kill",
   "output",
@@ -150,7 +160,13 @@ for (const scenario of [
           );
         }
         await start();
-        for (const c of [a]) {
+        const enable = (deviceRoot: string) =>
+          openCloudFiles({ deviceRoot }).write(
+            "settings.json",
+            JSON.stringify({ offlineEdits: "on" }),
+          );
+        if (scenario === "offline") enable(a.deviceRoot);
+        async function connect(c: typeof a) {
           const minted = await admin(
             "device",
             "mint",
@@ -177,6 +193,7 @@ for (const scenario of [
             minted["token"],
           );
         }
+        await connect(a);
         const create = async (c: typeof a, title: string) =>
           String((await c.issue("create", { title, kind: "task" }))["id"]);
         const id = scenario === "create" ? "" : await create(a, "seed");
@@ -188,10 +205,12 @@ for (const scenario of [
         ];
         const fault = async (argv: string[], mode: string) => {
           const script = `
+        import {Readable} from "node:stream";
         import {ClientRequest} from "node:http";
         const emit=ClientRequest.prototype.emit;
         ClientRequest.prototype.emit=function(event,...args){
           if(event==="response" && this.path.endsWith("/command")){
+            if ("${mode}"==="temporary") args[0]=Object.assign(Readable.from([Buffer.from(JSON.stringify({ok:false,error:{code:"UNAVAILABLE"}}))]),{statusCode:503,headers:{}});
             if ("${mode}"==="drop") {args[0].destroy();emit.call(this,"error",Error("lost"));return true;}
             if ("${mode}"==="kill") process.kill(process.pid,"SIGKILL");
           }
@@ -223,7 +242,15 @@ for (const scenario of [
             env: a.env,
           });
           expect(out.error).toBeNull();
-          if (mode === "drop") {
+          if (mode === "temporary") {
+            expect(out.stdout).toContain("It may have arrived");
+            expect(JSON.parse(out.stdout)).toMatchObject({
+              ok: false,
+              error: {
+                observed: { state: "attempting" },
+              },
+            });
+          } else if (mode === "drop") {
             expect(out.status).not.toBe(0);
             expect(JSON.parse(out.stdout)).toMatchObject({
               ok: false,
@@ -238,6 +265,213 @@ for (const scenario of [
           (await a.issue("comments", { id }))["records"] as {
             value: { body: string };
           }[];
+        if (
+          [
+            "offline",
+            "lost-answer",
+            "legacy",
+            "reconnect",
+            "temporary",
+            "saved-output",
+            "saved-send",
+            "proxy",
+            "damaged",
+          ].includes(scenario)
+        ) {
+          const cloud = join(a.deviceRoot, "cloud");
+          const argv = args("comment", { id, body: scenario });
+          if (scenario === "legacy") await fault(argv, "drop");
+          enable(a.deviceRoot);
+          const edits = (send = false) =>
+            a.call(["remote", "edits", ...(send ? ["--send"] : []), "--json"]);
+          if (scenario === "reconnect") {
+            await fault(argv, "drop");
+            const saved = (await edits()).entries;
+            expect(saved).toMatchObject([{ ref: "Q1", state: "attempting" }]);
+            openCloudFiles({ deviceRoot: a.deviceRoot }).write(
+              "settings.json",
+              JSON.stringify({ offlineEdits: "off" }),
+            );
+            expect(await a.run(argv)).toMatchObject({
+              ok: false,
+              error: { retry: "reconcile_first" },
+            });
+            expect(await comments()).toHaveLength(1);
+            enable(a.deviceRoot);
+            await connect(a);
+            const retry = await a.run(argv);
+            expect(retry.ok ? "" : retry.error.message).toContain("Q1");
+            expect(retry).toMatchObject({
+              ok: false,
+              error: {
+                retry: "reconcile_first",
+              },
+            });
+            expect((await edits()).entries).toEqual(saved);
+            expect(await comments()).toHaveLength(1);
+            return;
+          }
+          if (scenario === "temporary") {
+            await fault(argv, "temporary");
+            expect((await edits()).entries).toMatchObject([
+              { state: "attempting" },
+            ]);
+            expect((await edits(true)).entries).toMatchObject([
+              { state: "sent" },
+            ]);
+            expect(await comments()).toHaveLength(1);
+            return;
+          }
+          if (scenario.startsWith("saved-")) {
+            await fault(argv, "output");
+            expect(await comments()).toHaveLength(1);
+            if (scenario === "saved-send") {
+              expect((await edits(true)).entries).toMatchObject([
+                { state: "sent" },
+              ]);
+            } else {
+              expect(await a.run(argv)).toMatchObject({
+                ok: true,
+                warnings: [{ code: "WRITE_RECOVERED" }],
+              });
+              expect((await edits()).entries).toEqual([]);
+            }
+            expect(await comments()).toHaveLength(1);
+            for (const intent_id of ["copy-a", "copy-b"])
+              await a.issue("comment", { id, body: scenario, intent_id });
+            expect(await comments()).toHaveLength(3);
+            return;
+          }
+          if (scenario === "proxy" || scenario === "damaged") {
+            await a.issue("comment", { id, body: "seed" });
+            await stop();
+            if (scenario === "damaged") {
+              const name = readdirSync(cloud).find((n) =>
+                n.startsWith("guard-"),
+              );
+              if (!name) throw new Error("Missing guard");
+              writeFileSync(join(cloud, name), "{");
+              expect(await a.run(argv)).toMatchObject({
+                ok: false,
+                error: { code: "UNAVAILABLE" },
+              });
+              expect((await edits()).entries).toEqual([]);
+              return;
+            }
+            let status = 502;
+            const proxy = createServer((_, res) =>
+              res.writeHead(status).end("away"),
+            );
+            proxy.listen(port, "127.0.0.1");
+            await once(proxy, "listening");
+            try {
+              for (status of [502, 503, 504]) {
+                expect(await a.run(argv)).toMatchObject({
+                  ok: false,
+                  error: { observed: { state: "waiting" } },
+                });
+                expect((await edits()).entries).toHaveLength(1);
+              }
+              status = 401;
+              expect(
+                (await a.run(args("comment", { id, body: "denied" }))).ok,
+              ).toBe(false);
+              expect((await edits()).entries).toHaveLength(1);
+            } finally {
+              proxy.close();
+            }
+            await start();
+            expect(await a.run(argv)).toMatchObject({
+              ok: true,
+              warnings: [{ code: "WRITE_RECOVERED" }],
+            });
+            expect(await comments()).toHaveLength(2);
+            return;
+          }
+          if (scenario === "legacy") {
+            expect(
+              (await a.run(argv)).warnings.some(
+                (w) => w.code === "WRITE_RECOVERED",
+              ),
+            ).toBe(true);
+            expect((await edits()).entries).toEqual([]);
+          } else {
+            if (scenario !== "offline") {
+              await a.issue("comment", { id, body: "online" });
+              const signedOut = profile(dir, "signed-out", ["work", "cloud"]);
+              enable(signedOut.deviceRoot);
+              writeFileSync(
+                join(signedOut.cwd, ".forge", "local.json"),
+                readFileSync(join(a.cwd, ".forge", "local.json")),
+              );
+              expect(await signedOut.run(argv)).toMatchObject({
+                ok: false,
+                error: { code: "AUTH_REQUIRED" },
+              });
+              expect(
+                (await signedOut.call(["remote", "edits", "--json"])).entries,
+              ).toEqual([]);
+            }
+            expect(
+              (
+                await a.run(
+                  args("comment", { id: "missing-999", body: "missing" }),
+                )
+              ).ok,
+            ).toBe(false);
+            expect(
+              (
+                await a.run(
+                  ["issue", "comment", "--input", "-"],
+                  JSON.stringify({ id, body: "x".repeat(65537) }),
+                )
+              ).ok,
+            ).toBe(false);
+            expect((await edits()).entries).toEqual([]);
+            if (scenario === "offline") {
+              await stop();
+              expect(
+                (
+                  await a.run(
+                    args("checkpoint", {
+                      id,
+                      step: "green",
+                      branch: "topic",
+                      worktree: "here",
+                      next: "continue",
+                    }),
+                  )
+                ).ok,
+              ).toBe(false);
+              expect(await a.run(argv)).toMatchObject({
+                ok: false,
+                status: "INCOMPLETE",
+                error: {
+                  code: "UNAVAILABLE",
+                  retry: "reconcile_first",
+                  observed: { state: "waiting" },
+                },
+              });
+              await start();
+            } else await fault(argv, "drop");
+            expect((await edits()).entries).toMatchObject([
+              { state: scenario === "offline" ? "waiting" : "attempting" },
+            ]);
+            expect(
+              JSON.parse(
+                readFileSync(join(cloud, "pending-writes.json"), "utf8"),
+              ),
+            ).toEqual([]);
+            for (let i = 0; i < 2; i++)
+              expect((await edits(true)).entries).toMatchObject([
+                { state: "sent" },
+              ]);
+          }
+          expect(
+            (await comments()).filter((c) => c.value.body === scenario),
+          ).toHaveLength(1);
+          return;
+        }
         if (["drop", "kill", "output", "pipe"].includes(scenario)) {
           const mode = scenario;
           const argv = args("comment", { id, body: mode });

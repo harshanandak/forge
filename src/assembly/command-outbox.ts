@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { pathExists } from "../adapters/store-sqlite/file-ops.ts";
 import { openDeviceRecordStore } from "../adapters/store-sqlite/index.ts";
 import { deviceStoreSecurity } from "./state.ts";
 import type { Actor, Session } from "../generated/types.ts";
@@ -87,14 +88,19 @@ function decode(row: SqlRow): Entry {
 }
 
 export async function inspectCommands(root: string): Promise<Entry[]> {
+  const path = resolve(root, "command-outbox.sqlite");
+  if (!pathExists(path)) {
+    if (pathExists(path + "-wal") || pathExists(path + "-journal"))
+      throw new Error("Command outbox unavailable");
+    return [];
+  }
   const opened = await openDeviceRecordStore(
-    resolve(root, "command-outbox.sqlite"),
+    path,
     true,
     () => deviceStoreSecurity(true),
     true,
   );
-  if (!opened) return [];
-  if (!opened.ok) throw new Error("Command outbox unavailable");
+  if (!opened?.ok) throw new Error("Command outbox unavailable");
   try {
     const db = opened.handle.value;
     if (Number(db.get("PRAGMA user_version")?.user_version) !== 1)
