@@ -8626,37 +8626,44 @@ for (const settings of [
   "{",
   '{"offlineEdits":"invalid"}',
 ])
-  test(
-    "online comment warns only for unsafe offline settings " + String(settings),
-    () =>
-      using(
-        {
-          prepare(s) {
-            if (settings !== undefined)
-              openCloudFiles(s.home).write("settings.json", settings);
-            if (settings === "unsafe")
-              chmodSync(join(dirname(s.credentials), "settings.json"), 0o644);
+  for (const cacheReplies of [false, true])
+    test(
+      "online comment warns only for unsafe offline settings " +
+        String(settings) +
+        (cacheReplies ? " with offline views" : ""),
+      () =>
+        using(
+          {
+            prepare(s) {
+              if (settings !== undefined)
+                openCloudFiles(s.home).write("settings.json", settings);
+              if (settings === "unsafe")
+                chmodSync(join(dirname(s.credentials), "settings.json"), 0o644);
+            },
+            steps: [() => answer(COMMENTED, "issue.comment")],
           },
-          steps: [() => answer(COMMENTED, "issue.comment")],
-        },
-        async (r) => {
-          const request = r.request("issue.comment", COMMENT);
-          const reply = await r.assembly.catalog.invoke({
-            ...request,
-            context: { ...request.context, session: LEASE.holder.session },
-          });
-          expect(reply).toMatchObject({ ok: true, result: COMMENTED });
-          expect(reply.warnings).toHaveLength(settings === "unsafe" ? 1 : 0);
-          if (settings === "unsafe")
-            expect(reply.warnings[0]?.message).toContain("open to others");
-          if (settings === "unsafe")
-            expect(reply.warnings[0]?.message).toContain(
-              "Offline saving is off",
+          async (r) => {
+            const request = r.request("issue.comment", COMMENT);
+            const reply = await r.assembly.catalog.invoke(
+              {
+                ...request,
+                context: { ...request.context, session: LEASE.holder.session },
+              },
+              undefined,
+              { cacheReplies },
             );
-        },
-      ),
-    30000,
-  );
+            expect(reply).toMatchObject({ ok: true, result: COMMENTED });
+            expect(reply.warnings).toHaveLength(settings === "unsafe" ? 1 : 0);
+            if (settings === "unsafe")
+              expect(reply.warnings[0]?.message).toContain("open to others");
+            if (settings === "unsafe")
+              expect(reply.warnings[0]?.message).toContain(
+                "Offline saving is off",
+              );
+          },
+        ),
+      30000,
+    );
 
 for (const path of [
   "off",

@@ -768,7 +768,7 @@ export async function selectCloud(
       const files = credential ? openCloudFiles(location, security) : undefined;
       const command = { ...request, op: declared };
       const enabled =
-        admission && (views ?? admission.enabled(files!, cacheWarnings));
+        admission && (views || admission.enabled(files!, cacheWarnings));
       const seen = await saving?.unresolved(
         deps.deviceRoot,
         http,
