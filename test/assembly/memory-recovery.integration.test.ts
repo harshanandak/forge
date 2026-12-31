@@ -71,11 +71,17 @@ function fixture() {
         windowsHide: true,
         timeout: 30_000,
       });
-      expect(result.error).toBeUndefined();
-      return {
-        ...result,
-        envelope: JSON.parse(result.stdout) as ResultEnvelope,
-      };
+      const diagnostics = `stdout: ${result.stdout}\nstderr: ${result.stderr}`;
+      expect(result.error, diagnostics).toBeUndefined();
+      try {
+        return {
+          ...result,
+          diagnostics,
+          envelope: JSON.parse(result.stdout) as ResultEnvelope,
+        };
+      } catch (cause) {
+        throw new Error(diagnostics, { cause });
+      }
     },
     async local(args: string[], cwd = root) {
       const result = await runLocalCli(cwd, deviceRoot, args, {
@@ -112,7 +118,7 @@ test("healthy child project uses its own scope and alias for rules and default d
         );
       }
       const scoped = place.call(["memory", "scope"], app);
-      expect(scoped.status).toBe(0);
+      expect(scoped.status, scoped.diagnostics).toBe(0);
       expect(scoped.envelope).toMatchObject({
         ok: true,
         result: { scope },
@@ -141,7 +147,7 @@ test("healthy child project uses its own scope and alias for rules and default d
         expect(added.status).toBe(0);
       }
       const rules = place.call(["memory", "rules"], app);
-      expect(rules.status).toBe(0);
+      expect(rules.status, rules.diagnostics).toBe(0);
       expect(rules.envelope.warnings).toEqual([]);
       if (!rules.envelope.ok) throw Error("Expected memory rules");
       const pointer = rules.envelope.result as { text: { text: string } };
@@ -162,7 +168,7 @@ test("healthy child project uses its own scope and alias for rules and default d
         ],
         app,
       );
-      expect(added.status).toBe(0);
+      expect(added.status, added.diagnostics).toBe(0);
       expect(added.envelope).toMatchObject({
         ok: true,
         result: { status: "added", note: { level: "device", scope } },
@@ -232,10 +238,10 @@ test("other device reads recover without granting project access", async () => {
         { code: "PROJECT_CONFIG_UNAVAILABLE" },
       ]);
       expect(result.status).toBe(0);
-      if (verb === "list")
-        expect(
-          place.call(["memory", verb, "--level", "project"]).status,
-        ).not.toBe(0);
+      if (verb === "list") {
+        const project = place.call(["memory", verb, "--level", "project"]);
+        expect(project.status, project.diagnostics).not.toBe(0);
+      }
     }
   } finally {
     place.close();
@@ -255,7 +261,7 @@ test("memory recovery warnings name the config and safe kind without exposing co
       place.config(config);
       for (const verb of ["scope", "rules"]) {
         const result = place.call(["memory", verb]);
-        expect(result.status).toBe(0);
+        expect(result.status, result.diagnostics).toBe(0);
         expect(result.stdout).not.toContain(marker);
         expect(result.stderr).not.toContain(marker);
         expect(result.envelope.warnings).toHaveLength(1);
@@ -295,21 +301,21 @@ test("healthy full and short configs retain cwd discovery when an ancestor renam
           }),
         );
         const canonical = place.call(["memory", "scope"], place.nested);
-        expect(canonical.status).toBe(0);
+        expect(canonical.status, canonical.diagnostics).toBe(0);
         expect(canonical.envelope).toMatchObject({
           ok: true,
           result: { scope: "project" },
           warnings: [],
         });
         const renamed = place.call(["notes", "scope"], place.nested);
-        expect(renamed.status).toBe(3);
+        expect(renamed.status, renamed.diagnostics).toBe(3);
         expect(renamed.envelope).toMatchObject({
           ok: false,
           error: { code: "UNKNOWN_COMMAND" },
         });
         if (rename) {
           const atRoot = place.call(["notes", "scope"]);
-          expect(atRoot.status).toBe(0);
+          expect(atRoot.status, atRoot.diagnostics).toBe(0);
           expect(atRoot.envelope).toMatchObject({
             result: { scope: "repo:override" },
             warnings: [],
@@ -359,19 +365,19 @@ test("an unavailable unrelated block preserves healthy memory override project n
         }),
       );
       const scoped = place.call(["memory", "scope"]);
-      expect(scoped.status).toBe(0);
+      expect(scoped.status, scoped.diagnostics).toBe(0);
       expect(scoped.envelope).toMatchObject({
         result: { scope: "repo:override" },
         warnings: [],
       });
       const rules = place.call(["memory", "rules"]);
-      expect(rules.status).toBe(0);
+      expect(rules.status, rules.diagnostics).toBe(0);
       expect(rules.envelope.warnings).toEqual([]);
       if (!rules.envelope.ok) throw Error("Expected memory rules");
       const ruleText = rules.envelope.result as { text: { text: string } };
       expect(ruleText.text.text).toContain("repo:override 2.");
       const searched = place.call(["memory", "search", "heron"]);
-      expect(searched.status).toBe(0);
+      expect(searched.status, searched.diagnostics).toBe(0);
       expect(searched.envelope.warnings).toEqual([]);
       if (!searched.envelope.ok) throw Error("Expected memory search");
       const found = searched.envelope.result as {
@@ -396,7 +402,7 @@ test("newer memory config keys warn without disabling healthy operations", () =>
       "blocks:\n  memory:\n    scope: repo:override\n    typo: true\n  check:\n    commands: {}\n",
     );
     const recovered = place.call(["memory", "scope"]);
-    expect(recovered.status).toBe(0);
+    expect(recovered.status, recovered.diagnostics).toBe(0);
     expect(recovered.envelope).toMatchObject({
       ok: true,
       result: { scope: "repo:override" },
@@ -407,7 +413,7 @@ test("newer memory config keys warn without disabling healthy operations", () =>
       "blocks.memory.config.typo",
     );
     const unrelated = place.call(["check", "list"]);
-    expect(unrelated.status).toBe(0);
+    expect(unrelated.status, unrelated.diagnostics).toBe(0);
     expect(unrelated.envelope).toMatchObject({
       ok: true,
       result: { commands: [] },
@@ -421,7 +427,7 @@ test("newer memory config keys warn without disabling healthy operations", () =>
       "--input",
       '{"level":"device"}',
     ]);
-    expect(exported.status).toBe(0);
+    expect(exported.status, exported.diagnostics).toBe(0);
     expect(exported.envelope).toMatchObject({ ok: true, warnings: [] });
   } finally {
     place.close();
