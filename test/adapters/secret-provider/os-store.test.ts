@@ -15,7 +15,7 @@ import type {
 import type { ForgeHandleStore } from "../../../src/ports/secret-provider.ts";
 
 const timeout = 10_000;
-const CANARY = "canary-value-7f3a9c é";
+const CANARY = "canary-value-7f3a9c Ã©";
 const HOME = "/home/alice";
 const OUTSIDE_PATH = dirname(process.execPath);
 
@@ -97,6 +97,7 @@ const storeFor = (
 ) =>
   osHandleStore({
     platform,
+    attended: false,
     processes: port,
     environment: { HOME, PATH: OUTSIDE_PATH, GITHUB_TOKEN: "ghp-unrelated" },
     home: HOME,
@@ -237,6 +238,28 @@ test.skipIf(process.platform !== "win32")(
     credentials.remove(target);
     expect(credentials.read(target)).toBeUndefined();
     expect(() => credentials.write(target, new Uint8Array(2561))).toThrow();
+  },
+  timeout,
+);
+
+test.each([true, undefined])(
+  "Mac attendance %s saves without probing",
+  async (attended) => {
+    const { port, runs } = keychain({ probe: absent });
+    const store = osHandleStore({
+      platform: "darwin",
+      processes: port,
+      environment: {},
+      home: HOME,
+      projectRoot: tmpdir(),
+      ...(attended === undefined ? {} : { attended }),
+    }) as ForgeHandleStore;
+    expect(await store.set("cloud/token", CANARY)).toBe(true);
+    expect(runs.map((run) => run.args[0])).toEqual([
+      "-i",
+      "find-generic-password",
+    ]);
+    expect(runs[0]?.options.timeoutMs).toBe(10_000);
   },
   timeout,
 );

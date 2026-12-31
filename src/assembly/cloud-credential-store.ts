@@ -10,6 +10,7 @@ import {
   type CredentialStore,
   type CredentialStoreOptions,
 } from "./cloud-profile.ts";
+import { attendedSession, type TerminalSession } from "./approval.ts";
 import { forgeHandleStore } from "./os-handle-store.ts";
 import { isUnavailable } from "./secret-provider.ts";
 
@@ -37,10 +38,9 @@ function serialized(store: ForgeHandleStore): ForgeHandleStore {
   };
 }
 
-export interface CloudCredentialStoreInput {
+export interface CloudCredentialStoreInput extends TerminalSession {
   readonly root: string;
   readonly home: string;
-  readonly env: Readonly<Record<string, string | undefined>>;
   readonly process?: ProcessPort;
   readonly platform?: NodeJS.Platform;
   readonly handles?: ForgeHandleStore | Unavailable;
@@ -54,6 +54,7 @@ export function cloudCredentialStore(
   const handles =
     input.handles ??
     forgeHandleStore({
+      attended: attendedSession(input),
       platform: input.platform ?? process.platform,
       processes:
         input.process ?? createProcessPort({ supervision: SUPERVISION }),

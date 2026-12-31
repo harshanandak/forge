@@ -115,7 +115,7 @@ async function login(
     now: r.clk.now,
     wait: (ms, signal) => r.clk.wait(ms, signal),
     progress: (line) => r.lines.push(line),
-    handles: r.handles,
+    ...(more.process ? {} : { handles: r.handles }),
     ...more,
   });
   let envelope: ResultEnvelope;
@@ -153,6 +153,58 @@ function expectNoSecrets(envelope: ResultEnvelope, lines: readonly string[]) {
   ])
     expect(text).not.toContain(secret);
 }
+test.each([
+  ["local terminal", true, {}, true],
+  [
+    "SSH terminal",
+    true,
+    { SSH_CONNECTION: "192.0.2.1 1234 192.0.2.2 22" },
+    true,
+  ],
+  ["no terminal", false, {}, false],
+  ["agent terminal", true, { FORGE_HARNESS: "agent" }, false],
+] as const)(
+  "Mac sign-in with %s",
+  async (_label, tty, env, attended) => {
+    const r = rig();
+    try {
+      const calls: string[] = [];
+      const { exit } = await login(r, [() => json(startBody()), goodPoll(r)], {
+        platform: "darwin",
+        terminal: { stdin: tty, stderr: tty },
+        env: { FORGE_DEVICE_ID: "dev-1", FORGE_NO_BROWSER: "1", ...env },
+        process: {
+          capability: "forge.process/v1",
+          resolve: () => ({
+            kind: "unavailable",
+            reason: "missing",
+            remedy: "install",
+          }),
+          run: (_exe, args) => {
+            calls.push(args[0]!);
+            return Promise.resolve({
+              exitCode: 1,
+              signal: null,
+              stdout: "",
+              stderr:
+                "security: SecKeychainCopyDefault: A default keychain could not be found.",
+              timedOut: false,
+              truncated: false,
+              durationMs: 1,
+            });
+          },
+        },
+      });
+      expect(exit).toBe(0);
+      expect(calls.includes("default-keychain")).toBe(!attended);
+      expect(calls.includes("-i")).toBe(attended);
+    } finally {
+      r.sb.close();
+    }
+  },
+  30_000,
+);
+
 function failure(envelope: ResultEnvelope) {
   if (envelope.ok)
     throw new Error(`expected a failure, got ${JSON.stringify(envelope)}`);

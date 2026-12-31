@@ -111,6 +111,7 @@ function cliStore(
   commands: Commands,
   env: Readonly<Record<string, string>>,
   home: string,
+  attended = true,
 ): ForgeHandleStore {
   const call = (
     args: readonly string[],
@@ -160,7 +161,8 @@ function cliStore(
       }),
     set: async (name, value) => {
       checkHandle(name, value);
-      if (commands === MACOS && (await noDefault())) return refused;
+      if (commands === MACOS && !attended && (await noDefault()))
+        return refused;
       const encoded = encode(value);
       const { args, stdin } = commands.set(name, encoded);
       const result = await call(args, [encoded, value], stdin);
@@ -181,6 +183,7 @@ type OsInput = {
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly home: string;
   readonly projectRoot: string;
+  readonly attended?: boolean;
   readonly windows?: () => WindowsCredentials;
 };
 
@@ -208,6 +211,7 @@ export function osHandleStore(input: OsInput): ForgeHandleStore | Unavailable {
       MACOS,
       env,
       home,
+      input.attended,
     );
   const secretTool = settledSync(() =>
     resolveOutside(processes, "secret-tool", env, input.projectRoot, {
