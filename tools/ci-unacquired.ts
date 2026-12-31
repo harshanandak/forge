@@ -70,8 +70,11 @@ export async function readHeadWorkflow(
     reader.releaseLock();
   }
 }
-// Only static axes or an include-only matrix have an unambiguous count here.
-function matrixSize(matrix: unknown): number {
+const cleanShards = Array.from({ length: 12 }, (_, i) => `${i + 1}/12`);
+const otherShards = ["1/2", "2/2"];
+const policyShards = `\${{ fromJSON(needs.changes.outputs.policy == 'clean' && '${JSON.stringify(cleanShards)}' || '${JSON.stringify(otherShards)}') }}`;
+
+function matrixSize(matrix: unknown, verifyShards?: readonly string[]): number {
   if (matrix === undefined) return 1;
   if (matrix === null || typeof matrix !== "object" || Array.isArray(matrix))
     throw new Error("Unsupported matrix");
@@ -99,6 +102,10 @@ function matrixSize(matrix: unknown): number {
   } else {
     count = 1;
     for (const [key, values] of entries) {
+      if (key === "shard" && values === policyShards && verifyShards) {
+        count *= verifyShards.length;
+        continue;
+      }
       if (
         key === "include" ||
         key === "exclude" ||
@@ -118,6 +125,7 @@ function matrixSize(matrix: unknown): number {
 export function neededJobNames(
   ciWorkflow: string,
   countLegs = false,
+  observed: readonly CiJob[] = [],
 ): string[] {
   const document = parseDocument(ciWorkflow, {
     schema: "core",
@@ -172,9 +180,19 @@ export function neededJobNames(
       throw new WorkflowInputError(
         "Head CI workflow has ambiguous job name prefixes",
       );
-    return Array<string>(countLegs ? matrixSize(job.strategy?.matrix) : 1).fill(
-      name,
-    );
+    if (!countLegs) return [name];
+    const shards =
+      id !== "verify-pr"
+        ? undefined
+        : cleanShards.some((shard) =>
+              observed.some(
+                (job) =>
+                  job.name === name.replace("${{ matrix.shard }}", shard),
+              ),
+            )
+          ? cleanShards
+          : otherShards;
+    return Array<string>(matrixSize(job.strategy?.matrix, shards)).fill(name);
   });
 }
 // A matrix name is a template; match on the text before its first expression.
@@ -292,19 +310,20 @@ export function decisionOutput(
   ciWorkflow: string,
   mainHead?: string,
 ): string {
+  const jobs = pages.flatMap((page) =>
+    page.jobs.map((job) => ({
+      ...job,
+      name: job.name.replace(scheduledCallerPrefix, ""),
+    })),
+  );
   const decision = decideRerun(
     {
       conclusion: env.RUN_CONCLUSION ?? null,
       run_attempt: Number(env.RUN_ATTEMPT),
-      jobs: pages.flatMap((page) =>
-        page.jobs.map((job) => ({
-          ...job,
-          name: job.name.replace(scheduledCallerPrefix, ""),
-        })),
-      ),
+      jobs,
     },
     current,
-    neededJobNames(ciWorkflow, true),
+    neededJobNames(ciWorkflow, true, jobs),
     mainHead,
   );
   return `rerun=${decision.rerun}\nscope=${decision.scope}\nreason=${decision.reason}`;

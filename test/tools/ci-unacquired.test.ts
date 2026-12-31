@@ -551,6 +551,49 @@ const output = (jobs: CiJob[], run_attempt = 1) =>
     ciWorkflow,
   ).split("\n");
 const workflowNeeded = neededJobNames(ciWorkflow, true);
+test.each([2, 12])(
+  "counts all %i affected shards and reruns when any one is absent",
+  (size) => {
+    const legs = Array.from({ length: size }, (_, index) =>
+      named(
+        `Verify affected (ubuntu-latest, Node 24, shard ${index + 1}/${size})`,
+      ),
+    );
+    const jobs = [
+      ...complete.filter((job) => !verifyPrNames.includes(job.name)),
+      ...legs,
+      gate,
+    ];
+    const detected = neededJobNames(ciWorkflow, true, jobs);
+    expect(
+      detected.filter((name) => name === ciJobs["verify-pr"].name),
+    ).toHaveLength(size);
+    expect(output(jobs)).toContain("rerun=false");
+    expect(output(jobs.filter((job) => job !== legs[0]))).toContain(
+      "scope=all",
+    );
+    for (const leg of legs)
+      expect(
+        decideRerun(
+          { ...run, jobs: jobs.filter((job) => job !== leg) },
+          current,
+          detected,
+        ),
+      ).toMatchObject({ rerun: true, scope: "all" });
+  },
+  1000,
+);
+
+test.each(["12/12", "2/2"])(
+  "rejects an unknown verify-pr list replacing %s",
+  (shard) => {
+    const workflow = ciWorkflow.replace(`,"${shard}"]`, `,"99/99"]`);
+    expect(() => neededJobNames(workflow, true)).toThrow(
+      "Unsupported matrix axis",
+    );
+  },
+  1000,
+);
 const decideOutput = (jobs: CiJob[], run_attempt = 1) =>
   decideRerun(
     { conclusion: "failure", run_attempt, jobs },
