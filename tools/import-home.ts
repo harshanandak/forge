@@ -130,13 +130,17 @@ export async function importHome(args: string[]) {
   }
 }
 
+export function importFailure(error: unknown) {
+  const { code } = Object(error) as { code?: unknown };
+  const reason =
+    error instanceof Error && typeof code !== "string"
+      ? error.message
+      : "Import failed" + (typeof code === "string" ? ": " + code : "");
+  return { ok: false, reason };
+}
+
 if (import.meta.main) {
-  const result = await importHome(process.argv.slice(2)).catch(
-    (error: unknown) => ({
-      ok: false,
-      reason: error instanceof Error ? error.message : "Import failed",
-    }),
-  );
+  const result = await importHome(process.argv.slice(2)).catch(importFailure);
   console.log(JSON.stringify(result));
   if (!result.ok) process.exitCode = 1;
 }

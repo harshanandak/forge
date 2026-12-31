@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { projectTemp } from "../support/project-temp.ts";
-import { importHome } from "../../tools/import-home.ts";
+import { importFailure, importHome } from "../../tools/import-home.ts";
 import { Registry } from "../../src/serve/registry.ts";
 import { acquireServeUpLock } from "../../src/assembly/serve/backup.ts";
 import * as f from "./local-import.fixture.ts";
@@ -169,4 +169,13 @@ test("existing unrelated data is never overwritten", async () => {
     ok: false,
     reason: "Project is not empty",
   });
+});
+test("a missing export is reported without its folder", async () => {
+  const { args, apply } = fixture();
+  const command = await apply();
+  rmSync(join(args[1]!, "backup.sqlite"));
+  const failure = await importHome(command).then(String, importFailure);
+  expect(failure).toMatchObject({ ok: false });
+  expect(JSON.stringify(failure)).toContain("ENOENT");
+  expect(JSON.stringify(failure)).not.toContain("import-home-");
 });
