@@ -277,7 +277,13 @@ test.each([
     const read = await fresh.get(name);
     expect(missing ? isUnavailable(read) : read === undefined).toBe(true);
     expect(runs.slice(start).map((run) => run.args[0])).toEqual([
+      "find-generic-password",
       "default-keychain",
+    ]);
+    items.set(name, Buffer.from(CANARY).toString("base64url"));
+    const later = runs.length;
+    expect(await storeFor("darwin", port).get(name)).toBe(CANARY);
+    expect(runs.slice(later).map((run) => run.args[0])).toEqual([
       "find-generic-password",
     ]);
   },

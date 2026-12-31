@@ -154,13 +154,11 @@ function cliStore(
   return {
     backend: "os",
     get: (name) =>
-      settle(() => {
+      settle(async () => {
         checkHandle(name);
-        if (commands !== MACOS) return read(name);
-        return noDefault().then(async (missing) => {
-          const value = await read(name);
-          return missing && value === undefined ? refused : value;
-        });
+        const value = await read(name);
+        if (value !== undefined || commands !== MACOS) return value;
+        return (await noDefault()) ? refused : undefined;
       }),
     set: async (name, value) => {
       checkHandle(name, value);
