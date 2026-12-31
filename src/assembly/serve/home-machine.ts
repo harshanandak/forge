@@ -105,7 +105,7 @@ export async function homeMachine(
         if (!isBusy(error)) throw error;
         if (attempt >= 200)
           throw new ForgeFailure({
-            code: "INPUT_CONFLICT",
+            code: "UNAVAILABLE",
             message:
               "Another Forge command is using the Home machine record. Try again.",
             retry: "safe",
