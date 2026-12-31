@@ -1848,3 +1848,27 @@ test("offline renewal refuses a sign-in replaced during a read", async () => {
     r.close();
   }
 });
+
+test("a copy cleared while Home is being asked is not shown", async () => {
+  const r = await rig({
+    refresher: false,
+    steps: [
+      () => answer(),
+      async () => {
+        const refresher = await openReplyCache(r.s.home, KEY);
+        refresher?.clear("revoked");
+        refresher?.close();
+        throw new Error("away");
+      },
+    ],
+  });
+  try {
+    openCloudFiles(r.s.home).write("settings.json", '{"offlineEdits":"on"}');
+    await r.select("issue.show", { id: "forge-1" });
+    const reply = await r.select("issue.show", { id: "forge-1" });
+    expect(JSON.stringify(reply)).toContain("no copy");
+    expect(reply).not.toHaveProperty("result");
+  } finally {
+    r.close();
+  }
+}, 15000);

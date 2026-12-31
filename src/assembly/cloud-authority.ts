@@ -530,7 +530,6 @@ export async function selectCloud(
       : answer;
   const fallback =
     views && (declared === "issue.show" || declared === "issue.comments");
-  let copy: { result: unknown; fetchedAt: number } | undefined;
   const cacheable =
     !continuation &&
     (fallback || CACHED_READS.has(declared)) &&
@@ -664,18 +663,16 @@ export async function selectCloud(
       fallback && viewer
         ? canonicalJson([viewer.id, viewer.device, declared, cacheInput])
         : undefined;
-    if (cacheable && session !== undefined) {
+    if (cacheable && !fallback && session !== undefined) {
       const readAt = clockNow();
       const hit = session.hit(
-        copyKey ? "offline" : declared,
-        copyKey ?? canonicalJson(cacheInput),
+        declared,
+        canonicalJson(cacheInput),
         valid,
         readAt,
       );
       const age = hit === undefined ? -1 : readAt - hit.fetchedAt;
-      if (fallback && age >= 0) copy = hit;
       if (
-        !fallback &&
         hit !== undefined &&
         !legacyCut(hit.result) &&
         age >= 0 &&
@@ -995,12 +992,15 @@ export async function selectCloud(
         !deps.signal?.aborted &&
         (connection || (sent && deadline.aborted))
       ) {
+        const { unavailableCopy } = await import("./comment-views.ts");
         checkViewer();
+        const now = clockNow();
+        const copy = copyKey && session?.hit("offline", copyKey, valid, now);
         return present(
-          (await import("./comment-views.ts")).unavailableCopy(
+          unavailableCopy(
             request.op,
-            copy,
-            clockNow(),
+            copy && copy.fetchedAt <= now ? copy : undefined,
+            now,
             cacheWarnings,
           ),
         );
