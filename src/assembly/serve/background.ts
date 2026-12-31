@@ -297,7 +297,7 @@ function approvalReader(folder: string) {
       } else if (data.seconds && !pending && !approved) {
         pending = true;
         deadline =
-          performance.now() + Math.min(data.seconds, 900) * 1000 + 1000;
+          performance.now() + Math.min(data.seconds, 3600) * 1000 + 1000;
       }
     }
     return performance.now() < deadline;
