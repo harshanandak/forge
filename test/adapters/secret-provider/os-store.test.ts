@@ -253,6 +253,23 @@ test.each([
   ["timed out", { ...absent, timedOut: true }, false],
   ["truncated", { ...absent, truncated: true }, false],
   ["unexpected error", result(1, "", "locked"), false],
+  ["ended by a signal", { ...absent, signal: "SIGTERM" }, false],
+  ["other exit code", { ...absent, exitCode: 2 }, false],
+  [
+    "unconfirmed end",
+    {
+      ...absent,
+      supervision: {
+        mode: "supervised",
+        backend: "process-group",
+        supervisorPid: 1,
+        stoppedPids: [],
+        confirmed: false,
+        supervisorResidentBytes: 0,
+      },
+    },
+    false,
+  ],
   ["contradictory output", { ...absent, stdout: "/login.keychain-db" }, false],
   ["empty success", result(0), false],
 ] as const)(
