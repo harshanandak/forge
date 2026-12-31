@@ -161,8 +161,10 @@ test("16 live requests refuse without changing file and concurrent approvals hav
   const db = makeDatabase(path),
     other = makeDatabase(path);
   try {
-    for (let i = 0; i < 15; i++)
-      addPending(db, seal, { ...request, id: String(i) }, 1);
+    db.transaction(() => {
+      for (let i = 0; i < 15; i++)
+        addPending(db, seal, { ...request, id: String(i) }, 1);
+    });
     other.exec("PRAGMA busy_timeout=0");
     db.transaction(() => {
       addPending(db, seal, { ...request, id: "15" }, 1);
