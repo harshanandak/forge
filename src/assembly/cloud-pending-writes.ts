@@ -59,7 +59,7 @@ export async function pendingWrite(
   warnings: Warning[],
   signal?: AbortSignal,
   retainUnknown = false,
-  existingOnly = false,
+  enqueue?: () => void,
   immediate = false,
 ): Promise<
   | {
@@ -105,7 +105,10 @@ export async function pendingWrite(
         old.shared = true;
         files.write(file, JSON.stringify(entries));
       }
-      if (!old && existingOnly) return null;
+      if (!old && enqueue) {
+        enqueue();
+        return null;
+      }
       if (!old) {
         if (entries.length >= 128) {
           const oldest = entries
@@ -138,22 +141,19 @@ export async function pendingWrite(
         requestId: id,
         recovered: !!old,
         async clear(outcome) {
+          const late = outcome !== "delivered" && !!signal?.aborted;
+          const stop = late || outcome === "delivered" ? undefined : signal;
           try {
-            await locked(
-              files,
-              outcome === "delivered" ? undefined : signal,
-              false,
-              (rows) => {
-                if (
-                  outcome === "unconfirmed" &&
-                  rows.some(
-                    (e) => e.key === key && e.requestId === id && e.shared,
-                  )
+            await locked(files, stop, late, (rows) => {
+              if (
+                outcome === "unconfirmed" &&
+                rows.some(
+                  (e) => e.key === key && e.requestId === id && e.shared,
                 )
-                  return;
-                remove(rows, id);
-              },
-            );
+              )
+                return;
+              remove(rows, id);
+            });
           } catch {
             if (outcome === "delivered")
               process.stderr.write(

@@ -87,7 +87,10 @@ function decode(row: SqlRow): Entry {
   };
 }
 
-export async function inspectCommands(root: string): Promise<Entry[]> {
+export async function inspectCommands(
+  root: string,
+  cursor?: { last?: number },
+): Promise<Entry[]> {
   const path = resolve(root, "command-outbox.sqlite");
   if (!pathExists(path)) {
     if (pathExists(path + "-wal") || pathExists(path + "-journal"))
@@ -105,7 +108,11 @@ export async function inspectCommands(root: string): Promise<Entry[]> {
     const db = opened.handle.value;
     if (Number(db.get("PRAGMA user_version")?.user_version) !== 1)
       throw new Error("Unsupported command outbox schema");
-    return db.all("SELECT * FROM commands ORDER BY id").map(decode);
+    const rows = db.all(
+      "SELECT commands.*, seq FROM (SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='commands'),0) AS seq) LEFT JOIN commands ON 1 ORDER BY id",
+    );
+    if (cursor) cursor.last = Number(rows[0]?.seq);
+    return rows.filter((row) => row.id !== null).map(decode);
   } finally {
     await opened.handle.close();
   }

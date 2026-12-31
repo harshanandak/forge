@@ -102,11 +102,13 @@ export async function unresolved(
   request: InvocationRequest,
   reuse?: { tokenId: string; epoch: string; device: string } | null,
   locked?: Awaited<ReturnType<typeof openCommandOutbox>>,
+  cursor?: { last?: number; matched?: boolean },
 ): Promise<Awaited<ReturnType<typeof inspectCommands>>[number] | undefined> {
   if (isIntentRequest(request.requestId)) return;
+  const before = cursor?.last;
   let entries;
   try {
-    entries = locked ? locked.list(http) : await inspectCommands(root);
+    entries = locked ? locked.list(http) : await inspectCommands(root, cursor);
   } catch {
     throw new Reconcile();
   }
@@ -120,6 +122,7 @@ export async function unresolved(
       (!session || e.session.id === session.id) &&
       digestValue([e.input, e.actor]) === key,
   );
+  if (cursor && old) cursor.matched = true;
   if (old?.state === "sent")
     throw new ForgeFailure({
       code: "UNAVAILABLE",
@@ -137,6 +140,20 @@ export async function unresolved(
         digestValue({ ...session, device: reuse.device }))
   )
     throw new Reconcile(old.ref);
+  if (
+    before !== undefined &&
+    cursor?.last !== undefined &&
+    cursor.last - before >
+      entries.filter((e) => Number(e.ref.slice(1)) > before).length
+  ) {
+    cursor.matched = true;
+    throw new ForgeFailure({
+      code: "UNAVAILABLE",
+      retry: "never",
+      message:
+        "Another command saved a comment meanwhile. Nothing was sent. Repeat this command.",
+    });
+  }
   return old;
 }
 
@@ -172,7 +189,7 @@ export async function reserveComment(
   signal: AbortSignal,
   validate: (input: unknown) => boolean,
   seen?: Entry,
-  reserve?: () => Promise<boolean>,
+  reserve?: (enqueue: () => void) => Promise<boolean>,
 ): Promise<Edit | undefined> {
   const { actor, session } = request.context;
   const { origin, project } = http;
@@ -224,29 +241,43 @@ export async function reserveComment(
     );
     if (signal.aborted && old) throw new Reconcile(old.ref);
     signal.throwIfAborted();
-    if (!old && reserve && (await reserve())) {
+    const requestId = old?.requestId ?? request.requestId;
+    let queued = old?.ref;
+    const enqueue = () => {
+      if (!target) throw unavailable;
+      const { epoch } = target;
+      queued ??= box.enqueue(
+        {
+          origin,
+          project,
+          epoch,
+          tokenId: credential.id,
+          requestId,
+          savedAt: now,
+          op: "issue.comment",
+          input: request.input,
+          ...context,
+        },
+        (_, input) => validate(input),
+      );
+    };
+    const tryEnqueue = () => {
+      try {
+        enqueue();
+      } catch {
+        queued = undefined;
+      }
+    };
+    if (!old && reserve && (await reserve(tryEnqueue))) {
+      if (queued) throw new Reconcile(queued);
       lock.release();
       await box.close();
       return;
     }
     if (!target) throw unavailable;
     const { epoch, home } = target;
-    const requestId = old?.requestId ?? request.requestId;
-    let queued = old?.ref;
-    queued ??= box.enqueue(
-      {
-        origin,
-        project,
-        epoch,
-        tokenId: credential.id,
-        requestId,
-        savedAt: now,
-        op: "issue.comment",
-        input: request.input,
-        ...context,
-      },
-      (_, input) => validate(input),
-    );
+    if (!reserve && !queued) enqueue();
+    if (!queued) throw unavailable;
     const ref = queued;
     function saved(state: "waiting" | "attempting") {
       return new SavedComment({
@@ -292,7 +323,12 @@ export async function reserveComment(
         let status = "is still saved";
         try {
           if (!old) return box.discard(ref);
-          box.block(ref, "Home refused the command", attempting);
+          const code = error instanceof ForgeFailure ? error.error.code : "";
+          if (
+            code !== "RATE_LIMITED" &&
+            !(code.startsWith("AUTH_") && code !== "AUTH_FORBIDDEN")
+          )
+            box.block(ref, "Home refused the command", attempting);
         } catch {
           status = "could not be updated and may still be saved";
         }
