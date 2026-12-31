@@ -1,4 +1,10 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
+import {
+  commandsPending,
+  pendingMarker,
+  restore,
+  reserveWake,
+} from "../../src/assembly/command-wake.ts";
 import { admitComment } from "../../src/assembly/comment-admission.ts";
 import { Database } from "bun:sqlite";
 import {
@@ -7,9 +13,11 @@ import {
   expect,
   test,
   setDefaultTimeout,
+  spyOn,
 } from "bun:test";
 import {
   mkdtempSync,
+  existsSync,
   rmSync,
   readFileSync,
   mkdirSync,
@@ -358,3 +366,56 @@ test("discard failure preserves the Home refusal", async () => {
     await edit.close();
   }
 }, 10000);
+test("only waiting and uncertain edits wake their own destination", async () => {
+  expect(commandsPending(root, dest)).toBe(false);
+  const first = box.enqueue(command, valid);
+  const second = box.enqueue({ ...command, requestId: "other" }, valid);
+  expect(commandsPending(root, { ...dest, project: "other" })).toBe(false);
+  box.block(first, "restored");
+  box.attempt(second, 1, 2);
+  expect(commandsPending(root, dest)).toBe(true);
+  box.sent(second, "comment-1");
+  expect(commandsPending(root, dest)).toBe(false);
+  await expect(saveComment()).rejects.toThrow("Saved on this device");
+  expect(commandsPending(root, dest)).toBe(true);
+  box.discard("Q3");
+  expect(commandsPending(root, dest)).toBe(false);
+}, 30000);
+
+test("pending commands throttle helpers across calls per Home including consecutive saves", () => {
+  const now = Date.now();
+  expect(reserveWake(root, dest, now)).toBe(true);
+  expect(reserveWake(root, { ...dest, project: "other" }, now + 100)).toBe(
+    false,
+  );
+  expect(
+    reserveWake(root, { ...dest, origin: "https://other.example" }, now + 100),
+  ).toBe(true);
+  expect(reserveWake(root, dest, now + 200)).toBe(false);
+  expect(reserveWake(root, dest, now + 250)).toBe(false);
+  expect(reserveWake(root, dest, now + 9900)).toBe(false);
+  expect(reserveWake(root, dest, now + 10300)).toBe(true);
+});
+
+test("marker recovery skips absent stores and scans all destinations just once", async () => {
+  const absent = join(root, "absent");
+  await restore(absent);
+  expect(existsSync(absent)).toBe(false);
+  const other = { ...command, project: "other", requestId: "second" };
+  box.enqueue(command, valid);
+  box.attempt(box.enqueue(other, valid), 1, 2);
+  for (const key of [dest, other]) pendingMarker(root, key).clear();
+  await restore(root);
+  for (const key of [dest, other])
+    expect(commandsPending(root, key)).toBe(true);
+  pendingMarker(root, dest).clear();
+  const store = await import("../../src/adapters/store-sqlite/index.ts");
+  const open = spyOn(store, "openDeviceRecordStore");
+  try {
+    await restore(root);
+    expect(open).not.toHaveBeenCalled();
+  } finally {
+    open.mockRestore();
+  }
+  expect(commandsPending(root, dest)).toBe(false);
+}, 30000);

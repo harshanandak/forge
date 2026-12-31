@@ -1,3 +1,4 @@
+import { pendingMarker, sendable } from "./command-wake.ts";
 import { resolve } from "node:path";
 import { pathExists } from "../adapters/store-sqlite/file-ops.ts";
 import { openDeviceRecordStore } from "../adapters/store-sqlite/index.ts";
@@ -169,6 +170,7 @@ export async function openCommandOutbox(root: string): Promise<CommandOutbox> {
       allowed.map(() => "?").join(",") +
       ")";
     const params = [id, ...allowed];
+    const target = status?.state === "attempting" ? undefined : box.get(ref);
     local(() =>
       db.transaction(() => {
         const result = status
@@ -181,6 +183,8 @@ export async function openCommandOutbox(root: string): Promise<CommandOutbox> {
           throw new Refusal("Command missing or in the wrong state");
       }),
     );
+    if (target && !box.list(target).some(sendable))
+      pendingMarker(root, target).clear();
   }
   function detail(value: string) {
     if (typeof value !== "string" || !value || value.length > 1024)
@@ -188,7 +192,7 @@ export async function openCommandOutbox(root: string): Promise<CommandOutbox> {
     screen("", value);
     return value;
   }
-  return {
+  const box: CommandOutbox = {
     close: () => handle.close(),
     lock,
     enqueue(command: Command, validate: Validator): Ref {
@@ -212,6 +216,7 @@ export async function openCommandOutbox(root: string): Promise<CommandOutbox> {
               JSON.stringify({ state: "waiting" }),
             ],
           );
+          pendingMarker(root, command).mark();
           return `Q${lastInsertRowid}` as Ref;
         }),
       );
@@ -257,4 +262,5 @@ export async function openCommandOutbox(root: string): Promise<CommandOutbox> {
     discard: (ref: Ref) =>
       change(ref, ["waiting", "attempting", "blocked", "sent"]),
   };
+  return box;
 }

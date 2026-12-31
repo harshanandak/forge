@@ -1,3 +1,4 @@
+import { restore, commandsPending, reserveWake } from "./command-wake.ts";
 import {
   validateListItemsOutput,
   validateTrackerItem,
@@ -62,6 +63,7 @@ import {
 } from "./cloud-reply-reads.ts";
 import {
   CLOUD_REPLY_REFRESH_DISABLE_ENV,
+  launchRefresher,
   startCloudReplyRefresher,
   type CloudReplyRefresherLaunchOptions,
 } from "./cloud-refresher-launch.ts";
@@ -531,6 +533,7 @@ export async function selectCloud(
   };
   deps.signal?.throwIfAborted();
   let session: ReplyCacheSession | undefined;
+  let wakeSaved: (() => Promise<boolean>) | undefined;
   try {
     session =
       cacheable || invalidates
@@ -575,12 +578,11 @@ export async function selectCloud(
         },
       },
     );
-    const startRefresher = () => {
+    const startRefresher = (pending = false) => {
       const launch = refresherOptions(deps);
       if (
         deps.env[CLOUD_REPLY_REFRESH_DISABLE_ENV] === "1" ||
-        !cacheable ||
-        session === undefined ||
+        (!pending && (!cacheable || session === undefined)) ||
         home === undefined ||
         launch === undefined
       )
@@ -599,17 +601,27 @@ export async function selectCloud(
         )
       )
         bound = [...bound, { origin, identity, project }];
-      startCloudReplyRefresher({
+      const options = {
         key: { origin, identity, project },
         projects: bound,
         home,
         device,
         cwd: deps.root,
         env: deps.env,
-        session,
+        ...(!pending && session ? { session } : {}),
         ...launch,
-      });
+      };
+      if (!pending) {
+        startCloudReplyRefresher(options);
+        return;
+      }
+      if (!reserveWake(deps.deviceRoot, options.key, clockNow())) return;
+      return launchRefresher(options);
     };
+    wakeSaved = () => startRefresher(true) ?? Promise.resolve(false);
+    await restore(deps.deviceRoot).catch(() => undefined);
+    const waking = commandsPending(deps.deviceRoot, { origin, project });
+    if (waking) void startRefresher(true);
     if (cacheable && session !== undefined) {
       const readAt = clockNow();
       const hit = session.hit(
@@ -630,7 +642,7 @@ export async function selectCloud(
           { origin, identity, project },
           clockNow(),
         );
-        startRefresher();
+        if (!waking) void startRefresher();
         return {
           ok: true,
           op: request.op,
@@ -1060,7 +1072,7 @@ export async function selectCloud(
         clockNow(),
         invalidations,
       );
-      startRefresher();
+      if (!waking) void startRefresher();
     }
     return {
       ok: true,
@@ -1102,7 +1114,7 @@ export async function selectCloud(
         ok: false,
         status: "INCOMPLETE",
         op: request.op,
-        error: error.error,
+        error: (await wakeSaved?.()) ? error.automatic() : error.error,
         warnings: cacheWarnings,
       };
     if (memory && cacheWarnings.length)

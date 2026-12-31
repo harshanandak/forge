@@ -139,6 +139,8 @@ process.once('exit', () => writeFileSync(${JSON.stringify(trace)}, JSON.stringif
     const deferred = [
       "/src/adapters/http/index.js",
       "/src/assembly/cloud-state-client.js",
+      "/src/assembly/command-drain.js",
+      "/src/assembly/command-outbox.js",
     ];
     expect(
       loaded.filter((url) => deferred.some((name) => url.includes(name))),

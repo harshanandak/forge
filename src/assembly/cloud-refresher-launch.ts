@@ -77,7 +77,7 @@ export interface CloudReplyRefresherStartOptions extends CloudReplyRefresherLaun
   readonly device: string;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
-  readonly session: Pick<ReplyCacheSession, "readMeta" | "writeMeta">;
+  readonly session?: Pick<ReplyCacheSession, "readMeta" | "writeMeta">;
 }
 
 export function cloudReplyRefresherEntrypoint(): string {
@@ -115,27 +115,36 @@ export function cloudReplyRefresherEnvironment(
 export function startCloudReplyRefresher(
   options: CloudReplyRefresherStartOptions,
 ): boolean {
+  return launchRefresher(options) !== undefined;
+}
+
+export function launchRefresher(
+  options: CloudReplyRefresherStartOptions,
+): Promise<boolean> | undefined {
   if (
     !isAbsolute(options.home) ||
     !CLOUD_REPLY_REFRESH_DEVICE.test(options.device)
   )
-    return false;
+    return;
   const now = (options.now ?? Date.now)();
   const memoryKey = [
     privateRoot(privateLocation(options.env, options.home)!),
     options.key.origin,
   ].join("\0");
-  const recent = recentSpawns.get(memoryKey);
-  if (recent !== undefined && withinRespawnInterval(recent, now)) return false;
-  const previous = options.session.readMeta(CLOUD_REPLY_REFRESH_SPAWN_META);
+  const recent = options.session && recentSpawns.get(memoryKey);
+  if (recent !== undefined && withinRespawnInterval(recent, now)) return;
+  const previous = options.session?.readMeta(CLOUD_REPLY_REFRESH_SPAWN_META);
   if (
     previous !== undefined &&
     previous > 0 &&
     withinRespawnInterval(previous, now)
   )
-    return false;
-  if (!options.session.writeMeta(CLOUD_REPLY_REFRESH_SPAWN_META, now))
-    return false;
+    return;
+  if (
+    options.session &&
+    !options.session.writeMeta(CLOUD_REPLY_REFRESH_SPAWN_META, now)
+  )
+    return;
   recentSpawns.set(memoryKey, now);
   const executable = {
     kind: "resolved" as const,
@@ -154,7 +163,7 @@ export function startCloudReplyRefresher(
     ),
   };
   try {
-    void handoff
+    return handoff
       .start(
         executable,
         [
@@ -166,9 +175,11 @@ export function startCloudReplyRefresher(
           env: cloudReplyRefresherEnvironment(config, options.env),
         },
       )
-      .catch(() => {});
+      .then(
+        () => true,
+        () => false,
+      );
   } catch {
-    return true;
+    return;
   }
-  return true;
 }

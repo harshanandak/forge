@@ -1,3 +1,5 @@
+import { chmodSync, existsSync } from "node:fs";
+import { join } from "node:path";
 import {
   afterEach,
   expect,
@@ -283,6 +285,7 @@ async function daemon(
   options: { connectAt?: number } = {},
 ) {
   const s = fx.sandbox();
+  if (process.platform !== "win32") chmodSync(s.home, 0o700);
   const clock = simulatedTime();
   const counts = { credentialScans: 0, waits: 0 };
   const byProject: Record<string, { lastRead: number; hot: number }> = {};
@@ -406,6 +409,7 @@ async function daemon(
     },
   );
   return {
+    home: s.home,
     clock,
     counts,
     byProject,
@@ -485,3 +489,192 @@ test("the supervisor notices a new binding, a read on an idle project and a sett
     CLOUD_REPLY_REFRESH_RESPAWN_MS / 2,
   );
 });
+
+const reportState = (state: "complete" | "unavailable" | "sign_in_ended") =>
+  Promise.resolve({ state, sent: 0, blocked: 0, entries: [] });
+for (const mode of [
+  "missing",
+  "empty",
+  "blocked",
+  "off",
+  "disabled",
+  "offline",
+  "two",
+  "ended",
+  "recover",
+]) {
+  test(
+    "write-only refresher exits without spinning when " + mode,
+    async () => {
+      const s = fx.sandbox();
+      try {
+        const { deviceRoot } = s;
+        if (["empty", "blocked", "disabled"].includes(mode)) {
+          const cache = await replyCaches.openReplyCache(
+            { deviceRoot },
+            KEY,
+            cloudReplyCacheSecurity(),
+          );
+          cache!.close();
+        }
+        const files = openCloudFiles({ deviceRoot });
+        await credentialStore(files).save(fx.entry(NOW));
+        if (mode === "two")
+          await credentialStore(files).save(
+            fx.entry(NOW, { identity: KEY_B.identity, project: KEY_B.project }),
+          );
+        if (mode !== "off")
+          files.write("settings.json", JSON.stringify({ offlineEdits: "on" }));
+        const { openCommandOutbox } =
+          await import("../../src/assembly/command-outbox.ts");
+        if (mode === "missing") {
+          const { pendingMarker } =
+            await import("../../src/assembly/command-wake.ts");
+          pendingMarker(deviceRoot, KEY).mark();
+        } else {
+          const box = await openCommandOutbox(deviceRoot);
+          try {
+            if (mode !== "empty") {
+              const ref = box.enqueue(
+                {
+                  ...KEY,
+                  op: "issue.comment",
+                  input: { id: "forge-1", body: "saved" },
+                  session: { id: "s1", device: "dev-1" },
+                  tokenId: fx.entry(NOW).id,
+                  epoch: "epoch",
+                  savedAt: NOW,
+                  requestId: "saved-request",
+                  actor: { kind: "agent", id: "agent-1" },
+                },
+                () => true,
+              );
+              if (mode === "two")
+                box.enqueue(
+                  { ...box.get(ref)!, ...KEY_B, requestId: "second" },
+                  () => true,
+                );
+              if (mode === "recover") {
+                const { pendingMarker } =
+                  await import("../../src/assembly/command-wake.ts");
+                pendingMarker(deviceRoot, KEY).clear();
+              }
+              if (mode === "blocked") box.block(ref, "restored");
+            }
+          } finally {
+            await box.close();
+          }
+        }
+        const edits = await import("../../src/assembly/remote-edits.ts");
+        const attempts: number[] = [];
+        let time = NOW;
+        spyOn(edits, "send").mockImplementation((_deps, _key, outbox) => {
+          attempts.push(time - NOW);
+          if (mode === "two" && attempts.length === 1) time += 500;
+          if (mode === "ended") return reportState("sign_in_ended" as const);
+          if (mode === "recover" && attempts.length === 2) {
+            outbox.attempt("Q1", 1, 2);
+            outbox.sent("Q1", "comment-1");
+            return reportState("complete" as const);
+          }
+          return reportState("unavailable" as const);
+        });
+        const outcome = await runCloudReplyRefresherProcess(
+          {
+            FORGE_DEVICE_ROOT: deviceRoot,
+            FORGE_CLOUD_REPLY_REFRESH_DISABLE: mode === "disabled" ? "1" : "0",
+            [CLOUD_REPLY_REFRESH_ENV]: JSON.stringify({
+              schema: 2,
+              origin: KEY.origin,
+              home: s.home,
+              device: "dev-1",
+              projects: [{ identity: KEY.identity, project: KEY.project }],
+            }),
+          },
+          {
+            now: () => time,
+            wait: (ms) => {
+              time += ms;
+              if (time - NOW > 31000) throw new Error("idle timeout");
+              return Promise.resolve();
+            },
+          },
+        );
+        expect(outcome).toBe("idle");
+        if (mode === "missing")
+          expect(existsSync(deviceRoot + "/command-outbox.sqlite")).toBe(false);
+        if (mode === "two") expect(attempts).toHaveLength(30);
+        else if (mode === "offline") {
+          expect(time - NOW).toBe(CLOUD_REPLY_REFRESH_IDLE_MS);
+          expect(attempts.length).toBe(15);
+        } else
+          expect(attempts).toEqual(
+            mode === "ended" ? [0] : mode === "recover" ? [0, 2000] : [],
+          );
+      } finally {
+        s.close();
+      }
+    },
+    30000,
+  );
+}
+
+for (const later of [false, true])
+  test(
+    later
+      ? "a later comment restarts a settled attempt"
+      : "socket recovery wakes a waiting send before its next backoff",
+    async () => {
+      const edits = await import("../../src/assembly/remote-edits.ts");
+      const { openCommandOutbox } =
+        await import("../../src/assembly/command-outbox.ts");
+      const f = await daemon([KEY], { connectAt: 1500 });
+      await f.clock.runUntil(100);
+      openCloudFiles(f.home).write(
+        "settings.json",
+        JSON.stringify({ offlineEdits: "on" }),
+      );
+      const box = await openCommandOutbox(join(f.home, ".forge"));
+      try {
+        box.enqueue(
+          {
+            ...KEY,
+            op: "issue.comment",
+            input: { id: "forge-1", body: "saved" },
+            session: { id: "s1", device: "dev-1" },
+            tokenId: fx.entry(NOW).id,
+            epoch: "epoch",
+            savedAt: NOW,
+            requestId: "saved-request",
+            actor: { kind: "agent", id: "agent-1" },
+          },
+          () => true,
+        );
+      } finally {
+        await box.close();
+      }
+      const attempts: number[] = [];
+      spyOn(edits, "send").mockImplementation(() => {
+        attempts.push(f.clock.now() - NOW);
+        return reportState(
+          attempts.length === 1
+            ? ("unavailable" as const)
+            : ("sign_in_ended" as const),
+        );
+      });
+      await f.clock.runUntil(2200);
+      if (later) {
+        const next = await openCommandOutbox(join(f.home, ".forge"));
+        try {
+          next.enqueue({ ...next.get("Q1")!, requestId: "later" }, () => true);
+        } finally {
+          await next.close();
+        }
+        await f.clock.runUntil(5000);
+      }
+      expect(await f.close()).toBe("idle");
+      expect(attempts.slice(0, 2)).toEqual([1000, 1500]);
+      expect(attempts).toHaveLength(later ? 3 : 2);
+    },
+    30000,
+  );

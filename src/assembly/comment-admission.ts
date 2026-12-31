@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import {
   isCloudConnectionFailure,
   carriesToken,
@@ -157,7 +158,17 @@ export async function unresolved(
   return old;
 }
 
-export class SavedComment extends ForgeFailure {}
+export class SavedComment extends ForgeFailure {
+  automatic(): ForgeFailure["error"] {
+    return {
+      ...this.error,
+      message: this.error.message.replace(
+        "Run `forge remote edits --send`",
+        "Forge will send it",
+      ),
+    };
+  }
+}
 
 type Entry = Awaited<ReturnType<typeof inspectCommands>>[number];
 
@@ -205,7 +216,13 @@ export async function reserveComment(
   });
   let lock;
   try {
-    lock = await box.lock().catch((error: unknown) => {
+    const until = performance.now() + 6000;
+    while (!lock && performance.now() < until)
+      lock = await box.lock().catch((error: unknown) => {
+        if (!/locked|busy/i.test(String(error))) throw error;
+        return delay(100, undefined, { signal });
+      });
+    lock ??= await box.lock().catch((error: unknown) => {
       if (error instanceof Error && /locked|busy/i.test(error.message))
         throw new ForgeFailure({
           code: "UNAVAILABLE",
