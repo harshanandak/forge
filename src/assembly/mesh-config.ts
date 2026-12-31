@@ -7,6 +7,8 @@ import {
   attempt,
   errorCode,
   inspect as pathInfo,
+  privateNames,
+  requireEntry,
   readPrivateText,
   readSameBytes,
   removeDurable,
@@ -34,8 +36,7 @@ const windowsGuard = (verifyOnly: boolean) =>
     requireOwner: "device",
     verifyOnly,
   });
-function inspect(path: string) {
-  const entry = pathInfo(path);
+function inspect(path: string, entry = pathInfo(path)) {
   if (entry && (!entry.isFile() || entry.size > BigInt(limit)))
     invalidMeshConfig();
   return entry;
@@ -150,14 +151,33 @@ function readConfig(
 export function readMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
   return readConfig(deviceRoot, false) ?? defaultMeshNodeConfig();
 }
+function publishedSettings(deviceRoot: string): MeshNodeConfig | undefined {
+  const path = join(deviceRoot, file);
+  try {
+    if (!privateNames(deviceRoot).some((name) => name.toLowerCase() === file))
+      return;
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return;
+    return invalidMeshConfig();
+  }
+  try {
+    const held = inspect(path, requireEntry(path));
+    if (held) return readSnapshot(deviceRoot, path, held, true);
+  } catch (error) {
+    if (error instanceof SettingsReplaced) throw error;
+  }
+  return invalidMeshConfig();
+}
 export function readLiveMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
   for (let retries = 2; ; retries--)
     try {
       const config = readConfig(deviceRoot, true);
       if (config) return config;
-      if (process.platform !== "win32" || retries === 0)
-        return defaultMeshNodeConfig();
-      pause(5);
+      return (
+        (process.platform === "win32"
+          ? publishedSettings(deviceRoot)
+          : undefined) ?? defaultMeshNodeConfig()
+      );
     } catch (error) {
       if (retries > 0) continue;
       if (error instanceof SettingsReplaced) return error.config;

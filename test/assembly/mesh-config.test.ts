@@ -818,3 +818,35 @@ test("one refused read is repeated and lasting damage is still refused", () => {
   writeFileSync(join(dir, "mesh-node.json"), "{");
   expect(() => readLiveMeshNodeConfig(dir)).toThrow();
 }, 5000);
+test.skipIf(process.platform !== "win32")(
+  "a listener reads the published settings while inspection misses during rename",
+  () => {
+    const dir = deviceDir();
+    writeMeshNodeConfig(dir, config);
+    const path = join(dir, "mesh-node.json");
+    const rename = fs.renameSync;
+    const inspect = durableIo.inspect;
+    let observed: unknown;
+    const save = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      const missing = spyOn(durableIo, "inspect").mockImplementation((name) =>
+        name === path ? undefined : inspect(name),
+      );
+      try {
+        observed = readLiveMeshNodeConfig(dir);
+      } finally {
+        missing.mockRestore();
+      }
+      rename(from, to);
+    });
+    try {
+      writeMeshNodeConfig(dir, { ...config, peers: [] });
+      expect(observed).toEqual(validateMeshNodeConfig(config));
+    } finally {
+      save.mockRestore();
+    }
+    expect(readLiveMeshNodeConfig(dir).peers).toHaveLength(0);
+    unlinkSync(path);
+    expect(readLiveMeshNodeConfig(dir)).toEqual(defaultMeshNodeConfig());
+  },
+  5000,
+);
