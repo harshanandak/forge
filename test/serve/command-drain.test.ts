@@ -716,11 +716,11 @@ for (const allowed of [0, 1])
     30000,
   );
 
-test("a comment waits for a short background lock", async () => {
+test("a comment waits for a background delivery to release the lock", async () => {
   const { box, comment, seed } = await fixture();
   const id = await seed();
   const lock = await box.lock();
-  const timer = setTimeout(() => lock.release(), 100);
+  const timer = setTimeout(() => lock.release(), 1500);
   try {
     await comment(id);
   } finally {
