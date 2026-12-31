@@ -115,6 +115,7 @@ export async function homeMachine(
         continue;
       }
       try {
+        signal?.throwIfAborted();
         return run();
       } finally {
         lock.release();
@@ -133,7 +134,6 @@ export async function homeMachine(
     signingPublicKey: machine.pin?.signingPublicKey,
     commit: (approved, signal) =>
       locked(() => {
-        signal?.throwIfAborted();
         const current = decode(files.read() ?? "");
         if (
           current.deviceKeyId !== machine.deviceKeyId ||

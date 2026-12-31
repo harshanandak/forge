@@ -1,6 +1,7 @@
 import { acquireSqliteLock } from "../../src/adapters/store-sqlite/index.ts";
 import { test, expect, setDefaultTimeout, afterEach } from "bun:test";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -160,6 +161,14 @@ test("two processes committing one nonce together have exactly one winner", asyn
     for (const child of children) if (child.exitCode === null) child.kill();
     await Promise.all(children.map((child) => child.exited));
   }
+}, 30000);
+test("a start cancelled while it takes the lock creates no machine", async () => {
+  const { root, file } = setup();
+  const controller = new AbortController();
+  const opening = homeMachine(root, target, Date.now, controller.signal);
+  controller.abort();
+  await expect(opening).rejects.toMatchObject({ name: "AbortError" });
+  expect(existsSync(file)).toBeFalse();
 }, 30000);
 test("aborting a blocked commit leaves the record and the lock against other processes untouched", async () => {
   const { root, file } = setup();
