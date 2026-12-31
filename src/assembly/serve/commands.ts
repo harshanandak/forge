@@ -18,13 +18,11 @@ import {
   readPrivateText,
   writePrivateTextAtomic,
 } from "../../adapters/fs/durable-io.ts";
-import { createProcessPort } from "../../adapters/process/index.ts";
 import { windowsPrivateFiles } from "../../adapters/process/windows-acl.ts";
-import { hardenPrivatePaths } from "../../adapters/store-sqlite/private-acl.ts";
 import {
-  MissingSystemRoot,
   PrivateAccessFailure,
   privateFileGuard,
+  protectPrivateFile,
   requirePrivateEntry,
 } from "../../adapters/store-sqlite/private-files.ts";
 import { quoteArgument } from "../../adapters/node-runtime/catalog.ts";
@@ -424,21 +422,12 @@ export async function waitForServeStop(
   }
 }
 
-const ACL_SUPERVISION = {
-  cleanupTimeoutMs: 5000,
-  pollIntervalMs: 25,
-  drainTimeoutMs: 250,
-  maxConcurrent: 1,
-};
-
-type HomeFailureKind = PrivateAccessFailure["kind"] | "systemRoot" | "unknown";
+type HomeFailureKind = PrivateAccessFailure["kind"] | "unknown";
 
 export function homeFailure(kind: HomeFailureKind): string {
   return (
     "The Serve home folder could not be made private. " +
     {
-      systemRoot:
-        "SystemRoot is not set. Restore it so Windows permission tools can run, then retry.",
       unknown:
         "Check that you can read and change permissions on the folder and its files.",
       owner: "The folder or a database file is not owned by you.",
@@ -451,7 +440,6 @@ export function homeFailure(kind: HomeFailureKind): string {
 }
 
 function accessKind(error: unknown): HomeFailureKind {
-  if (error instanceof MissingSystemRoot) return "systemRoot";
   if (error instanceof PrivateAccessFailure) return error.kind;
   return error instanceof Error && error.cause
     ? accessKind(error.cause)
@@ -467,8 +455,6 @@ const SQLITE_SIDE_SUFFIXES = ["-wal", "-shm", "-journal"] as const;
 
 const ADMIN_TOKEN_TEMP_FILE =
   /^admin\.token\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
-
-const ACL_TARGET_LIMIT = 128;
 
 function serveHomeEntryName(name: string): string {
   return process.platform === "win32" ? name.toLowerCase() : name;
@@ -526,28 +512,6 @@ export function checkedEntry<T>(file: string, check: () => T): T | undefined {
   }
 }
 
-function aclReason(message: string, code?: string): string | undefined {
-  switch (code) {
-    case "PROCESS_LIMIT_EXCEEDED":
-      return "process limit reached";
-    case "SPAWN_FAILED":
-      return "tool could not start";
-    case "TREE_KILL_FAILED":
-      return "tool cleanup failed";
-    case "CONTAINMENT_UNAVAILABLE":
-      return "tool containment unavailable";
-  }
-  const prefix = "Private ACL application or verification failed (";
-  if (!message.startsWith(prefix)) return;
-  const detail = message.slice(prefix.length);
-  if (detail === "access list incomplete)") return "access list incomplete";
-  if (detail.startsWith("unexpected ACL "))
-    return "access list not as expected";
-  return /^(current user SID not found|SystemRoot is not set|Reparse target refused|(?:whoami|icacls)\.exe (?:timed out|output did not drain|output exceeded its bound|did not finish))\)$/.exec(
-    detail,
-  )?.[1];
-}
-
 export function homeDetail(
   error: unknown,
   root: string,
@@ -561,22 +525,12 @@ export function homeDetail(
     const key = serveHomeEntryName(file);
     if (key === "admin.token" || ADMIN_TOKEN_TEMP_FILE.test(key)) name = file;
     const api = /^Windows security API failed \((\d+)\)$/.exec(error.message);
-    const tool =
-      /^Private ACL application or verification failed \(((?:icacls|whoami)\.exe exit -?\d+):/;
-    const system = code?.match(/^E[A-Z0-9]+$/)?.[0];
-    const reason = api
-      ? "Windows " + api[1]
-      : (system ??
-        tool.exec(error.message)?.[1] ??
-        aclReason(error.message, code));
+    const reason = api ? "Windows " + api[1] : code?.match(/^E[A-Z0-9]+$/)?.[0];
     if (reason)
       return " (" + [step, name, reason].filter(Boolean).join(" ") + ")";
     error = error.cause;
   }
-  const fallback = step === "apply ACL" ? "tool failed" : undefined;
-  return name
-    ? " (" + [step, name, fallback].filter(Boolean).join(" ") + ")"
-    : "";
+  return name ? " (" + [step, name].filter(Boolean).join(" ") + ")" : "";
 }
 
 function checkServeHomeFiles(
@@ -686,7 +640,7 @@ export async function secureServeUpHome(
     limit ??= seen.size + lateEntryLimit;
     return paths;
   }
-  async function pass() {
+  function pass() {
     step("initialize");
     const native = files();
     step("create");
@@ -711,67 +665,18 @@ export async function secureServeUpHome(
     identity(dataDir);
     if (!created && hasToken) verify.directory(dataDir);
     else privateFileGuard(native, { requireOwner: true }).directory(dataDir);
-    if (toHarden.length > 0) {
-      const remaining: string[] = [];
-      for (const file of toHarden) {
-        if (!step("identity", file)) continue;
-        const before = fileEntries.get(file)!;
-        const after = checkedEntry(file, () =>
-          requirePrivateEntry(native, file, false, true),
-        );
-        if (!after) continue;
-        if (after.dev !== before.dev || after.ino !== before.ino)
-          throw new ChangedHomeEntry();
-        remaining.push(file);
-      }
-      if (remaining.length > 0) {
-        step("prepare ACL");
-        const port = createProcessPort({
-          supervision: ACL_SUPERVISION,
-        });
-        const processPort: typeof port = {
-          ...port,
-          run(executable, args, options) {
-            const file = args[0];
-            if (file && remaining.includes(file)) {
-              step("folder identity");
-              identity(dataDir);
-              if (!step("apply ACL", file)) throw new ChangedHomeEntry();
-            }
-            return port.run(executable, args, options);
-          },
+    for (const file of toHarden) {
+      if (!step("apply ACL", file)) continue;
+      checkedEntry(file, () => {
+        const check = () => {
+          identity(dataDir);
+          requirePrivateEntry(native, file, false, true);
+          if (!identity(file)) throw new ChangedHomeEntry();
         };
-        const env = process.env as Readonly<Record<string, string>>;
-        const durable = remaining.filter((file) => !transientServeEntry(file));
-        for (let i = 0; i < durable.length; i += ACL_TARGET_LIMIT) {
-          step("apply ACL", durable[i]);
-          await hardenPrivatePaths(
-            durable.slice(i, i + ACL_TARGET_LIMIT),
-            processPort,
-            env,
-            process.platform,
-            (path, fail) => {
-              step("apply ACL", path);
-              fail();
-            },
-          );
-        }
-        for (const file of remaining.filter(transientServeEntry)) {
-          if (!step("apply ACL", file)) continue;
-          try {
-            await hardenPrivatePaths(
-              [file],
-              processPort,
-              env,
-              process.platform,
-              checkedEntry,
-            );
-          } catch (error) {
-            if (departedServeEntry(file)) continue;
-            throw error;
-          }
-        }
-      }
+        check();
+        protectPrivateFile(native, file);
+        check();
+      });
     }
     step("verify directory");
     verify.directory(dataDir);
@@ -798,7 +703,8 @@ export async function secureServeUpHome(
   }
   for (;;) {
     try {
-      return await pass();
+      pass();
+      return Promise.resolve();
     } catch (cause) {
       if (cause instanceof HomeLimit)
         refuse(

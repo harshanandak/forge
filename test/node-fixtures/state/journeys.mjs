@@ -34,9 +34,6 @@ const { trimTrailingSeparators, assertFilesystem, classifyFilesystem } =
 const { inspectRecoveryFile, withRecoveryFence } = await load(
   "adapters/store-sqlite/recovery.js",
 );
-const { hardenPrivatePaths } = await load(
-  "adapters/store-sqlite/private-acl.js",
-);
 const ns = "io.example/demo";
 const holder = {
   actor: { kind: "agent", id: "alpha" },
@@ -1408,32 +1405,20 @@ const cases = {
         backup: inspectRecoveryFile(backup),
       };
       const harden = async (paths) => {
-        for (const path of paths) chmodSync(path, 0o600);
+        if (process.platform !== "win32") {
+          for (const path of paths) chmodSync(path, 0o600);
+          return;
+        }
+        const { windowsPrivateFiles } = await load(
+          "adapters/process/windows-acl.js",
+        );
+        const { protectPrivateFile } = await load(
+          "adapters/store-sqlite/private-files.js",
+        );
+        const native = windowsPrivateFiles();
+        for (const path of paths) protectPrivateFile(native, path);
       };
-      // Real host proof: mutate only these disposable files, through the process port.
-      const native = {
-        resolve: (executable) => ({ kind: "resolved", path: executable }),
-        async run(executable, args, options) {
-          const result = spawnSync(executable.path, args, {
-            cwd: options.cwd,
-            env: options.env,
-            input: options.stdin,
-            encoding: "utf8",
-            windowsHide: true,
-            timeout: options.timeoutMs,
-          });
-          return {
-            exitCode: result.status,
-            timedOut: result.error?.code === "ETIMEDOUT",
-            truncated: false,
-            stdout: result.stdout ?? "",
-            stderr: result.stderr ?? "",
-            signal: result.signal,
-            durationMs: 0,
-          };
-        },
-      };
-      await hardenPrivatePaths([source, backup], native, process.env);
+      await harden([source, backup]);
       let committed = false;
       await withRecoveryFence(
         approved,
@@ -1522,16 +1507,6 @@ const cases = {
         await origin.close();
         await destination.close();
       }
-      const fake = {
-        resolve: (executable) => ({ kind: "resolved", path: executable }),
-        async run() {
-          return { exitCode: 1, timedOut: false, truncated: false };
-        },
-      };
-      await assert.rejects(
-        hardenPrivatePaths([backup], fake, {}, "win32"),
-        /ACL/,
-      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

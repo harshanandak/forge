@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -18,8 +18,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import * as processes from "../../src/adapters/process/index.ts";
 import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
-import { sddlTrustees } from "../../src/adapters/store-sqlite/private-acl.ts";
 import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import { reservePrivateFile } from "../../src/adapters/store-sqlite/file-ops.ts";
 import {
@@ -213,27 +213,27 @@ test.skipIf(process.platform !== "win32")(
 );
 
 test.skipIf(process.platform !== "win32")(
-  "serve up refuses with a fixed message without paths when database files cannot be secured",
+  "Home replaces allow and deny entries without SystemRoot",
   withWideRoot(async (_root, data, native) => {
     mkdirSync(data);
     const metaPath = seedInitializedHome(data, native);
-    native.protect(metaPath, `D:P(A;;FA;;;${native.sid})(A;;FR;;;AU)`);
+    native.protect(
+      metaPath,
+      `D:P(D;;FR;;;BG)(A;;FA;;;${native.sid})(A;;FR;;;AU)`,
+    );
+    const port = spyOn(processes, "createProcessPort");
     const savedRoot = process.env.SystemRoot;
     delete process.env.SystemRoot;
     try {
-      const failure = await invokeUp(data, "proj").then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-      expect(failure).toBeInstanceOf(ForgeFailure);
-      const message = (failure as ForgeFailure).error.message;
-      expect(message).toContain(
-        "The Serve home folder could not be made private.",
-      );
-      expect(message).toContain("SystemRoot is not set");
-      expect(message).not.toContain(data);
-      expect(message).not.toContain(metaPath);
+      await secureServeUpHome(data, () => native);
+      expect(port).not.toHaveBeenCalled();
+      expect(
+        [native.sid, ...(native.aliases ?? [])].map(
+          (sid) => `D:P(A;;FA;;;${sid})`,
+        ),
+      ).toContain(native.read(metaPath));
     } finally {
+      port.mockRestore();
       if (savedRoot !== undefined) process.env.SystemRoot = savedRoot;
     }
   }),
@@ -278,12 +278,6 @@ test.skipIf(process.platform !== "win32")(
     const windowsAclPath = fileURLToPath(
       new URL("../../src/adapters/process/windows-acl.ts", import.meta.url),
     );
-    const privateAclPath = fileURLToPath(
-      new URL(
-        "../../src/adapters/store-sqlite/private-acl.ts",
-        import.meta.url,
-      ),
-    );
     const commandsPath = new URL(
       "../../src/assembly/serve/commands.ts",
       import.meta.url,
@@ -305,7 +299,6 @@ test.skipIf(process.platform !== "win32")(
       const root = ${JSON.stringify(root)};
       const metaPath = ${JSON.stringify(metaPath)};
       const wide = ${JSON.stringify(wide)};
-      let hardenCalls = 0;
       let protectCalls = 0;
       const fakeNative = {
         sid: "S-1-5-21-1-1-1-1001",
@@ -324,12 +317,6 @@ test.skipIf(process.platform !== "win32")(
       };
       mock.module(${JSON.stringify(windowsAclPath)}, () => ({
         windowsPrivateFiles: () => fakeNative,
-      }));
-      mock.module(${JSON.stringify(privateAclPath)}, () => ({
-        hardenPrivatePaths: async () => {
-          hardenCalls += 1;
-          throw new Error("unexpected hardenPrivatePaths");
-        },
       }));
       const { foreground } = await import(${JSON.stringify(commandsPath)});
       const { default: manifest } = await import(${JSON.stringify(manifestPath)}, { with: { type: "json" } });
@@ -364,7 +351,6 @@ test.skipIf(process.platform !== "win32")(
       assert.equal(message.includes(data), false, message);
       assert.equal(message.includes(root), false, message);
       assert.equal(protectCalls, 0);
-      assert.equal(hardenCalls, 0);
     `;
     const result = spawnSync(process.execPath, ["--eval", script], {
       encoding: "utf8",
@@ -419,12 +405,6 @@ test.skipIf(process.platform !== "win32")(
     const windowsAclPath = fileURLToPath(
       new URL("../../src/adapters/process/windows-acl.ts", import.meta.url),
     );
-    const privateAclPath = fileURLToPath(
-      new URL(
-        "../../src/adapters/store-sqlite/private-acl.ts",
-        import.meta.url,
-      ),
-    );
     const commandsPath = new URL(
       "../../src/assembly/serve/commands.ts",
       import.meta.url,
@@ -447,7 +427,6 @@ test.skipIf(process.platform !== "win32")(
       const metaPath = ${JSON.stringify(metaPath)};
       const beforeData = ${JSON.stringify(beforeData)};
       const beforeMeta = ${JSON.stringify(beforeMeta)};
-      let hardenCalls = 0;
       let protectCalls = 0;
       const fakeNative = {
         sid: "S-1-5-21-1-1-1-1001",
@@ -463,12 +442,6 @@ test.skipIf(process.platform !== "win32")(
       };
       mock.module(${JSON.stringify(windowsAclPath)}, () => ({
         windowsPrivateFiles: () => fakeNative,
-      }));
-      mock.module(${JSON.stringify(privateAclPath)}, () => ({
-        hardenPrivatePaths: async () => {
-          hardenCalls += 1;
-          throw new Error("unexpected hardenPrivatePaths");
-        },
       }));
       const { foreground } = await import(${JSON.stringify(commandsPath)});
       const { default: manifest } = await import(${JSON.stringify(manifestPath)}, { with: { type: "json" } });
@@ -503,7 +476,6 @@ test.skipIf(process.platform !== "win32")(
       assert.equal(message.includes(data), false, message);
       assert.equal(message.includes(root), false, message);
       assert.equal(protectCalls, 0);
-      assert.equal(hardenCalls, 0);
     `;
     const result = spawnSync(process.execPath, ["--eval", script], {
       encoding: "utf8",
@@ -651,7 +623,9 @@ test.skipIf(process.platform !== "win32")(
     privateFileGuard(native, { requireOwner: true }).directory(data);
     expect(native.read(data)).not.toBe(beforeData);
     expect(
-      sddlTrustees(native.sid).map((trustee) => `D:P(A;OICI;FA;;;${trustee})`),
+      [native.sid, ...(native.aliases ?? [])].map(
+        (trustee) => `D:P(A;OICI;FA;;;${trustee})`,
+      ),
     ).toContain(native.read(data));
     expect(native.read(file)).not.toBe(beforeFile);
     expect(native.read(sub)).not.toBe(beforeSub);
@@ -1106,12 +1080,6 @@ test.skipIf(process.platform !== "win32")(
     const windowsAclPath = fileURLToPath(
       new URL("../../src/adapters/process/windows-acl.ts", import.meta.url),
     );
-    const privateAclPath = fileURLToPath(
-      new URL(
-        "../../src/adapters/store-sqlite/private-acl.ts",
-        import.meta.url,
-      ),
-    );
     const commandsPath = new URL(
       "../../src/assembly/serve/commands.ts",
       import.meta.url,
@@ -1137,7 +1105,6 @@ test.skipIf(process.platform !== "win32")(
       const beforeData = ${JSON.stringify(beforeData)};
       const beforeMeta = ${JSON.stringify(beforeMeta)};
       let dirAcl = beforeData;
-      let hardenCalls = 0;
       const protectedPaths = [];
       const fakeNative = {
         sid: "S-1-5-21-1-1-1-1001",
@@ -1153,12 +1120,6 @@ test.skipIf(process.platform !== "win32")(
       };
       mock.module(${JSON.stringify(windowsAclPath)}, () => ({
         windowsPrivateFiles: () => fakeNative,
-      }));
-      mock.module(${JSON.stringify(privateAclPath)}, () => ({
-        hardenPrivatePaths: async () => {
-          hardenCalls += 1;
-          throw new Error("unexpected hardenPrivatePaths");
-        },
       }));
       const { foreground } = await import(${JSON.stringify(commandsPath)});
       const { default: manifest } = await import(${JSON.stringify(manifestPath)}, { with: { type: "json" } });
@@ -1193,7 +1154,6 @@ test.skipIf(process.platform !== "win32")(
       assert.equal(message.includes(data), false, message);
       assert.equal(message.includes(root), false, message);
       assert.deepEqual(protectedPaths, [data]);
-      assert.equal(hardenCalls, 0);
     `;
     const result = spawnSync(process.execPath, ["--eval", script], {
       encoding: "utf8",
@@ -1305,12 +1265,6 @@ for (const name of ["proj.sqlite", "other.sqlite-wal", "admin.token"])
       const windowsAclPath = fileURLToPath(
         new URL("../../src/adapters/process/windows-acl.ts", import.meta.url),
       );
-      const privateAclPath = fileURLToPath(
-        new URL(
-          "../../src/adapters/store-sqlite/private-acl.ts",
-          import.meta.url,
-        ),
-      );
       const storePath = fileURLToPath(
         new URL("../../src/adapters/store-sqlite/index.ts", import.meta.url),
       );
@@ -1342,7 +1296,7 @@ for (const name of ["proj.sqlite", "other.sqlite-wal", "admin.token"])
         let dirAcl = beforeData;
         const priv = "D:P(A;;FA;;;S-1-5-21-1-1-1-1001)";
         const acls = new Map([[metaPath, priv]]);
-        const hardenPaths = [];
+
         let openCalls = 0;
         const protectedPaths = [];
         const fakeNative = {
@@ -1361,12 +1315,6 @@ for (const name of ["proj.sqlite", "other.sqlite-wal", "admin.token"])
         const realStore = await import(${JSON.stringify(storePath)});
         mock.module(${JSON.stringify(windowsAclPath)}, () => ({
           windowsPrivateFiles: () => fakeNative,
-        }));
-        mock.module(${JSON.stringify(privateAclPath)}, () => ({
-          hardenPrivatePaths: async (paths) => {
-            hardenPaths.push(...paths);
-            for (const path of paths) acls.set(path, priv);
-          },
         }));
         mock.module(${JSON.stringify(storePath)}, () => ({
           ...realStore,
@@ -1412,7 +1360,7 @@ for (const name of ["proj.sqlite", "other.sqlite-wal", "admin.token"])
         assert.equal(message.includes(data), false, message);
         assert.equal(message.includes(root), false, message);
         assert.deepEqual(protectedPaths, [data]);
-        assert.equal(hardenPaths.includes(planted), false);
+
         assert.equal(acls.get(planted), wide);
         assert.equal(openCalls, 0);
         assert.equal(existsSync(join(data, "serve.lock.sqlite")), false);
@@ -1473,12 +1421,6 @@ for (const stage of ["private", "wide", "hardening"] as const)
       const windowsAclPath = fileURLToPath(
         new URL("../../src/adapters/process/windows-acl.ts", import.meta.url),
       );
-      const privateAclPath = fileURLToPath(
-        new URL(
-          "../../src/adapters/store-sqlite/private-acl.ts",
-          import.meta.url,
-        ),
-      );
       const commandsPath = new URL(
         "../../src/assembly/serve/commands.ts",
         import.meta.url,
@@ -1516,21 +1458,18 @@ for (const stage of ["private", "wide", "hardening"] as const)
               if (${stage === "hardening"}) return;
               unlinkSync(walPath);
               acls.delete(walPath);
+            } else {
+              hardenPaths.push(path);
+              if (path === walPath) {
+                unlinkSync(walPath);
+                throw new Error("sidecar vanished");
+              }
+              acls.set(path, sddl);
             }
           },
         };
         mock.module(${JSON.stringify(windowsAclPath)}, () => ({
           windowsPrivateFiles: () => fakeNative,
-        }));
-        mock.module(${JSON.stringify(privateAclPath)}, () => ({
-          hardenPrivatePaths: async (paths) => {
-            hardenPaths.push(...paths);
-            if (paths.includes(walPath)) {
-              unlinkSync(walPath);
-              throw new Error("sidecar vanished");
-            }
-            for (const path of paths) acls.set(path, priv);
-          },
         }));
         const { foreground } = await import(${JSON.stringify(commandsPath)});
         const { default: manifest } = await import(${JSON.stringify(manifestPath)}, { with: { type: "json" } });
