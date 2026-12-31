@@ -109,7 +109,7 @@ supported(
 );
 
 supported(
-  "listener shutdown interrupts closing a refused source",
+  "a refused source that never finishes closing holds neither the write nor the listener",
   async () => {
     const { other, signal, dir, b } = await setup();
     const server = await answerDevices(other, 0, signal, undefined, true);
@@ -138,8 +138,8 @@ supported(
     );
     const result = pending.catch((error: unknown) => error);
     await closing.promise;
+    expect(await result).toMatchObject({ message: "File access refused." });
     await server.close();
-    expect(await result).toMatchObject({ code: "cancelled" });
     expect(existsSync(b)).toBe(false);
     expect(
       readdirSync(dir).filter((name) => name.startsWith(".mesh-copy-")),

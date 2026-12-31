@@ -33,6 +33,7 @@ import {
 import { lstat, readdir, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { types } from "node:util";
 import { ForgeFailure } from "../../contract/failure.ts";
 import type { PrivateCreation } from "../../ports/private-creation.ts";
 
@@ -1034,44 +1035,51 @@ export async function folderPage(
 }
 
 export const openWindowsRead = (path: string): number => openSync(path, "r");
+function requireBytes(chunk: unknown): Uint8Array {
+  if (types.isUint8Array(chunk)) return chunk;
+  void Promise.resolve(chunk).catch(() => {});
+  throw new TypeError();
+}
+
 async function* interruptible(
   source: AsyncIterable<Uint8Array>,
-  signal: AbortSignal,
+  signal?: AbortSignal,
 ) {
   const iterator = source[Symbol.asyncIterator]();
   const cancelled = Symbol();
-  async function wait<T>(
-    start: () => Promise<T>,
-  ): Promise<T | typeof cancelled> {
+  async function next() {
+    if (!signal) return iterator.next();
     const stopped = Promise.withResolvers<typeof cancelled>();
     const abort = () => stopped.resolve(cancelled);
     signal.addEventListener("abort", abort, { once: true });
     try {
-      const started = start();
+      const started = iterator.next();
       if (signal.aborted) abort();
       return await Promise.race([started, stopped.promise]);
     } finally {
       signal.removeEventListener("abort", abort);
     }
   }
-  let close = false;
+  let close = true;
   try {
     while (true) {
-      signal.throwIfAborted();
+      signal?.throwIfAborted();
       close = false;
-      const step = await wait(() => iterator.next());
+      const step = await next();
       if (step === cancelled) {
         close = true;
-        signal.throwIfAborted();
+        signal?.throwIfAborted();
         return;
       }
       if (step.done) return;
       close = true;
-      yield step.value;
+      yield requireBytes(step.value);
     }
   } finally {
-    if (close && signal.aborted) void iterator.return?.().catch(() => {});
-    else if (close && iterator.return) await wait(() => iterator.return!());
+    if (close)
+      void Promise.resolve()
+        .then(() => iterator.return?.())
+        .catch(() => {});
   }
 }
 
@@ -1083,12 +1091,10 @@ async function* sourceChunks(
 ) {
   try {
     if (Symbol.asyncIterator in source) {
-      const chunks = signal ? interruptible(source, signal) : source;
-      for await (const chunk of chunks) yield chunk;
+      yield* interruptible(source, signal);
     } else {
       for (const chunk of source) {
-        if (!(chunk instanceof Uint8Array)) throw new TypeError();
-        yield chunk;
+        yield requireBytes(chunk);
         signal?.throwIfAborted();
       }
     }
