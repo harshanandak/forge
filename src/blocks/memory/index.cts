@@ -1466,12 +1466,13 @@ async function ftsQuerySources(
     const numbers = outcome.hits.map((hit) => hit.number);
     const first = Math.min(...numbers);
     const last = Math.max(...numbers);
+    const span = last - first + 1;
     const range =
-      numbers.length > 1 && last - first + 1 === numbers.length
+      numbers.length > 1 && span <= Math.min(SEARCH_WINDOW, numbers.length * 2)
         ? new Map(
             notePage(source, {
               after: first - 1,
-              limit: numbers.length,
+              limit: span,
               descending: false,
             }).map((note) => [note.number, note.record]),
           )
