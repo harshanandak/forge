@@ -48,11 +48,19 @@ export function spawnedCli(
   cwd = repo,
   session = "lane-acceptance",
   path = process.env.PATH,
+  nodeArgs: readonly string[] = [],
 ) {
-  return laneCli(root, cwd, args, session, {
-    PATH: searchPath(path),
-    FORGE_DEVICE_ID: device,
-  });
+  return laneCli(
+    root,
+    cwd,
+    args,
+    session,
+    {
+      PATH: searchPath(path),
+      FORGE_DEVICE_ID: device,
+    },
+    nodeArgs,
+  );
 }
 export function spawnedStart(id: string, extra = {}) {
   return spawnedCli([
@@ -136,4 +144,36 @@ export async function teardown() {
   } finally {
     if (root !== undefined) rmSync(root, { recursive: true, force: true });
   }
+}
+
+export function countGit(file: string) {
+  const moduleUrl = (source: string) =>
+    `data:text/javascript,${encodeURIComponent(source)}`;
+  const runner = new URL(
+    "../../../dist/src/adapters/process/run.js",
+    import.meta.url,
+  ).href;
+  const wrapper = moduleUrl(`
+    export * from ${JSON.stringify(runner)};
+    import { runProcess as run } from ${JSON.stringify(runner)};
+    import { appendFileSync } from "node:fs";
+    import { basename } from "node:path";
+    export function runProcess(executable, args, ...tail) {
+      if (["git", "git.exe"].includes(basename(executable).toLowerCase()))
+        appendFileSync(${JSON.stringify(file)}, args.slice(0, 2).join(" ") + "\\n");
+      return run(executable, args, ...tail);
+    }
+  `);
+  return [
+    "--import",
+    moduleUrl(`
+    import { registerHooks } from "node:module";
+    const wrapper = ${JSON.stringify(wrapper)};
+    registerHooks({ resolve(name, context, next) {
+      const found = next(name, context);
+      return found.url.endsWith("/adapters/process/run.js") && context.parentURL !== wrapper
+        ? { ...found, url: wrapper } : found;
+    } });
+  `),
+  ];
 }

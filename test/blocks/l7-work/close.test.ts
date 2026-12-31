@@ -172,7 +172,12 @@ function laneCloseFixture(interrupt: "comment" | "close") {
         else if (args[0] === "worktree" && args[1] === "list")
           stdout = "worktree /project\0branch refs/heads/main\0\0";
         else if (args[0] === "for-each-ref")
-          stdout = flags.branch ? `refs/heads/${lane.branch}` : "";
+          stdout = !flags.branch
+            ? ""
+            : `refs/heads/${lane.branch}` +
+              (args[1]?.includes("%(objectname)") ? " " + head : "");
+        else if (args.includes("--symbolic-full-name"))
+          stdout = `${head}\nrefs/heads/${lane.branch}`;
         else if (args[0] === "rev-parse") stdout = head;
         else if (args.includes("refs/remotes/origin/HEAD"))
           stdout = "refs/remotes/origin/main";

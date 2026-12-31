@@ -309,7 +309,11 @@ async function fixture(seedLink = true, pullUrl = url) {
         )
           stdout = [...flags.privateRefs].join("\n");
         else if (args[0] === "for-each-ref")
-          stdout = flags.branch ? args[2]! : "";
+          stdout = !flags.branch
+            ? ""
+            : args[1]?.includes("%(objectname)")
+              ? `${args[2]} ${flags.localHead || head}`
+              : args[2]!;
         else if (
           args[0] === "rev-parse" &&
           args[1] === "--is-shallow-repository"
@@ -321,7 +325,11 @@ async function fixture(seedLink = true, pullUrl = url) {
           stdout = [head, head, head].join("\n");
         else if (args[0] === "rev-parse" && args.includes("--git-path"))
           stdout =
-            (flags.localHead || head) + "\n/repo/.git/worktrees/lane/modules";
+            (flags.localHead || head) +
+            (args.includes("--symbolic-full-name")
+              ? "\nrefs/heads/" + (flags.checkout || lane.branch)
+              : "") +
+            "\n/repo/.git/worktrees/lane/modules";
         else if (args[0] === "rev-parse") stdout = flags.localHead || head;
         else if (args.includes("refs/remotes/origin/HEAD"))
           stdout = "refs/remotes/origin/main";
@@ -848,7 +856,11 @@ for (const scenario of [
             reply.stdout = git(args).toString();
             if (scenario === "short reply")
               reply.stdout = reply.stdout.slice(reply.stdout.indexOf("\n") + 1);
-          } else if (snapshot && options?.env?.GIT_INDEX_FILE) {
+          } else if (
+            snapshot &&
+            args[0] !== "diff" &&
+            options?.env?.GIT_INDEX_FILE
+          ) {
             if (args[0] === "update-index" && snapshot.hashes)
               snapshot.updates++;
             reply.stdout = git(args, options.stdin, true).toString();
@@ -2037,7 +2049,7 @@ for (const moment of [2, 3, 4, 5]) {
           let snapshot = 0;
           f.services.process.run = async (exe, args, options) => {
             const reply = await run(exe, args, options);
-            if (args[0] === "diff" && !options?.env?.GIT_INDEX_FILE) snapshot++;
+            if (args.includes("--modified")) snapshot++;
             if (change === "raw bytes") {
               if (args.includes("--modified")) reply.stdout = "? draft\0";
               if (args.includes("--stage") && options?.env?.GIT_INDEX_FILE)
@@ -2060,7 +2072,7 @@ for (const moment of [2, 3, 4, 5]) {
                   (change === "file" && options?.env?.GIT_INDEX_FILE))
               )
                 reply.stdout =
-                  (args.includes("-t") ? "H " : "") +
+                  (args.includes("-v") ? "H " : "") +
                   "100644 " +
                   merge +
                   " 0\tdraft\0";

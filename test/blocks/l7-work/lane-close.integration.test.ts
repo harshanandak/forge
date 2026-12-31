@@ -9,6 +9,7 @@ import {
   call,
   cli,
   configure,
+  countGit,
   git,
   issue,
   origin,
@@ -204,6 +205,7 @@ function close(
   extra: Record<string, unknown>,
   cwd = repo,
   session = "lane-acceptance",
+  nodeArgs: readonly string[] = [],
 ) {
   const args = ["--input", JSON.stringify({ id, pr: 42, ...extra })];
   return spawnedCli(
@@ -211,6 +213,7 @@ function close(
     cwd,
     session,
     join(root, "bin") + delimiter + process.env.PATH,
+    nodeArgs,
   );
 }
 
@@ -921,7 +924,16 @@ test.each(["direct", "retry", "edit"])(
           writeFileSync(join(dir, "draft"), "draft edit");
         }
       }
-      const result = close(id, input);
+      const count = join(root, "close-git-count");
+      const result =
+        mode === "direct"
+          ? close(id, input, repo, "lane-acceptance", countGit(count))
+          : close(id, input);
+      if (mode === "direct") {
+        const commands = readFileSync(count, "utf8").trim().split("\n");
+        expect(commands).toContain("worktree remove");
+        expect(commands.length).toBeLessThanOrEqual(71);
+      }
       expect(result.ok, JSON.stringify(result)).toBe(true);
       expect(existsSync(dir)).toBe(false);
       const ref = String(result.result.setAside);
