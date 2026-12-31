@@ -15,7 +15,7 @@ import type {
 import type { ForgeHandleStore } from "../../../src/ports/secret-provider.ts";
 
 const timeout = 10_000;
-const CANARY = "canary-value-7f3a9c Ã©";
+const CANARY = "canary-value-7f3a9c é";
 const HOME = "/home/alice";
 const OUTSIDE_PATH = dirname(process.execPath);
 
