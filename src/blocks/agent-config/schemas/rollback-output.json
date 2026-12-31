@@ -6,6 +6,7 @@
     "kind": {
       "const": "agent-config.rolled-back"
     },
+    "saved": { "type": "object", "additionalProperties": { "type": "string" } },
     "backupId": {
       "type": "string"
     }
