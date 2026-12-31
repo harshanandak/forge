@@ -1,6 +1,7 @@
 // [integration] The Windows launcher captures output, feeds stdin and reports the exit like the current path.
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import {
   expectedBytes,
   expectedInput,
@@ -153,3 +154,27 @@ describe.skipIf(!windows)("windows launcher stdio", () => {
     expectQuiet(await underBun());
   }, 150_000);
 });
+
+for (const runtime of [nodePath, process.execPath]) {
+  test.skipIf(!windows)(
+    `pending pipe closes survive a blocked drain timer under ${runtime}`,
+    () => {
+      const result = spawnSync(
+        runtime,
+        [fileURLToPath(new URL("./windows-drain.fixture.ts", import.meta.url))],
+        {
+          encoding: "utf8",
+          timeout: 15000,
+          windowsHide: true,
+        },
+      );
+      if (result.status !== 0)
+        throw new Error(result.stderr || result.error?.message);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        pipesClosed: true,
+        exit: 0,
+      });
+    },
+    20000,
+  );
+}

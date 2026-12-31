@@ -401,7 +401,9 @@ async function drainedWithin(
     return await Promise.race([
       drained.then(() => true),
       new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(false), ms);
+        timer = setTimeout(() => {
+          setImmediate(() => setImmediate(() => resolve(false)));
+        }, ms);
       }),
     ]);
   } finally {
