@@ -401,9 +401,14 @@ async function drainedWithin(
     return await Promise.race([
       drained.then(() => true),
       new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => {
-          setImmediate(() => setImmediate(() => resolve(false)));
-        }, ms);
+        function wait(remaining: number): void {
+          const slice = Math.min(25, remaining);
+          timer = setTimeout(() => {
+            if (remaining > slice) wait(remaining - slice);
+            else resolve(false);
+          }, slice);
+        }
+        wait(ms);
       }),
     ]);
   } finally {

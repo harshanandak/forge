@@ -63,7 +63,9 @@ test("output that never drains is reported as not closed after the drain timeout
     { drainTimeoutMs: 50, commandExited: true },
   );
   expect(stopped.pipesClosed).toBe(false);
-  expect(performance.now() - started).toBeLessThan(2_000);
+  const elapsed = performance.now() - started;
+  expect(elapsed).toBeGreaterThanOrEqual(40);
+  expect(elapsed).toBeLessThan(2_000);
 }, 5_000);
 
 test("output that drained in time is reported as closed", async () => {

@@ -26,14 +26,15 @@ const launch = await launchCaptured(
   },
 );
 try {
-  await output.promise;
+  const early = process.argv[2] === "early";
+  if (!early) await output.promise;
   const deadline = performance.now() + 5000;
   const cell = new Int32Array(new SharedArrayBuffer(4));
   while (job.activeCount() > 0) {
     if (performance.now() > deadline) throw new Error("whoami did not exit");
     Atomics.wait(cell, 0, 0, 1);
   }
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  if (!early) await new Promise<void>((resolve) => setImmediate(resolve));
   const stopping = stopCaptured(launch, job, {
     commandExited: true,
     drainTimeoutMs: 250,

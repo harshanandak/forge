@@ -156,25 +156,37 @@ describe.skipIf(!windows)("windows launcher stdio", () => {
 });
 
 for (const runtime of [nodePath, process.execPath]) {
-  test.skipIf(!windows)(
-    `pending pipe closes survive a blocked drain timer under ${runtime}`,
-    () => {
-      const result = spawnSync(
-        runtime,
-        [fileURLToPath(new URL("./windows-drain.fixture.ts", import.meta.url))],
-        {
-          encoding: "utf8",
-          timeout: 15000,
-          windowsHide: true,
-        },
-      );
-      if (result.status !== 0)
-        throw new Error(result.stderr || result.error?.message);
-      expect(JSON.parse(result.stdout)).toMatchObject({
-        pipesClosed: true,
-        exit: 0,
-      });
-    },
-    20000,
-  );
+  for (const mode of ["early", "late"])
+    test.skipIf(!windows)(
+      `${mode} pipe closes survive a blocked drain timer under ${runtime}`,
+      () => {
+        const result = spawnSync(
+          runtime,
+          [
+            fileURLToPath(
+              new URL("./windows-drain.fixture.ts", import.meta.url),
+            ),
+            mode,
+          ],
+          {
+            encoding: "utf8",
+            timeout: 15000,
+            windowsHide: true,
+          },
+        );
+        if (result.status !== 0)
+          throw new Error(result.stderr || result.error?.message);
+        const report = JSON.parse(result.stdout) as {
+          before: number;
+          bytes: number;
+        };
+        expect(report.bytes).toBeGreaterThan(0);
+        expect(report.before).toBe(mode === "early" ? 0 : report.bytes);
+        expect(report).toMatchObject({
+          pipesClosed: true,
+          exit: 0,
+        });
+      },
+      20000,
+    );
 }
