@@ -850,3 +850,37 @@ test.skipIf(process.platform !== "win32")(
   },
   5000,
 );
+test.skipIf(process.platform !== "win32")(
+  "a device removed during the last read of a listener is gone",
+  () => {
+    const dir = deviceDir();
+    writeMeshNodeConfig(dir, config);
+    const path = join(dir, "mesh-node.json");
+    const inspect = durableIo.inspect;
+    const open = durableIo.readPrivateText;
+    let hidden = true;
+    let reads = 0;
+    const missing = spyOn(durableIo, "inspect").mockImplementation((name) =>
+      hidden && name === path ? undefined : inspect(name),
+    );
+    const read = spyOn(durableIo, "readPrivateText").mockImplementation(
+      (...args) => {
+        const text = open(...args);
+        if (hidden && ++reads === 3) {
+          hidden = false;
+          writeMeshNodeConfig(dir, { ...config, peers: [] });
+          hidden = true;
+        }
+        return text;
+      },
+    );
+    try {
+      expect(readLiveMeshNodeConfig(dir).peers).toHaveLength(0);
+      expect(reads).toBe(4);
+    } finally {
+      read.mockRestore();
+      missing.mockRestore();
+    }
+  },
+  5000,
+);

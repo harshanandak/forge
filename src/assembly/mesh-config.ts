@@ -125,23 +125,31 @@ function readSnapshot(
   }
   return config;
 }
+function readLiveSnapshot(
+  deviceRoot: string,
+  path: string,
+  look: () => BigIntStats | undefined,
+): MeshNodeConfig | undefined {
+  const held = look();
+  if (!held) return;
+  try {
+    return readSnapshot(deviceRoot, path, held, true);
+  } catch (error) {
+    if (error instanceof SettingsReplaced) pause(5);
+    const replacement = look();
+    if (!replacement || sameFile(held, replacement)) throw error;
+    return readSnapshot(deviceRoot, path, replacement, true);
+  }
+}
 function readConfig(
   deviceRoot: string,
   live: boolean,
 ): MeshNodeConfig | undefined {
   const path = join(deviceRoot, file);
   try {
+    if (live) return readLiveSnapshot(deviceRoot, path, () => inspect(path));
     const held = inspect(path);
-    if (!held) return;
-    try {
-      return readSnapshot(deviceRoot, path, held, live);
-    } catch (error) {
-      if (!live) throw error;
-      if (error instanceof SettingsReplaced) pause(5);
-      const replacement = inspect(path);
-      if (!replacement || sameFile(held, replacement)) throw error;
-      return readSnapshot(deviceRoot, path, replacement, live);
-    }
+    return held && readSnapshot(deviceRoot, path, held, false);
   } catch (error) {
     if (error instanceof SettingsReplaced) throw error;
     if (errorCode(error) === "ENOENT") return;
@@ -161,13 +169,13 @@ function publishedSettings(deviceRoot: string): MeshNodeConfig | undefined {
     return invalidMeshConfig();
   }
   try {
-    const held = inspect(path, requireEntry(path));
-    if (held) return readSnapshot(deviceRoot, path, held, true);
+    const found = readLiveSnapshot(deviceRoot, path, () =>
+      inspect(path, requireEntry(path)),
+    );
+    if (found) return found;
   } catch (error) {
-    if (error instanceof SettingsReplaced) {
-      pause(5);
-      throw error;
-    }
+    if (error instanceof SettingsReplaced) throw error;
+    if (errorCode(error) === "ENOENT") pause(5);
   }
   return invalidMeshConfig();
 }
