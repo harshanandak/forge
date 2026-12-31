@@ -1194,7 +1194,9 @@ async function gate(
       ? ["CI Gate"]
       : (config.gate?.requiredChecks ?? "github-required");
     const required =
-      pr.baseRefName === "dev" && typeof configured !== "string"
+      pr.baseRefName === "dev" &&
+      pr.url === `https://${repo}/pull/${input.pr}` &&
+      typeof configured !== "string"
         ? configured.map((name) =>
             name === "CI Gate" ? "CI Gate (dev)" : name,
           )
