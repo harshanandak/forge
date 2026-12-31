@@ -107,3 +107,131 @@ supported(
   },
   15000,
 );
+
+supported(
+  "listener shutdown interrupts closing a refused source",
+  async () => {
+    const { other, signal, dir, b } = await setup();
+    const server = await answerDevices(other, 0, signal, undefined, true);
+    const peer = resolvePinnedPeer(readLiveMeshNodeConfig(other), "me")!;
+    const closing = Promise.withResolvers<void>();
+    const pending = server.files(peer, signal).create(
+      b,
+      {
+        [Symbol.asyncIterator]() {
+          return {
+            next() {
+              return Promise.resolve({
+                done: false as const,
+                value: Buffer.from("extra"),
+              });
+            },
+            return() {
+              closing.resolve();
+              return new Promise<never>(() => {});
+            },
+          };
+        },
+      },
+      0,
+      "unused",
+    );
+    const result = pending.catch((error: unknown) => error);
+    await closing.promise;
+    await server.close();
+    expect(await result).toMatchObject({ code: "cancelled" });
+    expect(existsSync(b)).toBe(false);
+    expect(
+      readdirSync(dir).filter((name) => name.startsWith(".mesh-copy-")),
+    ).toEqual([]);
+  },
+  15000,
+);
+supported(
+  "one request can end before the listener drains the remaining stalled writes",
+  async () => {
+    const { other, signal, dir, b } = await setup();
+    const server = await answerDevices(other, 0, signal, undefined, true);
+    const peer = resolvePinnedPeer(readLiveMeshNodeConfig(other), "me")!;
+    const request = new AbortController();
+    const writes = [request.signal, signal, signal].map((current, i) => {
+      const ready = Promise.withResolvers<void>();
+      const pending = server.files(peer, current).create(
+        b + i,
+        {
+          [Symbol.asyncIterator]() {
+            return {
+              next() {
+                ready.resolve();
+                return new Promise<never>(() => {});
+              },
+            };
+          },
+        },
+        1,
+        "unused",
+      );
+      return {
+        ready: ready.promise,
+        result: pending.catch((error: unknown) => error),
+      };
+    });
+    const stages = () =>
+      readdirSync(dir).filter((name) => name.startsWith(".mesh-copy-"));
+    try {
+      await Promise.all(writes.map((w) => w.ready));
+      request.abort();
+      expect(await writes[0]!.result).toMatchObject({ code: "cancelled" });
+      expect(stages()).toHaveLength(2);
+    } finally {
+      await server.close();
+    }
+    expect(stages()).toEqual([]);
+    for (const write of writes)
+      expect(await write.result).toMatchObject({ code: "cancelled" });
+    expect(stages()).toEqual([]);
+    for (const i of writes.keys()) expect(existsSync(b + i)).toBe(false);
+  },
+  15000,
+);
+for (const stall of ["return", "value"]) {
+  supported(
+    "listener drains a synchronous source with a pending " + stall,
+    async () => {
+      const { other, signal, dir, b } = await setup();
+      const server = await answerDevices(other, 0, signal, undefined, true);
+      const peer = resolvePinnedPeer(readLiveMeshNodeConfig(other), "me")!;
+      const reached = Promise.withResolvers<void>();
+      const never = new Promise<never>(() => {});
+      const source = {
+        [Symbol.iterator]() {
+          return {
+            next() {
+              if (stall === "value") reached.resolve();
+              return {
+                done: false as const,
+                value: stall === "value" ? never : Buffer.from("extra"),
+              };
+            },
+            return() {
+              reached.resolve();
+              return { done: true as const, value: never };
+            },
+          };
+        },
+      };
+      const result = server
+        .files(peer, signal)
+        .create(b, source as Iterable<Uint8Array>, 0, "unused")
+        .catch((error: unknown) => error);
+      await reached.promise;
+      await server.close();
+      expect(await result).toBeInstanceOf(Error);
+      expect(existsSync(b)).toBe(false);
+      expect(
+        readdirSync(dir).filter((name) => name.startsWith(".mesh-copy-")),
+      ).toEqual([]);
+    },
+    15000,
+  );
+}

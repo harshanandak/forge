@@ -1047,31 +1047,61 @@ async function* interruptible(
   signal: AbortSignal,
 ) {
   const iterator = source[Symbol.asyncIterator]();
-  let done = false;
+  const cancelled = Symbol();
+  async function wait<T>(
+    start: () => Promise<T>,
+  ): Promise<T | typeof cancelled> {
+    const stopped = Promise.withResolvers<typeof cancelled>();
+    const abort = () => stopped.resolve(cancelled);
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      const started = start();
+      if (signal.aborted) abort();
+      return await Promise.race([started, stopped.promise]);
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  }
+  let close = false;
   try {
     while (true) {
       signal.throwIfAborted();
-      const stopped = Promise.withResolvers<never>();
-      const abort = () => stopped.reject(signal.reason);
-      signal.addEventListener("abort", abort, { once: true });
-      let step;
-      try {
-        step = await Promise.race([iterator.next(), stopped.promise]);
-      } finally {
-        signal.removeEventListener("abort", abort);
-      }
-      if (step.done) {
-        done = true;
+      close = false;
+      const step = await wait(() => iterator.next());
+      if (step === cancelled) {
+        close = true;
+        signal.throwIfAborted();
         return;
       }
+      if (step.done) return;
+      close = true;
       yield step.value;
     }
   } finally {
-    if (!done) {
-      const closing = iterator.return?.();
-      if (signal.aborted) void closing?.catch(() => {});
-      else await closing;
+    if (close && signal.aborted) void iterator.return?.().catch(() => {});
+    else if (close && iterator.return) await wait(() => iterator.return!());
+  }
+}
+
+export class FileCleanupError extends Error {}
+
+async function* sourceChunks(
+  source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
+  signal?: AbortSignal,
+) {
+  try {
+    if (Symbol.asyncIterator in source) {
+      const chunks = signal ? interruptible(source, signal) : source;
+      for await (const chunk of chunks) yield chunk;
+    } else {
+      for (const chunk of source) {
+        if (!(chunk instanceof Uint8Array)) throw new TypeError();
+        yield chunk;
+        signal?.throwIfAborted();
+      }
     }
+  } catch {
+    throw new Error("File source failed.");
   }
 }
 
@@ -1087,10 +1117,19 @@ export async function writeVerified(
     holdDirectory?(path: string): () => void;
   },
   signal?: AbortSignal,
+  operations?: {
+    remove?: typeof removeSameEntry;
+    write?: (fd: number, chunk: Uint8Array) => number;
+  },
 ): Promise<void> {
   const parent = dirname(target);
   const info = statSync(parent);
-  const refused = new Error("File creation refused.");
+  const refused = Object.assign(new Error("File creation refused."), {
+    code: "policy",
+  });
+  const changed = Object.assign(new Error("File contents changed."), {
+    code: "changed",
+  });
   if (process.platform !== "win32") {
     if (info.uid !== process.getuid?.()) throw refused;
     if (info.mode & 0o022)
@@ -1116,30 +1155,37 @@ export async function writeVerified(
     if (windows) guard!.file(temp);
     const hash = createHash("sha256");
     let total = 0;
-    const chunks =
-      signal && Symbol.asyncIterator in source
-        ? interruptible(source, signal)
-        : source;
-    for await (const chunk of chunks) {
+    const write = operations?.write ?? writeSync;
+    for await (const chunk of sourceChunks(source, signal)) {
       check();
       total += chunk.length;
-      if (total > bytes || writeSync(fd, chunk) !== chunk.length) throw refused;
+      if (total > bytes) throw changed;
+      if (write(fd, chunk) !== chunk.length)
+        throw new Error("Incomplete write.");
       hash.update(chunk);
     }
-    if (total !== bytes || hash.digest("hex") !== sha256) throw refused;
+    if (total !== bytes || hash.digest("hex") !== sha256) throw changed;
     fsyncSync(fd);
     check();
     const held = linuxDeviceFs.fstat(fd);
     if (!sameEntry(inspect(temp), held) || held.nlink !== 1n) throw refused;
     publishExclusive(temp, target);
   } finally {
+    cleanup();
+  }
+  function cleanup() {
     try {
-      if (fd !== undefined && removeSameEntry(temp, linuxDeviceFs.fstat(fd)))
-        syncParentDirectory(target);
-    } finally {
-      if (fd !== undefined) closeSync(fd);
-      release?.();
-      if (folder && sameEntry(inspect(stage), folder)) rmdirSync(stage);
+      const remove = operations?.remove ?? removeSameEntry;
+      try {
+        if (fd !== undefined && remove(temp, linuxDeviceFs.fstat(fd)))
+          syncParentDirectory(target);
+      } finally {
+        if (fd !== undefined) closeSync(fd);
+        release?.();
+        if (folder && sameEntry(inspect(stage), folder)) rmdirSync(stage);
+      }
+    } catch {
+      throw new FileCleanupError("Device file cleanup failed.");
     }
   }
 }
