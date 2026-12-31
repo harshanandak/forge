@@ -79,7 +79,9 @@ async function setup(lookup = options.lookup, lan = false) {
       roles.push(peer.role);
     },
   });
-  handler = invite.answer;
+  handler = lan
+    ? (socket) => invite.answer(socket, "192.168.1.2")
+    : invite.answer;
   const codes: string[] = [];
   const sockets: Socket[] = [];
   const closeLinks = new Set<() => void>();
@@ -124,7 +126,7 @@ async function setup(lookup = options.lookup, lan = false) {
     await base.prove(randomBytes(32), signal);
     const { link, n } = await ready.promise;
     const b = base.binding;
-    const t = joinTranscript(b, i.own, n, body);
+    const t = joinTranscript(b, parsed.inviter, n, body, parsed.network);
     const claim = {
       body,
       signature: sign(
@@ -1065,7 +1067,7 @@ for (const mode of ["ok", "expired", "wrong", "used"]) {
         join({
           ...s.client,
           ...other,
-          own: { ...other.own, lan: { host: "192.168.1.3", port: 4820 } },
+          own: { ...other.own, lan: { host: "192.168.1.2", port: 4820 } },
         }),
         /used/,
       );
@@ -1084,6 +1086,46 @@ for (const mode of ["ok", "expired", "wrong", "used"]) {
         port: 4820,
       });
     }
+  } finally {
+    s.close();
+  }
+}
+
+{
+  const s = await setup(options.lookup, true);
+  try {
+    const body = { ...j.own, lan: { host: "192.168.1.2", port: 4820 } };
+    const a = await s.wire(body);
+    const b = await s.wire(body);
+    assert.deepEqual(await b.send(encode(a.claim)), invalid);
+    assert.equal(s.roles.length, 0);
+  } finally {
+    s.close();
+  }
+}
+
+for (const mismatch of ["missing", "source", "role"]) {
+  const s = await setup(
+    mismatch === "role" ? () => ({ ...j.own, role: "hub" }) : options.lookup,
+    true,
+  );
+  try {
+    s.replace((raw) =>
+      s.invite.answer(
+        raw,
+        mismatch === "missing"
+          ? undefined
+          : mismatch === "source"
+            ? "192.168.1.3"
+            : "192.168.1.2",
+      ),
+    );
+    const attempt = await s.wire(s.client.own);
+    assert.deepEqual(
+      await attempt.send(encode(attempt.claim)),
+      mismatch !== "role" ? invalid : { status: "refused", reason: "trusted" },
+    );
+    assert.deepEqual(s.roles, []);
   } finally {
     s.close();
   }

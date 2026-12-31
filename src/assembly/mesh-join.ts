@@ -93,7 +93,7 @@ const grantBytes = (g: GrantBody) =>
   ]);
 export interface LiveInvite {
   line: string;
-  answer(this: void, raw: Duplex): Promise<void>;
+  answer(this: void, raw: Duplex, source?: string): Promise<void>;
   confirm(typedCode: string): "none waiting" | "done" | "wrong code" | "over";
   result: Promise<JoinResult>;
   close(): void;
@@ -213,7 +213,12 @@ export function openInvite(d: InviteOptions): LiveInvite {
     );
     return "done";
   };
-  function check(raw: Buffer, b: string, n: Buffer): JoinReply {
+  function check(
+    raw: Buffer,
+    b: string,
+    n: Buffer,
+    source?: string,
+  ): JoinReply {
     if (raw.length === 96) {
       if (!first) return refused("invalid");
       const h = raw.subarray(0, 32);
@@ -231,6 +236,8 @@ export function openInvite(d: InviteOptions): LiveInvite {
       expire();
     } else {
       const { body, signature, mac } = readJoinClaim(raw);
+      if (invite.network && (!source || body.lan?.host !== source))
+        return refused("invalid");
       const t = joinTranscript(b, invite.inviter, n, body, invite.network);
       if (
         !invite.matches(t, mac) ||
@@ -260,12 +267,12 @@ export function openInvite(d: InviteOptions): LiveInvite {
     }
     return final ?? { status: "pending" };
   }
-  async function serve(link: Link, b: string, n: Buffer) {
+  async function serve(link: Link, b: string, n: Buffer, source?: string) {
     link.arm(false, limits.callerMs);
     const raw = await link.read(limit);
     let reply: JoinReply;
     try {
-      reply = check(raw, b, n);
+      reply = check(raw, b, n, source);
     } catch (error) {
       if (error === invalid) finish(refused("invalid"));
       reply = refused("invalid");
@@ -307,7 +314,7 @@ export function openInvite(d: InviteOptions): LiveInvite {
     }
     await link.close();
   }
-  async function answer(raw: Duplex) {
+  async function answer(raw: Duplex, source?: string) {
     if (closing || stop.signal.aborted || active >= 16) {
       raw.destroy();
       return;
@@ -317,7 +324,7 @@ export function openInvite(d: InviteOptions): LiveInvite {
     try {
       await session(raw, cancel, 5000, d.identity, (socket, n, b) => {
         const link = openLink(socket, raw, cancel, limits);
-        void serve(link, b, n).catch(link.fail);
+        void serve(link, b, n, source).catch(link.fail);
         return link.done;
       }).closed;
     } catch {
