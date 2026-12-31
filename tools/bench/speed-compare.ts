@@ -104,6 +104,7 @@ export function gateDecision(
     readonly command: string;
     readonly platform: string;
     readonly baseMissing: string;
+    readonly firstPush?: boolean;
   },
 ): GateDecision {
   const { command, platform } = where;
@@ -117,7 +118,7 @@ export function gateDecision(
   const ceilingMessage = `${command} median ${row.medianMs.toFixed(0)} ms is over the ${limit.ceilingMs} ms ceiling on ${platform}`;
   if (baseRow === undefined) {
     if (overCeiling) failures.push(ceilingMessage);
-    failures.push(where.baseMissing);
+    if (!where.firstPush) failures.push(where.baseMissing);
   } else {
     const basePeakMb = baseRow.medianPeakMb;
     const growth = (row.medianPeakMb - basePeakMb) * 100;

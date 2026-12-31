@@ -400,6 +400,12 @@ test("PR policy flags token, store and migration paths", () => {
       "cloud/src/v3-restore.ts",
       "cloud/src/v3-export.ts",
       "cloud/src/v3-import.ts",
+      "cloud/src/v3-publisher.ts",
+      "src/blocks/check/entry.cts",
+      "src/registration.ts",
+      "src/assembly/doctor-redactor.ts",
+      "cloud/src/web/invite.ts",
+      "cloud/src/command-write.ts",
     ]) {
       write(path, "export const value = 1;\n");
       const result = next();

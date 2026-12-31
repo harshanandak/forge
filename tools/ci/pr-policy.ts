@@ -14,7 +14,7 @@ const security = config.values.lanes.tiers.security.map(
 const privileged =
   /(?:^|[/. _-])(?:release|publish|signing|sign|sign-in|signin|login|logout|oauth|credentials?|cloud-profile|cloud-refresher|device-renewal|rights?|auth|authentication|authorization|access|permissions?|acl|grants?|oidc|identity-mint|clerk|passkeys?|guards?)(?:[/. _-]|$)/i;
 const sensitive =
-  /(?:^|[/. _-])(?:mesh|certificates?|enroll(?:ment)?|pair(?:ing)?|join(?:ing)?|identity|approv(?:e|als?)|merge-policy|wal|db|database|install(?:er)?|postinstall|build-assets|shipped|bundl(?:e|ed|ing)|pack(?:ed|ages?|aging|ing)?|prepack|tarball|e2ee|secrets?|trust|sqlite|state|storage|migrations?|migrate|tokens?|stores?|outbox|durable|private|kms|seal|reseal|backup|restore|export|import|journals?|keys?|lease|authority|audit|redact|vault|envelope|snapshot|deks?|buckets?)(?:[/. _-]|$)/i;
+  /(?:^|[/. _-])(?:mesh|certificates?|enroll(?:ment)?|pair(?:ing)?|join(?:ing)?|identity|approv(?:e|als?)|merge-policy|wal|db|database|install(?:er)?|postinstall|build-assets|shipped|bundl(?:e|ed|ing)|pack(?:ed|ages?|aging|ing)?|prepack|tarball|e2ee|secrets?|trust|sqlite|state|storage|migrations?|migrate|tokens?|stores?|outbox|durable|private|kms|seal|reseal|backup|restore|export|import|journals?|keys?|lease|authority|audit|redact(?:or|ion)?|publishers?|registration|invites?|invitations?|command-write|blocks\/check|vault|envelope|snapshot|deks?|buckets?)(?:[/. _-]|$)/i;
 const lock =
   /(?:\.lockb?|(?:package-lock|npm-shrinkwrap)\.json|pnpm-lock\.yaml)$/;
 const platform =

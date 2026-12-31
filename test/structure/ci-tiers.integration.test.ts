@@ -198,11 +198,18 @@ test("Changes selects the tier from the event and draft flag", () => {
   assert.equal(gateStep.env?.TIER, "${{ needs.changes.outputs.tier }}");
 }, 1_000);
 
+test("only owner can override the base policy", () => {
+  const condition = jobs.changes!.outputs!.policy!.slice(4).split(" && ")[0]!;
+  for (const FALLBACK of ["", "clean", "flagged", "owner"]) {
+    assert.equal(selects(condition, { FALLBACK }), FALLBACK === "owner");
+  }
+}, 1000);
+
 test("Changes preserves the diff, outputs and setup steps", () => {
   const changes = jobs.changes!;
   assert.deepEqual(changes.outputs, {
     policy:
-      "${{ steps.diff.outputs.fallback_policy || steps.policy.outputs.policy }}",
+      "${{ steps.diff.outputs.fallback_policy == 'owner' && 'owner' || steps.policy.outputs.policy || 'owner' }}",
     reuse: "${{ steps.previous.outputs.reuse }}",
     scope: "${{ steps.diff.outputs.scope }}",
     windows: "${{ steps.diff.outputs.windows }}",
@@ -474,6 +481,25 @@ test("CI_HEAD uses the queued commit and Speed compares its base", () => {
     "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || steps.speed-parent.outputs.sha }}",
   );
 }, 1_000);
+
+test("only a first push skips the Speed comparison", () => {
+  const steps = jobs.speed!.steps;
+  const zero = "0".repeat(40);
+  for (const id of ["speed-base-checkout", "speed-base-build"]) {
+    const condition = steps.find((step) => step.id === id)!.if!;
+    assert.ok(!selects(condition, { EVENT: "push", BEFORE: zero }));
+    assert.ok(selects(condition, { EVENT: "push", BEFORE: "1".repeat(40) }));
+    assert.ok(selects(condition, { EVENT: "pull_request", BEFORE: zero }));
+  }
+  const cli = steps.find((step) => step.name === "CLI speed")!;
+  assert.equal(cli.if, undefined);
+  assert.equal(
+    cli.run,
+    "node tools/bench/cli-speed.ts --gate ${{ github.event_name == 'push' && github.event.before == '" +
+      zero +
+      "' && '--first-push' || '--base base/dist' }}",
+  );
+}, 1000);
 
 test("packed CI builds and tests share the event commit", () => {
   assert.equal(workflow.env.CI_BUILD_SHA, "${{ github.sha }}");
@@ -1142,6 +1168,8 @@ const conditionInputs: Record<string, string> = {
   "github.event.changes.title": "TITLE",
   "github.event.changes.body": "BODY",
   "github.event_name": "EVENT",
+  "github.event.before": "BEFORE",
+  "steps.diff.outputs.fallback_policy": "FALLBACK",
   "needs.changes.outputs.tier": "TIER",
   "needs.changes.outputs.scope": "SCOPE",
   "needs.changes.outputs.main_jobs": "MAIN_JOBS",
