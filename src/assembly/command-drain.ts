@@ -94,8 +94,7 @@ export async function drainCommands(options: Options): Promise<Report> {
       }
       if (signal.aborted) return finish(stop());
       if (!current) return finish("sign_in_ended");
-      if (entry.tokenId !== current.id && options.saved?.(entry.tokenId))
-        continue;
+      if (entry.tokenId !== current.id && options.saved?.(entry.tokenId)) break;
       if (entries.length >= batch) return finish("limit");
       if (options.background && options.enabled?.() === false)
         return finish("cancelled");

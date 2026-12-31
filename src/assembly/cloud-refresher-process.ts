@@ -589,10 +589,14 @@ export async function runCloudReplyRefresherProcess(
     string,
     { stamp: number; next: number; until: number }
   >();
+  const deferred = new Set<string>();
   async function sendWaiting(key: ReplyCacheKey) {
     const name = projectName(key),
       stamp = pending(key);
-    if (!stamp) return void sending.delete(name);
+    if (!stamp) {
+      deferred.delete(name);
+      return void sending.delete(name);
+    }
     let attempt = sending.get(name);
     if (attempt?.stamp !== stamp) {
       attempt = {
@@ -602,7 +606,7 @@ export async function runCloudReplyRefresherProcess(
       };
       sending.set(name, attempt);
     }
-    if (now() < attempt.next) return;
+    if (!deferred.delete(name) && now() < attempt.next) return;
     attempt.next = Infinity;
     if (now() >= attempt.until) return;
     try {
@@ -624,7 +628,7 @@ export async function runCloudReplyRefresherProcess(
           }
           return;
         }
-        const { state } = await send(
+        const { state, sent, blocked } = await send(
           {
             root: process.cwd(),
             home: config.home,
@@ -640,6 +644,10 @@ export async function runCloudReplyRefresherProcess(
           box,
           true,
         );
+        if (state === "complete" && pending(key)) {
+          deferred.add(name);
+          return sent + blocked > 0;
+        }
         if (
           ["busy", "unavailable", "unknown", "not_reached", "limit"].includes(
             state,
@@ -664,7 +672,11 @@ export async function runCloudReplyRefresherProcess(
     );
     for (const name of sending.keys())
       if (!wanted.has(name)) sending.delete(name);
-    for (const key of desired) await sendWaiting(key);
+    let progress;
+    do {
+      progress = false;
+      for (const key of desired) if (await sendWaiting(key)) progress = true;
+    } while (progress);
     for (const runtime of [...runtimes.values()]) {
       if (!wanted.has(projectName(runtime.key))) {
         await retireRuntime(runtime);

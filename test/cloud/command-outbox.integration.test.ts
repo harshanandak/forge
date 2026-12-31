@@ -397,10 +397,12 @@ test("pending commands throttle helpers across calls per Home including consecut
   expect(reserveWake(root, dest, now + 10300)).toBe(true);
 });
 
-test("marker recovery skips absent stores and scans all destinations just once", async () => {
+test("marker recovery skips absent stores and rescans only after a change", async () => {
   const absent = join(root, "absent");
   await restore(absent);
   expect(existsSync(absent)).toBe(false);
+  await restore(root);
+  expect(commandsPending(root, dest)).toBe(false);
   const other = { ...command, project: "other", requestId: "second" };
   box.enqueue(command, valid);
   box.attempt(box.enqueue(other, valid), 1, 2);
@@ -408,7 +410,6 @@ test("marker recovery skips absent stores and scans all destinations just once",
   await restore(root);
   for (const key of [dest, other])
     expect(commandsPending(root, key)).toBe(true);
-  pendingMarker(root, dest).clear();
   const store = await import("../../src/adapters/store-sqlite/index.ts");
   const open = spyOn(store, "openDeviceRecordStore");
   try {
@@ -417,5 +418,7 @@ test("marker recovery skips absent stores and scans all destinations just once",
   } finally {
     open.mockRestore();
   }
-  expect(commandsPending(root, dest)).toBe(false);
+  pendingMarker(root, dest).clear();
+  await restore(root);
+  expect(commandsPending(root, dest)).toBe(true);
 }, 30000);

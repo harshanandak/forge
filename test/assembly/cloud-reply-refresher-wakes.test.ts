@@ -501,6 +501,7 @@ for (const mode of [
   "offline",
   "two",
   "ended",
+  "alternating",
   "recover",
 ]) {
   test(
@@ -522,6 +523,10 @@ for (const mode of [
         if (mode === "two")
           await credentialStore(files).save(
             fx.entry(NOW, { identity: KEY_B.identity, project: KEY_B.project }),
+          );
+        if (mode === "alternating")
+          await credentialStore(files).save(
+            fx.entry(NOW, { identity: KEY_B.identity }),
           );
         if (mode !== "off")
           files.write("settings.json", JSON.stringify({ offlineEdits: "on" }));
@@ -554,6 +559,9 @@ for (const mode of [
                   { ...box.get(ref)!, ...KEY_B, requestId: "second" },
                   () => true,
                 );
+              if (mode === "alternating")
+                for (const requestId of ["second", "third"])
+                  box.enqueue({ ...box.get(ref)!, requestId }, () => true);
               if (mode === "recover") {
                 const { pendingMarker } =
                   await import("../../src/assembly/command-wake.ts");
@@ -570,6 +578,18 @@ for (const mode of [
         let time = NOW;
         spyOn(edits, "send").mockImplementation((_deps, _key, outbox) => {
           attempts.push(time - NOW);
+          if (mode === "alternating") {
+            const n = attempts.length;
+            expect(_key.identity).toBe(n === 2 ? KEY_B.identity : KEY.identity);
+            outbox.attempt(`Q${n}`, 1, 2);
+            outbox.sent(`Q${n}`, "comment-" + n);
+            return Promise.resolve({
+              state: "complete" as const,
+              sent: 1,
+              blocked: 0,
+              entries: [],
+            });
+          }
           if (mode === "two" && attempts.length === 1) time += 500;
           if (mode === "ended") return reportState("sign_in_ended" as const);
           if (mode === "recover" && attempts.length === 2) {
@@ -603,7 +623,8 @@ for (const mode of [
         expect(outcome).toBe("idle");
         if (mode === "missing")
           expect(existsSync(deviceRoot + "/command-outbox.sqlite")).toBe(false);
-        if (mode === "two") expect(attempts).toHaveLength(30);
+        if (mode === "alternating") expect(attempts).toEqual([0, 0, 0]);
+        else if (mode === "two") expect(attempts).toHaveLength(30);
         else if (mode === "offline") {
           expect(time - NOW).toBe(CLOUD_REPLY_REFRESH_IDLE_MS);
           expect(attempts.length).toBe(15);

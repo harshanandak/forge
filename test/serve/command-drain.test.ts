@@ -701,6 +701,27 @@ for (const background of [true, false])
     },
     30000,
   );
+test("alternating saved sign-ins deliver comments in queue order", async () => {
+  const { run, enqueue, seed, credential } = await fixture();
+  const id = await seed();
+  const refs = [enqueue(id), enqueue(id, "other"), enqueue(id)];
+  const delivered = [];
+  for (const token of [credential.id, "other", credential.id]) {
+    const report = await run(
+      { lookup: () => ({ ...credential, id: token }) },
+      true,
+      () => true,
+      () => true,
+    );
+    delivered.push(
+      ...report.entries
+        .filter((row) => row.state === "sent")
+        .map((row) => row.ref),
+    );
+  }
+  expect(delivered).toEqual(refs);
+}, 30000);
+
 for (const allowed of [0, 1])
   test(
     "switching off stops delivery after " + allowed + " comments",
