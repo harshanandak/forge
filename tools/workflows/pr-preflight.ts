@@ -98,17 +98,22 @@ export function runSteps(
   return result;
 }
 
-function preflightBranch() {
+export function preflightBranch(run = runCommand) {
   const options = {
     cwd: repositoryRoot,
     encoding: "utf8",
     timeout: 30000,
     windowsHide: true,
   } as const;
-  const head = runCommand("git", ["branch", "--show-current"], options);
+  const head = run("git", ["branch", "--show-current"], options);
   if (head.status !== 0 || !head.stdout.trim())
     throw new Error("Cannot identify preflight branch");
-  const prs = runCommand(
+  const local = head.stdout.trim();
+  const format = "--format=%(upstream:remoteref)";
+  const args = ["branch", format, "--list", "--", local];
+  const upstream = run("git", args, options);
+  if (upstream.status !== 0) throw new Error("Cannot read upstream branch");
+  const prs = run(
     "gh",
     [
       "pr",
@@ -116,18 +121,24 @@ function preflightBranch() {
       "--state",
       "open",
       "--head",
-      head.stdout.trim(),
+      upstream.stdout.trim().replace(/^refs\/heads\//, "") || local,
       "--json",
-      "baseRefName",
+      "baseRefName,isCrossRepository",
       "--limit",
-      "2",
+      "2147483647",
     ],
     options,
   );
   if (prs.status !== 0)
     throw new Error("Cannot read pull requests for preflight");
-  const rows: unknown = JSON.parse(prs.stdout);
-  if (!Array.isArray(rows) || rows.length > 1)
+  const all = JSON.parse(prs.stdout) as { isCrossRepository?: unknown }[];
+  if (
+    !Array.isArray(all) ||
+    all.some((row) => typeof row?.isCrossRepository !== "boolean")
+  )
+    throw new Error("Invalid pull request response");
+  const rows = all.filter((row) => !row.isCrossRepository);
+  if (rows.length > 1)
     throw new Error("Cannot identify a unique pull request base");
   if (!rows.length) return "main";
   const row: unknown = rows[0];
