@@ -684,6 +684,7 @@ export async function selectCloud(
         >
       | undefined;
     let refused = false;
+    const cursor: { last?: number; matched?: boolean } = {};
     let pending: Awaited<ReturnType<typeof pendingWrite>>;
     const expired = new Promise<never>((_resolve, reject) => {
       deadline.throwIfAborted();
@@ -727,6 +728,8 @@ export async function selectCloud(
         http,
         command,
         enabled ? null : undefined,
+        undefined,
+        enabled ? undefined : cursor,
       );
       const target = enabled
         ? await admission!.destination(files!, http, credential!, signal)
@@ -749,8 +752,17 @@ export async function selectCloud(
               !!enabled,
             )
           : undefined;
-        if (pending && saving && !enabled)
-          await saving.unresolved(deps.deviceRoot, http, command);
+        if (pending && saving && !enabled) {
+          cursor.last ??= 0;
+          await saving.unresolved(
+            deps.deviceRoot,
+            http,
+            command,
+            undefined,
+            undefined,
+            cursor,
+          );
+        }
         return pending !== null;
       };
       if (enabled && admission && credential) {
@@ -952,7 +964,9 @@ export async function selectCloud(
               "INPUT_INVALID",
             ].includes(error.error.code)))
       )
-        await pending.clear(issueWrite && sent ? undefined : "unconfirmed");
+        await pending.clear(
+          (issueWrite && sent) || cursor.matched ? undefined : "unconfirmed",
+        );
       if (
         connection &&
         error instanceof ForgeFailure &&

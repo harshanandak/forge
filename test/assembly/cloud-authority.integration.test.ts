@@ -9400,3 +9400,161 @@ test(
     ),
   10000,
 );
+for (const scenario of [
+  "on first",
+  "off first",
+  "different delivered",
+  "repeat",
+  "cancel",
+  "shared",
+  "release",
+  "no file",
+]) {
+  test(
+    "comment setting race cleanup " + scenario,
+    async () => {
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const sending = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const reply = () => answer(COMMENTED, "issue.comment");
+      await using(
+        {
+          steps:
+            scenario === "no file"
+              ? [reply]
+              : [
+                  async () => {
+                    entered.resolve();
+                    await resume.promise;
+                    return commentCapabilities();
+                  },
+                  ...(scenario === "repeat"
+                    ? [
+                        () => new Response("x", { status: 502 }),
+                        commentCapabilities,
+                      ]
+                    : []),
+                  async () => {
+                    sending.resolve();
+                    await finish.promise;
+                    return reply();
+                  },
+                  reply,
+                ],
+        },
+        async (r) => {
+          if (scenario === "no file") {
+            expect((await guardedComment(r)).ok).toBeTrue();
+            expect(
+              existsSync(join(r.s.deviceRoot, "command-outbox.sqlite")),
+            ).toBeFalse();
+            return;
+          }
+          const files = openCloudFiles(r.s.home);
+          const writes =
+            await import("../../src/assembly/cloud-pending-writes.ts");
+          const original = writes.pendingWrite;
+          const abort = new AbortController();
+          const paused = Promise.withResolvers<void>();
+          const both = Promise.withResolvers<void>();
+          let count = 0;
+          let saved: ReturnType<typeof guardedComment>;
+          const gate = spyOn(writes, "pendingWrite").mockImplementation(
+            async (...args) => {
+              if (args[4] === "r-1") {
+                if (scenario === "release") {
+                  const lock = args[0].lock.bind(args[0]);
+                  args[0].lock = () => {
+                    const held = lock();
+                    return {
+                      release() {
+                        held.release();
+                        throw new Error("release failed");
+                      },
+                    };
+                  };
+                }
+                return original(...args);
+              }
+              if (++count === (scenario === "shared" ? 2 : 1)) paused.resolve();
+              await sending.promise;
+              if (scenario === "cancel") args[7] = abort.signal;
+              const reservation = await original(...args);
+              if (scenario === "shared") {
+                if (reservation?.recovered) both.resolve();
+                await both.promise;
+              } else if (scenario === "cancel") abort.abort();
+              else {
+                finish.resolve();
+                await saved;
+              }
+              return reservation;
+            },
+          );
+          const online = (requestId: string) => {
+            const request = r.request(
+              "issue.comment",
+              scenario === "different delivered"
+                ? { ...COMMENT, body: "different" }
+                : COMMENT,
+              { requestId },
+            );
+            return r.assembly.catalog.invoke({
+              ...request,
+              context: { ...request.context, session: LEASE.holder.session },
+            });
+          };
+          const start = async () => {
+            enableComments(r);
+            saved = guardedComment(r);
+            await entered.promise;
+            files.write("settings.json", '{"offlineEdits":"off"}');
+          };
+          try {
+            if (scenario !== "off first") await start();
+            if (scenario === "release") {
+              resume.resolve();
+              finish.resolve();
+              const result = await saved!;
+              expect(result.ok ? "" : result.error.message).toContain("Q1");
+              return;
+            }
+            const results = [online("r-2")];
+            if (scenario === "shared") results.push(online("r-3"));
+            await paused.promise;
+            if (scenario === "off first") await start();
+            resume.resolve();
+            if (scenario === "repeat") {
+              expect((await saved!).ok).toBeFalse();
+              enableComments(r);
+              saved = guardedComment(r);
+            }
+            for (const result of await Promise.all(results)) {
+              expect(result.ok).toBeFalse();
+              if (!["cancel", "shared"].includes(scenario))
+                expect(result).toMatchObject({
+                  error: {
+                    code: "UNAVAILABLE",
+                    retry: "never",
+                    message:
+                      "Another command saved a comment meanwhile. Nothing was sent. Repeat this command.",
+                  },
+                });
+            }
+            expect(files.read("pending-writes.json")).toBe("[]");
+            expect(
+              r.net.calls.filter((c) => c.url.endsWith("/command")),
+            ).toHaveLength(scenario === "repeat" ? 2 : 1);
+          } finally {
+            gate.mockRestore();
+            resume.resolve();
+            finish.resolve();
+            await saved!;
+          }
+        },
+      );
+    },
+    10000,
+  );
+}

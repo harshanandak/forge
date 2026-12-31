@@ -102,11 +102,13 @@ export async function unresolved(
   request: InvocationRequest,
   reuse?: { tokenId: string; epoch: string; device: string } | null,
   locked?: Awaited<ReturnType<typeof openCommandOutbox>>,
+  cursor?: { last?: number; matched?: boolean },
 ): Promise<Awaited<ReturnType<typeof inspectCommands>>[number] | undefined> {
   if (isIntentRequest(request.requestId)) return;
+  const before = cursor?.last;
   let entries;
   try {
-    entries = locked ? locked.list(http) : await inspectCommands(root);
+    entries = locked ? locked.list(http) : await inspectCommands(root, cursor);
   } catch {
     throw new Reconcile();
   }
@@ -120,6 +122,7 @@ export async function unresolved(
       (!session || e.session.id === session.id) &&
       digestValue([e.input, e.actor]) === key,
   );
+  if (cursor && old) cursor.matched = true;
   if (old?.state === "sent")
     throw new ForgeFailure({
       code: "UNAVAILABLE",
@@ -137,6 +140,18 @@ export async function unresolved(
         digestValue({ ...session, device: reuse.device }))
   )
     throw new Reconcile(old.ref);
+  if (
+    before !== undefined &&
+    cursor?.last !== undefined &&
+    cursor.last - before >
+      entries.filter((e) => Number(e.ref.slice(1)) > before).length
+  )
+    throw new ForgeFailure({
+      code: "UNAVAILABLE",
+      retry: "never",
+      message:
+        "Another command saved a comment meanwhile. Nothing was sent. Repeat this command.",
+    });
   return old;
 }
 
@@ -252,6 +267,7 @@ export async function reserveComment(
       }
     };
     if (!old && reserve && (await reserve(tryEnqueue))) {
+      if (queued) throw new Reconcile(queued);
       lock.release();
       await box.close();
       return;

@@ -142,21 +142,16 @@ export async function pendingWrite(
         recovered: !!old,
         async clear(outcome) {
           try {
-            await locked(
-              files,
-              outcome === "delivered" ? undefined : signal,
-              false,
-              (rows) => {
-                if (
-                  outcome === "unconfirmed" &&
-                  rows.some(
-                    (e) => e.key === key && e.requestId === id && e.shared,
-                  )
+            await locked(files, undefined, false, (rows) => {
+              if (
+                outcome === "unconfirmed" &&
+                rows.some(
+                  (e) => e.key === key && e.requestId === id && e.shared,
                 )
-                  return;
-                remove(rows, id);
-              },
-            );
+              )
+                return;
+              remove(rows, id);
+            });
           } catch {
             if (outcome === "delivered")
               process.stderr.write(
@@ -168,11 +163,7 @@ export async function pendingWrite(
       };
     });
   } catch (error) {
-    if (
-      error instanceof ForgeFailure &&
-      (error.error.code === "INPUT_CONFLICT" ||
-        error.error.retry === "reconcile_first")
-    )
+    if (error instanceof ForgeFailure && error.error.code === "INPUT_CONFLICT")
       throw error;
     unavailable();
     return undefined;
