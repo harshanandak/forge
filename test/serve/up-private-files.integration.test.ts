@@ -1563,32 +1563,43 @@ test.skipIf(process.platform !== "win32")(
     const root = mkdtempSync(join(tmpdir(), "home-"));
     const file = join(root, "index.sqlite-wal");
     const native = windowsPrivateFiles();
+    let repairing = false;
     let replaced = false;
+    let protectedReplacement = false;
     try {
       writeFileSync(file, "");
       let before = "";
-      const open = secureServeUpHome(root, () => ({
-        ...native,
-        owner(path) {
-          return replaced && path === file ? "other" : native.owner(path);
-        },
-        read(path) {
-          if (path === file && !replaced) {
-            queueMicrotask(() => {
-              if (!replaced) {
-                renameSync(file, join(root, "old"));
-                writeFileSync(file, "");
-                before = native.read(file);
-                replaced = true;
-              }
-            });
-            return "D:";
-          }
-          return native.read(path);
-        },
-      }));
-      await expect(open).rejects.toThrow("index.sqlite-wal");
+      const repair = () =>
+        secureServeUpHome(root, () => ({
+          ...native,
+          owner(path) {
+            if (path !== file || !repairing) return native.owner(path);
+            if (replaced) return "other";
+            const owner = native.owner(path);
+            renameSync(file, join(root, "old"));
+            writeFileSync(file, "");
+            before = native.read(file);
+            replaced = true;
+            return owner;
+          },
+          read(path) {
+            if (path === root) repairing = true;
+            if (path === file && !replaced) return "D:";
+            return native.read(path);
+          },
+          protect(path, descriptor) {
+            if (path === file && replaced) {
+              protectedReplacement = true;
+              throw new Error("unexpected protect");
+            }
+            native.protect(path, descriptor);
+          },
+        }));
+      await expect(Promise.resolve().then(repair)).rejects.toThrow(
+        /The folder or a database file is not owned by you.*index\.sqlite-wal/,
+      );
       expect(replaced).toBeTrue();
+      expect(protectedReplacement).toBeFalse();
       expect(native.read(file)).toBe(before);
     } finally {
       rmSync(root, { recursive: true, force: true });
