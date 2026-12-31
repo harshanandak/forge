@@ -251,6 +251,7 @@ export function laneRunFixtures() {
       Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
     env[pathKey] = bin + delimiter + (env[pathKey] ?? "");
     env.FORGE_DEVICE_ROOT = join(root, "device");
+    env.GITHUB_BASE_REF = "main";
     env.LANE_FIXTURE = root;
     const forge = join(root, "fake-forge.mjs"),
       codex = join(root, "fake-codex.mjs");
