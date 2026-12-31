@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -14,7 +15,9 @@ import { checkLaneModules } from "../../../src/blocks/work/lane-modules.ts";
 import { childStdoutSync } from "./child-stdout-fixture.ts";
 
 test("forced removal deletes the only copy of a submodule commit even after switching back to a pushed HEAD", async () => {
-  const root = mkdtempSync(join(tmpdir(), "forge-module-"));
+  const root = realpathSync.native(
+    mkdtempSync(join(tmpdir(), "forge-module-")),
+  );
   const lanes = join(root, ".worktrees");
   const lane = join(lanes, "lane"),
     child = join(lane, "lib");
@@ -185,7 +188,9 @@ test("nested modules report the exact checkout on local history or read failure"
 
 for (const scenario of ["tag", "old Git", "deinit", ".vendor/child"]) {
   test(`lane submodule inspection handles ${scenario}`, async () => {
-    const root = mkdtempSync(join(tmpdir(), "forge-close-"));
+    const root = realpathSync.native(
+      mkdtempSync(join(tmpdir(), "forge-close-")),
+    );
     const lanes = join(root, ".worktrees");
     const lane = join(lanes, "lane");
     const path = scenario.startsWith(".") ? scenario : "lib";

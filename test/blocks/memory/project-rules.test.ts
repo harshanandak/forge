@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -36,6 +37,7 @@ for (const path of [
   "memory",
   "known",
   "known stamped",
+  "known linked parent",
   "stamped",
   "other root",
   "other root with digest",
@@ -45,7 +47,11 @@ for (const path of [
 ]) {
   const known = path.startsWith("known");
   test(`project rule before and after registration through ${path}`, async () => {
-    h = await openHarness(["memory"]);
+    h = await openHarness(
+      ["memory"],
+      {},
+      { linkedParent: path === "known linked parent" },
+    );
     const id = "0123456789abcdef";
     const actor = { kind: "agent" as const, id: "fixture" };
     const store = new LocalState(join(h.root, ".forge", "state.sqlite"));
@@ -85,7 +91,10 @@ for (const path of [
         owner.put(
           "forge/core-projects",
           "project/" + id,
-          { name: "project", root: known ? h.root : h.work },
+          {
+            name: "project",
+            root: realpathSync.native(known ? h.root : h.work),
+          },
           actor,
           { expectRevision: 0 },
         );

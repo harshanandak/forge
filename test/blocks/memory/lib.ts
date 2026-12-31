@@ -6,7 +6,13 @@ import {
   relayedMemoryInput,
 } from "../../fixtures/owner-approval.mjs";
 
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { projectFolders } from "../../support/project-temp.ts";
@@ -324,6 +330,7 @@ export async function openHarness(
   place: {
     readonly deviceRoot?: string;
     readonly project?: string;
+    readonly linkedParent?: boolean;
     readonly terminal?: AssemblyOptions["terminal"];
     readonly providers?: AssemblyOptions["providers"];
   } = {},
@@ -332,10 +339,16 @@ export async function openHarness(
     "forge-l8-",
     place.deviceRoot,
   );
-  const root = join(work, place.project ?? "project");
+  const parent = place.linkedParent ? join(work, "alias") : work;
+  const root = join(parent, place.project ?? "project");
   let assembly: Assembly | undefined;
   let release = () => {};
   try {
+    if (place.linkedParent) {
+      const target = join(work, "projects");
+      mkdirSync(target);
+      symlinkSync(target, parent, "junction");
+    }
     mkdirSync(root);
     release = serveShipped(
       Object.fromEntries(

@@ -83,14 +83,12 @@ function threads(pr: number, head: string, gh: (args: string[]) => string) {
   return [...all.values()].filter((t) => !t.isResolved);
 }
 
-function repositoryPaths() {
+function repositoryPaths(git: (args: string[]) => string) {
   let files: Set<string> | undefined;
   function resolve(raw: string) {
     const path = raw.replaceAll("\\", "/").replace(/^file:\/\//i, "/");
     if (!/^(?:[a-z]:\/|\/|~\/)/i.test(path)) return path;
-    files ??= new Set(
-      command("git", ["ls-files", "-z", "--full-name", ":/"]).split("\0"),
-    );
+    files ??= new Set(git(["ls-files", "-z", "--full-name", ":/"]).split("\0"));
     for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) {
       const suffix = path.slice(i + 1);
       if (suffix && files.has(suffix)) return suffix;
@@ -111,6 +109,7 @@ export function collect(
   read: (file: string) => string,
   gh: (args: string[]) => string,
   now: () => string,
+  git = (args: string[]) => command("git", args),
 ) {
   const { values, positionals } = parseArgs({
     args,
@@ -134,7 +133,7 @@ export function collect(
     throw Error("Expected <pr> --head <40 hex> --answer <name>=<file>");
   const findings: Finding[] = [],
     unparsed: Source[] = [];
-  const { resolve, clean } = repositoryPaths();
+  const { resolve, clean } = repositoryPaths(git);
   function add(item: Finding) {
     for (const source of item.sources) source.text = clean(source.text);
     if (item.test) item.test = clean(item.test);
