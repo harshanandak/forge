@@ -546,6 +546,9 @@ export async function loadProjection(options: {
     const eventRows = Number(
       source.get("SELECT COUNT(*) AS n FROM state_events")!.n,
     );
+    const requestRows = Number(
+      source.get("SELECT COUNT(*) AS n FROM state_requests")!.n,
+    );
     const leaseRows = Number(
       source.get("SELECT COUNT(*) AS n FROM state_leases")!.n,
     );
@@ -728,6 +731,17 @@ export async function loadProjection(options: {
             },
           ]
         : []),
+      ...(requestRows > 0
+        ? [
+            {
+              namespace: "*",
+              shape: "request-receipts:*",
+              count: requestRows,
+              reason:
+                "receipts that recognize a repeated request are dropped; repeating an old request after the import counts as new",
+            },
+          ]
+        : []),
       ...(leaseRows - liveLeases > 0
         ? [
             {
@@ -776,11 +790,7 @@ interface BundleOwnership {
   producedBytes?: string;
 }
 
-async function convertV3Inner(
-  options: V3LocalOptions,
-  ownership: BundleOwnership,
-) {
-  const projection = await loadProjection(options);
+export function bundleFor(projection: V3LocalProjection) {
   const { leftBehind } = projection;
   const { frames, closes } = buildFrames(projection);
   const pages = chunk(frames);
@@ -812,6 +822,17 @@ async function convertV3Inner(
   };
   const bundleSha256 = v3ImportBundleSha256(bundleWithoutSha);
   const bundle: V3ImportBundle = { ...bundleWithoutSha, bundleSha256 };
+  return bundle;
+}
+
+async function convertV3Inner(
+  options: V3LocalOptions,
+  ownership: BundleOwnership,
+) {
+  const projection = await loadProjection(options);
+  const { leftBehind } = projection;
+  const bundle = bundleFor(projection);
+  const { pages, bundleSha256 } = bundle;
   ownership.producedBytes = JSON.stringify(bundle);
   if (options.out !== undefined) {
     const { out } = options;

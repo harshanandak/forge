@@ -648,6 +648,7 @@ export function restoreV3Object(
   transcriptPages = TRANSCRIPT_PAGES,
   bucketFillBytes = BUCKET_FILL_BYTES,
   project = seal.scope,
+  storage: "local" | "portable" = "portable",
 ) {
   const existing = readPortableBacking(db);
   if (
@@ -696,11 +697,13 @@ export function restoreV3Object(
         portable.pages,
         portable.manifest.publicDigest,
         true,
-        {
-          r2Key: portable.r2Key,
-          manifestHash: portable.manifestHash,
-          pins: portable.pins,
-        },
+        storage === "local"
+          ? undefined
+          : {
+              r2Key: portable.r2Key,
+              manifestHash: portable.manifestHash,
+              pins: portable.pins,
+            },
       );
     } catch (error) {
       if (!sql.called && error instanceof ForgeFailure) throw error;
@@ -719,7 +722,7 @@ export function restoreV3Object(
       archivedCheck(db, {
         admit,
         failure: refused,
-        backing,
+        ...(storage === "local" ? {} : { backing }),
         transcriptPages,
         bucketFillBytes,
       }),

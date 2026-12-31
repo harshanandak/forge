@@ -194,40 +194,46 @@ export async function targetFromCloudFile(options: {
     );
     if (failed !== undefined) throw failed.reason;
   };
-  const refusing = () => {
-    throw unavailable();
-  };
   try {
     const seal = sealOf(
       { V3_SEAL_KEY: options.sealKey },
       { toString: () => options.project },
     );
-    const image = recoverV3(
-      db,
-      seal,
-      archivedCheck(db, { admit: refusing, failure: unavailable }),
-    );
-    const read = (collection: Compared, key: string) =>
-      readV3Value(db, image, collection, key);
-    return {
-      recordFloor: image.recordFloor,
-      read,
-      keys: (collection: Compared) =>
-        [...image.entries[collection].keys()].filter(
-          (key) => read(collection, key) !== undefined,
-        ),
-      counts: {
-        lease: image.entries.lease.size,
-        witness: image.entries.witness.size,
-        evidence: image.entries.evidence.size,
-        outcome: image.entries.outcome.size,
-      },
-      close: closeHandles,
-    };
+    return { ...parityTarget(db, seal), close: closeHandles };
   } catch (error) {
     await closeHandles().catch(() => undefined);
     throw error;
   }
+}
+
+export function parityTarget(
+  db: SqlDatabase,
+  seal: ReturnType<typeof sealOf>,
+): V3ParityTarget {
+  const refusing = () => {
+    throw unavailable();
+  };
+  const image = recoverV3(
+    db,
+    seal,
+    archivedCheck(db, { admit: refusing, failure: unavailable }),
+  );
+  const read = (collection: Compared, key: string) =>
+    readV3Value(db, image, collection, key);
+  return {
+    recordFloor: image.recordFloor,
+    read,
+    keys: (collection: Compared) =>
+      [...image.entries[collection].keys()].filter(
+        (key) => read(collection, key) !== undefined,
+      ),
+    counts: {
+      lease: image.entries.lease.size,
+      witness: image.entries.witness.size,
+      evidence: image.entries.evidence.size,
+      outcome: image.entries.outcome.size,
+    },
+  };
 }
 
 if (

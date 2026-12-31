@@ -1,0 +1,270 @@
+import * as comparison from "../../tools/import-v3-compare.ts";
+import { spyOn, expect, test, setDefaultTimeout, afterEach } from "bun:test";
+import { createHash } from "node:crypto";
+import {
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+  rmSync,
+  readdirSync,
+  mkdirSync,
+  renameSync,
+} from "node:fs";
+import { join } from "node:path";
+import { projectTemp } from "../support/project-temp.ts";
+import {
+  importFailure,
+  importHome,
+  openPinned,
+} from "../../tools/import-home.ts";
+import { createV3Host } from "../../cloud/src/serve-bridge.ts";
+import { Registry } from "../../src/serve/registry.ts";
+import { acquireServeUpLock } from "../../src/assembly/serve/backup.ts";
+import * as f from "./local-import.fixture.ts";
+
+setDefaultTimeout(60000);
+const dirs: string[] = [];
+afterEach(() => {
+  f.cleanup();
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+});
+function fixture(live = false) {
+  const from = mkdtempSync(join(projectTemp(), "import-home-"));
+  dirs.push(from);
+  const home = join(from, "home");
+  mkdirSync(home, { mode: 0o700 });
+  const backup = join(from, "backup.sqlite");
+  const db = f.database(backup);
+  const owner = f.owner(db);
+  owner.initialize();
+  const put = (key: string, value: Parameters<typeof owner.put>[2]) =>
+    owner.put(f.ns, key, value, f.actor, { expectRevision: 0 });
+  put("issue:work-1", { ...f.issueValue(), prefix: "forge" });
+  put("issue:work-2", {
+    ...f.issueValue("work-2", "Done"),
+    prefix: "forge",
+    status: "closed",
+    receipt: "done",
+  });
+  put("allocation:issue:work-", { prefix: "issue:work-", number: 2 });
+  put("comment:work-1:1", { id: "work-1", body: "π\n\t'🛠️" });
+  put("link:work-1:1", {
+    id: "work-1",
+    relation: "see-also",
+    url: "https://example.org",
+  });
+  owner.put("forge/memory", "note/one", "private", f.actor, {
+    expectRevision: 0,
+  });
+  owner.put("forge/memory", "note/two", "private", f.actor, {
+    expectRevision: 0,
+    requestId: "sent-once",
+  });
+  if (live) owner.acquire(f.ns, "issue:work-1", f.holder, 60000, "live");
+  db.exec("PRAGMA journal_mode=DELETE");
+  const records = Number(db.get("SELECT COUNT(*) AS n FROM state_records")!.n);
+  const eventHighWaterMark = Number(
+    db.get("SELECT MAX(sequence) AS n FROM state_events")!.n,
+  );
+  const meta = f.database(join(home, "serve-meta.sqlite"));
+  meta.exec("PRAGMA journal_mode=WAL");
+  const registry = new Registry(meta);
+  registry.init();
+  const path = join(home, "forge.sqlite");
+  registry.register("forge", path, f.at);
+  f.cleanup();
+  const bytes = readFileSync(backup);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  writeFileSync(
+    join(from, "source.json"),
+    JSON.stringify({
+      sha256,
+      records,
+      eventHighWaterMark,
+      at: new Date(f.at).toISOString(),
+    }),
+  );
+  const args = ["--from", from, "--data-dir", home, "--project", "forge"];
+  const apply = async () => [
+    ...args,
+    "--apply",
+    "--accept-left-behind",
+    (await importHome(args)).leftBehindSha256,
+  ];
+  return { args, home, backup, bytes, apply, path };
+}
+test("preview leaves Home unchanged and acknowledged import preserves content and floor", async () => {
+  const { args, home, apply, backup, bytes } = fixture();
+  const preview = await importHome(args);
+  expect(preview.ok).toBe(true);
+  expect(JSON.stringify(preview.leftBehind)).toContain("note");
+  const receipts = preview.leftBehind.records.find(
+    ({ shape }) => shape === "request-receipts:*",
+  );
+  expect(receipts?.count).toBe(1);
+  expect(readdirSync(home)).toEqual(["serve-meta.sqlite"]);
+  expect((await importHome([...args, "--apply"])).ok).toBe(false);
+  const command = await apply();
+  expect(await importHome(command)).toMatchObject({
+    ok: true,
+    parity: {
+      ok: true,
+      counts: { recordFloor: 2, records: 2, comments: 1, links: 1, closes: 1 },
+    },
+  });
+  expect(await importHome(command)).toMatchObject({
+    ok: false,
+    reason: "Project is not empty",
+  });
+  expect(readFileSync(backup)).toEqual(bytes);
+});
+test("live claims refuse even with acknowledgement", async () => {
+  const { apply } = fixture(true);
+  expect(await importHome(await apply())).toMatchObject({
+    ok: false,
+    leftBehind: { liveLeases: 1 },
+  });
+});
+test("rollback before commit permits retry", async () => {
+  const command = await fixture().apply();
+  const spy = spyOn(comparison, "parityReport").mockImplementationOnce(() => {
+    throw Error("interrupted");
+  });
+  try {
+    await expect(importHome(command)).rejects.toThrow("interrupted");
+  } finally {
+    spy.mockRestore();
+  }
+  expect((await importHome(command)).ok).toBe(true);
+});
+test("running Home refuses import", async () => {
+  const { home, apply } = fixture();
+  const command = await apply();
+  const lock = await acquireServeUpLock(home);
+  try {
+    await expect(importHome(command)).rejects.toThrow("in use");
+  } finally {
+    lock.release();
+  }
+});
+test("changed export refuses before writing", async () => {
+  const { backup, bytes, apply } = fixture();
+  const command = await apply();
+  bytes[42] = 1;
+  writeFileSync(backup, bytes);
+  await expect(importHome(command)).rejects.toThrow();
+});
+
+test("equal counts with different comment content roll back and identify the key", async () => {
+  const command = await fixture().apply();
+  const original = comparison.parityTarget;
+  const spy = spyOn(comparison, "parityTarget").mockImplementationOnce(
+    (db, seal) => {
+      const target = original(db, seal);
+      return {
+        ...target,
+        read: (collection, key) =>
+          key === "c1.1" ? { body: "changed" } : target.read(collection, key),
+      };
+    },
+  );
+  try {
+    await expect(importHome(command)).rejects.toThrow("c1.1");
+  } finally {
+    spy.mockRestore();
+  }
+  expect((await importHome(command)).ok).toBe(true);
+});
+test("existing unrelated data is never overwritten", async () => {
+  const { path, apply } = fixture();
+  const command = await apply();
+  f.database(path).exec("CREATE TABLE existing(id INTEGER)");
+  f.cleanup();
+  expect(await importHome(command)).toMatchObject({
+    ok: false,
+    reason: "Project is not empty",
+  });
+});
+test("a missing export is reported without its folder", async () => {
+  const { args, apply } = fixture();
+  const command = await apply();
+  rmSync(join(args[1]!, "backup.sqlite"));
+  const failure = await importHome(command).then(String, importFailure);
+  expect(failure).toMatchObject({ ok: false });
+  expect(JSON.stringify(failure)).toContain("ENOENT");
+  expect(JSON.stringify(failure)).not.toContain("import-home-");
+});
+test("the imported Home accepts new work and continues the numbers", async () => {
+  const { home, path, apply } = fixture();
+  expect((await importHome(await apply())).ok).toBe(true);
+  const registry = new Registry(f.database(join(home, "serve-meta.sqlite")));
+  const seal = registry.sealFor("forge");
+  const db = f.database(path);
+  const host = createV3Host();
+  const now = Date.now();
+  const token = await host.tokens.issue(
+    db,
+    seal,
+    { device: "laptop", session: "s1", ttlMs: 3600000 },
+    now,
+  );
+  const { tokenId, device, session, expiresAt } = token;
+  const command = async (requestId: string, op: string, input: object) => {
+    const reply = await host.handler({
+      db,
+      seal,
+      now,
+      project: "forge",
+      route: "command",
+      method: "POST",
+      body: JSON.stringify({
+        op,
+        requestId,
+        input,
+        context: {
+          actor: { kind: "agent", id: "agent-1" },
+          session: { id: session, device },
+        },
+      }),
+      state: false,
+      search: "",
+      presented: token.token,
+      auth: { kind: "device", tokenId, device, session, expiresAt },
+    });
+    return reply.body;
+  };
+  try {
+    expect(
+      await command("one", "issue.create", { title: "Next" }),
+    ).toMatchObject({ ok: true, result: { id: "forge-3" } });
+    expect(
+      await command("two", "issue.comment", { id: "forge-1", body: "More" }),
+    ).toMatchObject({ ok: true });
+  } finally {
+    await host.close();
+  }
+});
+
+test("a Home file replaced while it is opened is refused and closed", () => {
+  const dir = mkdtempSync(join(projectTemp(), "import-home-"));
+  dirs.push(dir);
+  const file = join(dir, "home.sqlite");
+  writeFileSync(file, "checked");
+  writeFileSync(join(dir, "other.sqlite"), "other");
+  let closed = 0;
+  const handle = { close: () => void closed++ };
+  expect(openPinned(file, () => handle)).toBe(handle);
+  expect(() =>
+    openPinned(file, () => {
+      renameSync(join(dir, "other.sqlite"), file);
+      return handle;
+    }),
+  ).toThrow("replaced while it was opened");
+  expect(closed).toBe(1);
+});
+
+test("an unexpected failure is reported without its text", () => {
+  const reason = importFailure(Error("ACL failed for /private/folder")).reason;
+  expect(reason).toBe("Import failed");
+});

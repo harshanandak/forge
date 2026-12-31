@@ -84,7 +84,7 @@ import type { ForegroundHandler } from "../first-party.ts";
 type Connect = Awaited<ReturnType<typeof loadBinding>>;
 type Binding = ReturnType<Connect>;
 
-function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
+export function wrapBinding(binding: Binding): SqlDatabase & { close(): void } {
   let depth = 0;
   let counter = 0;
   const prepareStatement = (sql: string): ReturnType<Binding["prepare"]> => {
