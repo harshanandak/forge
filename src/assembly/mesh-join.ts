@@ -187,7 +187,9 @@ export function openInvite(d: InviteOptions): LiveInvite {
     }
     if (
       known === "conflict" ||
-      (invite.network && known && known.role !== first.peer.role)
+      (invite.network &&
+        (d.acceptedRole !== first.peer.role ||
+          (known && known.role !== first.peer.role)))
     ) {
       finish(refused("trusted"));
       return "over";
@@ -232,7 +234,7 @@ export function openInvite(d: InviteOptions): LiveInvite {
         )
       )
         return refused("invalid");
-      if (d.clock() >= until) return refused("expired");
+      if (!invite.network && d.clock() >= until) return refused("expired");
       expire();
     } else {
       const { body, signature, mac } = readJoinClaim(raw);

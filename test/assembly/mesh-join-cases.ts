@@ -1130,3 +1130,62 @@ for (const mismatch of ["missing", "source", "role"]) {
     s.close();
   }
 }
+
+for (const lan of [false, true]) {
+  const s = await setup(options.lookup, lan);
+  try {
+    const line = s.invite.line.replace(
+      /^forge-join\/\d/,
+      lan ? "forge-join/2" : "forge-join/3",
+    );
+    await assert.rejects(join({ ...s.client, line }), /invalid/);
+    assert.deepEqual(s.roles, []);
+  } finally {
+    s.close();
+  }
+}
+
+for (const mode of ["retry", "expired", "role", "late", "key"]) {
+  const s = await setup(
+    mode === "key"
+      ? () => ({ ...j.own, publicKeyPem: other.own.publicKeyPem })
+      : options.lookup,
+    true,
+  );
+  try {
+    const a = await s.wire(
+      mode === "role" ? { ...s.client.own, role: "hub" } : s.client.own,
+    );
+    const reply = await a.send(encode(a.claim));
+    if (mode === "key") {
+      assert.deepEqual(reply, { status: "refused", reason: "trusted" });
+      continue;
+    }
+    assert.deepEqual(reply, { status: "pending" });
+    a.raw.destroy();
+    const code = Array.from(
+      digest(a.t).subarray(0, 8),
+      (x) => "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"[x & 31],
+    ).join("");
+    if (mode === "expired") s.advance(300001);
+    if (mode === "role" || mode === "expired") {
+      assert.equal(s.invite.confirm(code), "over");
+      const reason = mode === "role" ? "trusted" : "expired";
+      await assert.rejects(s.invite.result, { message: reason });
+      assert.deepEqual(await (await s.wire(s.client.own)).retry(a.t), {
+        status: "refused",
+        reason,
+      });
+      continue;
+    }
+    assert.equal(s.invite.confirm(code), "done");
+    if (mode === "late") s.advance(300001);
+    assert.deepEqual(await (await s.wire(s.client.own)).retry(a.t), {
+      status: "done",
+      peer: readJoinLine(s.invite.line).inviter,
+      grant: (await s.invite.result).grant,
+    });
+  } finally {
+    s.close();
+  }
+}
