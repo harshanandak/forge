@@ -31,7 +31,13 @@ const result = (exitCode: number, stdout = "", stderr = ""): ProcessResult => ({
   durationMs: 1,
 });
 
-function keychain(behaviour: { dropWrites?: boolean; locked?: boolean } = {}) {
+function keychain(
+  behaviour: {
+    probe?: ProcessResult;
+    dropWrites?: boolean;
+    locked?: boolean;
+  } = {},
+) {
   const items = new Map<string, string>();
   const runs: Run[] = [];
   const at = (args: readonly string[], flag: string) =>
@@ -46,6 +52,10 @@ function keychain(behaviour: { dropWrites?: boolean; locked?: boolean } = {}) {
       runs.push({ path: executable.path, args, options });
       if (behaviour.locked) return Promise.resolve(result(1, "", "locked"));
       if (executable.path.endsWith("security")) {
+        if (args[0] === "default-keychain")
+          return Promise.resolve(
+            behaviour.probe ?? result(0, '    "/login.keychain-db"\n'),
+          );
         if (args[0] === "-i") {
           const words = options.stdin!.trim().split(" ");
           if (!behaviour.dropWrites)
@@ -227,6 +237,49 @@ test.skipIf(process.platform !== "win32")(
     credentials.remove(target);
     expect(credentials.read(target)).toBeUndefined();
     expect(() => credentials.write(target, new Uint8Array(2561))).toThrow();
+  },
+  timeout,
+);
+
+const absent = result(
+  1,
+  "",
+  "security: SecKeychainCopyDefault: A default keychain could not be found.\n",
+);
+
+test.each([
+  ["absent", absent, true],
+  ["present", result(0, '    "/login.keychain-db"'), false],
+  ["timed out", { ...absent, timedOut: true }, false],
+  ["truncated", { ...absent, truncated: true }, false],
+  ["unexpected error", result(1, "", "locked"), false],
+  ["contradictory output", { ...absent, stdout: "/login.keychain-db" }, false],
+  ["empty success", result(0), false],
+] as const)(
+  "Mac default keychain %s preserves searchable credentials",
+  async (_label, probe, missing) => {
+    const { port, runs, items } = keychain({ probe });
+    const store = storeFor("darwin", port);
+    const name = "cloud/token";
+    const write = await store.set(name, CANARY);
+    expect(missing ? isUnavailable(write) : write === true).toBe(true);
+    expect(runs.map((run) => run.args[0])).toEqual(
+      missing
+        ? ["default-keychain"]
+        : ["default-keychain", "-i", "find-generic-password"],
+    );
+    items.set(name, Buffer.from(CANARY).toString("base64url"));
+    expect(await store.get(name)).toBe(CANARY);
+    expect(await store.delete(name)).toBe(true);
+    expect(items.has(name)).toBe(false);
+    const fresh = storeFor("darwin", port);
+    const start = runs.length;
+    const read = await fresh.get(name);
+    expect(missing ? isUnavailable(read) : read === undefined).toBe(true);
+    expect(runs.slice(start).map((run) => run.args[0])).toEqual([
+      "default-keychain",
+      "find-generic-password",
+    ]);
   },
   timeout,
 );
