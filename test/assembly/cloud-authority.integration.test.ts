@@ -8627,7 +8627,7 @@ for (const settings of [
   '{"offlineEdits":"invalid"}',
 ])
   test(
-    "online comment explains invalid offline settings " + String(settings),
+    "online comment warns only for unsafe offline settings " + String(settings),
     () =>
       using(
         {
@@ -8646,10 +8646,10 @@ for (const settings of [
             context: { ...request.context, session: LEASE.holder.session },
           });
           expect(reply).toMatchObject({ ok: true, result: COMMENTED });
-          expect(reply.warnings).toHaveLength(settings === undefined ? 0 : 1);
+          expect(reply.warnings).toHaveLength(settings === "unsafe" ? 1 : 0);
           if (settings === "unsafe")
             expect(reply.warnings[0]?.message).toContain("open to others");
-          if (settings !== undefined)
+          if (settings === "unsafe")
             expect(reply.warnings[0]?.message).toContain(
               "Offline saving is off",
             );

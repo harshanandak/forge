@@ -224,7 +224,12 @@ import { respond } from "../../src/surface/result.ts";
 
 test("only matching comments follow Home records and delivery notices appear once", async () => {
   const { root } = fixture();
-  const home = { origin: "https://home.example", project: "one" };
+  const home = {
+    origin: "https://home.example",
+    project: "one",
+    tokenId: "token",
+    device: "device",
+  };
   const box = await openCommandOutbox(root);
   try {
     for (const [id, body, project] of [
@@ -266,6 +271,21 @@ test("only matching comments follow Home records and delivery notices appear onc
     warnings: [],
   } as const;
   const read = () => present(root, home, answer.op, { id }, answer);
+  for (const other of [
+    { tokenId: "other", device: "device" },
+    { tokenId: "token", device: "other" },
+  ]) {
+    const foreign = await present(
+      root,
+      { ...home, ...other },
+      answer.op,
+      { id },
+      answer,
+    );
+    expect(JSON.stringify(foreign)).not.toContain("first");
+    expect(JSON.stringify(foreign)).toContain("Q1 needs a decision");
+    expect(JSON.stringify(foreign)).not.toContain("Q6 sent");
+  }
   const first = await read();
   expect(first.result).toEqual(answer.result);
   const text = respond(first, true).stdout;
@@ -309,6 +329,10 @@ test("only matching comments follow Home records and delivery notices appear onc
       fetchedAt: 1,
     },
   ]) {
+    const warnings = [{ code: "UNAVAILABLE", message: "cache warning" }];
+    expect(unavailableCopy(answer.op, copy, 720001, warnings).warnings).toEqual(
+      warnings,
+    );
     const offline = await present(
       root,
       home,
@@ -324,6 +348,12 @@ test("only matching comments follow Home records and delivery notices appear onc
     expect(JSON.stringify(offline)).toContain("first");
   }
 });
+test("missing copies retain cache warnings", () => {
+  const warnings = [{ code: "UNAVAILABLE", message: "cache warning" }];
+  expect(
+    unavailableCopy("issue.show", undefined, 0, warnings).warnings,
+  ).toEqual(warnings);
+}, 10000);
 test("disabled views bypass a broken outbox while enabled views retain the answer", async () => {
   const { root } = fixture();
   writeFileSync(join(root, "command-outbox.sqlite"), "broken", { mode: 0o600 });

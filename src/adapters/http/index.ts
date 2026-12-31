@@ -497,6 +497,8 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         if (error instanceof ForgeFailure) throw error;
         if (path === "capabilities" && error instanceof SyntaxError)
           return { status: response.status, value: {} };
+        if (path === "command" && [502, 503, 504].includes(response.status))
+          throw error;
         throw unavailable("the answer is not JSON");
       }
       const value =

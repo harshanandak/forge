@@ -419,3 +419,10 @@ test("marker recovery skips absent stores and scans all destinations just once",
   }
   expect(commandsPending(root, dest)).toBe(false);
 }, 30000);
+test("announcing a blocked comment does not imply delivery", async () => {
+  const ref = box.enqueue(command, valid);
+  box.block(ref, "expired");
+  const seen = box.get(ref);
+  box.notify(ref, "blocked");
+  await expect(repeatComment(seen)).rejects.toThrow(/still saved/);
+}, 10000);

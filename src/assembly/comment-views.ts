@@ -2,12 +2,18 @@ import type { LocalNote, ResultEnvelope } from "../generated/types.ts";
 import { boundWarnings } from "../contract/warnings.ts";
 import { inspectCommands, openCommandOutbox } from "./command-outbox.ts";
 
-type Home = { origin: string; project: string };
+type Home = {
+  origin: string;
+  project: string;
+  tokenId?: string;
+  device?: string;
+};
 
 export function unavailableCopy(
   op: string,
   copy: { result: unknown; fetchedAt: number } | undefined,
   now: number,
+  warnings: ResultEnvelope["warnings"] = [],
 ): ResultEnvelope {
   const minutes = copy ? Math.floor((now - copy.fetchedAt) / 60000) : 0;
   const age =
@@ -37,7 +43,7 @@ export function unavailableCopy(
             : "Showing the copy from " + age + " ago."
           : "This device has no copy."),
     },
-    warnings: [],
+    warnings,
     ...(copy ? { result } : {}),
   };
 }
@@ -68,10 +74,16 @@ export async function present(
           )
         : [(input as { id?: string })?.id],
     );
+    const owns = (row: (typeof rows)[number]) =>
+      row.tokenId === home.tokenId && row.session.device === home.device;
     const counts = new Map<string, number>();
     for (const row of rows) {
       const { id, body } = row.input as { id: string; body: string };
       if (!ids.has(id) || row.state === "sent") continue;
+      if (!owns(row)) {
+        local.push({ message: row.ref + " needs a decision." });
+        continue;
+      }
       if (op === "issue.comments" || (show && !answer.ok)) {
         const label = {
           waiting: "not sent yet",
@@ -91,7 +103,8 @@ export async function present(
             : n + " comments wait on this device",
       });
     const notices = rows.filter(
-      (r) => (r.state === "sent" || r.state === "blocked") && !r.notified,
+      (r) =>
+        owns(r) && (r.state === "sent" || r.state === "blocked") && !r.notified,
     );
     if (notices.length) {
       const box = await openCommandOutbox(root);

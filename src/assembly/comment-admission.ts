@@ -2,35 +2,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isIntentRequest } from "../contract/retry-key.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { digestValue } from "../core/config/pointer.ts";
-import type { InvocationRequest, Warning } from "../generated/types.ts";
+import type { InvocationRequest } from "../generated/types.ts";
 import type { CloudHttp, HomeCapabilities } from "../ports/cloud-http.ts";
 import type { DeviceFiles } from "../ports/device-files.ts";
 import type { DeviceCredential } from "./cloud-profile.ts";
 import type { CommandOutbox } from "./command-outbox.ts";
 
-export function enabled(files: DeviceFiles, warnings?: Warning[]): boolean {
-  try {
-    const settings: unknown = JSON.parse(
-      files.read("settings.json")?.replace(/^\uFEFF/, "") ?? "{}",
-    );
-    if (settings && typeof settings === "object" && !Array.isArray(settings)) {
-      if (!("offlineEdits" in settings) || settings.offlineEdits === "off")
-        return false;
-      if (settings.offlineEdits === "on") return true;
-    }
-    throw new Error();
-  } catch (error) {
-    const reason =
-      error instanceof ForgeFailure
-        ? error.error.message
-        : "The cloud/settings.json file is invalid.";
-    warnings?.push({
-      code: "UNAVAILABLE",
-      message: "Offline saving is off. " + reason,
-    });
-    return false;
-  }
-}
+export { offlineViews as enabled } from "./cloud-profile.ts";
 
 export async function destination(
   files: DeviceFiles,
@@ -235,7 +213,12 @@ export async function reserveComment(
         });
       throw error;
     });
-    if (seen && digestValue(box.get(seen.ref) ?? null) !== digestValue(seen))
+    const snapshot = (row: Entry | undefined) => {
+      if (!row) return null;
+      const { notified: _notice, ...entry } = row;
+      return digestValue(entry);
+    };
+    if (seen && snapshot(box.get(seen.ref)) !== snapshot(seen))
       throw new ForgeFailure({
         code: "UNAVAILABLE",
         retry: "reconcile_first",

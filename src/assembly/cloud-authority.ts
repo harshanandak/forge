@@ -53,7 +53,7 @@ import {
 import type { ReplyCacheKey } from "../ports/reply-cache.ts";
 import type { ReplyCacheSession } from "./cloud-replica.ts";
 import type { InvokeOptions } from "../surface/catalog.ts";
-import { openCloudFiles } from "./cloud-profile.ts";
+import { offlineViews, openCloudFiles } from "./cloud-profile.ts";
 import { checkingAuthority } from "../adapters/store-sqlite/authority-lock.ts";
 import { lazy } from "./lazy.ts";
 import { wireDeviceId } from "./wire-device.ts";
@@ -515,16 +515,14 @@ export async function selectCloud(
     (request.input as { after?: unknown })?.after !== undefined;
   const cacheWarnings: Warning[] = [];
   const views = invoked.cacheReplies
-    ? (await import("./comment-admission.ts")).enabled(
-        openCloudFiles(location, security, {}),
-        cacheWarnings,
-      )
+    ? offlineViews(openCloudFiles(location, security, {}))
     : undefined;
+  let viewer: Awaited<ReturnType<typeof resolveCredential>> | undefined;
   const present = async (answer: ResultEnvelope) =>
-    views && !isIntentRequest(request.requestId)
+    viewer && !isIntentRequest(request.requestId)
       ? (await import("./comment-views.ts")).present(
           deps.deviceRoot,
-          bound,
+          { ...bound, tokenId: viewer.id, device: viewer.device },
           declared,
           request.input,
           answer,
@@ -543,7 +541,7 @@ export async function selectCloud(
     !(value as { next?: string }).next;
   const invalidates = INVALIDATING_WRITES.has(declared);
   const cacheUnavailable = () => {
-    if (cacheWarnings.length === 0)
+    if (!cacheWarnings.some((w) => w.code === "CLOUD_REPLY_CACHE_UNAVAILABLE"))
       cacheWarnings.push({
         code: "CLOUD_REPLY_CACHE_UNAVAILABLE",
         message:
@@ -638,14 +636,22 @@ export async function selectCloud(
       return launchRefresher(options);
     };
     wakeSaved = () => startRefresher(true) ?? Promise.resolve(false);
-    await restore(deps.deviceRoot).catch(() => undefined);
-    const waking = commandsPending(deps.deviceRoot, { origin, project });
+    if (views) await restore(deps.deviceRoot).catch(() => undefined);
+    const waking =
+      views && commandsPending(deps.deviceRoot, { origin, project });
     if (waking) void startRefresher(true);
+    const key = { origin, identity, project };
+    if (views && (cacheable || continuation))
+      viewer = await resolveCredential(credentials, key, clockNow());
+    const copyKey =
+      fallback && viewer
+        ? canonicalJson([viewer.id, viewer.device, declared, cacheInput])
+        : undefined;
     if (cacheable && session !== undefined) {
       const readAt = clockNow();
       const hit = session.hit(
-        declared,
-        canonicalJson(cacheInput),
+        copyKey ? "offline" : declared,
+        copyKey ?? canonicalJson(cacheInput),
         valid,
         readAt,
       );
@@ -658,11 +664,7 @@ export async function selectCloud(
         age >= 0 &&
         age < CLOUD_REPLY_FRESH_MS
       ) {
-        await resolveCredential(
-          credentials,
-          { origin, identity, project },
-          clockNow(),
-        );
+        if (!viewer) await resolveCredential(credentials, key, clockNow());
         if (!waking) void startRefresher();
         return present({
           ok: true,
@@ -701,7 +703,6 @@ export async function selectCloud(
       ...(fetch ? { fetch } : {}),
       ...(deps.localFallback ? { timeoutMs: CLOUD_REPLY_FRESH_MS } : {}),
     });
-    const key = { origin, identity, project };
     const issueWrite =
       checkpoint || declared === "issue.create" || declared === "issue.comment";
     const { leaseGeneration: _generation, ...withoutGeneration } =
@@ -822,9 +823,11 @@ export async function selectCloud(
           message: `Forge couldn't read or update its recovery record, or the record is full. Nothing was sent. If an earlier attempt may have succeeded, check ${deps.commandsFor?.("issue.list")[0] ?? "forge issue list"} or ${deps.commandsFor?.("issue.comments")[0] ?? "forge issue comments"} --id <id>. A new intent_id in --input runs the command without the recovery record.`,
         });
       }
+      if (views && credential) viewer = credential;
+      const active = credential ?? viewer;
       const client = createCloudLeaseClient({
-        key: { origin, identity, project },
-        credentials: credential ? { lookup: () => credential } : credentials,
+        key,
+        credentials: active ? { lookup: () => active } : credentials,
         now: clockNow,
         http: {
           ...http,
@@ -965,6 +968,7 @@ export async function selectCloud(
             request.op,
             copy,
             clockNow(),
+            cacheWarnings,
           ),
         );
       if (
@@ -1106,6 +1110,8 @@ export async function selectCloud(
         clockNow(),
         invalidations,
       );
+      if (copyKey)
+        session.store("offline", copyKey, result, startedAt, 0, invalidations);
       if (!waking) void startRefresher();
     }
     return present({
@@ -1139,6 +1145,8 @@ export async function selectCloud(
           : cacheWarnings,
     });
   } catch (error) {
+    if (error instanceof ForgeFailure && error.error.code.startsWith("AUTH_"))
+      session?.revoke();
     if (
       error instanceof ForgeFailure &&
       error.error.observed &&

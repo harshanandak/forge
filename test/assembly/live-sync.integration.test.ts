@@ -1,3 +1,4 @@
+import { openCloudFiles } from "../../src/assembly/cloud-profile.ts";
 import { test, expect } from "bun:test";
 import { Database } from "bun:sqlite";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -106,6 +107,10 @@ test("built CLI refresher receives a push, replays one missed change and loses a
       (await a.issue("create", { title: "Amber", kind: "task" }))["id"],
     );
     await a.issue("claim", { id });
+    openCloudFiles({ deviceRoot }).write(
+      "settings.json",
+      '{"offlineEdits":"on"}',
+    );
     b.env.FORGE_CLOUD_REPLY_REFRESH_DISABLE = "0";
     expect(await b.issue("show", { id })).toMatchObject({ title: "Amber" });
     await until(
@@ -136,6 +141,9 @@ test("built CLI refresher receives a push, replays one missed change and loses a
               .get(Date.now() - CLOUD_REPLY_REFRESH_HOT_WINDOW_MS),
           4000,
         );
+      const hasCopy = () =>
+        !!db.query("SELECT 1 FROM replies WHERE op='offline'").get();
+      expect(hasCopy()).toBe(true);
       expect(cached("Amber")).toBe(true);
       events.length = 0;
       changes.length = 0;
@@ -182,7 +190,11 @@ test("built CLI refresher receives a push, replays one missed change and loses a
       const count = events.length;
       await update("Revoked", 3);
       expect(events.slice(count)).toEqual([]);
-      expect(cached("Away")).toBe(true);
+      await until(
+        "revoked cache removed",
+        () => !cached("Away") && !hasCopy(),
+        3000,
+      );
       expect(changes.map(({ head, issues }) => [head, issues])).toEqual([
         [head, [id]],
         [head + 1, [id]],
