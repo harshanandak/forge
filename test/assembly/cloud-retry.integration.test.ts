@@ -23,6 +23,8 @@ import { spawnCapture } from "../spawn-capture.ts";
 import { openCloudFiles } from "../../src/assembly/cloud-profile.ts";
 import { PROJECT_ID } from "./cloud-fixture.ts";
 import { until } from "./remote-ssh-host.fixture.ts";
+import { stopRefresher } from "./refresher-stop.fixture.ts";
+import { replyCacheOriginRefresherLockPath } from "../../src/adapters/store-sqlite/reply-cache.ts";
 
 const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
 const project = "loopback";
@@ -128,6 +130,7 @@ for (const scenario of [
     async () => {
       const dir = mkdtempSync(join(homedir(), "forge-sync-"));
       let host: ChildProcess | undefined;
+      let refresher = "";
       async function stop() {
         if (!host || host.exitCode !== null || host.signalCode !== null) return;
         const exited = once(host, "close");
@@ -139,6 +142,7 @@ for (const scenario of [
         const a = profile(dir, "alpha", ["work", "cloud"]);
         const port = await freePort();
         const origin = "http://127.0.0.1:" + port;
+        refresher = replyCacheOriginRefresherLockPath(a, origin);
         const data = ["--data-dir", join(dir, "data")];
         const admin = (...args: string[]) =>
           h.call(["serve", ...args, ...data]);
@@ -682,8 +686,12 @@ for (const scenario of [
           );
         }
       } finally {
-        await stop();
-        rmSync(dir, { recursive: true, force: true });
+        try {
+          if (refresher) await stopRefresher(refresher);
+        } finally {
+          await stop();
+          rmSync(dir, { recursive: true, force: true });
+        }
       }
     },
     30000,
