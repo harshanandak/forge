@@ -85,9 +85,11 @@ function address(value: unknown) {
   return value;
 }
 
+export const joinName: RegExp = /^[A-Za-z0-9_.-]{1,128}$/;
+
 function peer(value: unknown): JoinPeer {
   const p = validateMeshNodeConfig({ v: 1, peers: [value] }).peers[0];
-  if (!p || p.ssh || !/^[A-Za-z0-9_.-]{1,128}$/.test(p.nodeId)) invalid();
+  if (!p || p.ssh || !joinName.test(p.nodeId)) invalid();
   if (p.lan) address(p.lan.host);
   if (p.tailscale) address(p.tailscale.machine);
   const key = createPublicKey(p.publicKeyPem);

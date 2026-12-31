@@ -30,7 +30,7 @@ On a private network, run `forge mesh invite --on lan` on the PC and
 roles, addresses and SHA-256 fingerprints on both screens. Say yes on the
 laptop and type its code on the PC within five minutes of creating the invite.
 Use `--address <ip>` on either computer to select its private IPv4 address.
-The PC can choose another service port with `--port`. Both default to 4820.
+Either computer can choose its own service port with `--port`. Without it, the port it used last or 4820 is taken.
 Run the printed listener commands to answer requests. Sharing stays unchanged.
 Ctrl+C cancels. If connection fails, check inbound TCP access on the PC.
 

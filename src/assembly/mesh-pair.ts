@@ -1,4 +1,9 @@
-import { createHash, createPublicKey, randomUUID } from "node:crypto";
+import {
+  generateKeyPairSync,
+  createHash,
+  createPublicKey,
+  randomUUID,
+} from "node:crypto";
 import { createServer, connect, type AddressInfo } from "node:net";
 import { once } from "node:events";
 import { join as path } from "node:path";
@@ -7,13 +12,29 @@ import { processStartTime } from "../adapters/process/index.ts";
 import { refuse } from "../core/trust/index.ts";
 import { escapeDisplayText } from "../contract/display-text.ts";
 import { ForgeFailure } from "../contract/failure.ts";
-import { meshIdentity, withMeshLock } from "./mesh-identity.ts";
+import { MeshKey, meshIdentity, withMeshLock } from "./mesh-identity.ts";
 import * as mesh from "./mesh-config.ts";
 import { join, openInvite, type JoinDevice } from "./mesh-join.ts";
 import { selectLanAddress } from "./mesh-listen-addresses.ts";
-import { readJoinLine, type JoinPeer } from "./mesh-join-codec.ts";
+import { joinName, readJoinLine, type JoinPeer } from "./mesh-join-codec.ts";
 import { pickFreePort } from "./remote-connect.ts";
 
+import { createDeviceFiles } from "../adapters/fs/device-identity.ts";
+import { windowsPrivateFiles } from "../adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../adapters/store-sqlite/private-files.ts";
+
+export function pairingFiles(
+  deviceRoot: string,
+): ReturnType<typeof createDeviceFiles> {
+  return createDeviceFiles(
+    { deviceRoot },
+    process.platform === "win32"
+      ? privateFileGuard(windowsPrivateFiles(), { requireOwner: true })
+      : undefined,
+    "mesh",
+    processStartTime,
+  );
+}
 const host = "127.0.0.1";
 const say = (text: string) => process.stderr.write(text + "\n");
 const fingerprint = (pem: string) =>
@@ -116,6 +137,69 @@ type InviteResult = Awaited<ReturnType<typeof openInvite>["result"]>;
 function describeLan(peer: JoinPeer) {
   return `${peer.nodeId} (${peer.role}) at ${peer.lan?.host}:${peer.lan?.port}. SHA-256 ${fingerprint(peer.publicKeyPem)}`;
 }
+function listenerFile(port: number) {
+  return (
+    "listener-" +
+    String(port).replace(/\d/g, (digit) =>
+      String.fromCharCode(97 + Number(digit)),
+    )
+  );
+}
+
+export function markListener(
+  root: string,
+): (hosts: string[], port: number) => void {
+  const files = pairingFiles(root);
+  const start = processStartTime(process.pid);
+  return (hosts: string[], port: number) => {
+    if (!start) return;
+    if (hosts.length)
+      files.write(
+        listenerFile(port),
+        [process.pid, start, port, ...hosts].join("\n"),
+      );
+    else files.remove(listenerFile(port));
+  };
+}
+
+async function checkPort(
+  root: string,
+  local: string,
+  port: number,
+  inviting: boolean,
+  signal: AbortSignal,
+) {
+  for (const bind of inviting ? [host] : [host, local]) {
+    const probe = createServer((socket) => socket.destroy());
+    try {
+      probe.listen({ host: bind, port, signal });
+      await once(probe, "listening", { signal });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== "EADDRINUSE" && code !== "EACCES") throw error;
+      if (!inviting && code === "EADDRINUSE") {
+        const [pid, start, active, ...hosts] =
+          pairingFiles(root).read(listenerFile(port))?.split("\n") ?? [];
+        if (
+          start &&
+          active === String(port) &&
+          hosts.includes(bind) &&
+          processStartTime(Number(pid)) === start
+        )
+          continue;
+      }
+      refuse(
+        "UNAVAILABLE",
+        inviting
+          ? "Port already in use. Stop your forge mesh listen or choose another --port."
+          : `Port ${port} is already in use. Choose another --port.`,
+      );
+    } finally {
+      probe.close();
+    }
+  }
+}
+
 async function invite(
   root: string,
   d: JoinDevice,
@@ -142,7 +226,7 @@ async function invite(
           route &&
           error instanceof Error &&
           "code" in error &&
-          error.code === "EADDRINUSE"
+          (error.code === "EADDRINUSE" || error.code === "EACCES")
         )
           refuse(
             "UNAVAILABLE",
@@ -272,37 +356,40 @@ export async function pair(
       (address !== undefined || port !== undefined || on !== undefined)
     )
       refuse("INPUT_INVALID", "Use --on lan with --address or --port.");
+    const initial = await withMeshLock(root, () =>
+      mesh.readMeshNodeConfig(root),
+    );
+    const nodeId = initial.nodeId ?? "device-" + randomUUID().slice(0, 8);
+    if (!joinName.test(nodeId))
+      refuse(
+        "INPUT_INVALID",
+        "Use a device name of 1 to 128 ASCII letters, digits, dots, underscores or hyphens.",
+      );
     const line = inviting ? "" : await ask("Paste the invite line:");
     if (!inviting) {
       const parsed = readJoinLine(line);
       lan = parsed.network === "lan";
-      if (lan && port !== undefined)
-        refuse(
-          "INPUT_INVALID",
-          "Use --port only for a forwarded local invite.",
-        );
       if (!lan && address !== undefined)
         refuse("INPUT_INVALID", "Use --address only with a LAN invite.");
     }
     const local = lan ? selectLanAddress(address) : host;
     const keys = meshIdentity(root);
-    const key = await keys.acquire();
-    const own = await withMeshLock(root, () => {
-      signal.throwIfAborted();
-      const cfg = mesh.readMeshNodeConfig(root);
-      const nodeId = cfg.nodeId ?? "device-" + randomUUID().slice(0, 8);
-      const role = cfg.role === "off" ? "worker" : cfg.role;
-      if (!cfg.nodeId || cfg.role !== role)
-        mesh.writeMeshNodeConfig(root, { ...cfg, nodeId, role });
-      return { nodeId, role, publicKeyPem: key.publicKeyPem() };
-    });
-    function lookup(peer: JoinPeer, cfg = mesh.readMeshNodeConfig(root)) {
+    let saved = keys.read();
+    const key = saved ?? new MeshKey(generateKeyPairSync("ed25519").privateKey);
+    const own: JoinPeer = {
+      nodeId,
+      role: initial.role === "off" ? "worker" : initial.role,
+      publicKeyPem: key.publicKeyPem(),
+    };
+    const files = pairingFiles(root);
+    function lookup(peer?: JoinPeer, cfg = mesh.readMeshNodeConfig(root)) {
       if (
-        cfg.nodeId !== own.nodeId ||
-        cfg.role !== own.role ||
-        keys.read()?.publicKeyPem() !== own.publicKeyPem
+        cfg.nodeId !== initial.nodeId ||
+        cfg.role !== initial.role ||
+        keys.read()?.publicKeyPem() !== saved?.publicKeyPem()
       )
         refuse("INPUT_CONFLICT", "Check your device identity before pairing.");
+      if (!peer) return;
       const sharing =
         cfg.files ||
         cfg.settings !== undefined ||
@@ -321,7 +408,7 @@ export async function pair(
       lookup(peer) {
         try {
           const known = lookup(peer);
-          const p = port ?? peer.lan?.port;
+          const p = lan ? peer.lan?.port : (port ?? peer.lan?.port);
           if (!Number.isInteger(p) || Number(p) < 1 || Number(p) > 65535)
             refuse("INPUT_INVALID", "Peer is missing a valid LAN port.");
           remotePort = peer.lan?.port;
@@ -332,6 +419,22 @@ export async function pair(
         }
       },
     };
+    const saveIdentity = (code = "") =>
+      withMeshLock(root, () => {
+        signal.throwIfAborted();
+        const cfg = mesh.readMeshNodeConfig(root);
+        lookup(undefined, cfg);
+        const fmt = { format: "pem", type: "pkcs8" } as const;
+        if (!saved)
+          files.write("node-key.pem", String(key.privateKey.export(fmt)));
+        if (!cfg.nodeId) mesh.writeMeshNodeConfig(root, { ...cfg, nodeId });
+        initial.nodeId = nodeId;
+        saved = key;
+        return code;
+      }).catch((error: unknown) => {
+        lookupError = error;
+        throw error;
+      });
     async function saveTrust({ peer, repair, grant }: InviteResult) {
       if (!inviting) say("Accepted by " + describePeer(peer, grant.role));
       let keptOff: { label: string; setting: string }[] = [];
@@ -346,6 +449,10 @@ export async function pair(
         const known = lookup(peer, cfg);
         if (!!known !== repair)
           refuse("INPUT_CONFLICT", "Trust changed during pairing.");
+        if (lan && device.own.lan)
+          files.write("listener-port", String(device.own.lan.port));
+        cfg.nodeId = own.nodeId;
+        cfg.role = own.role;
         if (known) {
           const unchanged =
             lan &&
@@ -365,7 +472,7 @@ export async function pair(
                 ]
               : []),
           ];
-          if (unchanged) {
+          if (unchanged && initial.nodeId && initial.role === own.role) {
             identical = true;
             return;
           }
@@ -394,10 +501,15 @@ export async function pair(
       }
     }
     if (lan) {
-      device.own.lan = { host: local, port: Number(port ?? 4820) };
-      if (!inviting) {
-        const peer = readJoinLine(line).inviter;
-        lookup(peer);
+      const usual = Number(files.read("listener-port"));
+      const chosen = Number(port ?? (usual || 4820));
+      if (!Number.isInteger(chosen) || chosen < 1 || chosen > 65535)
+        refuse("INPUT_INVALID", "Choose a valid --port.");
+      device.own.lan = { host: local, port: chosen };
+      const peer = inviting ? undefined : readJoinLine(line).inviter;
+      if (peer) lookup(peer);
+      await checkPort(root, local, chosen, inviting, signal);
+      if (peer) {
         say("This computer: " + describeLan(device.own));
         const answer = await ask(
           "Check the other screen. Trust " +
@@ -409,7 +521,12 @@ export async function pair(
         destination = peer.lan?.host + ":" + peer.lan?.port;
       }
     } else if (!inviting) device.own.lan = { host, port: await pickFreePort() };
-    if (inviting) await invite(root, device, ask, saveTrust);
+    if (!inviting) await saveIdentity();
+    const askCode: Ask = (prompt) =>
+      ask(prompt).then((code) =>
+        /^[2-9A-HJ-NP-Z]{8}$/.test(code) ? saveIdentity(code) : code,
+      );
+    if (inviting) await invite(root, device, askCode, saveTrust);
     else
       await saveTrust(
         await join({
@@ -419,7 +536,7 @@ export async function pair(
             const socket = connect({
               host: lan ? _hosts[0]! : host,
               ...(lan && { localAddress: local }),
-              port: Number(port ?? p),
+              port: Number(lan ? p : (port ?? p)),
               signal,
             });
             await once(socket, "connect", { signal });
@@ -456,7 +573,7 @@ export async function pair(
     if (destination && !signal.aborted)
       refuse(
         "UNAVAILABLE",
-        `Pairing with ${destination} stopped. Check the LAN and inbound TCP permission. Start a new invite.`,
+        `Pairing with ${destination} stopped. Check the LAN and inbound TCP permission. The other device may already trust you. Start a new invite to repair both sides.`,
       );
     refuse("UNAVAILABLE", "Pairing stopped. Start a new invite.");
   } finally {

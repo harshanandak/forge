@@ -603,12 +603,13 @@ export async function answerDevices(
     [settingsPrefix.trimEnd()]: answerSettingsBundle(deviceRoot),
   });
   try {
+    const { markListener } = await import("./mesh-pair.ts");
     const listener = await listenMesh(
       config,
       { privateKey, handle },
       {
         port,
-        ...(addresses && { addresses }),
+        ...(addresses && { addresses, bindings: markListener(deviceRoot) }),
         limits: listenLimits,
         current: () => readLiveMeshNodeConfig(deviceRoot),
       },
@@ -679,6 +680,15 @@ const listen: Run = async (
         `Port ${chosen} on ${"address" in error ? String(error.address) : "127.0.0.1"} is already in use. Choose another --port.`,
       );
     });
+    if (kinds.includes("lan")) {
+      try {
+        const { pairingFiles } = await import("./mesh-pair.ts");
+        pairingFiles(deviceRoot).write("listener-port", String(listener.port));
+      } catch (error) {
+        await listener.close();
+        throw error;
+      }
+    }
     process.stderr.write(
       `Listening on ${listener.hosts.join(", ")} port ${listener.port} for: ${listener.names.join(", ")}. Press Ctrl-C to stop.\n`,
     );

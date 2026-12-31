@@ -94,6 +94,7 @@ export async function listenMesh(
   config: MeshNodeConfig,
   { privateKey, handle }: Pick<MeshAnswer, "privateKey" | "handle">,
   deps: {
+    bindings?: (hosts: string[], port: number) => void;
     addresses?: () => Promise<string[]>;
     schedule?: (refresh: () => Promise<void>) => () => void;
     current?: () => MeshNodeConfig;
@@ -198,7 +199,15 @@ export async function listenMesh(
       draining.delete(done);
     });
     draining.add(done);
+    recordBindings(ip);
     server.close();
+  }
+  function recordBindings(ip: string) {
+    try {
+      deps.bindings?.([...servers.keys()], port);
+    } catch {
+      report("Could not update listener status for", ip);
+    }
   }
   async function close() {
     if (ended.signal.aborted) return closed.promise;
@@ -225,6 +234,7 @@ export async function listenMesh(
     if (!address || typeof address === "string")
       throw new Error("Mesh listener has no port");
     port = address.port;
+    recordBindings(ip);
     if (ended.signal.aborted) drop(ip);
     ended.signal.throwIfAborted();
     signal.throwIfAborted();
