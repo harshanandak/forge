@@ -55,7 +55,7 @@ const options = {
   signal,
   lookup: (_peer: JoinPeer): JoinPeer | undefined => undefined,
 };
-async function setup(lookup = options.lookup) {
+async function setup(lookup = options.lookup, lan = false) {
   let now = 0;
   const clock = () => now;
   let handler: (socket: Socket) => Promise<void>;
@@ -69,6 +69,11 @@ async function setup(lookup = options.lookup) {
   const roles: JoinPeer["role"][] = [];
   const invite = openInvite({
     ...config,
+    ...(lan && {
+      network: "lan" as const,
+      addresses: ["192.168.1.1"],
+      own: { ...i.own, lan: { host: "192.168.1.1", port } },
+    }),
     acceptedRole: "worker",
     pending(peer) {
       roles.push(peer.role);
@@ -87,6 +92,7 @@ async function setup(lookup = options.lookup) {
   const client = {
     ...options,
     ...j,
+    ...(lan && { own: { ...j.own, lan: { host: "192.168.1.2", port: 4820 } } }),
     clock,
     line: invite.line,
     connect: dial,
@@ -1033,4 +1039,52 @@ for (const stage of ["connect", "proof", "retry", "success"]) {
       }
     },
   );
+}
+
+for (const mode of ["ok", "expired", "wrong", "used"]) {
+  const s = await setup(options.lookup, true);
+  try {
+    assert(s.invite.line.startsWith("forge-join/3."));
+    const data = JSON.parse(
+      Buffer.from(s.invite.line.split(".")[1]!, "base64url").toString(),
+    ) as { inviter: { lan: { port: number } }; port: number };
+    data.inviter.lan.port = data.port = data.port === 4820 ? 4821 : 4820;
+    const line = "forge-join/3." + encode(data).toString("base64url");
+    await assert.rejects(join({ ...s.client, line }));
+    assert.equal(s.roles.length, 0);
+    s.advance(299999);
+    const ready = Promise.withResolvers<string>();
+    const result = join({
+      ...s.client,
+      clock: () => 9000000,
+      showCode: ready.resolve,
+    });
+    const value = await ready.promise;
+    if (mode === "used")
+      await assert.rejects(
+        join({
+          ...s.client,
+          ...other,
+          own: { ...other.own, lan: { host: "192.168.1.3", port: 4820 } },
+        }),
+        /used/,
+      );
+    if (mode === "expired") s.advance(1);
+    s.invite.confirm(mode === "wrong" ? "x" : value);
+    if (mode === "expired" || mode === "wrong") {
+      await assert.rejects(result, /expired|wrong-code/);
+      await assert.rejects(s.invite.result, /expired|wrong-code/);
+    } else {
+      assert.deepEqual(
+        (await result).peer.lan,
+        readJoinLine(s.invite.line).inviter.lan,
+      );
+      assert.deepEqual((await s.invite.result).peer.lan, {
+        host: "192.168.1.2",
+        port: 4820,
+      });
+    }
+  } finally {
+    s.close();
+  }
 }
