@@ -213,6 +213,10 @@ type Packet = {
   pack: string;
 };
 export interface WorkFamily extends HostedRecordFamily {
+  evidence: {
+    valid(value: unknown): boolean;
+    id(prefix: string, issueId: string, outcomeId: string): string;
+  };
   snapshot(
     incarnation: string,
     rows: readonly PreflightDecisionInput[],

@@ -466,7 +466,7 @@ function variants(row: Row): Row[] {
   for (const key of Object.keys(row)) {
     const missing = { ...row };
     delete missing[key];
-    rows.push(missing, { ...row, [key]: null });
+    rows.push(missing, { ...row, [key]: false });
   }
   return rows;
 }
@@ -549,4 +549,184 @@ test("stored preflight issues agree with work during replay", () => {
   const expected = read();
   using _work = withoutWork();
   expect(read()).toEqual(expected);
+}, 5000);
+
+import { fixture, now } from "./merge-evidence.fixture.ts";
+import { evaluateMergeEvidence } from "../../cloud/src/merge-evidence.ts";
+import {
+  decodeEvidence,
+  evidenceReceiptId,
+} from "../../cloud/src/v3-evidence.ts";
+
+function nestedDamage(value: unknown): unknown[] {
+  if (Array.isArray(value))
+    return value.flatMap((item: unknown, index) =>
+      nestedDamage(item).map((damaged) =>
+        (value as unknown[]).with(index, damaged),
+      ),
+    );
+  if (!value || typeof value !== "object") return [];
+  const row = value as Row;
+  return [
+    ...variants(row).slice(1),
+    ...Object.entries(row).flatMap(([key, item]) =>
+      nestedDamage(item).map((damaged) => ({ ...row, [key]: damaged })),
+    ),
+  ];
+}
+
+test("stored receipts agree with work for nested evidence and digest damage", () => {
+  const f = fixture();
+  const evaluated = evaluateMergeEvidence(
+    f.policy,
+    f.expected,
+    f.observation,
+    now,
+  );
+  if (!evaluated.eligible) throw new Error("Invalid evidence fixture");
+  const work = hosted.records("work").evidence;
+  const id = work.id("app", "work-1", "result");
+  expect(id).toBe("3cc12b2b-3a36-8d54-6b7b-1953d5caf2b9");
+  const candidate = evaluated.candidate;
+  const receipt = {
+    format: "forge.cloud-evidence-receipt/1",
+    id,
+    origin: "verified",
+    subjectKind: "merge-commit",
+    candidate,
+    policy: f.policy,
+    repository: { host: "github.com", owner: "owner", repo: "app" },
+    actor: "builder",
+    device: "pc",
+    verifierVersion: "1",
+  };
+  const rows = [
+    receipt,
+    { ...receipt, origin: "imported" },
+    { ...receipt, actor: "é".repeat(256) },
+    ...nestedDamage(receipt),
+    { ...receipt, actor: "" },
+    { ...receipt, actor: "x".repeat(257) },
+    { ...receipt, id: id.toUpperCase() },
+    ...["a".repeat(63), "G".repeat(64), "0".repeat(65)].map((policyDigest) => ({
+      ...receipt,
+      candidate: { ...candidate, policyDigest },
+    })),
+  ];
+  const expected = rows.map((row) => work.valid(row));
+  expect(expected).toEqual(rows.map((_, i) => i < 3));
+  using _work = withoutWork();
+  expect(evidenceReceiptId("app", "work-1", "result")).toBe(id);
+  for (const [i, row] of rows.entries()) {
+    const read = () => decodeEvidence(JSON.stringify(row));
+    if (expected[i]) expect<unknown>(read()).toEqual(row);
+    else expect(read).toThrow("RECEIPT_INVALID");
+  }
+  expect(() =>
+    decodeEvidence(
+      JSON.stringify({
+        ...receipt,
+        candidate: { ...candidate, policyDigest: "0".repeat(64) },
+      }),
+    ),
+  ).toThrow("RECEIPT_INVALID");
+}, 5000);
+
+import {
+  normalizeFileDeclarations,
+  FILE_DECLARATION_REFUSALS as messages,
+  overFileDeclarationBudget,
+} from "../../src/hosted/file-declarations.ts";
+import { INPUT_REFUSALS } from "../../cloud/src/v3-refusals.ts";
+import { validateUpdateItemInput } from "../../src/generated/validators.ts";
+
+const update = {
+  id: "work-1",
+  expectRevision: 1,
+  expectedFiles: ["./src//a"],
+  actualFiles: ["lib/b"],
+  filesAt: "a".repeat(40),
+};
+const paths = (n: number) => Array.from({ length: n }, (_, i) => "p" + i);
+const declarations = [
+  ...variants(update),
+  ...[
+    "..",
+    "a/../b",
+    "a\\b",
+    "C:/a",
+    "!a",
+    "/a",
+    "a/",
+    "a/.",
+    "a***",
+    "a\0b",
+    "a[b]",
+    "./a//b",
+    "中文/é",
+    "x".repeat(1024),
+    "x".repeat(1025),
+  ].map((path) => ({ ...update, expectedFiles: [path] })),
+  ...[256, 257].map((n) => ({ ...update, expectedFiles: paths(n) })),
+  ...[1024, 1025].map((n) => ({ ...update, actualFiles: paths(n) })),
+  ...["A".repeat(40), "g".repeat(40), "a".repeat(39), "a".repeat(41)].map(
+    (filesAt) => ({ ...update, filesAt }),
+  ),
+  { ...update, body: "é".repeat(41000) },
+];
+
+test("stored file declarations retain work normalization, budgets and refusal messages", () => {
+  const writes = hosted.records("work").writes;
+  const expected = declarations.map((row) => writes.update(row));
+  const budgets = [81919, 81920, 81921].map((bytes) => {
+    const base = { actualFiles: [], body: "" };
+    return { ...base, body: "x".repeat(bytes - JSON.stringify(base).length) };
+  });
+  const errors = budgets.map((row) => writes.fileError(row));
+  using _work = withoutWork();
+  expect(normalizeFileDeclarations(update)).toEqual({
+    ok: true,
+    patch: {
+      expectedFiles: ["src/a"],
+      actualFiles: ["lib/b"],
+      filesAt: update.filesAt,
+    },
+  });
+  for (const path of ["a/../b", "a\\b", "x".repeat(1025)])
+    expect(normalizeFileDeclarations({ expectedFiles: [path] })).toEqual({
+      ok: false,
+      message: messages.paths,
+    });
+  for (const row of [
+    { expectedFiles: paths(257) },
+    { actualFiles: paths(1025) },
+  ])
+    expect(normalizeFileDeclarations(row)).toEqual({
+      ok: false,
+      message: messages.paths,
+    });
+  expect(normalizeFileDeclarations({ filesAt: "A".repeat(40) })).toEqual({
+    ok: false,
+    message: messages.filesAt,
+  });
+  expect(errors).toEqual([undefined, undefined, messages.size]);
+  expect(
+    budgets.map((row) =>
+      overFileDeclarationBudget(row) ? messages.size : undefined,
+    ),
+  ).toEqual(errors);
+  for (const message of Object.values(messages))
+    expect(INPUT_REFUSALS["issue.update"]).toContainEqual({
+      code: "INPUT_INVALID",
+      message,
+      retry: "never",
+    });
+  expect(
+    declarations.map((row) => {
+      const checked = validateUpdateItemInput(row);
+      if (!checked.ok) return undefined;
+      const result = normalizeFileDeclarations(checked.value);
+      return result.ok ? { ...checked.value, ...result.patch } : result.message;
+    }),
+  ).toEqual(expected);
 }, 5000);

@@ -15,16 +15,10 @@
   "cloud/src/v3-commands.ts": {
     "work": 4
   },
-  "cloud/src/v3-evidence.ts": {
-    "work": 1
-  },
   "cloud/src/v3-inventory.ts": {
     "work": 1
   },
   "cloud/src/v3-record-transitions.ts": {
-    "work": 1
-  },
-  "cloud/src/v3-refusals.ts": {
     "work": 1
   },
   "src/assembly/first-party.ts": {
