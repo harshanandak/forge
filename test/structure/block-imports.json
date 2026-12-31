@@ -6,21 +6,6 @@
     "routing": 1,
     "report": 1
   },
-  "cloud/src/issue-commands.ts": {
-    "work": 2
-  },
-  "cloud/src/v3-apply.ts": {
-    "work": 1
-  },
-  "cloud/src/v3-commands.ts": {
-    "work": 4
-  },
-  "cloud/src/v3-inventory.ts": {
-    "work": 1
-  },
-  "cloud/src/v3-record-transitions.ts": {
-    "work": 1
-  },
   "src/assembly/first-party.ts": {
     "accounts": 1,
     "agent": 1,
@@ -51,8 +36,5 @@
   },
   "tools/gen/router-entry.ts": {
     "routing": 1
-  },
-  "tools/import-v3-compare.ts": {
-    "work": 1
   }
 }

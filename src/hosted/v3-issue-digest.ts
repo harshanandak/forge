@@ -1,4 +1,4 @@
-import { digestValue, isObject } from "../../core/config/pointer.ts";
+import { digestValue, isObject } from "../core/config/pointer.ts";
 
 const strings = new Set([
   "id",

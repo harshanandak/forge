@@ -88,6 +88,19 @@ import {
 } from "./project-preflight-rev.ts";
 import { preflightRows } from "./project-preflight-rows.ts";
 import { storedEvidence } from "../../hosted/evidence.ts";
+import { isCloudDeliveryPolicy } from "./cloud-delivery-policy.ts";
+import {
+  checkedCloudRefusalReason,
+  laneRefusalMessages,
+  REOPEN_DISABLED,
+  isCloudRefusalReasonId,
+} from "./cloud-refusal.ts";
+import {
+  issueDigest,
+  syncedIssue,
+  syncFieldsDigest,
+  SYNC_FIELDS,
+} from "../../hosted/v3-issue-digest.ts";
 export const hostedWork: WorkFamily = defineHostedFamily({
   operations,
   commands: EXPOSED,
@@ -95,6 +108,28 @@ export const hostedWork: WorkFamily = defineHostedFamily({
   preflight: PROJECT_PREFLIGHT_TOOL,
   ...storedIssues,
   actions: {},
+  deliveryValid: isCloudDeliveryPolicy,
+  labelsValid: (value: unknown) =>
+    validateWithSchema(config.properties.labelOrder, value).length === 0,
+  refusals: {
+    known: isCloudRefusalReasonId,
+    checked: checkedCloudRefusalReason,
+    unsupported: laneRefusalMessages,
+    reopen: REOPEN_DISABLED,
+    files: FILE_DECLARATION_REFUSALS,
+  },
+  sync: {
+    fields: SYNC_FIELDS,
+    digest: syncFieldsDigest,
+    merge(previous: object | undefined, patch: object, prefix: string) {
+      const current = { ...previous };
+      for (const key of SYNC_FIELDS) Reflect.deleteProperty(current, key);
+      const value = syncedIssue({ ...current, ...patch }, prefix);
+      return { value, digest: issueDigest(value, prefix) };
+    },
+    project: syncedIssue,
+    recordDigest: issueDigest,
+  },
   evidence: storedEvidence,
   snapshot(incarnation: string, rows: readonly PreflightDecisionInput[]) {
     const active = activeOrderedDecisions(rows);

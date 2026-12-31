@@ -2,8 +2,6 @@
 // The envelope and context are closed shapes, the device comes from the token and the
 // project from the server, and no caller value becomes an SQL identifier, a namespace or a key.
 import { hosted } from "./hosted-registration.ts";
-import { isCloudDeliveryPolicy } from "../../src/blocks/work/cloud-delivery-policy.ts";
-import { isCloudRefusalReasonId } from "../../src/blocks/work/cloud-refusal.ts";
 import { bindContext } from "../../src/contract/context.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { parseUntrustedJson } from "../../src/contract/untrusted.ts";
@@ -126,7 +124,7 @@ export const failed = (
   status: "FAIL",
   error: {
     ...error,
-    ...(isCloudRefusalReasonId(reasonId) ? { reasonId } : {}),
+    ...(hosted.workRecords?.refusals.known(reasonId) ? { reasonId } : {}),
   },
   warnings: [],
 });
@@ -427,7 +425,7 @@ async function linksWithDeliveryPolicy(host: CommandRun, input: unknown) {
     baseBranch,
   };
   if (
-    !isCloudDeliveryPolicy(deliveryPolicy) ||
+    !hosted.records("work").deliveryValid(deliveryPolicy) ||
     result.policy.project !== host.project ||
     github.mergePolicyBinding().some((value, index) => value !== binding[index])
   )

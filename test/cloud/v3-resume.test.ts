@@ -1496,8 +1496,8 @@ test("restore stop and resume replay without work but live resume needs work", a
     expect(replay()).toEqual(stopped);
     const effects = f.observeEffects();
     expect(await resume(f, token.token, approval.id)).toMatchObject({
-      status: 500,
-      body: { error: { code: "INTERNAL" } },
+      status: 404,
+      body: { error: { code: "UNKNOWN_COMMAND" } },
     });
     expect(effects().sqlAndKvIntact).toBe(true);
   }

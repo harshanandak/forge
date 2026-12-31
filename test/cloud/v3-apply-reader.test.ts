@@ -6,7 +6,7 @@ import { append, publishV3 } from "../../cloud/src/v3-store.ts";
 import { checkpointV3 } from "../../cloud/src/v3-checkpoint.ts";
 import { exportV3 } from "./v3-export-helper.ts";
 import { showV3Issue, listV3Issues } from "../../cloud/src/v3-reads.ts";
-import { issueDigest } from "../../src/blocks/work/v3-issue-digest.ts";
+import { issueDigest } from "../../src/hosted/v3-issue-digest.ts";
 import { canonicalJson, digestValue } from "../../src/core/config/pointer.ts";
 import { fixture, probe, recovered, newKey } from "./v3-project.fixture.ts";
 

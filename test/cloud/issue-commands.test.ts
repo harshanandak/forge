@@ -2499,7 +2499,7 @@ test("an exposed op missing from the manifest fails closed as UNKNOWN_COMMAND", 
   const { f, token, before } = await begin();
   // No await while the shared manifest is changed: the whole mutation is synchronous.
   const operations = manifest.operations as unknown as Record<string, unknown>;
-  const declared = operations["issue.show"];
+  const declared = { ...operations };
   delete operations["issue.show"];
   try {
     // Direct: the envelope step takes only a device and a project, never a storage capability.
@@ -2507,7 +2507,8 @@ test("an exposed op missing from the manifest fails closed as UNKNOWN_COMMAND", 
       prepareCommand(JSON.stringify(call), { device: "laptop", project: "p" }),
     ).toThrow("UNKNOWN_COMMAND: No such command");
   } finally {
-    operations["issue.show"] = declared;
+    for (const op of Object.keys(operations)) delete operations[op];
+    Object.assign(operations, declared);
   }
   expect(f.snapshot()).toBe(before);
   const restored = await f.send(call, { token });

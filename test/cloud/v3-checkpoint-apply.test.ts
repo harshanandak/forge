@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
-import { issueDigest } from "../../src/blocks/work/v3-issue-digest.ts";
+import { issueDigest } from "../../src/hosted/v3-issue-digest.ts";
 import {
   canonicalJson,
   digestBytes,

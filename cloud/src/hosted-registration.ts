@@ -1,3 +1,4 @@
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { HostedRecordFamily } from "../../src/contract/hosted-records.ts";
 import { hostedBlocks } from "../../src/blocks/cloud/hosted.ts";
 import { hostedMemory } from "../../src/blocks/memory/hosted.ts";
@@ -75,7 +76,15 @@ export function registerHosted(enabled: {
       key: K,
     ): NonNullable<(typeof families)[K]> {
       const family = families[key];
-      if (!family) throw new Error("Unavailable record family");
+      if (!family || (key === "work" && !this.workRecords))
+        throw new ForgeFailure({
+          code: "UNAVAILABLE",
+          message:
+            key === "work"
+              ? "The issue tracker is unavailable on this server."
+              : "This server does not support these records.",
+          retry: "never",
+        });
       return family;
     },
     outcomeCheck: (op: string | undefined) =>

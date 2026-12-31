@@ -92,6 +92,14 @@ export const heldReplay =
   (prior: TrackerItem, context: BoundContext): void =>
     heldLease(owner, context, `work-${prior.id.replace(/^.*-/, "")}`, op);
 
+import { validateUpdateItemInput } from "../../src/generated/validators.ts";
+import { normalizeFileDeclarations } from "../../src/hosted/file-declarations.ts";
+function storedUpdate(input: unknown) {
+  const checked = validateUpdateItemInput(input);
+  if (!checked.ok) return;
+  const result = normalizeFileDeclarations(checked.value);
+  return result.ok ? { ...checked.value, ...result.patch } : result.message;
+}
 export function checkedUpdateInput(input: unknown) {
   if (
     typeof input === "object" &&
@@ -99,7 +107,7 @@ export function checkedUpdateInput(input: unknown) {
     ("kind" in input || "parent" in input || "dependsOn" in input)
   )
     throw fail("INPUT_INVALID", UPDATE_GRAPH);
-  const fields = hosted.records("work").writes.update(input);
+  const fields = (hosted.workRecords?.writes.update ?? storedUpdate)(input);
   if (fields === undefined) throw fail("INPUT_INVALID", UPDATE_SCHEMA);
   if (typeof fields === "string") throw fail("INPUT_INVALID", fields);
   return fields;

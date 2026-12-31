@@ -1,4 +1,4 @@
-import { isCloudRefusalReasonId } from "../blocks/work/cloud-refusal.ts";
+import { isCloudRefusalReasonId } from "../hosted/refusal-reasons.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 
 export const STATUS: Readonly<Record<string, number>> = {

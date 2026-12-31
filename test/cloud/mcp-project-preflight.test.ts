@@ -982,3 +982,103 @@ test("assertSnapshotRev caps active decision ids and matches activeDecisionSnaps
     f.db.close();
   }
 });
+
+import { hosted } from "../../cloud/src/hosted-registration.ts";
+import { packProjectPreflight } from "../../src/blocks/work/project-preflight.ts";
+import {
+  activeOrderedDecisions,
+  computeSnapshotRev,
+} from "../../src/blocks/work/project-preflight-rev.ts";
+import { preflightRows } from "../../src/blocks/work/project-preflight-rows.ts";
+
+test("registered overview and snapshot preserve direct bytes across ordering, ties and omissions", () => {
+  const work = hosted.records("work");
+  const large = "x".repeat(PREFLIGHT_MAX_BYTES + 1);
+  const decisions = Array.from({ length: 64 }, (_, i) => {
+    const n = (i * 17) % 64;
+    return {
+      id: "ADR-" + n,
+      revision: n + 1,
+      title: "Rule " + n,
+      status: n % 5 ? "adopted" : "proposed",
+      updatedAt: at(n % 7),
+      pendingDocTargets: ["doc-" + n],
+    };
+  });
+  const empty = { decisionRows: [], noteRows: [], issueRows: [] };
+  for (const rows of [
+    empty,
+    { ...empty, decisionRows: decisions },
+    {
+      ...empty,
+      noteRows: [{ id: "note-1", text: large }],
+      issueRows: [{ id: "work-1", title: large, status: "open" }],
+    },
+  ]) {
+    const { decisions, docDrift, notes, priorities } = preflightRows(rows);
+    const adopted = decisions.flatMap((d) =>
+      d.status === "adopted" ? [{ ...d, status: d.status }] : [],
+    );
+    const active = activeOrderedDecisions(adopted);
+    const expected = packProjectPreflight({
+      project: "a",
+      incarnation: "root",
+      visibility: "cloud",
+      decisions,
+      notes,
+      priorities,
+      doc_drift: docDrift,
+      mandatoryRules: [],
+    });
+    expect(JSON.stringify(work.pack("a", "root", rows))).toBe(
+      JSON.stringify(expected),
+    );
+    expect(JSON.stringify(work.snapshot("root", adopted))).toBe(
+      JSON.stringify({
+        snapshotRev: computeSnapshotRev("root", "cloud", active),
+        activeDecisionIds: active.map((d) => d.id),
+      }),
+    );
+  }
+}, 5000);
+
+function withoutWork() {
+  const original = hosted.workRecords;
+  hosted.workRecords = undefined;
+  return {
+    [Symbol.dispose]() {
+      hosted.workRecords = original;
+    },
+  };
+}
+
+test("missing tracker refuses overview and snapshot guarded write without effects", async () => {
+  const f = guardFixture();
+  expect((await f.send(probe, {})).status).toBe(200);
+  const db = writableStore(f.storage);
+  const image = recovered(db, f.seal());
+  try {
+    const overview = () =>
+      preflightV3Project(db, image, {}, time, "forge", "a");
+    const rev = overview().snapshot_rev;
+    const observed = f.observeEffects();
+    using _work = withoutWork();
+    const read = failureOf(overview);
+    const write = failureOf(() =>
+      commandV3(
+        db,
+        f.seal(),
+        image,
+        cmdBody("memory.add", { text: "Blocked" }, "blocked", rev),
+        hostOf(),
+      ),
+    );
+    expect(observed()).toEqual(noWrites);
+    for (const refusal of [read, write]) {
+      expect(refusal.code).toBe("UNAVAILABLE");
+      expect(refusal.message).toContain("issue tracker");
+    }
+  } finally {
+    f.db.close();
+  }
+}, 10000);

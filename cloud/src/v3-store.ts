@@ -1351,7 +1351,7 @@ function foldResume(
   )
     throw unavailable();
   const transition =
-    mode !== "live" && !hosted.workRecords
+    hosted.workRecords?.lanes === undefined
       ? undefined
       : hosted.records("work").lanes.transition(
           stopped,

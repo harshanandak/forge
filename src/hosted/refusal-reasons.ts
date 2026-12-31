@@ -34,3 +34,11 @@ export const reasonOperations = {
   ],
 } as const;
 Object.freeze(reasonOperations);
+
+export type CloudRefusalReasonId = keyof typeof reasonOperations;
+
+export function isCloudRefusalReasonId(
+  id: unknown,
+): id is CloudRefusalReasonId {
+  return typeof id === "string" && Object.hasOwn(reasonOperations, id);
+}

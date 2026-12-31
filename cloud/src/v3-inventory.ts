@@ -1,4 +1,4 @@
-import { syncFieldsDigest } from "../../src/blocks/work/v3-issue-digest.ts";
+import { hosted } from "./hosted-registration.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { isObject } from "../../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
@@ -55,6 +55,7 @@ export function inventoryPageV3(
   prefix: string,
   query: URLSearchParams,
 ) {
+  if (!hosted.workRecords) throw unavailable();
   const raw = query.get("limit") ?? "200";
   const limit = Number(raw);
   if (
@@ -81,7 +82,9 @@ export function inventoryPageV3(
     if ("deleted" in slot) return { ...identity, deleted: true };
     return {
       ...identity,
-      digest: syncFieldsDigest(readV3Value(db, image, "record", key), prefix),
+      digest: hosted
+        .records("work")
+        .sync.digest(readV3Value(db, image, "record", key), prefix),
     };
   });
   return {

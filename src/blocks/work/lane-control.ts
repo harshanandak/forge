@@ -48,8 +48,8 @@ const conflict = () =>
 // Read only own data descriptors: malformed input must not invoke a getter.
 function data(
   value: unknown,
-  required: string[],
-  optional: string[] = [],
+  required: readonly string[],
+  optional: readonly string[] = [],
 ): Record<string, unknown> | undefined {
   if (typeof value !== "object" || value === null) return;
   try {
@@ -108,14 +108,16 @@ function scopeOf(
   if (scope.all === true) return { all: true };
   return;
 }
+export const globalFields = [
+  ["version", "incarnation", "epoch", "resumeAllEpoch", "stopAll"],
+  [],
+] as const;
+export const issueFields = [
+  ["version", "incarnation", "id", "epoch", "stoppedAt"],
+  [],
+] as const;
 function globalOf(value: unknown): LaneControlGlobal | undefined {
-  const g = data(value, [
-    "version",
-    "incarnation",
-    "epoch",
-    "resumeAllEpoch",
-    "stopAll",
-  ]);
+  const g = data(value, ...globalFields);
   if (
     !g ||
     g.version !== 1 ||
@@ -133,7 +135,7 @@ function issueOf(
   value: unknown,
   global: LaneControlGlobal,
 ): LaneControlIssue | undefined {
-  const i = data(value, ["version", "incarnation", "id", "epoch", "stoppedAt"]);
+  const i = data(value, ...issueFields);
   if (
     !i ||
     i.version !== 1 ||

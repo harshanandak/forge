@@ -1,4 +1,4 @@
-import { FILE_DECLARATION_REFUSALS } from "../../src/hosted/file-declarations.ts";
+import { hosted } from "./hosted-registration.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import { decideLease } from "../../src/contract/lease.ts";
 import {
@@ -76,6 +76,9 @@ const refused = (message: string): ForgeError => ({
   message,
   retry: "never",
 });
+import { FILE_DECLARATION_REFUSALS as storedRefusals } from "../../src/hosted/file-declarations.ts";
+const FILE_DECLARATION_REFUSALS =
+  hosted.workRecords?.refusals.files ?? storedRefusals;
 export const INPUT_REFUSALS = {
   "issue.apply": [
     refused("Invalid issue batch"),

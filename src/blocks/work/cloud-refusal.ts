@@ -53,15 +53,12 @@ Object.freeze(laneRefusalMessages);
 export const REOPEN_DISABLED =
   "Reopening issues is switched off on this home (FORGE_HOME_REOPEN).";
 
-import { reasonOperations } from "../../hosted/refusal-reasons.ts";
-export type CloudRefusalReasonId = keyof typeof reasonOperations;
-
-export function isCloudRefusalReasonId(
-  id: unknown,
-): id is CloudRefusalReasonId {
-  return typeof id === "string" && Object.hasOwn(reasonOperations, id);
-}
-
+import {
+  reasonOperations,
+  isCloudRefusalReasonId,
+  type CloudRefusalReasonId,
+} from "../../hosted/refusal-reasons.ts";
+export { isCloudRefusalReasonId, type CloudRefusalReasonId };
 export function checkedCloudRefusalReason(
   id: unknown,
   code: string,

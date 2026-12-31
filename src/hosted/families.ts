@@ -213,6 +213,32 @@ type Packet = {
   pack: string;
 };
 export interface WorkFamily extends HostedRecordFamily {
+  deliveryValid(value: unknown): boolean;
+  labelsValid(value: unknown): boolean;
+  refusals: {
+    known(id: unknown): boolean;
+    checked(id: unknown, code: string, op: string): string | undefined;
+    unsupported: Record<
+      | "lane.stop_unsupported"
+      | "lane.dispatch_unsupported"
+      | "lane.resume_unsupported",
+      string
+    >;
+    reopen: string;
+    files: { paths: string; size: string; filesAt: string };
+  };
+  sync: {
+    fields: readonly string[];
+    digest(value: unknown, prefix: string): string;
+    merge(
+      previous: object | undefined,
+      patch: object,
+      prefix: string,
+    ): { value: EventData; digest: string };
+    project(value: unknown, prefix: string): EventData;
+    recordDigest(value: unknown, prefix: string): string;
+  };
+
   evidence: {
     valid(value: unknown): boolean;
     id(prefix: string, issueId: string, outcomeId: string): string;
