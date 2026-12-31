@@ -792,7 +792,7 @@ function removeMarker(signal: string, held: BigIntStats): boolean {
 
 function releaseMarker(fd: number): void {
   try {
-    releaseFile(fd);
+    closeSync(fd);
   } catch {
     return;
   }
@@ -822,7 +822,7 @@ export function announceWait(
         }
       };
     } catch (error) {
-      releaseFile(fd);
+      releaseMarker(fd);
       throw error;
     }
   } catch {

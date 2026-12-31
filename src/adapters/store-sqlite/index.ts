@@ -166,7 +166,14 @@ function waitSignal(path: string): string {
   );
 }
 
+const pendingTimeout = new WeakMap<Binding, number>();
+
 function busyTimeout(raw: Binding): number {
+  const pending = pendingTimeout.get(raw);
+  if (pending !== undefined) {
+    raw.exec(`PRAGMA busy_timeout=${pending}`);
+    pendingTimeout.delete(raw);
+  }
   const timeout = Number(readOne(raw, "PRAGMA busy_timeout")?.timeout);
   if (!Number.isSafeInteger(timeout) || timeout < 0)
     throw new Error("Could not read the SQLite busy timeout");
@@ -192,6 +199,7 @@ function beginWrite(raw: Binding, signal: string | undefined): void {
     }
   }
   raw.exec("PRAGMA busy_timeout=0");
+  let primary: unknown;
   let acquired = false;
   try {
     try {
@@ -209,8 +217,11 @@ function beginWrite(raw: Binding, signal: string | undefined): void {
       }
     }
     acquired = true;
+  } catch (error) {
+    primary = error;
+    throw error;
   } finally {
-    restoreTimeout(raw, timeout, acquired);
+    restoreTimeout(raw, timeout, acquired, primary);
   }
 }
 
@@ -218,11 +229,20 @@ function restoreTimeout(
   raw: Binding,
   timeout: number,
   acquired: boolean,
+  primary: unknown,
 ): void {
   try {
     raw.exec(`PRAGMA busy_timeout=${timeout}`);
   } catch (error) {
-    if (!acquired) return;
+    if (!acquired) {
+      pendingTimeout.set(raw, timeout);
+      if (primary instanceof Error)
+        Reflect.defineProperty(primary, "cause", {
+          value: error,
+          configurable: true,
+        });
+      return;
+    }
     raw.exec("ROLLBACK");
     throw error;
   }

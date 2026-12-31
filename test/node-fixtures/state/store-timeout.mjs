@@ -131,10 +131,61 @@ async function faults(db, holder, write) {
       withdraw();
       assert.equal(fs.existsSync(marker), false);
     });
+    check("failed marker stat closes once", () => {
+      let fd,
+        closes = 0;
+      const openMarker = fs.openSync,
+        close = fs.closeSync,
+        stat = fs.fstatSync;
+      mock.method(fs, "openSync", (...args) => (fd = openMarker(...args)));
+      mock.method(fs, "fstatSync", (...args) => {
+        if (args[0] === fd) throw new Error("stat");
+        return stat(...args);
+      });
+      mock.method(fs, "closeSync", (handle) => {
+        if (handle !== fd) return close(handle);
+        closes++;
+        close(handle);
+        throw new Error("close");
+      });
+      syncBuiltinESMExports();
+      try {
+        announceWait(signal)();
+        assert.ok(fd !== undefined);
+        assert.equal(closes, 1);
+      } finally {
+        if (fd !== undefined && !closes) close(fd);
+      }
+    });
   } finally {
     Object.defineProperty(process, "platform", { value: platform });
   }
   const exec = DatabaseSync.prototype.exec;
+  check("retry failed restoration", () => {
+    const primary = new Error("begin");
+    const restore = new Error("restore");
+    let failed = false,
+      restored = false;
+    holder.transaction(() => {
+      mock.method(DatabaseSync.prototype, "exec", function (sql) {
+        if (!failed && sql === "BEGIN IMMEDIATE") {
+          failed = true;
+          throw primary;
+        }
+        if (failed && !restored && sql === "PRAGMA busy_timeout=100") {
+          restored = true;
+          throw restore;
+        }
+        return exec.call(this, sql);
+      });
+      assert.throws(write, (error) => error === primary);
+      const start = performance.now();
+      assert.throws(write, /locked|busy/i);
+      assert.ok(performance.now() - start >= 50);
+      assert.equal(primary.cause, restore);
+    });
+    assert.equal(Number(db.get("PRAGMA busy_timeout").timeout), 100);
+  });
   for (const fault of [
     "extended",
     "lstatSync",
@@ -142,7 +193,6 @@ async function faults(db, holder, write) {
     "closeSync",
     "fstatSync",
   ]) {
-    if (fault === "fstatSync" && platform === "win32") continue;
     for (const busy of [true, false]) {
       db.exec("PRAGMA busy_timeout=100");
       check(fault + busy, () => {
@@ -161,7 +211,7 @@ async function faults(db, holder, write) {
           mock.method(fs, fault, (...args) => {
             const result = original(...args);
             if (
-              attempts === 2 &&
+              attempts === (fault === "fstatSync" ? 1 : 2) &&
               !injected &&
               args[0] === (fault === "lstatSync" ? signal : marker)
             ) {
