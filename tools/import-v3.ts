@@ -776,11 +776,7 @@ interface BundleOwnership {
   producedBytes?: string;
 }
 
-async function convertV3Inner(
-  options: V3LocalOptions,
-  ownership: BundleOwnership,
-) {
-  const projection = await loadProjection(options);
+export function bundleFor(projection: V3LocalProjection) {
   const { leftBehind } = projection;
   const { frames, closes } = buildFrames(projection);
   const pages = chunk(frames);
@@ -812,6 +808,17 @@ async function convertV3Inner(
   };
   const bundleSha256 = v3ImportBundleSha256(bundleWithoutSha);
   const bundle: V3ImportBundle = { ...bundleWithoutSha, bundleSha256 };
+  return bundle;
+}
+
+async function convertV3Inner(
+  options: V3LocalOptions,
+  ownership: BundleOwnership,
+) {
+  const projection = await loadProjection(options);
+  const { leftBehind } = projection;
+  const bundle = bundleFor(projection);
+  const { pages, bundleSha256 } = bundle;
   ownership.producedBytes = JSON.stringify(bundle);
   if (options.out !== undefined) {
     const { out } = options;

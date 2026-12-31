@@ -285,7 +285,7 @@ const states = new WeakMap<SqlDatabase, HostState>();
 
 type ServeSeal = Seal & { readonly text: string };
 
-function sealFor(seal: string): ServeSeal {
+export function sealFor(seal: string): ServeSeal {
   const scope = createHash("sha256").update(seal, "utf8").digest("hex");
   return {
     ...sealOf({ V3_SEAL_KEY: seal }, { toString: () => scope }),
@@ -313,7 +313,7 @@ const numericRow = (row: Record<string, SqlValue>): Record<string, SqlValue> =>
     Object.entries(row).map(([key, value]) => [key, numericValue(value)]),
   );
 
-function savepointTransactions(db: SqlDatabase): SqlDatabase {
+export function savepointTransactions(db: SqlDatabase): SqlDatabase {
   let depth = 0;
   let counter = 0;
   const wrapped: SqlDatabase = {
@@ -987,7 +987,7 @@ async function inviteProjectMatches(
   return row?.project === project;
 }
 
-const prefixFor = (options: V3HostOptions, project: string): string => {
+export const prefixFor = (options: V3HostOptions, project: string): string => {
   if (options.prefix !== undefined) return options.prefix;
   const derived = project
     .toLowerCase()
