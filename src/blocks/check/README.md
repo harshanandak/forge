@@ -7,7 +7,7 @@ with no parser package. The Node `@southbrick/forge/checks/no-comments` export s
 `main()`: declare `["node", "--input-type=module", "--eval", "import {main} from '@southbrick/forge/checks/no-comments'; main()"]`
 as `no-comments` with `report: status-json`, then run `forge check run --input '{"checks":["no-comments"]}'` before push and in CI.
 `main(["--base", "origin/main", "--root", "src", "--root", "test", "--bun", "/path/to/canary/bun"])`
-chooses the base, roots and lint runtime; defaults are `origin/main`, every tracked code file,
+chooses the base, roots and lint runtime; defaults are the pull request or merge queue base on `origin` (otherwise `origin/main`), every tracked code file,
 and `FORGE_LINT_BUN` or `bun`. Forward that variable in the check's configured environment.
 The enforcing run ignores inline config and checks committed source against added merge-base lines.
 Edited/moved comments fail; untouched comments and pure same-scope renames pass. Only

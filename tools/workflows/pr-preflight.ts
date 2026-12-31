@@ -112,45 +112,76 @@ function preflightBranch() {
   const args = upstreamArgs(local);
   const upstream = runCommand("git", args, options);
   if (upstream.status !== 0) throw new Error("Cannot read upstream branch");
-  const query = pullRequestArgs(local, upstream.stdout);
+  const [target, pushed] = upstream.stdout.trimEnd().split("\0");
+  const remote = target || "origin";
+  const git = (...args: string[]) => runCommand("git", args, options);
+  const url = git("remote", "get-url", "--push", "--", remote);
+  const prefix = "refs/remotes/" + remote + "/";
+  const branch = pushed?.startsWith(prefix) ? pushed.slice(prefix.length) : "";
+  const tip = git("symbolic-ref", "-q", prefix + "HEAD").stdout.trim();
+  const query = pullRequestArgs(local, branch, tip.slice(prefix.length));
   const prs = runCommand("gh", query, options);
   if (prs.status !== 0)
     throw new Error("Cannot read pull requests for preflight");
-  return pullRequestBase(JSON.parse(prs.stdout));
+  return pullRequestBase(
+    JSON.parse(prs.stdout),
+    url.status === 0 ? url.stdout.trim() : "",
+  );
 }
 
 export function upstreamArgs(local: string) {
-  return ["branch", "--format=%(upstream:remoteref)", "--list", "--", local];
+  return [
+    "branch",
+    "--format=%(push:remotename)%00%(push)",
+    "--list",
+    "--",
+    local,
+  ];
 }
 
-export function pullRequestArgs(local: string, upstream: string) {
+export function pullRequestArgs(
+  local: string,
+  pushed: string,
+  defaultBranch = "main",
+) {
   return [
     "pr",
     "list",
     "--state",
     "open",
     "--head",
-    upstream.trim().replace(/^refs\/heads\//, "") || local,
+    !pushed || pushed === "main" || pushed === defaultBranch ? local : pushed,
     "--json",
-    "baseRefName,isCrossRepository",
+    "baseRefName,headRepositoryOwner,headRepository",
     "--limit",
     "2147483647",
   ];
 }
 
-type Pull = { isCrossRepository?: unknown; baseRefName?: unknown };
+type Pull = {
+  headRepositoryOwner?: { login?: string };
+  headRepository?: { name?: string };
+  baseRefName?: unknown;
+};
 
-export function pullRequestBase(response: unknown) {
-  const all = response as Pull[];
-  if (
-    !Array.isArray(all) ||
-    all.some((row) => typeof row?.isCrossRepository !== "boolean")
-  )
+export function pullRequestBase(response: unknown, url: string) {
+  if (!Array.isArray(response))
     throw new Error("Invalid pull request response");
-  const rows = all.filter((row) => !row.isCrossRepository);
-  if (rows.length > 1)
-    throw new Error("Cannot identify a unique pull request base");
-  return rows.length ? rows[0]?.baseRefName : "main";
+  const repo =
+    /(?:^https:\/\/|^ssh:\/\/git@|^git@)github\.com[/:]([^/]+\/[^/]+?)(?:\.git)?\/?$/i
+      .exec(url)?.[1]
+      ?.toLowerCase();
+  const bases = new Set<unknown>();
+  const ambiguous =
+    "Cannot identify pull request base. Set GITHUB_BASE_REF by hand";
+  for (const row of response as Pull[]) {
+    const owner = row?.headRepositoryOwner?.login;
+    const name = row?.headRepository?.name;
+    if (!repo || !owner || !name) throw new Error(ambiguous);
+    if ((owner + "/" + name).toLowerCase() === repo) bases.add(row.baseRefName);
+  }
+  if (bases.size > 1) throw new Error(ambiguous);
+  return bases.size ? [...bases][0] : "main";
 }
 
 if (import.meta.main) {

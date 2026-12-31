@@ -119,29 +119,65 @@ test("affected team-boundary runs once across scans and serial tests", () => {
   }
 }, 30000);
 
-function lookup(upstream: string, expected: string, forks: boolean[]) {
-  const tracking = upstreamArgs("local");
-  expect(tracking).toContain("--format=%(upstream:remoteref)");
-  expect(tracking.at(-1)).toBe("local");
-  const args = pullRequestArgs("local", upstream);
-  expect(args[args.indexOf("--head") + 1]).toBe(expected);
-  expect(args[args.indexOf("--json") + 1]).toContain("isCrossRepository");
-  expect(Number(args[args.indexOf("--limit") + 1])).toBeGreaterThan(2);
-  return pullRequestBase(
-    forks.map((isCrossRepository) => ({
-      isCrossRepository,
-      baseRefName: isCrossRepository ? "wrong" : "stack",
-    })),
+const fork = {
+  headRepositoryOwner: { login: "alice" },
+  headRepository: { name: "forge" },
+  baseRefName: "dev",
+  isCrossRepository: true,
+};
+test("only the repository receiving the push supplies the PR base", () => {
+  const url = "git@github.com:Alice/forge.git";
+  expect(pullRequestBase([fork], url)).toBe("dev");
+  expect(pullRequestBase([fork], "https://github.com/bob/forge")).toBe("main");
+  expect(pullRequestBase([fork], "https://github.com/alice/other")).toBe(
+    "main",
   );
-}
-test("preflight uses the tracked branch and ignores forks before checking uniqueness", () => {
-  expect(
-    lookup("refs/heads/topic/remote", "topic/remote", [true, true, false]),
-  ).toBe("stack");
+  expect(pullRequestBase([], "")).toBe("main");
+  expect(() => pullRequestBase([fork], "")).toThrow("GITHUB_BASE_REF");
+  expect(() =>
+    pullRequestBase([{ ...fork, headRepositoryOwner: null }], url),
+  ).toThrow("GITHUB_BASE_REF");
+  expect(() =>
+    pullRequestBase([fork, { ...fork, baseRefName: "main" }], url),
+  ).toThrow("GITHUB_BASE_REF");
 }, 10000);
-test("preflight uses local names without tracking and defaults to main without a matching PR", () => {
-  expect(lookup("", "local", [false])).toBe("stack");
-  expect(lookup("", "local", [true])).toBe("main");
-  expect(lookup("", "local", [])).toBe("main");
-  expect(() => lookup("", "local", [false, true, false])).toThrow("unique");
+test("tracking the starting branch leaves the local PR head intact", () => {
+  expect(pullRequestArgs("topic", "dev", "dev")).toContain("topic");
+  const cwd = mkdtempSync(join(tmpdir(), "push-target-"));
+  try {
+    const git = (...args: string[]) =>
+      execFileSync(gitExecutable(), args, { cwd, encoding: "utf8" }).trimEnd();
+    git("init", "-q", "-b", "topic");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "base",
+    );
+    git("remote", "add", "origin", "https://github.com/alice/forge.git");
+    git("config", "branch.topic.remote", "origin");
+    git("config", "branch.topic.merge", "refs/heads/dev");
+    expect(git("-c", "push.default=simple", ...upstreamArgs("topic"))).toBe(
+      "origin\0",
+    );
+    expect(git("-c", "push.default=upstream", ...upstreamArgs("topic"))).toBe(
+      "origin\0refs/remotes/origin/dev",
+    );
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+  for (const [upstream, expected] of [
+    ["", "topic"],
+    ["main", "topic"],
+    ["remote", "remote"],
+  ] as const) {
+    const args = pullRequestArgs("topic", upstream);
+    expect(args[args.indexOf("--head") + 1]).toBe(expected);
+    expect(args[args.indexOf("--json") + 1]).toContain("headRepositoryOwner");
+    expect(Number(args[args.indexOf("--limit") + 1])).toBeGreaterThan(2);
+  }
 }, 10000);

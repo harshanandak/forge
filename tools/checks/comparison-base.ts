@@ -13,17 +13,27 @@ function eventBranch(
   env: NodeJS.ProcessEnv,
   apiBranch?: () => unknown,
 ): unknown {
-  if (env.GITHUB_BASE_REF) return env.GITHUB_BASE_REF;
+  const queue = env.GITHUB_EVENT_NAME === "merge_group";
+  if (!queue && env.GITHUB_BASE_REF) return env.GITHUB_BASE_REF;
   const pullRequest =
     env.GITHUB_EVENT_NAME?.startsWith("pull_request") ||
     env.GITHUB_REF?.startsWith("refs/pull/") ||
     env.GITHUB_HEAD_REF;
-  if (!pullRequest && !env.GITHUB_EVENT_PATH)
+  if (!queue && !pullRequest && !env.GITHUB_EVENT_PATH)
     return !env.GITHUB_EVENT_NAME && apiBranch ? apiBranch() : "main";
   try {
     const event = JSON.parse(
       readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8"),
-    ) as { pull_request?: { base?: { ref?: unknown } } };
+    ) as {
+      merge_group?: { base_ref?: unknown };
+      pull_request?: { base?: { ref?: unknown } };
+    };
+    if (queue || "merge_group" in event) {
+      const ref = event.merge_group?.base_ref;
+      return typeof ref === "string" && ref.startsWith("refs/heads/")
+        ? ref.slice("refs/heads/".length)
+        : undefined;
+    }
     if (!pullRequest && !("pull_request" in event)) return "main";
     return event.pull_request?.base?.ref;
   } catch {
@@ -57,6 +67,8 @@ export function comparisonBase({
   if (
     typeof branch !== "string" ||
     !branch ||
+    branch === "HEAD" ||
+    branch.startsWith("-") ||
     branch.includes("\0") ||
     !git("check-ref-format", "refs/heads/" + branch)
   )
@@ -64,5 +76,7 @@ export function comparisonBase({
   const ref = "refs/remotes/origin/" + branch;
   if (!git("show-ref", "--verify", "--quiet", ref))
     throw new Error(`Fetch origin/${branch} before comparing changes`);
+  if (git("symbolic-ref", "-q", ref))
+    throw new Error("Symbolic comparison base");
   return ref;
 }
