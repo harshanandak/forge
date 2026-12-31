@@ -173,11 +173,11 @@ export function readLiveMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
     try {
       const config = readConfig(deviceRoot, true);
       if (config) return config;
-      return (
-        (process.platform === "win32"
-          ? publishedSettings(deviceRoot)
-          : undefined) ?? defaultMeshNodeConfig()
-      );
+      if (process.platform !== "win32") return defaultMeshNodeConfig();
+      const published = publishedSettings(deviceRoot);
+      if (published) return published;
+      if (retries === 0) return defaultMeshNodeConfig();
+      pause(5);
     } catch (error) {
       if (retries > 0) continue;
       if (error instanceof SettingsReplaced) return error.config;
