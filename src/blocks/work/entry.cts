@@ -6850,14 +6850,13 @@ const cleanup = {
         );
       const mergeCommit = pull.mergeCommit?.oid ?? "",
         ref = `refs/heads/${branch}`;
-      const hasBranch = (
-        await run(["for-each-ref", "--format=%(refname)", ref])
+      const branchRow = (
+        await run(["for-each-ref", "--format=%(refname) %(objectname)", ref])
       )
         .split("\n")
-        .includes(ref);
-      const observedHead = hasBranch
-        ? await run(["rev-parse", ref])
-        : progress?.head;
+        .find((row) => row.startsWith(ref + " "));
+      const hasBranch = branchRow !== undefined;
+      const observedHead = branchRow?.slice(ref.length + 1) ?? progress?.head;
       if (!commit(observedHead))
         return refuse("INPUT_CONFLICT", "Lane head is unavailable");
       let head = observedHead;
@@ -6903,13 +6902,15 @@ const cleanup = {
           !/^\d+$/.test(asideRef.slice(prefix.length)))
       )
         refuse("INPUT_CONFLICT", "Invalid lane recovery ref");
-      const attributes = input.setAside
-        ? "--attr-source=" +
-          (await run(["hash-object", "-t", "tree", "--stdin"]))
-        : "";
+      const emptyTree =
+        head.length === 64
+          ? "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+          : "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+      const attributes = "--attr-source=" + emptyTree;
       let baseline:
         | {
             entries: string;
+            stagedPaths: string[];
             added: string;
             raw: string;
             ignored: string;
@@ -6936,20 +6937,11 @@ const cleanup = {
         };
         const paths = async (args: string[]) =>
           (await git(args)).split("\0").filter(Boolean);
-        const changed = new Set([
-          ...(await paths([
-            "diff",
-            "--cached",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            head,
-          ])),
-        ]);
+        const changed = new Set<string>();
         let entries = "";
         for (const row of await paths([
           "ls-files",
-          "-t",
+          "-v",
           "--stage",
           "--modified",
           "--others",
@@ -6967,99 +6959,104 @@ const cleanup = {
               "Resolve conflicts and hidden index flags before setting work aside",
             );
         }
-        const changedPaths = [...changed].sort().join("\0");
-        if (
-          baseline &&
-          (baseline.entries !== entries || baseline.changed !== changedPaths)
-        )
-          refuse("INPUT_CONFLICT", "Lane changed after saving " + asideRef);
-        for (const path of changed)
-          if (!files.safeLanePath?.(path))
-            refuse(
-              "INPUT_CONFLICT",
-              "Refusing to set aside a sensitive or unsafe path",
-            );
-        const applied = !changed.size
-          ? ""
-          : await git(
-              [attributes, "check-attr", "-z", "--stdin", "--all"],
-              undefined,
-              [...changed].map((path) => path + "\0").join(""),
-            );
-        const conversion =
-          /^(working-tree-encoding|text|eol|crlf|ident|filter)$/;
-        if (
-          applied
-            .split("\0")
-            .some((key, i) => i % 3 === 1 && conversion.test(key))
-        )
-          refuse(
-            "INPUT_CONFLICT",
-            "External Git attributes could change restored lane bytes",
-          );
-        const ignoredPaths = await paths([
-          "ls-files",
-          "--others",
-          "--ignored",
-          "--exclude-standard",
-          "-z",
-        ]);
-        const ignoredCount = ignoredPaths.length;
-        const ignored = ignoredPaths.join("\0");
-        if (baseline && baseline.ignored !== ignored)
-          refuse("INPUT_CONFLICT", "Ignored paths changed during close");
-        if (/(?:^|\0)160000 | [123]\t/.test(entries))
-          refuse(
-            "INPUT_CONFLICT",
-            "Resolve conflicts and submodules before setting work aside",
-          );
-        const tracked = entries.replaceAll(/(?:^|\0)[^\t]*\t/g, "\0").slice(1);
-        const args = ["check-attr", "-z", "--stdin", "working-tree-encoding"];
-        const cells = (
-          !tracked
-            ? ""
-            : await git([...args, "filter", "ident"], undefined, tracked)
-        ).split("\0");
-        const bad = cells.find(
-          (f, i) =>
-            !(i % 3) &&
-            f &&
-            !changed.has(f) &&
-            !/^(unset|unspecified)$/.test(cells[i + 2] ?? ""),
-        );
-        if (bad)
-          refuse(
-            "INPUT_CONFLICT",
-            `Save lane work with converted file ${bad} by hand`,
-          );
         const temp = files.temporaryIndex?.();
         if (!temp) return refuse("UNAVAILABLE", "Temporary index unavailable");
         try {
           const write = async () =>
             (await git(["write-tree"], temp.path)).trim();
           await git(["update-index", "-z", "--index-info"], temp.path, entries);
-          const staged = baseline?.staged ?? (await write());
-          await git(["add", "-A", "--", "."], temp.path);
-          const delta = baseline
+          const stagedPaths =
+            baseline?.stagedPaths ??
+            (
+              await git(
+                ["diff", "--cached", "--no-renames", "--name-only", "-z", head],
+                temp.path,
+              )
+            )
+              .split("\0")
+              .filter(Boolean);
+          for (const path of stagedPaths) changed.add(path);
+          const changedPaths = [...changed].sort().join("\0");
+          if (
+            baseline &&
+            (baseline.entries !== entries || baseline.changed !== changedPaths)
+          )
+            refuse("INPUT_CONFLICT", "Lane changed after saving " + asideRef);
+          for (const path of changed)
+            if (!files.safeLanePath?.(path))
+              refuse(
+                "INPUT_CONFLICT",
+                "Refusing to set aside a sensitive or unsafe path",
+              );
+          const applied = !changed.size
             ? ""
             : await git(
-                [
-                  "diff",
-                  "--cached",
-                  "--name-only",
-                  "--no-renames",
-                  "-z",
-                  staged,
-                ],
-                temp.path,
+                [attributes, "check-attr", "-z", "--stdin", "--all"],
+                undefined,
+                [...changed].map((path) => path + "\0").join(""),
               );
-          for (const path of delta.split("\0"))
-            if (path && !changed.has(path))
-              refuse("INPUT_CONFLICT", "Lane changed during capture");
+          const conversion =
+            /^(working-tree-encoding|text|eol|crlf|ident|filter)$/;
+          if (
+            applied
+              .split("\0")
+              .some((key, i) => i % 3 === 1 && conversion.test(key))
+          )
+            refuse(
+              "INPUT_CONFLICT",
+              "External Git attributes could change restored lane bytes",
+            );
+          const ignoredPaths = await paths([
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+          ]);
+          const ignoredCount = ignoredPaths.length;
+          const ignored = ignoredPaths.join("\0");
+          if (baseline && baseline.ignored !== ignored)
+            refuse("INPUT_CONFLICT", "Ignored paths changed during close");
+          if (/(?:^|\0)160000 | [123]\t/.test(entries))
+            refuse(
+              "INPUT_CONFLICT",
+              "Resolve conflicts and submodules before setting work aside",
+            );
+          const tracked = entries
+            .replaceAll(/(?:^|\0)[^\t]*\t/g, "\0")
+            .slice(1);
+          const args = ["check-attr", "-z", "--stdin", "working-tree-encoding"];
+          const cells = (
+            !tracked
+              ? ""
+              : await git([...args, "filter", "ident"], undefined, tracked)
+          ).split("\0");
+          const bad = cells.find(
+            (f, i) =>
+              !(i % 3) &&
+              f &&
+              !changed.has(f) &&
+              !/^(unset|unspecified)$/.test(cells[i + 2] ?? ""),
+          );
+          if (bad)
+            refuse(
+              "INPUT_CONFLICT",
+              `Save lane work with converted file ${bad} by hand`,
+            );
+          const staged = baseline?.staged ?? (await write());
+          await git(["add", "-A", "--", "."], temp.path);
           const added = await git(["ls-files", "--stage", "-z"], temp.path);
           if (baseline && baseline.added !== added)
             refuse("INPUT_CONFLICT", "Lane changed after saving " + asideRef);
           const rows = added.split("\0");
+          if (!baseline) {
+            const unchanged = (list: string[]) =>
+              list
+                .filter((row) => !changed.has(row.slice(row.indexOf("\t") + 1)))
+                .join("\0");
+            if (unchanged(entries.split("\0")) !== unchanged(rows))
+              refuse("INPUT_CONFLICT", "Lane changed during capture");
+          }
           let rawRows = "";
           const batch: { row: string; path: string }[] = [];
           let length = 0;
@@ -7111,6 +7108,7 @@ const cleanup = {
           const tree = baseline?.tree ?? (await write());
           baseline ??= {
             entries,
+            stagedPaths,
             added,
             raw: rawRows,
             ignored,
@@ -7144,8 +7142,10 @@ const cleanup = {
         captured = latest;
       };
       const clean = async () => {
-        ignored = await checkClean(worktree, branch, head, resume);
-        if (!input.setAside || (!dropped && head !== pull.headRefOid)) return;
+        const saving =
+          !!input.setAside && (!!dropped || head === pull.headRefOid);
+        ignored = await checkClean(worktree, branch, head, resume, saving);
+        if (!saving) return;
         if (!captured && !progress) {
           captured = await snapshot();
           const commit = (tree: string, parent: string) =>
@@ -7167,17 +7167,25 @@ const cleanup = {
         branch: string,
         head: string,
         resume: string[],
+        snapshotFollows = false,
       ) {
         const discardable = (config as WorkConfig | undefined)?.lanes
           ?.discardIgnored ?? ["node_modules/", "dist/"];
 
-        const [tip, modules] = (
-          await run(["rev-parse", "HEAD", "--git-path", "modules"], worktree)
+        const [tip, symbolic, modules] = (
+          await run(
+            [
+              "rev-parse",
+              "HEAD",
+              "--symbolic-full-name",
+              "HEAD",
+              "--git-path",
+              "modules",
+            ],
+            worktree,
+          )
         ).split(/\r?\n/);
-        if (
-          tip !== head ||
-          (await run(["symbolic-ref", "--short", "HEAD"], worktree)) !== branch
-        )
+        if (tip !== head || symbolic !== "refs/heads/" + branch)
           refuse("INPUT_CONFLICT", "Checkout is not at the lane head");
         const storage = slash(modules ?? "").match(
           /(?:^|\/)(worktrees\/[^/]+\/modules)$/,
@@ -7194,15 +7202,17 @@ const cleanup = {
             ["status", "--porcelain", "--untracked-files=all", ...skip],
             worktree,
           ));
-        const hidden = hiddenIndexPaths(
-          await run(
-            ["ls-files", "-v", "-z"],
-            worktree,
-            false,
-            false,
-            RELEASE_INDEX_OUTPUT_BYTES,
-          ),
-        );
+        const hidden = snapshotFollows
+          ? []
+          : hiddenIndexPaths(
+              await run(
+                ["ls-files", "-v", "-z"],
+                worktree,
+                false,
+                false,
+                RELEASE_INDEX_OUTPUT_BYTES,
+              ),
+            );
         if (hidden.length)
           refuse(
             "INPUT_CONFLICT",
@@ -7407,7 +7417,8 @@ const cleanup = {
           releaseRefLock(mainLock);
         }
       }
-      if (!dropped && head !== pull.headRefOid) {
+      const fastForwarding = !dropped && head !== pull.headRefOid;
+      if (fastForwarding) {
         next = fastForward();
         if (!hasBranch || !exists())
           refuse("INPUT_CONFLICT", "Local head differs from PR head");
@@ -7429,10 +7440,14 @@ const cleanup = {
           ],
           worktree,
         );
-        head = await run(["rev-parse", "HEAD"], worktree);
-        if (head !== pull.headRefOid)
-          refuse("INPUT_CONFLICT", "Fast-forward missed the PR head");
-        if (input.setAside) await clean();
+        if (input.setAside) {
+          head = pull.headRefOid!;
+          await clean();
+        } else {
+          head = await run(["rev-parse", "HEAD"], worktree);
+          if (head !== pull.headRefOid)
+            refuse("INPUT_CONFLICT", "Fast-forward missed the PR head");
+        }
         next = [resume];
       }
       if (dropped && !noPr && head !== pull.headRefOid)
@@ -7536,7 +7551,7 @@ const cleanup = {
         );
         return learning;
       };
-      if (input.setAside && exists()) await verifyAside();
+      if (input.setAside && !fastForwarding && exists()) await verifyAside();
       if (!dropped) {
         const checkedIssue = await (operations["issue.close"] as CloseIssue)(
           closing,
@@ -7646,6 +7661,7 @@ const cleanup = {
               branch,
               head,
               resume,
+              true,
             );
             if (canonical(currentIgnored) !== canonical(ignored))
               refuse("INPUT_CONFLICT", "Ignored paths changed during close");
