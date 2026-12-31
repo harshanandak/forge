@@ -217,7 +217,7 @@ export function approvalChannel(stop: AbortController): {
       if (parent) attempt(() => removePrivateTreeNow(folder));
     }
   };
-  parentWatch = setInterval(check, 100);
+  parentWatch = setInterval(check, 250);
   check();
   const lines: string[] = [];
   let seconds = 0;
@@ -417,12 +417,14 @@ export async function background(
       }
       await delay(100);
     }
-    refuse("UNAVAILABLE", "Home did not start. " + retry(noun));
+    return refuse("UNAVAILABLE", "Home did not start. " + retry(noun));
   } catch (error) {
     if (signal?.aborted)
       refuse(
         "HOME_START_REFUSED",
-        "Approval cancelled. Run serve up --approve again.",
+        approval
+          ? "Approval cancelled. Run serve up --approve again."
+          : "Start cancelled. " + retry(noun),
       );
     throw error;
   } finally {
