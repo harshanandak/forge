@@ -163,7 +163,7 @@ export function decodeStartGrant(
     return undefined;
   }
 }
-const clockSkewMs = 60000;
+export const clockSkewMs = 60000;
 export async function verifyStartGrant(
   raw: string,
   key: CryptoKey,

@@ -181,6 +181,28 @@ export interface DeviceFileChecks {
   directory(path: string, created?: boolean): void;
   file(path: string): void;
 }
+export function homeMachineFile(
+  deviceRoot: string,
+  security: DeviceFileChecks | undefined,
+): {
+  read(): string | undefined;
+  write(text: string): void;
+  lockPath(): string;
+} {
+  const files = createDeviceFiles({ deviceRoot }, security, "device-access");
+  const file = "home.json";
+  return {
+    read: () => files.read(file),
+    write: (text) => files.write(file, text),
+    lockPath() {
+      const path = join(deviceRoot, "device-access", "home.lock.sqlite");
+      files.scratch().remove();
+      const entry = lstatSync(path, { throwIfNoEntry: false });
+      if (entry && (!entry.isFile() || entry.nlink !== 1)) refuse();
+      return path;
+    },
+  };
+}
 export function createDeviceFiles(
   home: PrivateLocation,
   security?: DeviceFileChecks,
