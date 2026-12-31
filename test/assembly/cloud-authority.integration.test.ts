@@ -9407,6 +9407,7 @@ for (const scenario of [
   "repeat",
   "cancel",
   "shared",
+  "shared delivered",
   "release",
   "no file",
 ]) {
@@ -9477,13 +9478,18 @@ for (const scenario of [
                 }
                 return original(...args);
               }
-              if (++count === (scenario === "shared" ? 2 : 1)) paused.resolve();
+              if (++count === (scenario.startsWith("shared") ? 2 : 1))
+                paused.resolve();
               await sending.promise;
               if (scenario === "cancel") args[7] = abort.signal;
               const reservation = await original(...args);
-              if (scenario === "shared") {
+              if (scenario.startsWith("shared")) {
                 if (reservation?.recovered) both.resolve();
                 await both.promise;
+                if (scenario === "shared delivered") {
+                  finish.resolve();
+                  await saved;
+                }
               } else if (scenario === "cancel") abort.abort();
               else {
                 finish.resolve();
@@ -9521,7 +9527,7 @@ for (const scenario of [
               return;
             }
             const results = [online("r-2")];
-            if (scenario === "shared") results.push(online("r-3"));
+            if (scenario.startsWith("shared")) results.push(online("r-3"));
             await paused.promise;
             if (scenario === "off first") await start();
             resume.resolve();

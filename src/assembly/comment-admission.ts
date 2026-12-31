@@ -145,13 +145,15 @@ export async function unresolved(
     cursor?.last !== undefined &&
     cursor.last - before >
       entries.filter((e) => Number(e.ref.slice(1)) > before).length
-  )
+  ) {
+    cursor.matched = true;
     throw new ForgeFailure({
       code: "UNAVAILABLE",
       retry: "never",
       message:
         "Another command saved a comment meanwhile. Nothing was sent. Repeat this command.",
     });
+  }
   return old;
 }
 
