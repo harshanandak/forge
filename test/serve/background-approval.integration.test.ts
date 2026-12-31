@@ -1,11 +1,23 @@
 import { expect, test, setDefaultTimeout } from "bun:test";
-import { mkdtempSync, existsSync, readFileSync, rmSync } from "node:fs";
+import {
+  writeFileSync,
+  mkdtempSync,
+  existsSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { control } from "../../src/assembly/serve/background.ts";
 import { freePort } from "./support.ts";
 setDefaultTimeout(45000);
 for (const mode of [
+  "abort-before",
+  "abort-wait",
+  "abort-after",
+  "death",
+  "late",
+  "running",
   "ok",
   "denied",
   "expired",
@@ -49,6 +61,12 @@ for (const mode of [
       stderr = new Response(proc.stderr).text();
     try {
       const file = join(root, "observed");
+      if (mode === "running") {
+        await proc.exited;
+        expect(existsSync(file)).toBe(false);
+        expect(await stdout).toContain("Home is already running");
+        return;
+      }
       for (
         let i = 0;
         i < 150 && !existsSync(file) && proc.exitCode === null;
@@ -67,6 +85,21 @@ for (const mode of [
       };
       expect(background).toBe(true);
       expect(leak).toBe(false);
+      if (mode.startsWith("abort") || mode === "death") {
+        const marker = join(
+          tmpdir(),
+          folder,
+          mode === "abort-wait" ? "approval" : "decision",
+        );
+        if (mode !== "abort-before") {
+          for (let i = 0; i < 800 && !existsSync(marker); i++)
+            await Bun.sleep(10);
+          expect(existsSync(marker)).toBe(true);
+        } else
+          expect(existsSync(join(tmpdir(), folder, "approval"))).toBe(false);
+        if (mode === "death") proc.kill();
+        else writeFileSync(join(root, "cancel"), "");
+      }
       if (mode === "pending") {
         const status = join(tmpdir(), folder, "approval");
         for (let i = 0; i < 50 && !existsSync(status); i++)
@@ -77,14 +110,21 @@ for (const mode of [
         proc.kill();
       }
       await proc.exited;
-      if (mode !== "pending") {
+      if (mode !== "pending" && mode !== "death") {
         const result = JSON.parse(await stdout) as {
+          elapsed: number;
           ok: boolean;
           code: string;
           message: string;
         };
         const lines = await stderr;
-        if (mode === "ok") {
+        if (mode.startsWith("abort")) {
+          expect(result.code).toBe("HOME_START_REFUSED");
+          expect(result.message).toBe(
+            "Approval cancelled. Run serve up --approve again.",
+          );
+          expect(result.elapsed).toBeLessThan(800);
+        } else if (mode === "ok") {
           expect(result.ok).toBe(true);
           expect(lines.match(/Code: BCDF-GHJK/g)).toHaveLength(1);
           expect(lines).toMatch(
@@ -103,10 +143,11 @@ for (const mode of [
         } else if (
           mode === "denied" ||
           mode === "expired" ||
-          mode === "owner"
+          mode === "owner" ||
+          mode === "late"
         ) {
           expect(result.code).toBe("HOME_START_REFUSED");
-          expect(result.message).toContain(mode);
+          expect(result.message).toContain(mode === "late" ? "owner" : mode);
         } else {
           expect(result.code).toBe("UNAVAILABLE");
           expect(result.message).toContain("Invalid approval message");
@@ -120,7 +161,8 @@ for (const mode of [
           return false;
         }
       };
-      for (let i = 0; i < 80 && alive(); i++) await Bun.sleep(100);
+      for (let i = 0; i < (mode === "death" ? 15 : 80) && alive(); i++)
+        await Bun.sleep(100);
       expect(alive()).toBe(false);
       expect(existsSync(join(tmpdir(), folder))).toBe(false);
     } finally {

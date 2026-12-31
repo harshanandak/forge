@@ -1,5 +1,7 @@
 import { homeMachine } from "../../src/assembly/serve/home-machine.ts";
-import { writeFileSync } from "node:fs";
+import { acquireSqliteLock } from "../../src/adapters/store-sqlite/index.ts";
+import { processStartTime } from "../../src/adapters/process/index.ts";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serveUp } from "../../src/assembly/serve/commands.ts";
@@ -23,7 +25,30 @@ const root = process.env.HOME!;
 const input = JSON.parse(process.argv.at(-1)!) as Record<string, unknown>;
 const controller = new AbortController();
 const mode = process.env.TEST_MODE!;
-const { fetch, signingPublicKey } = await service(
+let cancelled = 0;
+if (!process.env.FORGE_SERVE_LAUNCH && mode.startsWith("abort")) {
+  const timer = setInterval(() => {
+    if (!existsSync(join(root, "cancel"))) return;
+    clearInterval(timer);
+    cancelled = performance.now();
+    controller.abort();
+  }, 10);
+  timer.unref();
+}
+if (mode === "running" && !process.env.FORGE_SERVE_LAUNCH) {
+  const dir = String(input.dataDir);
+  mkdirSync(dir, { mode: 0o700 });
+  writeFileSync(
+    join(dir, "serve.log"),
+    JSON.stringify({
+      pid: process.pid,
+      started: processStartTime(process.pid),
+      id: "running",
+    }),
+    { mode: 0o600 },
+  );
+}
+const { fetch: request, signingPublicKey } = await service(
   mode,
   controller,
   () => {},
@@ -72,7 +97,7 @@ const { fetch, signingPublicKey } = await service(
     }
   },
 );
-if (mode === "owner" && process.env.FORGE_SERVE_LAUNCH) {
+if ((mode === "owner" || mode === "late") && process.env.FORGE_SERVE_LAUNCH) {
   const target = { origin: "https://example.org", project: "sample" };
   const machine = await homeMachine(join(root, "device"), target);
   await machine.commit({
@@ -83,6 +108,18 @@ if (mode === "owner" && process.env.FORGE_SERVE_LAUNCH) {
     expiresAt: Date.now() + 60000,
   });
 }
+const fetch: typeof request = async (url, init) => {
+  const response = await request(url, init);
+  if (mode === "abort-before") await Bun.sleep(1500);
+  if (mode === "late" && !url.endsWith("loginstart")) {
+    const lock = await acquireSqliteLock(
+      join(root, "device", "device-access", "home.lock.sqlite"),
+      "exclusive",
+    );
+    setTimeout(() => lock.release(), 3000);
+  }
+  return response;
+};
 try {
   const result = await serveUp({ fetch, now: () => 2000 })(
     {
@@ -106,7 +143,9 @@ try {
 } catch (e) {
   console.log(
     JSON.stringify(
-      e instanceof ForgeFailure ? e.error : { message: String(e) },
+      e instanceof ForgeFailure
+        ? { ...e.error, elapsed: performance.now() - cancelled }
+        : { message: String(e) },
     ),
   );
 }

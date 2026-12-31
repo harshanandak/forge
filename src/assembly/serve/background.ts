@@ -22,7 +22,9 @@ import {
 import { refuse } from "../../core/trust/index.ts";
 import type { Warning } from "../../generated/types.ts";
 import { buildIdentity } from "../../version.ts";
+import { machineLockWaitMs } from "./home-machine.ts";
 
+let parentWatch: ReturnType<typeof setInterval> | undefined;
 const killOnCloseReady = "ready:killOnClose";
 const log = "serve.log";
 const launch = process.env.FORGE_SERVE_LAUNCH;
@@ -99,10 +101,16 @@ export async function serveUntilStopped(
         read(join(tmpdir(), launch!), "accepted") !== "accepted";
         i++
       ) {
-        if (i === 100) return;
+        if (
+          i === 100 ||
+          signal?.aborted ||
+          !attempt(() => inspect(join(tmpdir(), launch!)))
+        )
+          return;
         await delay(50);
       }
       replaceDurable(channel("accepted"), channel("confirmed"));
+      clearInterval(parentWatch);
     }
     await wait(
       signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
@@ -190,6 +198,7 @@ export function approvalRequest(): string {
 }
 
 export function approvalChannel(stop: AbortController): {
+  check: () => void;
   progress: (line: string) => void;
   pending: (seconds: number) => void;
   finish: (failure?: string) => void;
@@ -203,12 +212,13 @@ export function approvalChannel(stop: AbortController): {
       processStartTime(Number(parent.split(":")[0])) !==
         parent.slice(parent.indexOf(":") + 1)
     ) {
+      clearInterval(parentWatch);
       stop.abort();
       if (parent) attempt(() => removePrivateTreeNow(folder));
     }
   };
+  parentWatch = setInterval(check, 100);
   check();
-  const timer = setInterval(check, 250);
   const lines: string[] = [];
   let seconds = 0;
   function publish(approved = false, failure?: string) {
@@ -235,6 +245,7 @@ export function approvalChannel(stop: AbortController): {
     );
   }
   return {
+    check,
     progress(line) {
       if (!valid([...lines, line]))
         refuse("HOME_START_REFUSED", "Approval output too large.");
@@ -245,7 +256,7 @@ export function approvalChannel(stop: AbortController): {
       publish();
     },
     finish(failure) {
-      clearInterval(timer);
+      if (failure || stop.signal.aborted) clearInterval(parentWatch);
       if (!stop.signal.aborted) publish(!failure, failure);
     },
   };
@@ -297,7 +308,10 @@ function approvalReader(folder: string) {
       } else if (data.seconds && !pending && !approved) {
         pending = true;
         deadline =
-          performance.now() + Math.min(data.seconds, 3600) * 1000 + 1000;
+          performance.now() +
+          Math.min(data.seconds, 3600) * 1000 +
+          machineLockWaitMs +
+          1000;
       }
     }
     return performance.now() < deadline;
@@ -309,17 +323,27 @@ export async function background(
   input: Record<string, unknown>,
   words: readonly [string, ...string[]],
   warnings: Warning[],
+  signal?: AbortSignal,
 ): Promise<object> {
   const [noun] = words;
-  if (typeof input.approve !== "string" && current(dir))
+  if (current(dir))
     refuse(
       "UNAVAILABLE",
       `Home is already running. Run forge ${noun} stop first.`,
     );
   const folder = createPrivateRunDirectory(tmpdir());
+  const accepted = join(folder, "accepted");
+  const cancel = () => {
+    attempt(() => replaceDurable(accepted, join(folder, "cancelled")));
+    attempt(() =>
+      replaceDurable(join(folder, "parent"), join(folder, "aborted")),
+    );
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
   const approval =
     typeof input.approve === "string" ? approvalReader(folder) : undefined;
   try {
+    signal?.throwIfAborted();
     const args = { ...input };
     if (typeof args.approve === "string") {
       writePrivateTextAtomic(join(folder, "request"), args.approve);
@@ -335,6 +359,7 @@ export async function background(
       { kind: "resolved", path: process.execPath },
       [process.argv[1]!, ...words, "--input", JSON.stringify(args)],
       {
+        ...(signal ? { signal } : {}),
         cwd: process.cwd(),
         env: {
           ...process.env,
@@ -347,16 +372,17 @@ export async function background(
     );
     const started = processStartTime(pid);
     for (let i = 0; approval || i < 450; i++) {
+      signal?.throwIfAborted();
       const reply = read(folder, "reply");
       if (approval && !approval()) break;
       if (reply === "ready" || reply === killOnCloseReady) {
+        signal?.throwIfAborted();
         const info = current(dir);
         if (info?.pid === pid && info.started === started) {
-          const accepted = join(folder, "accepted");
           const confirmed = join(folder, "confirmed");
           writePrivateTextAtomic(accepted, "accepted");
           for (let n = 0; !attempt(() => inspect(confirmed)); n++) {
-            if (n === 100) {
+            if (signal?.aborted || n === 100) {
               try {
                 replaceDurable(accepted, join(folder, "cancelled"));
               } catch (error) {
@@ -392,7 +418,15 @@ export async function background(
       await delay(100);
     }
     refuse("UNAVAILABLE", "Home did not start. " + retry(noun));
+  } catch (error) {
+    if (signal?.aborted)
+      refuse(
+        "HOME_START_REFUSED",
+        "Approval cancelled. Run serve up --approve again.",
+      );
+    throw error;
   } finally {
+    signal?.removeEventListener("abort", cancel);
     removePrivateTreeNow(folder);
   }
 }

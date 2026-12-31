@@ -13,6 +13,9 @@ import {
   type PinTarget,
 } from "../login-enrollment.ts";
 
+const lockRetryMs = 25;
+export const machineLockWaitMs = 5000;
+
 type Approved = PinTarget & {
   signingPublicKey: string;
   ownerPrincipalId: string;
@@ -104,14 +107,14 @@ export async function homeMachine(
         lock = await acquireSqliteLock(path, "exclusive");
       } catch (error) {
         if (!isBusy(error)) throw error;
-        if (attempt >= 200)
+        if (attempt * lockRetryMs >= machineLockWaitMs)
           throw new ForgeFailure({
             code: "UNAVAILABLE",
             message:
               "Another Forge command is using the Home machine record. Try again.",
             retry: "safe",
           });
-        await wait(25, undefined, { signal });
+        await wait(lockRetryMs, undefined, { signal });
         continue;
       }
       try {

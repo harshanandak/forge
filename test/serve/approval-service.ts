@@ -38,7 +38,7 @@ export async function service(
         device_code: "a".repeat(43),
         user_code: "BCDF-GHJK",
         interval: 1,
-        expires_in: 60,
+        expires_in: mode === "late" ? 2 : 60,
         verification_uri: "/device",
         project,
         device: body.device,

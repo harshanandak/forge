@@ -1383,9 +1383,11 @@ async function up(
         deviceKeyId: machine.deviceKeyId,
         signingPublicKey: machine.signingPublicKey,
       });
+      channel?.check();
       const owner = await machine.commit(approved, signal);
       if (owner) progress("Pinned Forge owner SHA-256: " + owner);
       channel?.finish();
+      if (channel) call[3] = signal;
     } catch (error) {
       channel?.finish(
         error instanceof ForgeFailure
@@ -1411,7 +1413,13 @@ async function up(
       ok: true as const,
       op: call[0].op,
       status: "OK" as const,
-      result: await background(serveDataDir(args), args, words, warnings),
+      result: await background(
+        serveDataDir(args),
+        args,
+        words,
+        warnings,
+        call[3],
+      ),
       warnings,
     };
   }
