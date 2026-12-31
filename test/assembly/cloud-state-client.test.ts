@@ -1,3 +1,6 @@
+import { saved } from "../../src/assembly/remote-edits.ts";
+import { drainCommands } from "../../src/assembly/command-drain.ts";
+import type { CommandOutbox } from "../../src/assembly/command-outbox.ts";
 import {
   createStoredEditClient,
   cloudCommandPolicy,
@@ -2027,6 +2030,7 @@ function edits(
     }),
   };
   return {
+    options,
     client: createStoredEditClient(options),
     ordinary: createCloudLeaseClient(options),
   };
@@ -2110,6 +2114,7 @@ test("stored commands classify refusals and discard private diagnostics", async 
   for (const [code, status, kind] of [
     ["INPUT_CONFLICT", 409, "refused"],
     ["AUTH_FORBIDDEN", 403, "refused"],
+    ["AUTH_DEVICE_MISMATCH", 403, "refused"],
     ["AUTH_INVALID", 401, "sign_in_ended"],
     ["RATE_LIMITED", 429, "unknown"],
   ] as const) {
@@ -2170,3 +2175,102 @@ test("a malformed stored guard cannot become an ordinary write", async () => {
   ).toEqual({ kind: "refused" });
   expect(sent).toBe(false);
 });
+
+for (const locked of [false, true])
+  test(
+    "saved sign-in with " + (locked ? "locked store" : "missing handle"),
+    async () => {
+      const other = referencedEntry();
+      const { store } = memoryHandles();
+      if (locked)
+        store.get = () =>
+          Promise.resolve({
+            kind: "unavailable",
+            reason: "locked",
+            remedy: "unlock",
+          });
+      const credentials = credentialStore(
+        filesWith([entry(NOW), { ...other.entry, identity: OTHER_PROJECT_ID }]),
+        { handles: store },
+      );
+      const { options } = edits(() =>
+        Response.json({ ok: true, value: capabilities }),
+      );
+      const box = queue(other.id, 1);
+      const report = await drainCommands({
+        ...options,
+        credentials,
+        box,
+        validate: () => true,
+        saved: (id) => saved(credentials, KEY, id, NOW),
+      });
+      expect(report).toMatchObject(
+        locked
+          ? { state: "unavailable", blocked: 0 }
+          : { state: "complete", blocked: 1 },
+      );
+    },
+    30000,
+  );
+
+function queue(tokenId: string, count: number): CommandOutbox {
+  const rows: ReturnType<CommandOutbox["list"]> = Array.from(
+    { length: count },
+    (_, i) => ({
+      ...KEY,
+      ...holderOf("s1"),
+      ...edit,
+      tokenId,
+      epoch,
+      savedAt: NOW,
+      state: "waiting",
+      ref: `Q${i + 1}`,
+    }),
+  );
+  return {
+    list: () => rows,
+    lock: () => Promise.resolve({ release() {} }),
+    block(ref, reason) {
+      const i = rows.findIndex((r) => r.ref === ref);
+      rows[i] = { ...rows[i]!, state: "blocked", reason };
+    },
+    close: never,
+    enqueue: never,
+    get: never,
+    count: never,
+    attempt: never,
+    sent: never,
+    acknowledge: never,
+    discard: never,
+  };
+}
+
+test("ended sign-in respects cancellation and resumes in batches", async () => {
+  const { options } = edits(() =>
+    Response.json(
+      { ok: false, error: { code: "AUTH_REVOKED" } },
+      { status: 401 },
+    ),
+  );
+  const box = queue(entry(NOW).id, 28);
+  const run = (signal?: AbortSignal) =>
+    drainCommands({
+      ...options,
+      box,
+      signal: signal ?? options.signal,
+      validate: () => true,
+    });
+  const abort = new AbortController();
+  const block = box.block.bind(box);
+  box.block = (...args) => {
+    block(...args);
+    abort.abort();
+  };
+  expect(await run(abort.signal)).toMatchObject({
+    state: "cancelled",
+    blocked: 1,
+  });
+  box.block = block;
+  expect(await run()).toMatchObject({ state: "limit", blocked: 25 });
+  expect(await run()).toMatchObject({ state: "sign_in_ended", blocked: 2 });
+}, 30000);

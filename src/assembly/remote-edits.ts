@@ -1,3 +1,4 @@
+import { resolveChangingCredential } from "./cloud-credential.ts";
 import { enabled } from "./comment-admission.ts";
 import { createCloudHttp } from "../adapters/http/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
@@ -44,6 +45,31 @@ function describe(e: Row) {
   return `${label} ${e.createdAt} ${e.origin} ${e.project}`;
 }
 
+export async function saved(
+  credentials: profile.CredentialStore,
+  key: profile.CredentialKey,
+  id: string,
+  now: number,
+): Promise<boolean> {
+  for (const k of credentials.boundForOrigin(key.origin)) {
+    if (k.project !== key.project) continue;
+    const lookup = () => credentials.lookup(k, now);
+    if (lookup()?.id !== id) continue;
+    try {
+      if (
+        (await resolveChangingCredential(lookup, credentials.handles)).id === id
+      )
+        return true;
+    } catch (error) {
+      if (!(
+        error instanceof ForgeFailure && error.error.code === "AUTH_REQUIRED"
+      ))
+        throw error;
+    }
+  }
+  return false;
+}
+
 export async function send(
   deps: CloudLoginDeps,
   key: profile.CloudBinding,
@@ -67,14 +93,7 @@ export async function send(
   const credentials = cloudCredentialStoreFor(files, deps);
   const report = await drainCommands({
     enabled: () => enabled(files),
-    saved: (id) =>
-      credentials
-        .boundForOrigin(key.origin)
-        .some(
-          (k) =>
-            k.project === key.project &&
-            credentials.lookup(k, (deps.now ?? Date.now)())?.id === id,
-        ),
+    saved: (id) => saved(credentials, key, id, (deps.now ?? Date.now)()),
     background,
     box,
     key,
@@ -167,6 +186,7 @@ export async function remoteEdits(
         ? undefined
         : profile.readBinding(connectionRoot(deps.root));
     let rows = await outbox.inspectCommands(deps.deviceRoot);
+    let waiting: Entry["ref"] | undefined;
     let delivery: string | undefined;
     if (deliver || discard) {
       if (discard && !rows.some((e) => e.ref === discard))
@@ -205,6 +225,7 @@ export async function remoteEdits(
         }
         const report = await send(deps, key!, box);
         delivery = report.state;
+        waiting = report.waiting;
         if (delivery === "storage_error") {
           const entries: Row[] = [];
           for (const { ref, permanentId } of report.entries) {
@@ -232,8 +253,10 @@ export async function remoteEdits(
       .map(summary);
     const lines = entries.map(describe);
     if (!lines.length) lines.push("Nothing is waiting to be sent.");
-    if (delivery === "waiting_for_sign_in")
-      lines.unshift("An earlier comment is waiting for another sign-in.");
+    if (waiting)
+      lines.unshift(
+        `Comment ${waiting} is waiting for another sign-in. Run forge remote edits.`,
+      );
     else if (delivery) lines.unshift("Sending: " + delivery);
     else lines.unshift(status, ...(warning ? [warning] : []));
     if (key && rows.length > entries.length)

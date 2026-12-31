@@ -620,12 +620,13 @@ test("send shows Home receipts when local recording fails", async () => {
     expect(result.delivery).toBe("storage_error");
     spy.mockResolvedValue({
       state: "waiting_for_sign_in",
+      waiting: second,
       sent: 0,
       blocked: 0,
       entries: [],
     });
     expect((await edits(root, { send: true })).lines[0]).toBe(
-      "An earlier comment is waiting for another sign-in.",
+      `Comment ${second} is waiting for another sign-in. Run forge remote edits.`,
     );
     expect(result.entries.map((e) => [e.ref, e.permanentId])).toEqual([
       [first, "proj-1"],

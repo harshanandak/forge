@@ -602,7 +602,11 @@ export function createStoredEditClient(
             if (answer.reasonId === "guard.deadline_passed")
               return { kind: "deadline_passed" };
           }
-          if (answer.code === "AUTH_FORBIDDEN") return { kind: "refused" };
+          if (
+            answer.code === "AUTH_FORBIDDEN" ||
+            answer.code === "AUTH_DEVICE_MISMATCH"
+          )
+            return { kind: "refused" };
           if (terminal.has(answer.code))
             options.refusedCredential?.(credential);
           if (answer.code.startsWith("AUTH_")) return { kind: "sign_in_ended" };
@@ -623,6 +627,11 @@ export function createStoredEditClient(
         return { kind: "accepted", result: answer.result };
       } catch (error) {
         if (sent) return { kind: "unknown" };
+        if (
+          error instanceof ForgeFailure &&
+          error.error.code === "AUTH_DEVICE_MISMATCH"
+        )
+          return { kind: "refused" };
         return { kind: ended(error) ? "sign_in_ended" : "not_reached" };
       }
     },

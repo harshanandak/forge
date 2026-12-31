@@ -8,7 +8,7 @@ type Entry = ReturnType<CommandOutbox["list"]>[number];
 type Options = Parameters<typeof createStoredEditClient>[0] & {
   background?: boolean;
   enabled?: () => boolean;
-  saved?: (id: string) => boolean;
+  saved?: (id: string) => boolean | Promise<boolean>;
   box: CommandOutbox;
   validate: (
     op: Entry["op"],
@@ -30,7 +30,13 @@ type State =
   | "cancelled"
   | "limit";
 type Row = { ref: Entry["ref"]; state: Entry["state"]; permanentId?: string };
-type Report = { state: State; sent: number; blocked: number; entries: Row[] };
+type Report = {
+  waiting?: Entry["ref"];
+  state: State;
+  sent: number;
+  blocked: number;
+  entries: Row[];
+};
 const batch = 25;
 const windowMs = 86400000;
 
@@ -73,12 +79,16 @@ export async function drainCommands(options: Options): Promise<Report> {
     ) {
       for (const { ref, state, tokenId } of box.list(key)) {
         if (tokenId !== refused.id || !sendable({ state })) continue;
+        if (signal.aborted) return finish(stop());
+        if (options.background && options.enabled?.() === false)
+          return finish("cancelled");
+        const row = entries.find((entry) => entry.ref === ref);
+        if (!row && entries.length >= batch) return finish("limit");
         box.block(
           ref,
           "Sign-in ended, check before sending again",
           state === "attempting",
         );
-        const row = entries.find((entry) => entry.ref === ref);
         if (row) row.state = "blocked";
         else entries.push({ ref, state: "blocked" });
       }
@@ -129,8 +139,15 @@ export async function drainCommands(options: Options): Promise<Report> {
       }
       if (signal.aborted) return finish(stop());
       if (!current) return finish("sign_in_ended");
-      if (entry.tokenId !== current.id && options.saved?.(entry.tokenId))
-        return finish("waiting_for_sign_in");
+      if (entry.tokenId !== current.id && options.saved) {
+        const waiting = await Promise.race([
+          expired,
+          Promise.resolve(options.saved(entry.tokenId)).catch(() => undefined),
+        ]);
+        if (signal.aborted) return finish(stop());
+        if (waiting === undefined) return finish("unavailable");
+        if (waiting) return { ...finish("waiting_for_sign_in"), waiting: ref };
+      }
       if (entries.length >= batch) return finish("limit");
       if (options.background && options.enabled?.() === false)
         return finish("cancelled");
