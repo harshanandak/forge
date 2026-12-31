@@ -29,6 +29,10 @@ export interface CapturedLaunchOptions extends Omit<LaunchOptions, "pipes"> {
 
 /** Test seams. They are not part of the production option surface; only `launchCapturedWith` takes them. */
 export interface LaunchHooks {
+  readonly observeOutput?: (
+    stream: "stdout" | "stderr",
+    socket: Socket,
+  ) => (restBytes: number) => void;
   /**
    * Runs once every pipe is listening and before the command starts. Tests use it to play another
    * client that reaches the pipes first.
@@ -88,7 +92,11 @@ function listen(server: Server, name: string): Promise<void> {
  * connection is destroyed and the server keeps waiting; the first one that proves itself is the
  * only one kept, and the server then stops listening.
  */
-async function openPipe(nonce: Buffer): Promise<PipeServer> {
+async function openPipe(
+  nonce: Buffer,
+  stream?: "stdout" | "stderr",
+  observe?: LaunchHooks["observeOutput"],
+): Promise<PipeServer> {
   const name = `\\\\.\\pipe\\forge-${process.pid}-${randomBytes(16).toString("hex")}`;
   const server = createServer();
   const clients = new Set<Socket>();
@@ -100,6 +108,7 @@ async function openPipe(nonce: Buffer): Promise<PipeServer> {
         return;
       }
       clients.add(socket);
+      const authenticated = stream && observe?.(stream, socket);
       socket.once("close", () => clients.delete(socket));
       socket.on("error", () => undefined);
       let seen = Buffer.alloc(0);
@@ -119,6 +128,7 @@ async function openPipe(nonce: Buffer): Promise<PipeServer> {
         if (seen.length < nonce.length) return;
         socket.off("data", onData);
         socket.pause();
+        authenticated?.(seen.length - nonce.length);
         server.close();
         for (const other of clients) if (other !== socket) other.destroy();
         resolve({ socket, rest: seen.subarray(nonce.length) });
@@ -172,9 +182,9 @@ export async function launchCapturedWith(
   const pipes: PipeServer[] = [];
   try {
     const nonce = randomBytes(16);
-    const stdout = await openPipe(nonce);
+    const stdout = await openPipe(nonce, "stdout", hooks.observeOutput);
     pipes.push(stdout);
-    const stderr = await openPipe(nonce);
+    const stderr = await openPipe(nonce, "stderr", hooks.observeOutput);
     pipes.push(stderr);
     const stdin =
       options.stdin === undefined && !options.converse
