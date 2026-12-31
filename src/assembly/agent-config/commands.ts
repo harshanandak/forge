@@ -705,6 +705,7 @@ function recoverPendingApply(
   deviceRoot: string,
   journal: NonNullable<ReturnType<typeof readApplyJournal>>,
   force = false,
+  saved?: Record<string, string>,
 ): void {
   const home = homedir();
   const linkedClaudeSkills = detectLinkedClaudeSkills(
@@ -716,6 +717,7 @@ function recoverPendingApply(
     home,
     journal,
     force,
+    ...(saved && { saved }),
     linkedClaudeSkills,
   });
   if (recovered.length > 0)
@@ -1015,8 +1017,9 @@ async function rollback(
       "forge setup rollback",
     );
     signal?.throwIfAborted();
+    const saved: Record<string, string> = {};
     if (selected.status === "pending")
-      recoverPendingApply(deviceRoot, selected, args.force === true);
+      recoverPendingApply(deviceRoot, selected, args.force === true, saved);
     const journal = readApplyJournal(deviceRoot);
     if (!journal || journal.backupId !== selected.backupId)
       refuse("ACCOUNT_INTEGRITY", "Apply journal changed during approval.");
@@ -1025,7 +1028,6 @@ async function rollback(
       home,
       claudeSkillNamesFromPaths(journal.entries.map((entry) => entry.path)),
     );
-    const saved: Record<string, string> = {};
     const refused = restoreApplyJournal({
       saved,
       deviceRoot,

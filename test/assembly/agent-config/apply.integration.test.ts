@@ -2406,19 +2406,20 @@ test("routing rollback refuses before removing the new file", () => {
   expect(readFileSync(own, "utf8")).toBe(policy);
 });
 
-test("routing rollback saves the replaced file under force", () => {
-  using f = fixture();
-  const { old, policy } = movedPolicy(f);
-  f.write(old, otherToolPolicy);
-  const result = rollback(f, true);
-  expect(result.ok).toBe(true);
-  expect(readFileSync(old, "utf8")).toBe(policy);
-  const { saved } = (result as { result: { saved: Record<string, string> } })
-    .result;
-  expect(readFileSync(join(f.deviceRoot, saved[formerPolicy]!), "utf8")).toBe(
-    otherToolPolicy,
-  );
-});
+for (const pending of [false, true])
+  test(`routing rollback saves the replaced file under force with pending=${pending}`, () => {
+    using f = fixture();
+    const { old, policy } = movedPolicy(f, pending);
+    f.write(old, otherToolPolicy);
+    const result = rollback(f, true);
+    expect(result.ok).toBe(true);
+    expect(readFileSync(old, "utf8")).toBe(policy);
+    const { saved } = (result as { result: { saved: Record<string, string> } })
+      .result;
+    expect(readFileSync(join(f.deviceRoot, saved[formerPolicy]!), "utf8")).toBe(
+      otherToolPolicy,
+    );
+  });
 for (const force of [false, true]) {
   test(`routing rollback refuses a former policy link with force=${force}`, () => {
     using f = fixture();

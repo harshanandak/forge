@@ -471,7 +471,8 @@ export function restoreApplyJournal(options: {
     const backup = createApplyBackup(options.deviceRoot, replaced, originals);
     if (options.saved)
       for (const [path, name] of backup.files)
-        options.saved[path] = `agent-config-backups/${backup.backupId}/${name}`;
+        options.saved[path] ??=
+          `agent-config-backups/${backup.backupId}/${name}`;
   }
   for (const [path, bytes] of projected) {
     const current = originals.get(path);
