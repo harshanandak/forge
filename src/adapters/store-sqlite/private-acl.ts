@@ -49,7 +49,9 @@ export async function hardenPrivatePaths(
       const readBack = async (): Promise<string> => {
         const saved = join(scratch, "acl");
         await run("icacls.exe", [path, "/save", saved]);
-        return readFileSync(saved, "utf16le").split(/\r?\n/)[1] ?? "";
+        const acl = readFileSync(saved, "utf16le").split(/\r?\n/)[1];
+        if (!acl) throw failed("access list incomplete");
+        return acl;
       };
       await run("icacls.exe", grant);
       let dacl = await readBack();
@@ -158,6 +160,7 @@ function systemTool(
       env,
       timeoutMs: 30000,
       maxOutputBytes: 4096,
+      capture: { headBytes: 4096, tailBytes: 0 },
     });
     if (result.exitCode !== 0 || result.timedOut || result.truncated)
       throw failed(`${name} ${failureReason(result)}`);
@@ -176,7 +179,14 @@ function failed(
 
 function failureReason(result: ProcessResult): string {
   if (result.timedOut) return "timed out";
+  if (
+    result.outputEvidence &&
+    (!result.outputEvidence.stdout.complete ||
+      !result.outputEvidence.stderr.complete)
+  )
+    return "output did not drain";
   if (result.truncated) return "output exceeded its bound";
+  if (result.exitCode === null) return "did not finish";
   const detail = (result.stderr ?? "")
     .replace(/\s+/g, " ")
     .trim()

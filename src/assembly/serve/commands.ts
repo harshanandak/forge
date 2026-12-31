@@ -521,8 +521,34 @@ export function checkedEntry<T>(file: string, check: () => T): T | undefined {
   }
 }
 
-export function homeDetail(error: unknown, root: string): string {
-  let name = "";
+function aclReason(message: string, code?: string): string | undefined {
+  switch (code) {
+    case "PROCESS_LIMIT_EXCEEDED":
+      return "process limit reached";
+    case "SPAWN_FAILED":
+      return "tool could not start";
+    case "TREE_KILL_FAILED":
+      return "tool cleanup failed";
+    case "CONTAINMENT_UNAVAILABLE":
+      return "tool containment unavailable";
+  }
+  const prefix = "Private ACL application or verification failed (";
+  if (!message.startsWith(prefix)) return;
+  const detail = message.slice(prefix.length);
+  if (detail === "access list incomplete)") return "access list incomplete";
+  if (detail.startsWith("unexpected ACL "))
+    return "access list not as expected";
+  return /^(current user SID not found|SystemRoot is not set|Reparse target refused|(?:whoami|icacls)\.exe (?:timed out|output did not drain|output exceeded its bound|did not finish))\)$/.exec(
+    detail,
+  )?.[1];
+}
+
+export function homeDetail(
+  error: unknown,
+  root: string,
+  step?: string,
+): string {
+  let name = step ? "Home" : "";
   while (error instanceof Error) {
     const { code, path } = error as NodeJS.ErrnoException;
     const file = path && dirname(path) === root ? basename(path) : "";
@@ -535,33 +561,41 @@ export function homeDetail(error: unknown, root: string): string {
     const system = code?.match(/^E[A-Z0-9]+$/)?.[0];
     const reason = api
       ? "Windows " + api[1]
-      : (system ?? tool.exec(error.message)?.[1]);
-    if (reason) return " (" + [name, reason].filter(Boolean).join(" ") + ")";
+      : (system ??
+        tool.exec(error.message)?.[1] ??
+        aclReason(error.message, code));
+    if (reason)
+      return " (" + [step, name, reason].filter(Boolean).join(" ") + ")";
     error = error.cause;
   }
-  return name ? " (" + name + ")" : "";
+  const fallback = step === "apply ACL" ? "tool failed" : undefined;
+  return name
+    ? " (" + [step, name, fallback].filter(Boolean).join(" ") + ")"
+    : "";
 }
 
 function checkServeHomeFiles(
-  dataDir: string,
+  paths: string[],
   native: ReturnType<typeof windowsPrivateFiles>,
   verify: ReturnType<typeof privateFileGuard>,
-  fileEntries?: Map<string, ReturnType<typeof requirePrivateEntry>>,
+  step: (label: string, file?: string) => boolean,
+  allowRepair = false,
 ): { hasToken: boolean; toHarden: string[] } {
   let hasToken = false;
   const toHarden: string[] = [];
-  for (const file of serveHomeFiles(dataDir)) {
+  for (const file of paths) {
+    if (!step("owner", file)) continue;
     const token = serveHomeEntryName(basename(file)) === "admin.token";
     const entry = checkedEntry(file, () =>
       requirePrivateEntry(native, file, false, true),
     );
     if (!entry) continue;
     if (token) hasToken = true;
-    fileEntries?.set(file, entry);
+    if (!step("access", file)) continue;
     try {
       checkedEntry(file, () => verify.file(file));
     } catch (error) {
-      if (!fileEntries || token) throw error;
+      if (!allowRepair || token) throw error;
       toHarden.push(file);
     }
   }
@@ -585,57 +619,140 @@ export function hasServeLock(dataDir: string): boolean {
     return true;
   } catch (error) {
     const reason = homeFailure(accessKind(error));
-    refuse("UNAVAILABLE", reason + homeDetail(error, dataDir));
+    refuse("UNAVAILABLE", reason + homeDetail(error, dataDir, "lock check"));
   }
 }
 
-async function secureServeUpHome(dataDir: string): Promise<void> {
-  try {
-    const native = windowsPrivateFiles();
+class ChangedHomeEntry extends Error {}
+
+export async function secureServeUpHome(
+  dataDir: string,
+  files: () => ReturnType<typeof windowsPrivateFiles> = windowsPrivateFiles,
+): Promise<void> {
+  const fileEntries = new Map<string, ReturnType<typeof requirePrivateEntry>>();
+  const retries = new Map<string, number>();
+  const seen = new Set<string>();
+  class HomeLimit extends Error {}
+  const lateEntryLimit = 128;
+  const temporaryKey = "token temporary";
+  let limit: number | undefined;
+  let label = "initialize";
+  let current = dataDir;
+  const identity = (file: string) => {
+    const before = fileEntries.get(file);
+    const after = inspect(file);
+    if (
+      file !== dataDir &&
+      transientServeEntry(file) &&
+      (!after ||
+        (before && after.ino !== before.ino && departedServeEntry(file)))
+    ) {
+      fileEntries.delete(file);
+      return false;
+    }
+    if (
+      !after ||
+      (before && (after.dev !== before.dev || after.ino !== before.ino))
+    )
+      throw new ChangedHomeEntry();
+    fileEntries.set(file, after);
+    return true;
+  };
+  const step = (next: string, file = dataDir) => {
+    label = next;
+    current = file;
+    return file === dataDir || identity(file);
+  };
+  const keyOf = (file: string) => {
+    const name = serveHomeEntryName(basename(file));
+    return ADMIN_TOKEN_TEMP_FILE.test(name) ? temporaryKey : name;
+  };
+  function list() {
+    step("list");
+    const paths = serveHomeFiles(dataDir);
+    for (const file of paths) {
+      if (seen.has(file)) continue;
+      if (limit !== undefined && seen.size >= limit) {
+        current = file;
+        throw new HomeLimit();
+      }
+      seen.add(file);
+    }
+    limit ??= seen.size + lateEntryLimit;
+    return paths;
+  }
+  async function pass() {
+    step("initialize");
+    const native = files();
+    step("create");
     const created = !pathExists(dataDir);
     if (created) ensurePrivateDirectory(dataDir);
+    step("owner");
+    identity(dataDir);
     requirePrivateEntry(native, dataDir, true, true);
     const verify = privateFileGuard(native, {
       requireOwner: true,
       verifyOnly: true,
     });
-    const fileEntries = new Map<
-      string,
-      ReturnType<typeof requirePrivateEntry>
-    >();
+    const paths = list();
     const { hasToken, toHarden } = checkServeHomeFiles(
-      dataDir,
+      paths,
       native,
       verify,
-      fileEntries,
+      step,
+      true,
     );
+    step("directory access");
+    identity(dataDir);
     if (!created && hasToken) verify.directory(dataDir);
     else privateFileGuard(native, { requireOwner: true }).directory(dataDir);
     if (toHarden.length > 0) {
       const remaining: string[] = [];
       for (const file of toHarden) {
+        if (!step("identity", file)) continue;
         const before = fileEntries.get(file)!;
         const after = checkedEntry(file, () =>
           requirePrivateEntry(native, file, false, true),
         );
         if (!after) continue;
         if (after.dev !== before.dev || after.ino !== before.ino)
-          throw new Error();
+          throw new ChangedHomeEntry();
         remaining.push(file);
       }
       if (remaining.length > 0) {
-        const processPort = createProcessPort({ supervision: ACL_SUPERVISION });
+        step("prepare ACL");
+        const port = createProcessPort({
+          supervision: ACL_SUPERVISION,
+        });
+        const processPort: typeof port = {
+          ...port,
+          run(executable, args, options) {
+            const file = args[0];
+            if (file && remaining.includes(file)) {
+              step("folder identity");
+              identity(dataDir);
+              if (!step("apply ACL", file)) throw new ChangedHomeEntry();
+            }
+            return port.run(executable, args, options);
+          },
+        };
         const env = process.env as Readonly<Record<string, string>>;
         const durable = remaining.filter((file) => !transientServeEntry(file));
-        for (let i = 0; i < durable.length; i += ACL_TARGET_LIMIT)
+        for (let i = 0; i < durable.length; i += ACL_TARGET_LIMIT) {
+          step("apply ACL", durable[i]);
           await hardenPrivatePaths(
             durable.slice(i, i + ACL_TARGET_LIMIT),
             processPort,
             env,
             process.platform,
-            checkedEntry,
+            (path, fail) => {
+              step("apply ACL", path);
+              fail();
+            },
           );
+        }
         for (const file of remaining.filter(transientServeEntry)) {
+          if (!step("apply ACL", file)) continue;
           try {
             await hardenPrivatePaths(
               [file],
@@ -645,16 +762,84 @@ async function secureServeUpHome(dataDir: string): Promise<void> {
               checkedEntry,
             );
           } catch (error) {
-            if (!departedServeEntry(file)) throw error;
+            if (departedServeEntry(file)) continue;
+            throw error;
           }
         }
       }
     }
+    step("verify directory");
     verify.directory(dataDir);
-    checkServeHomeFiles(dataDir, native, verify);
-  } catch (error) {
-    const reason = homeFailure(accessKind(error));
-    refuse("UNAVAILABLE", reason + homeDetail(error, dataDir));
+    const checked = new Set<string>();
+    let temporaryRounds = 0;
+    let rounds = 0;
+    for (;;) {
+      const pending = list().filter((file) => !checked.has(file));
+      if (!pending.length) break;
+      const temporary = pending.find((file) => keyOf(file) === temporaryKey);
+      if (
+        ++rounds > lateEntryLimit + 1 ||
+        (temporary && ++temporaryRounds > 3)
+      ) {
+        current = temporary ?? pending[0]!;
+        throw new HomeLimit();
+      }
+      checkServeHomeFiles(pending, native, verify, step);
+      for (const file of pending) if (fileEntries.has(file)) checked.add(file);
+    }
+    for (const file of fileEntries.keys()) step("final identity", file);
+    step("folder identity");
+    identity(dataDir);
+  }
+  for (;;) {
+    try {
+      return await pass();
+    } catch (cause) {
+      if (cause instanceof HomeLimit)
+        refuse(
+          "UNAVAILABLE",
+          "The Home folder keeps changing. Run the command again." +
+            homeDetail(Object.assign(cause, { path: current }), dataDir, label),
+        );
+      let error = cause;
+      if (fileEntries.has(dataDir)) {
+        try {
+          identity(dataDir);
+        } catch (failure) {
+          step("folder identity");
+          error = failure;
+        }
+      }
+      if (current !== dataDir && !(error instanceof ChangedHomeEntry)) {
+        try {
+          if (!identity(current)) error = new ChangedHomeEntry();
+        } catch (failure) {
+          error = failure;
+        }
+      }
+      const key = keyOf(current);
+      const count = retries.get(key) ?? 0;
+      if (
+        error instanceof ChangedHomeEntry &&
+        current !== dataDir &&
+        transientServeEntry(current) &&
+        count < 2
+      ) {
+        fileEntries.delete(current);
+        retries.set(key, count + 1);
+        continue;
+      }
+      const failure = Object.assign(new Error("", { cause: error }), {
+        path: current,
+      });
+      refuse(
+        "UNAVAILABLE",
+        (error instanceof ChangedHomeEntry
+          ? "The Home folder or file changed during the check. Run the command again."
+          : homeFailure(accessKind(error))) +
+          homeDetail(failure, dataDir, label),
+      );
+    }
   }
 }
 

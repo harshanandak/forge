@@ -29,6 +29,7 @@ import {
 } from "../../src/assembly/serve/backup.ts";
 import {
   foreground,
+  secureServeUpHome,
   openDatabaseAt,
 } from "../../src/assembly/serve/commands.ts";
 import manifest from "../../src/blocks/serve/forge.block.json" with { type: "json" };
@@ -1615,4 +1616,44 @@ test.skipIf(process.platform !== "win32")(
       );
     }
   }),
+);
+
+test.skipIf(process.platform !== "win32")(
+  "real repair refuses a foreign replacement before granting access",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "home-"));
+    const file = join(root, "index.sqlite-wal");
+    const native = windowsPrivateFiles();
+    let replaced = false;
+    try {
+      writeFileSync(file, "");
+      let before = "";
+      const open = secureServeUpHome(root, () => ({
+        ...native,
+        owner(path) {
+          return replaced && path === file ? "other" : native.owner(path);
+        },
+        read(path) {
+          if (path === file && !replaced) {
+            queueMicrotask(() => {
+              if (!replaced) {
+                renameSync(file, join(root, "old"));
+                writeFileSync(file, "");
+                before = native.read(file);
+                replaced = true;
+              }
+            });
+            return "D:";
+          }
+          return native.read(path);
+        },
+      }));
+      await expect(open).rejects.toThrow("index.sqlite-wal");
+      expect(replaced).toBeTrue();
+      expect(native.read(file)).toBe(before);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  5000,
 );
