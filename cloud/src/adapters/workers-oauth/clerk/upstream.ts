@@ -28,7 +28,7 @@ export type ClerkResult = IdentityResult & {
   readonly verifiedAudience?: string;
 };
 export interface ClerkUpstream {
-  begin(state: string, verifier?: string): Promise<string>;
+  begin(state: string, verifier?: string, fresh?: boolean): Promise<string>;
   verify(
     request: Request,
     now: number,
@@ -68,7 +68,7 @@ export function createClerkUpstream(
     // Invalid settings remain unavailable without echoing their contents.
   }
   return {
-    async begin(state, verifier) {
+    async begin(state, verifier, fresh) {
       if (!configured || !verifier || !/^[\w-]{43}$/.test(verifier))
         throw new Error("Clerk unavailable");
       const challenge = Buffer.from(
@@ -88,6 +88,10 @@ export function createClerkUpstream(
         code_challenge_method: "S256",
       }))
         url.searchParams.set(name, value);
+      if (fresh) {
+        url.searchParams.set("max_age", "0");
+        url.searchParams.set("prompt", "login");
+      }
       return Promise.resolve(url.href);
     },
     async verify(request, now, verifier) {

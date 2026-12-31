@@ -77,6 +77,21 @@ test("begin requests the Clerk profile and email scopes", async () => {
   );
   const verifier = "x".repeat(43);
   const url = new URL(await upstream.begin("state", verifier));
+  expect([...url.searchParams.keys()]).toEqual([
+    "state",
+    "response_type",
+    "client_id",
+    "redirect_uri",
+    "scope",
+    "code_challenge",
+    "code_challenge_method",
+  ]);
+  const fresh = new URL(await upstream.begin("state", verifier, true));
+  expect([...fresh.searchParams]).toEqual([
+    ...url.searchParams,
+    ["max_age", "0"],
+    ["prompt", "login"],
+  ]);
   expect(url.origin + url.pathname).toBe(`${issuer}authorize`);
   expect(url.searchParams.get("response_type")).toBe("code");
   expect(url.searchParams.get("client_id")).toBe("forge-client");
@@ -147,3 +162,9 @@ for (const [name, patch, forged, reason] of [
     expect(JSON.stringify(result)).not.toContain(f.proof);
   }, 5_000);
 }
+
+test("a signed token without auth_time is refused", async () => {
+  expect((await (await fixture({ auth_time: undefined })).verify()).ok).toBe(
+    false,
+  );
+}, 5000);
