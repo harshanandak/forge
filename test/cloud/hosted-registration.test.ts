@@ -1,3 +1,6 @@
+import type { SqlDatabase } from "../../src/ports/store.ts";
+import type { V3Image } from "../../cloud/src/v3-store.ts";
+import { inventoryPageV3 } from "../../cloud/src/v3-inventory.ts";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
@@ -9,7 +12,7 @@ import {
   LIST_PROJECTS_TOOL,
   withProjectParameter,
 } from "../../cloud/src/mcp-project.ts";
-import { parseCommand } from "../../cloud/src/issue-commands.ts";
+import { failed, parseCommand } from "../../cloud/src/issue-commands.ts";
 import { pinnedTools } from "../../cloud/src/mcp-pinned-tools.ts";
 import { mcpRpc } from "../../cloud/src/mcp-rpc.ts";
 
@@ -888,11 +891,26 @@ test("stored refusals expose only reason ids known to work", () => {
     reasons.map((reasonId, i) => (i < 12 ? { ...error, reasonId } : error)),
   );
   using _work = withoutWork();
-  for (const [i, id] of reasons.entries())
+  for (const [i, id] of reasons.entries()) {
     expect(fromFailure(new ForgeFailure(error, id)).body).toEqual({
       ok: false,
       error: expected[i],
     });
+    expect(failed(error, id)).toMatchObject({ error: expected[i] });
+    if (i >= 12) expect(failed(error, id)).not.toHaveProperty("error.reasonId");
+  }
+}, 5000);
+
+test("listing issues without a tracker names the missing tracker", () => {
+  using _work = withoutWork();
+  expect(() =>
+    inventoryPageV3(
+      {} as SqlDatabase,
+      {} as V3Image,
+      "forge",
+      new URLSearchParams(),
+    ),
+  ).toThrow("The issue tracker is unavailable on this server.");
 }, 5000);
 
 import config from "../../src/blocks/work/schemas/config.json" with { type: "json" };
