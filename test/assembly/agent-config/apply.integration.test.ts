@@ -1,3 +1,9 @@
+import { writeApplyJournal } from "../../../src/assembly/agent-config/trust-store.ts";
+import {
+  createApplyBackup,
+  restoreApplyJournal,
+} from "../../../src/assembly/agent-config/rollback.ts";
+import { digestBytes } from "../../../src/core/config/pointer.ts";
 import { grantCommand } from "../../../src/assembly/grant-command.ts";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { promisify } from "node:util";
@@ -1410,7 +1416,7 @@ async function appliedRoute(f: ReturnType<typeof fixture>) {
   return { policy, apply, routeExit };
 }
 
-function rollback(f: ReturnType<typeof fixture>) {
+function rollback(f: ReturnType<typeof fixture>, force = false) {
   const { stdout } = Bun.spawnSync(
     [
       Bun.which("node")!,
@@ -1419,7 +1425,7 @@ function rollback(f: ReturnType<typeof fixture>) {
         root: f.root,
         deviceRoot: f.deviceRoot,
         op: "setup.rollback",
-        input: {},
+        input: { force },
         schema: "src/blocks/agent-config/schemas/rollback-input.json",
       }),
     ],
@@ -2354,3 +2360,117 @@ test("routing refuses an installed policy through a directory link within home",
   linkDir(folder + "-moved", folder);
   await expect(recordingBlock(f).read()).rejects.toThrow("INPUT_CONFLICT");
 }, 60000);
+
+function movedPolicy(f: ReturnType<typeof fixture>, pending = false) {
+  const policy = "original policy";
+  const digest = digestBytes(new TextEncoder().encode(policy));
+  const old = join(f.home, formerPolicy);
+  const own = join(f.home, ownPolicy);
+  const { backupId } = createApplyBackup(
+    f.deviceRoot,
+    [{ path: formerPolicy }],
+    new Map([[formerPolicy, new TextEncoder().encode(policy)]]),
+  );
+  f.write(own, policy);
+  writeApplyJournal(f.deviceRoot, {
+    schemaVersion: "forge.agent-config-journal/1",
+    status: pending ? "pending" : "committed",
+    profile: "demo",
+    revision: 1,
+    bundleDigest: digest,
+    backupId,
+    startedAt: "2026-01-01T00:00:00Z",
+    entries: [
+      { path: ownPolicy, kind: "standalone", expectedAfterSha256: digest },
+      {
+        path: formerPolicy,
+        kind: "standalone",
+        action: "delete",
+        beforeSha256: digest,
+        expectedAfterSha256: digest,
+        backupFile: "file-0",
+      },
+    ],
+  });
+  return { policy, old, own };
+}
+
+test("routing rollback refuses before removing the new file", () => {
+  using f = fixture();
+  const { old, own, policy } = movedPolicy(f);
+  f.write(old, otherToolPolicy);
+  const result = rollback(f);
+  expect(result.ok).toBe(false);
+  expect(JSON.stringify(result)).toContain(formerPolicy);
+  expect(readFileSync(old, "utf8")).toBe(otherToolPolicy);
+  expect(readFileSync(own, "utf8")).toBe(policy);
+});
+
+test("routing rollback saves the replaced file under force", () => {
+  using f = fixture();
+  const { old, policy } = movedPolicy(f);
+  f.write(old, otherToolPolicy);
+  const result = rollback(f, true);
+  expect(result.ok).toBe(true);
+  expect(readFileSync(old, "utf8")).toBe(policy);
+  const { saved } = (result as { result: { saved: Record<string, string> } })
+    .result;
+  expect(readFileSync(join(f.deviceRoot, saved[formerPolicy]!), "utf8")).toBe(
+    otherToolPolicy,
+  );
+});
+for (const force of [false, true]) {
+  test(`routing rollback refuses a former policy link with force=${force}`, () => {
+    using f = fixture();
+    const { old, own, policy } = movedPolicy(f);
+    const target = join(f.home, "other");
+    f.write(target, otherToolPolicy);
+    if (process.platform === "win32") linkDir(f.home, old);
+    else symlinkSync(target, old, "file");
+    const result = rollback(f, force);
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).toContain(formerPolicy);
+    expect(readlinkSync(old)).toBeTruthy();
+    expect(readFileSync(target, "utf8")).toBe(otherToolPolicy);
+    expect(readFileSync(own, "utf8")).toBe(policy);
+  });
+}
+
+for (const deleted of [false, true]) {
+  test(`routing rollback recovers a pending move with former path deleted=${deleted}`, () => {
+    using f = fixture();
+    const { old, own, policy } = movedPolicy(f, true);
+    if (!deleted) f.write(old, policy);
+    expect(rollback(f).ok).toBe(true);
+    expect(readFileSync(old, "utf8")).toBe(policy);
+    expect(existsSync(own)).toBe(false);
+  });
+}
+
+test("routing rollback keeps live files when the force backup cannot be created", () => {
+  using f = fixture();
+  const path = join(f.home, ownPolicy);
+  f.write(path, otherToolPolicy);
+  f.write(join(f.deviceRoot, "agent-config-backups"), "blocked");
+  const digest = digestBytes(new TextEncoder().encode("original"));
+  expect(() =>
+    restoreApplyJournal({
+      home: f.home,
+      deviceRoot: f.deviceRoot,
+      force: true,
+      journal: {
+        schemaVersion: "forge.agent-config-journal/1",
+        status: "committed",
+        profile: "demo",
+        revision: 1,
+        bundleDigest: digest,
+        backupId: randomUUID(),
+        startedAt: "2026-01-01T00:00:00Z",
+        entries: [
+          { path: ownPolicy, kind: "standalone", expectedAfterSha256: digest },
+        ],
+      },
+    }),
+  ).toThrow();
+  expect(readFileSync(path, "utf8")).toBe(otherToolPolicy);
+});

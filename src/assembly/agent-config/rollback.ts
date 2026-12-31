@@ -35,7 +35,7 @@ function backupDirectory(deviceRoot: string, id: string): string {
 
 export function createApplyBackup(
   deviceRoot: string,
-  writes: readonly PlannedWrite[],
+  writes: readonly Pick<PlannedWrite, "path">[],
   existing: ReadonlyMap<string, Uint8Array | "unreadable">,
 ): { backupId: string; files: ReadonlyMap<string, string> } {
   const backupId = randomUUID();
@@ -96,8 +96,7 @@ function keyStates(
 
 interface RestoreContext {
   readonly deviceRoot: string;
-  readonly home: string;
-  readonly projected?: Map<string, Uint8Array | undefined>;
+  readonly projected: Map<string, Uint8Array | undefined>;
   readonly homeFiles: ReturnType<typeof nodeConfigFiles>;
   readonly backupId: string;
   readonly force: boolean;
@@ -117,21 +116,6 @@ function backupText(context: RestoreContext, entry: JournalEntry): string {
   if (text === undefined)
     return integrity("Agent-config backup file is not valid UTF-8.");
   return text;
-}
-
-function writeRestored(
-  context: RestoreContext,
-  entry: JournalEntry,
-  bytes: Uint8Array,
-  current: Uint8Array | undefined,
-): void {
-  if (context.projected) {
-    context.projected.set(entry.path, bytes);
-    return;
-  }
-  writeDurableIfExpected(context.home, entry.path, bytes, current, {
-    strict: true,
-  });
 }
 
 function isPiTools(entry: JournalEntry): boolean {
@@ -223,7 +207,7 @@ function planKeyRestore(
   entry: JournalEntry,
   keys: readonly (readonly string[])[],
   current: Uint8Array | undefined,
-): (() => void) | undefined {
+): void {
   const created = entry.backupFile === undefined;
   if (current === undefined && created && !isPiTools(entry)) return;
   if (current === undefined && !created && !context.force)
@@ -269,8 +253,7 @@ function planKeyRestore(
       ? requireAgentConfig().writeNestedKey(next, state.key, state.value)
       : requireAgentConfig().deleteNestedKey(next, state.key);
   if (created && Object.keys(next).length === 0) {
-    if (current !== undefined)
-      return () => context.homeFiles.remove(entry.path, current);
+    if (current !== undefined) context.homeFiles.remove(entry.path, current);
     return;
   }
   const bytes = new TextEncoder().encode(
@@ -278,7 +261,7 @@ function planKeyRestore(
       ? yamlConfigCodec.encode(next)
       : `${JSON.stringify(next, null, 2)}\n`,
   );
-  return () => writeRestored(context, entry, bytes, current);
+  context.projected.set(entry.path, bytes);
 }
 
 const digestBlock = (block: string | undefined): string =>
@@ -342,7 +325,7 @@ function restoreBlockEntry(
     if (current !== undefined) context.homeFiles.remove(entry.path, current);
     return;
   }
-  writeRestored(context, entry, new TextEncoder().encode(next), current);
+  context.projected.set(entry.path, new TextEncoder().encode(next));
 }
 
 function restoreStandaloneEntry(
@@ -354,7 +337,7 @@ function restoreStandaloneEntry(
   if (entry.action === "delete") {
     if (digest === entry.beforeSha256) return;
     if (current !== undefined && !context.force) return conflict(entry.path);
-    writeRestored(context, entry, backupBytes(context, entry), current);
+    context.projected.set(entry.path, backupBytes(context, entry));
     return;
   }
   const created = entry.backupFile === undefined;
@@ -366,7 +349,7 @@ function restoreStandaloneEntry(
     if (current !== undefined) context.homeFiles.remove(entry.path, current);
     return;
   }
-  writeRestored(context, entry, backupBytes(context, entry), current);
+  context.projected.set(entry.path, backupBytes(context, entry));
 }
 
 export function deleteApplyBackup(deviceRoot: string, backupId: string): void {
@@ -410,37 +393,33 @@ export function restoreApplyJournal(options: {
   readonly home: string;
   readonly journal: ApplyJournalRecord;
   readonly force?: boolean;
+  readonly saved?: Record<string, string>;
   readonly linkedClaudeSkills?: LinkedClaudeSkills;
 }): string[] {
   const backupId = options.journal.backupId;
   if (backupId === undefined)
     refuse("INPUT_CONFLICT", "Journal predates backups and cannot roll back.");
   const files = nodeConfigFiles(options.home, { strict: true });
-  const projected = options.projected;
+  const projected = new Map(options.projected);
+  const originals = new Map<string, Uint8Array>();
   const context: RestoreContext = {
-    ...(projected ? { projected } : {}),
+    projected,
     deviceRoot: options.deviceRoot,
-    home: options.home,
-    homeFiles: projected
-      ? {
-          ...files,
-          read: (path, limit) =>
-            projected.has(path) ? projected.get(path) : files.read(path, limit),
-          remove: (path) => {
-            projected.set(path, undefined);
-          },
-        }
-      : files,
+    homeFiles: {
+      ...files,
+      read: (path, limit) =>
+        projected.has(path) ? projected.get(path) : files.read(path, limit),
+      remove: (path) => {
+        projected.set(path, undefined);
+      },
+    },
     backupId,
     force: options.force === true,
     journal: options.journal,
   };
   const refused: string[] = [];
-  const deferred: Array<() => void> = [];
   const linked: JournalEntry[] = [];
-  const entries = [...options.journal.entries].sort(
-    (a, b) => Number(isPiTools(b)) - Number(isPiTools(a)),
-  );
+  const entries = options.journal.entries;
   for (const entry of entries) {
     if (
       requireAgentConfig().isLinkedClaudeSkillPath(
@@ -456,22 +435,16 @@ export function restoreApplyJournal(options: {
     let current: Uint8Array | undefined;
     try {
       current = context.homeFiles.read(entry.path, 1_048_576);
+      if (current !== undefined && !projected.has(entry.path))
+        originals.set(entry.path, current);
     } catch {
-      if (isPiTools(entry)) return [entry.path];
       refused.push(entry.path);
       continue;
     }
     try {
-      if (entry.keysPatched !== undefined) {
-        const restore = planKeyRestore(
-          context,
-          entry,
-          entry.keysPatched,
-          current,
-        );
-        if (restore && isPiTools(entry)) deferred.push(restore);
-        else restore?.();
-      } else if (entry.kind === "block")
+      if (entry.keysPatched !== undefined)
+        planKeyRestore(context, entry, entry.keysPatched, current);
+      else if (entry.kind === "block")
         restoreBlockEntry(context, entry, current);
       else restoreStandaloneEntry(context, entry, current);
     } catch (error) {
@@ -479,7 +452,6 @@ export function restoreApplyJournal(options: {
         error instanceof ForgeFailure &&
         error.error.code === "INPUT_CONFLICT"
       ) {
-        if (isPiTools(entry)) return [entry.path];
         refused.push(entry.path);
       } else throw error;
     }
@@ -487,6 +459,28 @@ export function restoreApplyJournal(options: {
   if (!context.force)
     for (const entry of linked)
       if (!sharedSkillRestored(context, entry)) refused.push(entry.path);
-  if (!refused.length) for (const restore of deferred) restore();
+  if (refused.length) return refused;
+  if (options.projected) {
+    for (const [path, bytes] of projected) options.projected.set(path, bytes);
+    return refused;
+  }
+  const replaced = entries.filter(
+    ({ path }) => projected.has(path) && originals.has(path),
+  );
+  if (context.force && replaced.length) {
+    const backup = createApplyBackup(options.deviceRoot, replaced, originals);
+    if (options.saved)
+      for (const [path, name] of backup.files)
+        options.saved[path] = `agent-config-backups/${backup.backupId}/${name}`;
+  }
+  for (const [path, bytes] of projected) {
+    const current = originals.get(path);
+    if (bytes === undefined) {
+      if (current !== undefined) files.remove(path, current);
+    } else
+      writeDurableIfExpected(options.home, path, bytes, current, {
+        strict: true,
+      });
+  }
   return refused;
 }

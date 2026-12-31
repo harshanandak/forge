@@ -1025,7 +1025,9 @@ async function rollback(
       home,
       claudeSkillNamesFromPaths(journal.entries.map((entry) => entry.path)),
     );
+    const saved: Record<string, string> = {};
     const refused = restoreApplyJournal({
+      saved,
       deviceRoot,
       home,
       journal,
@@ -1037,7 +1039,11 @@ async function rollback(
         observed: { backupId: journal.backupId, refused },
       });
     restorePreviousAppliedState(deviceRoot, journal);
-    return { kind: "agent-config.rolled-back", backupId: journal.backupId };
+    return {
+      kind: "agent-config.rolled-back",
+      backupId: journal.backupId,
+      ...(Object.keys(saved).length ? { saved } : {}),
+    };
   });
 }
 
