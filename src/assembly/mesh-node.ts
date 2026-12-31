@@ -199,12 +199,15 @@ export async function listenMesh(
       draining.delete(done);
     });
     draining.add(done);
+    recordBindings(ip);
+    server.close();
+  }
+  function recordBindings(ip: string) {
     try {
       deps.bindings?.([...servers.keys()], port);
     } catch {
       report("Could not update listener status for", ip);
     }
-    server.close();
   }
   async function close() {
     if (ended.signal.aborted) return closed.promise;
@@ -231,7 +234,7 @@ export async function listenMesh(
     if (!address || typeof address === "string")
       throw new Error("Mesh listener has no port");
     port = address.port;
-    deps.bindings?.([...servers.keys()], port);
+    recordBindings(ip);
     if (ended.signal.aborted) drop(ip);
     ended.signal.throwIfAborted();
     signal.throwIfAborted();
