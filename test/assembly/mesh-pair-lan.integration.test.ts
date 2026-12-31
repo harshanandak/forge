@@ -12,7 +12,19 @@ import { join } from "node:path";
 import { privateLanIPv4 } from "../../src/assembly/mesh-lan.ts";
 import { readMeshNodeConfig } from "../../src/assembly/mesh-config.ts";
 
-test("LAN pairing requires yes before a claim and saves reciprocal private routes", async () => {
+test(
+  "LAN pairing requires yes before a claim and saves reciprocal private routes",
+  () => exercise(),
+  50000,
+);
+for (const name of ["fresh", "named"]) {
+  test(
+    `lost acceptance repairs one peer for a ${name} joiner`,
+    () => exercise(name),
+    50000,
+  );
+}
+async function exercise(name?: string) {
   const ip = Object.values(networkInterfaces())
     .flat()
     .find((e) => e && !e.internal && privateLanIPv4(e.address))?.address;
@@ -20,7 +32,7 @@ test("LAN pairing requires yes before a claim and saves reciprocal private route
   const service = await pickFreePort();
   const dir = mkdtempSync(join(tmpdir(), "forge-pair-"));
   const stop = new AbortController();
-  function side(name: string, port?: number) {
+  function side(name: string, port?: number, drop = false) {
     const root = join(dir, name);
     const child = spawn(
       "node",
@@ -29,6 +41,18 @@ test("LAN pairing requires yes before a claim and saves reciprocal private route
         "-e",
         `
  import {pair} from "./src/assembly/mesh-pair.ts";
+ import { TLSSocket } from "node:tls";
+ if (${drop}) {
+   const write = TLSSocket.prototype.write;
+   TLSSocket.prototype.write = function(chunk, ...rest) {
+     if (Buffer.isBuffer(chunk) && chunk.subarray(4).toString().startsWith('{"status":"done"')) {
+       rest.at(-1)();
+       this.once("end", () => this.destroy());
+       return true;
+     }
+     return write.call(this, chunk, ...rest);
+   };
+ }
  process.stdin.setRawMode=()=>process.stdin;
  await pair(process.argv[1],process.argv[2]==="pc",process.argv[2]==="pc"?Number(process.argv[4]):Number(process.argv[5])||undefined,AbortSignal.timeout(40000),process.argv[2]==="pc"?"lan":undefined,process.argv[3]);
  `,
@@ -64,12 +88,6 @@ test("LAN pairing requires yes before a claim and saves reciprocal private route
     };
   }
   try {
-    const interrupted = side("pc");
-    await interrupted.wait(/forge-join\/3\./);
-    interrupted.send("\x03");
-    expect(await interrupted.done).not.toBe(0);
-    const pc = side("pc");
-    const line = await pc.wait(/forge-join\/3\.[\w-]+(?=\r?\n)/);
     const pristine = (root: string) => {
       expect(readMeshNodeConfig(root)).toMatchObject({
         role: "off",
@@ -78,6 +96,60 @@ test("LAN pairing requires yes before a claim and saves reciprocal private route
       expect(readMeshNodeConfig(root).nodeId).toBeUndefined();
       expect(meshIdentity(root).read()).toBeUndefined();
     };
+    async function attempt(name: string, drop = false) {
+      const server = side("pc", undefined, drop);
+      const invite = await server.wait(/forge-join\/3\.[\w-]+(?=\r?\n)/);
+      const client = side(name, await pickFreePort());
+      await client.wait(/Paste the invite line/);
+      client.send(invite);
+      await client.wait(/\[y\/N\]/);
+      client.send("yes");
+      const digits = (await client.wait(/inviting device: [A-Z2-9]{8}/)).slice(
+        -8,
+      );
+      await server.wait(/Type the code/);
+      server.send(digits);
+      expect(await server.done).toBe(0);
+      if (drop) client.send("\x03");
+      expect((await client.done) === 0).toBe(!drop);
+      return client.root;
+    }
+    if (name) {
+      const pc = { root: join(dir, "pc") };
+      if (name === "named")
+        writeMeshNodeConfig(join(dir, name), {
+          v: 1,
+          nodeId: name,
+          role: "off",
+        });
+      const root = await attempt(name, true);
+      const [peer] = readMeshNodeConfig(pc.root).peers;
+      expect(peer).toBeDefined();
+      if (name === "named") expect(peer!.nodeId).toBe(name);
+      expect(readMeshNodeConfig(root)).toMatchObject({
+        nodeId: peer!.nodeId,
+        role: "off",
+        enabled: false,
+        peers: [],
+        transports: { lan: { enabled: false } },
+      });
+      expect(meshIdentity(root).read()?.publicKeyPem().trim()).toBe(
+        peer!.publicKeyPem.trim(),
+      );
+      await attempt(name);
+      const peers = readMeshNodeConfig(pc.root).peers;
+      expect(peers).toHaveLength(1);
+      expect(peers[0]?.nodeId).toBe(peer!.nodeId);
+      expect(peers[0]?.publicKeyPem).toBe(peer!.publicKeyPem);
+      expect(readMeshNodeConfig(root).peers).toHaveLength(1);
+      return;
+    }
+    const interrupted = side("pc");
+    await interrupted.wait(/forge-join\/3\./);
+    interrupted.send("\x03");
+    expect(await interrupted.done).not.toBe(0);
+    const pc = side("pc");
+    const line = await pc.wait(/forge-join\/3\.[\w-]+(?=\r?\n)/);
     pristine(interrupted.root);
     const busy = side("busy", service);
     await busy.wait(/Paste the invite line/);
@@ -142,4 +214,4 @@ test("LAN pairing requires yes before a claim and saves reciprocal private route
     stop.abort();
     rmSync(dir, { recursive: true, force: true });
   }
-}, 50000);
+}

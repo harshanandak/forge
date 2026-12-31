@@ -311,7 +311,7 @@ export async function pair(
     }
     const local = lan ? selectLanAddress(address) : host;
     const keys = meshIdentity(root);
-    const saved = keys.read();
+    let saved = keys.read();
     const key = saved ?? new MeshKey(generateKeyPairSync("ed25519").privateKey);
     const own: JoinPeer = {
       nodeId,
@@ -319,13 +319,14 @@ export async function pair(
       publicKeyPem: key.publicKeyPem(),
     };
     const files = pairingFiles(root);
-    function lookup(peer: JoinPeer, cfg = mesh.readMeshNodeConfig(root)) {
+    function lookup(peer?: JoinPeer, cfg = mesh.readMeshNodeConfig(root)) {
       if (
         cfg.nodeId !== initial.nodeId ||
         cfg.role !== initial.role ||
         keys.read()?.publicKeyPem() !== saved?.publicKeyPem()
       )
         refuse("INPUT_CONFLICT", "Check your device identity before pairing.");
+      if (!peer) return;
       const sharing =
         cfg.files ||
         cfg.settings !== undefined ||
@@ -355,6 +356,22 @@ export async function pair(
         }
       },
     };
+    const saveIdentity = (code = "") =>
+      withMeshLock(root, () => {
+        signal.throwIfAborted();
+        const cfg = mesh.readMeshNodeConfig(root);
+        lookup(undefined, cfg);
+        const fmt = { format: "pem", type: "pkcs8" } as const;
+        if (!saved)
+          files.write("node-key.pem", String(key.privateKey.export(fmt)));
+        if (!cfg.nodeId) mesh.writeMeshNodeConfig(root, { ...cfg, nodeId });
+        initial.nodeId = nodeId;
+        saved = key;
+        return code;
+      }).catch((error: unknown) => {
+        lookupError = error;
+        throw error;
+      });
     async function saveTrust({ peer, repair, grant }: InviteResult) {
       if (!inviting) say("Accepted by " + describePeer(peer, grant.role));
       let keptOff: { label: string; setting: string }[] = [];
@@ -371,11 +388,6 @@ export async function pair(
           refuse("INPUT_CONFLICT", "Trust changed during pairing.");
         if (lan && device.own.lan)
           files.write("listener-port", String(device.own.lan.port));
-        if (!saved)
-          files.write(
-            "node-key.pem",
-            key.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
-          );
         cfg.nodeId = own.nodeId;
         cfg.role = own.role;
         if (known) {
@@ -461,7 +473,9 @@ export async function pair(
         destination = peer.lan?.host + ":" + peer.lan?.port;
       }
     } else if (!inviting) device.own.lan = { host, port: await pickFreePort() };
-    if (inviting) await invite(root, device, ask, saveTrust);
+    if (!inviting) await saveIdentity();
+    const askCode: Ask = (prompt) => ask(prompt).then(saveIdentity);
+    if (inviting) await invite(root, device, askCode, saveTrust);
     else
       await saveTrust(
         await join({
