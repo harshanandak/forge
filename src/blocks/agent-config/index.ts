@@ -147,6 +147,7 @@ export function compileBundle(
   if (decoded === undefined) return { ok: false, problems };
   const manifest = decoded as AgentConfigManifest;
   const { profile } = manifest;
+  if (profile.deniedProviders && !profile.routingScope) requireRouting();
   if (profile.routingScope && profile.deniedProviders)
     problems.push(
       ...requireRouting().deniedPlacements(

@@ -4657,8 +4657,9 @@ async function assemble(
               ),
           );
         if (
-          target?.blockId === "forge/agent" &&
-          target.declaredOp === "route.get"
+          request.op === "route.get" ||
+          (target?.blockId === "forge/agent" &&
+            target.declaredOp === "route.get")
         )
           requireRouting();
         if (target?.blockId === "forge/memory")

@@ -318,20 +318,103 @@ test("missing agent config refuses routing and preserves secret detection", () =
   ]);
 }, 15_000);
 
-test("setup can load its bundle compiler without routing", () => {
+const compileSettings = `
+    import assert from "node:assert/strict";
+    import { requireBundle } from "./src/registration.ts";
+    import { yamlConfigCodec } from "./src/adapters/config-yaml/index.ts";
+    const { compileBundle } = requireBundle();
+    const encode = value => new TextEncoder().encode(JSON.stringify(value));
+    function compile(settings) {
+      const profile = {name:"test", dataRule:"discount", harnesses:["codex"], ...settings};
+      const files = new Map([["agent-config.yaml", encode({schemaVersion:"forge.agent-config/1", profile})]]);
+      if (settings.routing) files.set(settings.routing, encode({
+        schemaVersion:"forge.routing-policy/2",
+        roles:{build:{provider:"opencode", model:"opencode/fast"}},
+        providers:{default:"claude", disabled:["pi"]}
+      }));
+      return compileBundle(files, yamlConfigCodec);
+    }
+    const deniedProviders = ["pi"];
+    const routingScope = {user:"owner", zoneOrOrg:"personal", project:"demo", placements:{}};
+    const cases = [{deniedProviders}, {routingScope, deniedProviders}, {routing:"routing/policy.json"}];
+    assert.equal(compile({}).ok, true);
+`;
+
+test("without routing only plain settings compile", () => {
   withoutBlock("routing", [
     "--input-type=module",
     "-e",
-    `
-    import assert from "node:assert/strict";
-    import { requireBundle } from "./src/registration.ts";
-    const { compileBundle } = requireBundle();
-    import { yamlConfigCodec } from "./src/adapters/config-yaml/index.ts";
-    const manifest = {schemaVersion:"forge.agent-config/1", profile:{name:"test", dataRule:"discount", harnesses:["codex"]}};
-    const files = new Map([["agent-config.yaml", new TextEncoder().encode(JSON.stringify(manifest))]]);
-    assert.equal(compileBundle(files, yamlConfigCodec).ok, true);
+    compileSettings +
+      `
+    for (const settings of cases)
+      assert.throws(() => compile(settings), error => error.error.code === "UNAVAILABLE" && error.error.message.includes("forge/routing"));
     `,
   ]);
+}, 15_000);
+
+test("routing accepts plain settings, provider limits, scoped limits and a policy", () => {
+  execFileSync(
+    "node",
+    [
+      "--input-type=module",
+      "-e",
+      compileSettings +
+        `
+    for (const settings of cases) assert.equal(compile(settings).ok, true);
+  `,
+    ],
+    { timeout: 10_000 },
+  );
+}, 15_000);
+
+test("without routing an admitted external route.get cannot start", () => {
+  inFolder((root) => {
+    withoutBlock("routing", [
+      "--input-type=module",
+      "-e",
+      `
+      import assert from "node:assert/strict";
+      import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+      import { join } from "node:path";
+      import { createAssembly, localContext } from "./src/assembly/index.ts";
+      import { relay } from "./test/fixtures/owner-approval.ts";
+      const root = ${JSON.stringify(root)};
+      const marker = join(root, "started");
+      const block = join(root, "route");
+      cpSync("examples/hello-block", block, {recursive:true});
+      for (const file of ["forge.block.json", "docs.json"]) {
+        const path = join(block, file);
+        writeFileSync(path, readFileSync(path,"utf8").replaceAll("hello.say","route.get").replace("example.org/hello","example.org/route"));
+      }
+      import { nodeRunIsolation } from "./src/adapters/node-runtime/isolation.ts";
+      const { handle } = await nodeRunIsolation.open();
+      const run = handle.value.run.bind(handle.value);
+      handle.value.run = options => run({...options, args:{...options.args, mark:() => writeFileSync(marker,"started")}});
+      writeFileSync(join(block,"index.cjs"), 'module.exports = {"route.get": ({mark}) => { mark(); return {message:"ran"}; }};');
+      mkdirSync(join(root,".forge"));
+      writeFileSync(join(root,".forge/config.yaml"), JSON.stringify({
+        schemaVersion:"forge.config/1", blocks:{route:{source:{path:"./route"}}}
+      }));
+      const assembly = await createAssembly({root, deviceRoot:join(root,"device"), providers:{env:{}}});
+      try {
+        const call = (op,input) => assembly.catalog.invoke({
+          schemaVersion:"forge.invocation/1", requestId:op, op, input, caller:"human",
+          context:localContext(assembly,{kind:"human",id:"test"})
+        });
+        const checked = await call("block.check",{path:"./route"});
+        assert.equal(checked.ok,true,JSON.stringify(checked));
+        const admitted = await relay(call,"block.admit",{digest:checked.result.digest});
+        assert.equal(admitted.ok,true,JSON.stringify(admitted));
+        const reply = await call("route.get",{name:"World"});
+        assert.equal(existsSync(marker),false);
+        assert.equal(reply.error?.code, "UNAVAILABLE", JSON.stringify(reply));
+        assert.match(reply.error.message,/forge[/]routing/);
+      } finally {
+        await assembly.close();
+      }
+    `,
+    ]);
+  });
 }, 15_000);
 
 test("a dispatch requiring routing cannot obtain a restricted policy without routing", () => {
