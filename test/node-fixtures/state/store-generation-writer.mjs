@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 const [directory, label] = process.argv.slice(2);
@@ -17,9 +18,18 @@ let announced = false;
 const opened = await createSqliteStore(directory, {
   step(name) {
     if (!running || label !== "slow" || name !== "write-locked") return;
-    if (!announced) process.send("locked");
-    announced = true;
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120);
+    const sleep = new Int32Array(new SharedArrayBuffer(4));
+    if (!announced) {
+      announced = true;
+      const release = join(directory, "release");
+      const deadline = performance.now() + 10_000;
+      process.send("locked");
+      while (!existsSync(release)) {
+        if (performance.now() >= deadline) throw new Error("missing release");
+        Atomics.wait(sleep, 0, 0, 5);
+      }
+    }
+    Atomics.wait(sleep, 0, 0, 120);
   },
 }).open({
   path: join(directory, "state.sqlite"),

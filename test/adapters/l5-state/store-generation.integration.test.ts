@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
@@ -138,12 +138,19 @@ for (const runtime of [process.execPath, Bun.which("node")!]) {
         );
         slow.process.send("start");
         await locked;
-        expect(() =>
-          owner.withoutBusyWait(() =>
-            owner.put(namespace, "waiting", true, actor, { expectRevision: 0 }),
-          ),
-        ).toThrow(/^database is locked$/);
+        try {
+          expect(() =>
+            owner.withoutBusyWait(() =>
+              owner.put(namespace, "waiting", true, actor, {
+                expectRevision: 0,
+              }),
+            ),
+          ).toThrow(/^database is locked$/);
+        } finally {
+          writeFileSync(join(directory, "release"), "");
+        }
         owner.put(namespace, "waiting", true, actor, { expectRevision: 0 });
+        expect(owner.list(namespace, "child-").length).toBeLessThan(rounds);
       } finally {
         await slow.done;
       }
