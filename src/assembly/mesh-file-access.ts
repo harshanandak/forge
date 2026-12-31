@@ -200,7 +200,9 @@ export function meshFiles(
           (target, check) => {
             if (io.inspect(target)) return Promise.resolve(false);
             check();
-            if (create) io.createPrivateDirectory(target);
+            io.checkCopyParent(target);
+            if (create && windows) io.guardedDirectory(target, acl)(false);
+            else if (create) io.createPrivateDirectory(target);
             return Promise.resolve(true);
           },
         ),
@@ -217,7 +219,11 @@ export function meshFiles(
             const page = await io.folderPage(at, "", 257);
             verify();
             check();
-            return page.entries.map((e) => e.name);
+            const allow = filePolicy(root, "list_directory");
+            return page.entries.map(({ name }) => {
+              allow(join(path, name));
+              return name;
+            });
           });
         }),
       read: (path, limit) =>

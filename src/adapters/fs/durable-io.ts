@@ -1104,53 +1104,75 @@ async function* sourceChunks(
   }
 }
 
+type CopyGuard = {
+  directory(path: string, created: boolean): void;
+  file(path: string): void;
+  holdDirectory?(path: string): () => void;
+};
+const creationRefused = () =>
+  Object.assign(new Error("File creation refused."), { code: "policy" });
+export function checkCopyParent(target: string): string {
+  const parent = dirname(target);
+  const info = statSync(parent);
+  if (process.platform !== "win32") {
+    if (info.uid !== process.getuid?.()) throw creationRefused();
+    if (info.mode & 0o022)
+      throw Object.assign(creationRefused(), { code: "writableParent" });
+  }
+  return parent;
+}
+export function guardedDirectory(
+  path: string,
+  guard?: CopyGuard,
+): (remove?: boolean) => void {
+  if (!guard?.holdDirectory) throw creationRefused();
+  createPrivateDirectory(path);
+  const folder = lstatSync(path, { bigint: true });
+  let release: (() => void) | undefined;
+  function close(remove = true) {
+    release?.();
+    if (remove && sameEntry(inspect(path), folder)) rmdirSync(path);
+  }
+  try {
+    release = guard.holdDirectory(path);
+    guard.directory(path, true);
+    if (!sameEntry(inspect(path), folder) || readdirSync(path).length)
+      throw creationRefused();
+    return close;
+  } catch (error) {
+    try {
+      close();
+    } catch {
+      throw new FileCleanupError("Device file cleanup failed.");
+    }
+    throw error;
+  }
+}
 export async function writeVerified(
   target: string,
   source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
   bytes: number,
   sha256: string,
   check: () => void,
-  guard?: {
-    directory(path: string, created: boolean): void;
-    file(path: string): void;
-    holdDirectory?(path: string): () => void;
-  },
+  guard?: CopyGuard,
   signal?: AbortSignal,
   operations?: {
     remove?: typeof removeSameEntry;
     write?: (fd: number, chunk: Uint8Array) => number;
   },
 ): Promise<void> {
-  const parent = dirname(target);
-  const info = statSync(parent);
-  const refused = Object.assign(new Error("File creation refused."), {
-    code: "policy",
-  });
+  const parent = checkCopyParent(target);
   const changed = Object.assign(new Error("File contents changed."), {
     code: "changed",
   });
-  if (process.platform !== "win32") {
-    if (info.uid !== process.getuid?.()) throw refused;
-    if (info.mode & 0o022)
-      throw Object.assign(refused, { code: "writableParent" });
-  }
   let published = false;
   const stage = join(parent, ".mesh-copy-" + randomUUID());
   const windows = process.platform === "win32";
   const temp = windows ? join(stage, "data") : stage;
-  let folder: BigIntStats | undefined;
-  let release: (() => void) | undefined;
+  let cleanupStage: (() => void) | undefined;
   let fd: number | undefined;
   try {
-    if (windows) {
-      if (!guard?.holdDirectory) throw refused;
-      mkdirSync(stage, 0o700);
-      folder = lstatSync(stage, { bigint: true });
-      release = guard.holdDirectory(stage);
-      guard.directory(stage, true);
-      if (!sameEntry(inspect(stage), folder) || readdirSync(stage).length)
-        throw refused;
-    }
+    if (windows) cleanupStage = guardedDirectory(stage, guard);
     fd = createPrivateFile(temp, false);
     if (windows) guard!.file(temp);
     const hash = createHash("sha256");
@@ -1168,7 +1190,8 @@ export async function writeVerified(
     fsyncSync(fd);
     check();
     const held = linuxDeviceFs.fstat(fd);
-    if (!sameEntry(inspect(temp), held) || held.nlink !== 1n) throw refused;
+    if (!sameEntry(inspect(temp), held) || held.nlink !== 1n)
+      throw creationRefused();
     publishExclusive(temp, target, () => {
       published = true;
       throw new PublishedFileError("Device file directory sync failed.");
@@ -1185,8 +1208,7 @@ export async function writeVerified(
           syncParentDirectory(target);
       } finally {
         if (fd !== undefined) closeSync(fd);
-        release?.();
-        if (folder && sameEntry(inspect(stage), folder)) rmdirSync(stage);
+        cleanupStage?.();
       }
     } catch {
       const Failure = published ? PublishedFileError : FileCleanupError;
