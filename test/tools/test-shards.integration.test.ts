@@ -710,17 +710,17 @@ test("diverged histories retain a source patch shared by the base tip and PR hea
   }
 }, 30_000);
 
-test("CI finishes a running main verification and cancels only superseded runs", () => {
+test("CI finishes running main and dev verifications and cancels only superseded runs", () => {
   const { concurrency } = parse(
     readFileSync(resolve(".github/workflows/ci.yml"), "utf8"),
   ) as {
     concurrency: { group: string; "cancel-in-progress": string };
   };
   expect(concurrency.group).toBe(
-    "${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'ci-main' || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}",
+    "${{ github.event_name == 'push' && format('ci-{0}', github.ref_name) || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}",
   );
   expect(concurrency["cancel-in-progress"]).toBe(
-    "${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}",
+    "${{ github.event_name != 'push' }}",
   );
 }, 1000);
 
@@ -1053,6 +1053,7 @@ test("Windows admission and the main matrices use their Changes selections", () 
     "tools/bun-lint-version.json",
     "test/structure/no-comments.integration.test.ts",
     "test/support/project-temp.ts",
+    "src/registration.ts",
     "package.json",
     "bun.lock",
     "bunfig.toml",

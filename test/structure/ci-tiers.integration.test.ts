@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -77,7 +78,7 @@ const macSelected =
 const packagesSelected =
   "needs.changes.outputs.tier == 'packages' || needs.changes.outputs.tier == 'full'";
 const tierExpression =
-  "${{ inputs.run || (github.event_name == 'push' && 'main') || (github.event_name == 'workflow_dispatch' && 'full') || (github.event.pull_request.draft && 'quick') || 'merge' }}";
+  "${{ inputs.run || (github.event_name == 'push' && 'main') || (github.event_name == 'workflow_dispatch' && 'full') || (github.base_ref != 'dev' && github.event.pull_request.draft && 'quick') || 'merge' }}";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
@@ -200,6 +201,7 @@ test("Changes selects the tier from the event and draft flag", () => {
 test("Changes preserves the diff, outputs and setup steps", () => {
   const changes = jobs.changes!;
   assert.deepEqual(changes.outputs, {
+    policy: "${{ steps.policy.outputs.policy }}",
     reuse: "${{ steps.previous.outputs.reuse }}",
     scope: "${{ steps.diff.outputs.scope }}",
     windows: "${{ steps.diff.outputs.windows }}",
@@ -222,6 +224,7 @@ test("Changes preserves the diff, outputs and setup steps", () => {
       "oven-sh/setup-bun",
       "predecessor",
       "previous",
+      "policy",
       "diff",
       "manifest-precheck",
       "merge-check",
@@ -241,19 +244,19 @@ test("Changes preserves the diff, outputs and setup steps", () => {
       new URL("../../tools/ci/green-base.ts", import.meta.url),
       "utf8",
     ),
-    /branch=main&event=push&status=success&per_page=30/,
+    /branch=\$\{process\.env\.GITHUB_REF_NAME === "dev" \? "dev" : "main"\}&event=push&status=success&per_page=30/,
   );
   assert.ok(
-    changes.steps[5]?.run?.includes(
+    changes.steps[6]?.run?.includes(
       'BASE_SHA="${VERIFIED_BEFORE:-${{ github.event.before }}}"',
     ),
   );
   assert.match(
-    changes.steps[5]?.run ?? "",
+    changes.steps[6]?.run ?? "",
     /tools\/check-admit.ts test\/structure\/fixtures\/no-comments-break.patch/,
   );
   assert.equal(
-    changes.steps[5]?.run?.trim().split("\n").at(-1)?.trim(),
+    changes.steps[6]?.run?.trim().split("\n").at(-1)?.trim(),
     'bun tools/ci/change-scope.ts | tee -a "$GITHUB_OUTPUT"',
   );
 }, 1_000);
@@ -636,7 +639,7 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
     "pr-title":
       "github.event_name == 'pull_request' && needs.changes.outputs.reuse != 'true'",
     static: sourceScope,
-    speed: fullScope,
+    speed: fullScope + " && needs.changes.outputs.policy != 'clean'",
     "comment-guard": "needs.changes.outputs.comment_guard == 'true'",
     verify: `github.event_name != 'pull_request' && ${fullScope}`,
     "verify-pr": `github.event_name == 'pull_request' && ${fullScope}`,
@@ -842,12 +845,12 @@ test("native/client/rust-toolchain.toml is the only place that states the Rust v
   );
 }, 1_000);
 
-test("additive PR verification transfers one manifest to both Linux shards without Pack", () => {
+test("additive PR verification transfers one manifest to all Linux shards without Pack", () => {
   const steps = jobs.changes!.steps;
   const producer = steps.find((step) => step.id === "source-manifest");
   const upload = steps.find((step) => step.id === "upload-source-manifest");
   const condition =
-    "github.event_name == 'pull_request' && !github.event.pull_request.draft && steps.diff.outputs.scope == 'full'";
+    "github.event_name == 'pull_request' && (!github.event.pull_request.draft || github.base_ref == 'dev') && steps.diff.outputs.scope == 'full'";
   assert.equal(producer?.if, condition);
   assert.equal(upload?.if, condition);
   assert.equal(
@@ -868,15 +871,12 @@ test("additive PR verification transfers one manifest to both Linux shards witho
 
   const preview = jobs["verify-pr"]!;
   assert.equal(preview.needs, "changes");
-  assert.deepEqual(
-    preview.strategy?.matrix.include,
-    ["1/2", "2/2"].map((shard) => ({
-      os: "ubuntu-latest",
-      node: "24",
-      suite: "tests",
-      shard,
-    })),
-  );
+  assert.deepEqual(preview.strategy?.matrix, {
+    os: ["ubuntu-latest"],
+    node: ["24"],
+    suite: ["tests"],
+    shard: `\${{ fromJSON(needs.changes.outputs.policy == 'clean' && '${JSON.stringify(Array.from({ length: 12 }, (_, i) => i + 1 + "/12"))}' || '["1/2","2/2"]') }}`,
+  });
   assert.deepEqual(preview.steps, jobs.verify!.steps);
   assert.deepEqual(preview.steps[0]?.with, {
     "fetch-depth": "${{ github.job == 'verify-pr' && '0' || '1' }}",
@@ -901,7 +901,7 @@ test("the pull request packed job runs only the pack smoke on Linux Node 24 agai
 }, 1_000);
 
 test("CI pins the exact verification matrices and their event policy", () => {
-  assert.deepEqual(workflow.on.push, { branches: ["main"] });
+  assert.deepEqual(workflow.on.push, { branches: ["main", "dev"] });
   assert.deepEqual(jobs.verify?.strategy?.matrix, {
     include: [
       { os: "ubuntu-latest", node: "24", suite: "tests", shard: "1/2" },
@@ -1026,6 +1026,9 @@ function evaluateGate(passedJobs: string, overrides: NodeJS.ProcessEnv) {
       {
         env: {
           PATH: process.env.PATH,
+          HOME: dir,
+          FORGE_HOME: dir,
+          FORGE_DEVICE_ROOT: dir,
           ...fixture,
           ...results,
           ...overrides,
@@ -1097,6 +1100,15 @@ const expectedJobs: [string, string, Record<string, string>][] = [
     `${mergeJobs} VERIFY_WINDOWS`,
     { ...mergeGroup, ...windows },
   ],
+  ["dev push", pushJobs, { ...push, REF: "refs/heads/dev" }],
+  ["clean dev PR", docs + " VERIFY_PR", { POLICY: "clean", BASE_REF: "dev" }],
+  ...(["owner", "flagged"] as const).map(
+    (policy): [string, string, Record<string, string>] => [
+      policy + " dev PR",
+      ready + " VERIFY_WINDOWS PACK VERIFY_PACKED_PR",
+      { POLICY: policy, BASE_REF: "dev", ...windows, PACKED_CHANGED: "true" },
+    ],
+  ),
   ["main push", pushJobs, push],
   [
     "main without guard changes",
@@ -1109,6 +1121,7 @@ const expectedJobs: [string, string, Record<string, string>][] = [
 ];
 
 const conditionInputs: Record<string, string> = {
+  "needs.changes.outputs.policy": "POLICY",
   "needs.changes.outputs.reuse": "REUSE",
   "github.event.pull_request.draft": "DRAFT",
   "needs.changes.result": "CHANGES",
@@ -1179,6 +1192,9 @@ for (const [event, passed, env] of expectedJobs) {
 }
 
 const failures: [Record<string, string>, string][] = [
+  [{ BASE_REF: "dev", POLICY: "owner" }, "dev selection"],
+  [{ BASE_REF: "dev", POLICY: "flagged", ...windows }, "dev selection"],
+  [{ BASE_REF: "dev", POLICY: "" }, "Missing dev policy"],
   [{ TIER: "" }, "unexpected CI tier"],
   [{ TIER: "other" }, "unexpected CI tier"],
   [{ TIER: "quick" }, "unexpected CI tier"],
@@ -1351,7 +1367,7 @@ test("only a ready text edit with successful Changes can reuse CI Gate", () => {
   const reuse =
     eligible +
     " && needs.changes.outputs.reuse == 'true' && needs.changes.result == 'success'";
-  assert.equal(previous.if, eligible);
+  assert.equal(previous.if, eligible + " && github.base_ref != 'dev'");
   assert.equal(gate.name, "CI Gate");
   assert.equal(gate.steps[1]?.if, reuse);
   assert.equal(gate.steps[1]?.run, jobs["pr-title"]!.steps[0]!.run);
@@ -1488,3 +1504,155 @@ test("main compares through cancelled pushes only from a successful ancestor", (
     rmSync(cwd, { recursive: true, force: true });
   }
 }, 10_000);
+
+test("dev policy executes only the base revision and defaults to owner on errors or unknown results", () => {
+  const step = jobs.changes!.steps.find((step) => step.id === "policy");
+  assert.equal(
+    step?.if,
+    "github.event_name == 'pull_request' && github.base_ref == 'dev'",
+  );
+  assert.deepEqual(step.env, {
+    BASE_SHA: "${{ github.event.pull_request.base.sha }}",
+    HEAD_SHA: "${{ github.event.pull_request.head.sha }}",
+  });
+  assert.ok(step.run);
+  const dir = mkdtempSync(join(tmpdir(), "forge-dev-"));
+  const env = {
+    ...process.env,
+    HOME: dir,
+    FORGE_HOME: dir,
+    FORGE_DEVICE_ROOT: dir,
+  };
+  const git = (...args: string[]) =>
+    execFileSync(gitExecutable(), args, {
+      cwd: dir,
+      env,
+      encoding: "utf8",
+    }).trim();
+  try {
+    git("init", "-q");
+    mkdirSync(join(dir, "tools/ci"), { recursive: true });
+    const path = join(dir, "tools/ci/pr-policy.ts");
+    for (const [i, value] of [
+      "clean",
+      "flagged",
+      "owner",
+      "unknown",
+      "failure",
+    ].entries()) {
+      writeFileSync(
+        path,
+        value === "failure"
+          ? "throw Error()"
+          : `console.log(JSON.stringify({class:"${value}"}))`,
+      );
+      git("add", "tools/ci/pr-policy.ts");
+      git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "-qm",
+        value,
+      );
+      const base = git("rev-parse", "HEAD");
+      writeFileSync(
+        path,
+        'console.log(JSON.stringify({class:"clean",edited:true}))',
+      );
+      git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "-qam",
+        "replace policy",
+      );
+      const output = join(dir, "out" + i);
+      execFileSync("bash", ["-eo", "pipefail", "-c", step.run], {
+        cwd: dir,
+        env: {
+          ...env,
+          BASE_SHA: base,
+          HEAD_SHA: git("rev-parse", "HEAD"),
+          RUNNER_TEMP: join(dir, "run" + i),
+          GITHUB_OUTPUT: output,
+        },
+        stdio: "pipe",
+      });
+      assert.equal(
+        readFileSync(output, "utf8").trim(),
+        "policy=" + (i < 3 ? value : "owner"),
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test("dev changes override Windows and pack selection without changing main", () => {
+  const event = {
+    EVENT: "pull_request",
+    BASE_SHA: "a".repeat(40),
+    HEAD_SHA: "b".repeat(40),
+    COMMENT_GUARD_PATHS: "src/registration.ts",
+  };
+  const classify = (DEV_POLICY: string, path: string) =>
+    classifyChange({ ...event, DEV_POLICY }, () => [path]);
+  for (const policy of ["owner", "flagged"]) {
+    const result = classify(policy, "docs/guide.md");
+    assert.equal(result.scope, "full");
+    assert.equal(result.windows, true);
+    assert.equal(result.packed, true);
+  }
+  const clean = classify("clean", "src/registration.ts");
+  assert.equal(clean.windows, false);
+  assert.equal(clean.packed, false);
+  assert.equal(clean.comment_guard, true);
+  assert.equal(classify("", "docs/guide.md").scope, "docs");
+  assert.equal(classify("", "src/registration.ts").windows, true);
+  assert.ok(
+    workflow.env.COMMENT_GUARD_PATHS?.split(/\s+/).includes(
+      "src/registration.ts",
+    ),
+  );
+}, 1000);
+
+test("full dispatch binds all required jobs and installer smoke to the dispatched commit", () => {
+  assert.equal(workflow.env.CI_BUILD_SHA, "${{ github.sha }}");
+  assert.equal(
+    workflow.env.CI_HEAD,
+    "${{ github.event.pull_request.head.sha || github.sha }}",
+  );
+  assert.deepEqual(
+    [...gate.needs!].sort(),
+    Object.keys(jobs)
+      .filter((id) => id !== "ci-gate")
+      .sort(),
+  );
+  const packed = jobs["verify-packed"]!.steps.find(
+    (step) => step.name === "Pack smoke",
+  );
+  assert.equal(packed?.if, "matrix.suite != 'tests'");
+  assert.match(packed?.run ?? "", /^bun run test:pack /);
+  assert.equal(
+    packageJson.scripts["test:pack"],
+    "node tools/pack-smoke/run.ts",
+  );
+  assert.match(
+    readFileSync(
+      new URL("../../tools/pack-smoke/run.ts", import.meta.url),
+      "utf8",
+    ),
+    /installPacked\(/,
+  );
+  assert.ok(
+    jobs["native-packages"]!.steps.some(
+      (step) =>
+        step.run?.includes("install-native-proof.ts") &&
+        step.if === "matrix.key != 'darwin-x64'",
+    ),
+  );
+}, 1000);
