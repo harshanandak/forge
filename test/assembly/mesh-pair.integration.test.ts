@@ -223,11 +223,23 @@ attended(
     await refusesConnections(port);
   },
 );
+test("join accepts both address forms with JSON help", async () => {
+  for (const args of [
+    ["--address", "192.168.1.20"],
+    ["--address=192.168.1.20"],
+  ]) {
+    const result = await a.run("join", ...args, "--help", "--json");
+    expect(result.ok).toBe(true);
+  }
+});
 test("pipes and pasted arguments are refused before creating the home", async () => {
   for (const args of [
     ["join"],
     ["mesh", "invite"],
     ["join", "private-value"],
+    ["join", "--address", "private-value"],
+    ["join", "--address", "192.168.1.20", "private-value"],
+    ["join", "--address=192.168.1.20", "private-value"],
     ["--json", "join", "private-value"],
     ["--text", "join", "private-value"],
     ["--input", "-", "join"],

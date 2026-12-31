@@ -41,7 +41,8 @@ async function main(): Promise<void> {
   const command = rest[0] === "mesh" ? "mesh." + rest[1] : rest[0];
   const joining = command === "join" || command === "mesh.join";
   const pairing = joining || command === "mesh.invite";
-  const options = /^(?: --port(?:=| )[0-9]{1,5})*$/;
+  const options =
+    /^(?: --port[= ][0-9]{1,5}| --address[= ](?:[0-9]{1,3}\.){3}[0-9]{1,3})*$/;
   const tail = joining ? rest.slice(rest[0] === "mesh" ? 2 : 1) : [];
   if (
     joining &&
