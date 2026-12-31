@@ -1,3 +1,4 @@
+import { sameEntry } from "../../contract/file-identity.ts";
 import {
   lstatSync,
   type BigIntStats,
@@ -751,4 +752,80 @@ export function releaseFile(fd: number): void {
   const file = entry(id);
   file.refs--;
   drain(id, file);
+}
+
+function owned(entry: BigIntStats): boolean {
+  const uid = process.getuid?.();
+  return (
+    entry.isFile() &&
+    entry.nlink === 1n &&
+    (uid === undefined || entry.uid === BigInt(uid))
+  );
+}
+
+function fresh(entry: BigIntStats): boolean {
+  const age = Date.now() - Number(entry.mtimeMs);
+  return age >= 0 && age < 5000;
+}
+
+export function waiting(signal: string): boolean {
+  try {
+    const entry = lstatSync(signal, { bigint: true, throwIfNoEntry: false });
+    return !!entry && owned(entry) && fresh(entry);
+  } catch {
+    return false;
+  }
+}
+
+function removeMarker(signal: string, held: BigIntStats): boolean {
+  const current = lstatSync(signal, { bigint: true, throwIfNoEntry: false });
+  if (
+    !current ||
+    !owned(current) ||
+    current.ctimeNs !== held.ctimeNs ||
+    !sameEntry(current, held)
+  )
+    return false;
+  unlinkSync(signal);
+  return true;
+}
+
+function releaseMarker(fd: number): void {
+  try {
+    closeSync(fd);
+  } catch {
+    return;
+  }
+}
+
+export function announceWait(
+  signal: string,
+  beforeReplace?: () => void,
+): () => void {
+  try {
+    const stale = lstatSync(signal, { bigint: true, throwIfNoEntry: false });
+    if (stale) {
+      if (!owned(stale) || fresh(stale)) return () => {};
+      beforeReplace?.();
+      if (!removeMarker(signal, stale)) return () => {};
+    }
+    const fd = openSync(signal, "wx", 0o600);
+    try {
+      const held = fstatSync(fd, { bigint: true });
+      return () => {
+        try {
+          removeMarker(signal, held);
+        } catch {
+          return;
+        } finally {
+          releaseMarker(fd);
+        }
+      };
+    } catch (error) {
+      releaseMarker(fd);
+      throw error;
+    }
+  } catch {
+    return () => {};
+  }
 }

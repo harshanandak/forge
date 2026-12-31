@@ -198,8 +198,6 @@ interface DeviceFolderGuard extends PrivateFileGuard {
   parent(path: string, childExists: boolean): string | undefined;
 }
 
-export class MissingSystemRoot extends Error {}
-
 export class PrivateAccessFailure extends Error {
   kind: "owner" | "link" | "shared" | "disk" = "shared";
 }
@@ -215,6 +213,24 @@ function refusePrivateAcl(
   );
   failure.kind = kind;
   throw failure;
+}
+
+export function protectPrivateFile(native: PrivateFiles, path: string): void {
+  let descriptor: string;
+  try {
+    native.protect(path, `D:P(A;;FA;;;${native.sid})`);
+    descriptor = native.read(path);
+  } catch (cause) {
+    refusePrivateAcl(path, "disk", cause);
+  }
+  if (
+    ![native.sid, ...(native.aliases ?? [])].some(
+      (sid) =>
+        descriptor === `D:P(A;;FA;;;${sid})` ||
+        descriptor === `D:PAI(A;;FA;;;${sid})`,
+    )
+  )
+    refusePrivateAcl(path);
 }
 
 export function requirePrivateEntry(

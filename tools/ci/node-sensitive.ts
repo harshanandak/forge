@@ -44,6 +44,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Checks verified data exchange and stream cleanup in a Node process.",
   "test/assembly/mesh-key-commands.integration.test.ts":
     "Launches the built CLI on Node to name a device and listen until stopped.",
+  "test/assembly/mesh-pair-lan.integration.test.ts":
+    "Launches Node CLIs to pair temporary devices over a private network.",
   "test/assembly/mesh-pair.integration.test.ts":
     "Launches two Node CLIs to pair temporary devices.",
   "test/assembly/mesh-copy.integration.test.ts":

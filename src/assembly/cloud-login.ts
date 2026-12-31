@@ -190,12 +190,20 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-async function pollForCredential(
-  deps: CloudLoginDeps,
+export function approvalLink(
+  target: { origin: string; project: string },
+  challenge: LoginChallenge,
+) {
+  return `${target.origin}/p/${encodeURIComponent(target.project)}/device?code=${encodeURIComponent(challenge.userCode)}`;
+}
+export async function pollForCredential(
+  deps: Pick<CloudLoginDeps, "wait" | "now">,
   http: ReturnType<typeof createCloudHttp>,
   challenge: LoginChallenge,
   signal: AbortSignal,
   deadline: number,
+  homeStart = false,
+  onRefusal?: (code: string) => void,
 ): Promise<string> {
   const now = deps.now ?? Date.now;
   const wait = deps.wait ?? sleep;
@@ -221,21 +229,23 @@ async function pollForCredential(
       result = await http.loginPoll(
         challenge.deviceCode,
         AbortSignal.any([signal, expiry]),
+        homeStart,
       );
     } catch (error) {
       if (expiry.aborted && !signal.aborted)
         throw refusalFailure("expired_token");
       throw error;
     }
-    if (result.kind === "credential") {
+    if (result.kind !== "refused") {
       if (now() >= deadline) throw refusalFailure("expired_token");
-      return result.credential;
+      return result.kind === "grant" ? result.grant : result.credential;
     }
     if (result.error === "authorization_pending") continue;
     if (result.error === "slow_down") {
       interval = Math.min(300, Math.max(result.interval ?? 0, interval + 5));
       continue;
     }
+    onRefusal?.(result.error);
     throw refusalFailure(result.error);
   }
 }
@@ -399,18 +409,14 @@ async function login(
   if (startPin.acceptedRotation || startPin.acceptedOrgMove)
     await confirmHostChange(deps, target.origin, startPin);
   const { fingerprint, firstTrust } = startPin;
-  const progress =
-    deps.progress ??
-    ((line: string) =>
-      process.stderr.write(`${line}
-`));
+  const progress = deps.progress ?? loginProgress;
   const warning = `Warning: ${target.origin} does not sign logins. A changed host cannot be detected.`;
   if (!fingerprint) progress(warning);
   else if (firstTrust)
     progress(
       `First contact with ${target.origin}. Signing key SHA-256 fingerprint: ${fingerprint}. Confirm it with the host owner before approval.`,
     );
-  const link = `${target.origin}/p/${encodeURIComponent(target.project)}/device?code=${encodeURIComponent(challenge.userCode)}`;
+  const link = approvalLink(target, challenge);
   const expiresAt = new Date(deadline).toISOString();
   progress(
     `Open this link on any device where you can sign in as the project owner: ${link}`,
@@ -716,4 +722,8 @@ export function createCloudLogin(deps: CloudLoginDeps): CloudLogin {
       remoteHold(input, deps, (path) => readSecretFile(path, "project", deps)),
     remoteMigrate: (input) => remote.migrate(input),
   };
+}
+
+export function loginProgress(line: string): void {
+  process.stderr.write(line + "\n");
 }

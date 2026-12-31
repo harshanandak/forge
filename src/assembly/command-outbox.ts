@@ -1,4 +1,6 @@
+import { pendingMarker, sendable } from "./command-wake.ts";
 import { resolve } from "node:path";
+import { pathExists } from "../adapters/store-sqlite/file-ops.ts";
 import { openDeviceRecordStore } from "../adapters/store-sqlite/index.ts";
 import { deviceStoreSecurity } from "./state.ts";
 import type { Actor, Session } from "../generated/types.ts";
@@ -86,20 +88,32 @@ function decode(row: SqlRow): Entry {
   };
 }
 
-export async function inspectCommands(root: string): Promise<Entry[]> {
+export async function inspectCommands(
+  root: string,
+  cursor?: { last?: number },
+): Promise<Entry[]> {
+  const path = resolve(root, "command-outbox.sqlite");
+  if (!pathExists(path)) {
+    if (pathExists(path + "-wal") || pathExists(path + "-journal"))
+      throw new Error("Command outbox unavailable");
+    return [];
+  }
   const opened = await openDeviceRecordStore(
-    resolve(root, "command-outbox.sqlite"),
+    path,
     true,
     () => deviceStoreSecurity(true),
     true,
   );
-  if (!opened) return [];
-  if (!opened.ok) throw new Error("Command outbox unavailable");
+  if (!opened?.ok) throw new Error("Command outbox unavailable");
   try {
     const db = opened.handle.value;
     if (Number(db.get("PRAGMA user_version")?.user_version) !== 1)
       throw new Error("Unsupported command outbox schema");
-    return db.all("SELECT * FROM commands ORDER BY id").map(decode);
+    const rows = db.all(
+      "SELECT commands.*, seq FROM (SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='commands'),0) AS seq) LEFT JOIN commands ON 1 ORDER BY id",
+    );
+    if (cursor) cursor.last = Number(rows[0]?.seq);
+    return rows.filter((row) => row.id !== null).map(decode);
   } finally {
     await opened.handle.close();
   }
@@ -156,6 +170,7 @@ export async function openCommandOutbox(root: string): Promise<CommandOutbox> {
       allowed.map(() => "?").join(",") +
       ")";
     const params = [id, ...allowed];
+    const target = status?.state === "attempting" ? undefined : box.get(ref);
     local(() =>
       db.transaction(() => {
         const result = status
@@ -168,6 +183,8 @@ export async function openCommandOutbox(root: string): Promise<CommandOutbox> {
           throw new Refusal("Command missing or in the wrong state");
       }),
     );
+    if (target && !box.list(target).some(sendable))
+      pendingMarker(root, target).clear();
   }
   function detail(value: string) {
     if (typeof value !== "string" || !value || value.length > 1024)
@@ -175,7 +192,7 @@ export async function openCommandOutbox(root: string): Promise<CommandOutbox> {
     screen("", value);
     return value;
   }
-  return {
+  const box: CommandOutbox = {
     close: () => handle.close(),
     lock,
     enqueue(command: Command, validate: Validator): Ref {
@@ -199,6 +216,7 @@ export async function openCommandOutbox(root: string): Promise<CommandOutbox> {
               JSON.stringify({ state: "waiting" }),
             ],
           );
+          pendingMarker(root, command).mark();
           return `Q${lastInsertRowid}` as Ref;
         }),
       );
@@ -244,4 +262,5 @@ export async function openCommandOutbox(root: string): Promise<CommandOutbox> {
     discard: (ref: Ref) =>
       change(ref, ["waiting", "attempting", "blocked", "sent"]),
   };
+  return box;
 }

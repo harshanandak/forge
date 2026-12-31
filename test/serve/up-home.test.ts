@@ -426,3 +426,66 @@ for (const kind of ["temporary", "present", "vanished"])
     },
     5000,
   );
+
+for (const outcome of [
+  "private",
+  "alias",
+  "write",
+  "read",
+  "extra",
+  "inherited",
+  "wrong",
+  "swap",
+] as const)
+  test(
+    "Home native ACL replacement: " + outcome,
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "home-"));
+      const file = join(root, "index.sqlite");
+      const sid = "S-1-5-18";
+      const writes: string[] = [];
+      try {
+        writeFileSync(file, "");
+        const open = commands.secureServeUpHome(root, () => ({
+          sid,
+          aliases: ["SY"],
+          owner: () => sid,
+          read(path) {
+            if (path === root) return `D:P(A;OICI;FA;;;${sid})`;
+            if (!writes.length)
+              return `D:AI(D;;FR;;;BG)(A;ID;FA;;;${sid})(A;ID;FR;;;AU)`;
+            if (outcome === "read") throw new Error(root + sid);
+            if (outcome === "extra") return writes[0] + "(A;;FR;;;AU)";
+            if (outcome === "inherited") return "D:AI(A;ID;FA;;;SY)";
+            if (outcome === "wrong") return "D:P(A;;FA;;;LA)";
+            if (outcome === "alias") return "D:P(A;;FA;;;SY)";
+            return writes[0]!;
+          },
+          protect(path, descriptor) {
+            writes.push(descriptor);
+            if (outcome === "write") throw new Error(root + sid);
+            if (outcome === "swap") {
+              renameSync(path, join(root, "old"));
+              writeFileSync(path, "");
+            }
+          },
+        }));
+        if (outcome === "private" || outcome === "alias") await open;
+        else {
+          await expect(open).rejects.toThrow(
+            outcome === "swap"
+              ? /changed/
+              : outcome === "read" || outcome === "write"
+                ? /disk/
+                : /other accounts/,
+          );
+          await expect(open).rejects.not.toThrow(root);
+          await expect(open).rejects.not.toThrow(sid);
+        }
+        expect(writes).toEqual([`D:P(A;;FA;;;${sid})`]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+    3000,
+  );

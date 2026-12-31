@@ -67,12 +67,14 @@ export function parseHomeStart(input: unknown): HomeStart | undefined {
 }
 const bytes = (fields: unknown[]) =>
   new TextEncoder().encode(JSON.stringify(fields));
+export const absoluteHomeFolder = (folder: string): boolean =>
+  /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(folder);
 export async function homeStartHash(
   a: Omit<HomeStart, "argsHash">,
   folder: string,
   salt: Uint8Array = crypto.getRandomValues(new Uint8Array(32)),
 ): Promise<string> {
-  if (!/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(folder) || salt.length !== 32)
+  if (!absoluteHomeFolder(folder) || salt.length !== 32)
     throw new Error("Invalid start arguments");
   const target = [a.kind, a.project, a.address, a.port, a.background];
   const path = [a.folderLabel, folder, Array.from(salt)];
@@ -163,13 +165,14 @@ export function decodeStartGrant(
     return undefined;
   }
 }
-const clockSkewMs = 60000;
+export const clockSkewMs = 60000;
 export async function verifyStartGrant(
   raw: string,
   key: CryptoKey,
   expected: StartExpectation,
   now: number,
   onClockDifference?: (seconds: number) => void,
+  onExpired?: () => void,
 ): Promise<boolean> {
   const decoded = decodeStartGrant(raw);
   if (!decoded) return false;
@@ -182,7 +185,11 @@ export async function verifyStartGrant(
       .catch(() => false))
   ))
     return false;
-  if (now < g.issuedAt - clockSkewMs || now >= g.expiresAt + clockSkewMs) {
+  if (now >= g.expiresAt + clockSkewMs) {
+    onExpired?.();
+    return false;
+  }
+  if (now < g.issuedAt - clockSkewMs) {
     onClockDifference?.(Math.round(Math.abs(now - g.issuedAt) / 1000));
     return false;
   }

@@ -25,7 +25,7 @@ By default, typecheck, lint, format check, a build and the source scans all run,
 
 Leave tests to GitHub CI unless jobs have queued for over 10 minutes. Then choose one flag. Test steps, and the build that `--filter` needs, run only if every step before them passed.
 
-- `--affected` adds `test:changed` for files changed since your local `origin/main`. Fetch first. It excludes the source scans listed in `tools/workflows/source-scans.ts` because they already ran.
+- `--affected` adds `test:changed` for files changed since the pull request base on `origin` (otherwise `origin/main`). Preflight needs a named branch and working `gh` unless you set `GITHUB_BASE_REF` to the base branch by hand. Fetch first. It excludes the source scans listed in `tools/workflows/source-scans.ts` because they already ran.
 - `--filter` replaces the source scans with only the test files matching the pattern.
 - `--all` replaces the build and source scans with the whole `test` script. It is slow; CI remains the full gate.
 
@@ -82,3 +82,54 @@ ssh boxes-forge
 ```
 
 The box draws on a shared machine-hours budget, and `wake` refuses when it is spent.
+
+## Integrate on dev and promote to main
+
+Keep main as the default and the source of Canary and releases. After the dev CI
+changes land, base normal and urgent pull requests on dev. Squash each once.
+The base commit's policy classifies ready pull requests.
+
+- Clean changes run PR title, lint, format, types, structure and affected Ubuntu tests.
+- Flagged changes (such as broad or platform edits) run the usual PR suite plus Windows and packed tests.
+- Owner changes (workflow, signing, release, guards or auth) require human approval and the flagged suite. Treat unknown classifications as owner.
+
+Each dev push gets the main push suite. The owner starts the complete Linux,
+Windows, macOS, packed, installer and native package run from a trusted checkout.
+Set sha to the dispatch's 40-character head SHA even if dev has moved since.
+
+```sh
+gh workflow run ci.yml --ref dev
+gh run list --workflow ci.yml --event workflow_dispatch --branch dev --json databaseId,headSha,status,conclusion
+git fetch origin main dev
+bun tools/workflows/promote.ts check "$sha"
+bun tools/workflows/promote.ts advance "$sha"
+```
+
+Only the owner at a terminal advances main. Advance checks again and pushes
+without force, so main can only move forward. A red run leaves main in place. Fix
+forward on dev, dispatch again and name the newer green commit. Expedite an
+urgent fix through the same path and dispatch immediately. Never skip a gate.
+
+### Owner switch and rollback (POSIX shell)
+
+Keep main protection unchanged. Create dev from main, then require CI Gate
+and resolved conversations before retargeting. Leave force pushes disabled.
+
+```sh
+gh api -X POST repos/{owner}/{repo}/git/refs -f ref=refs/heads/dev -f sha="$(gh api repos/{owner}/{repo}/commits/main --jq .sha)"
+echo '{"required_status_checks":{"strict":false,"contexts":["CI Gate"]},"enforce_admins":true,"required_pull_request_reviews":null,"restrictions":null,"required_linear_history":true,"required_conversation_resolution":true}' | gh api -X PUT repos/{owner}/{repo}/branches/dev/protection --input -
+gh pr list --base main --limit 1000 --json number --jq '.[].number' | while read -r n; do gh pr edit "$n" --base dev; done
+```
+
+Roll back in one step and stop using dev. Preserve any unpromoted commits.
+
+```sh
+gh pr list --base dev --limit 1000 --json number --jq '.[].number' | while read -r n; do gh pr edit "$n" --base main; done
+```
+
+Optional cleanup only after all dev work has reached main, reversing protection and creation.
+
+```sh
+gh api -X DELETE repos/{owner}/{repo}/branches/dev/protection
+gh api -X DELETE repos/{owner}/{repo}/git/refs/heads/dev
+```

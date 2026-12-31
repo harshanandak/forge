@@ -25,6 +25,18 @@ function validWindowsPath(path: string) {
       )
   );
 }
+const reasons = new Map([
+  ["ENOENT", "missing"],
+  ["missing", "missing"],
+  ["EACCES", "permission"],
+  ["EPERM", "permission"],
+  ["policy", "policy"],
+  ["writableParent", "writable-parent"],
+  ["ENOSPC", "no-space"],
+  ["EEXIST", "exists"],
+  ["changed", "changed"],
+  ["special", "special"],
+]);
 function deny(code = "EACCES"): never {
   throw Object.assign(new Error("File access refused."), { code });
 }
@@ -109,6 +121,9 @@ export function meshFiles(
   copy = false,
   lifetime?: AbortSignal,
   writes?: Set<Promise<unknown>>,
+  operations?: Parameters<typeof io.writeVerified>[7] & {
+    report?(message: string): void;
+  },
 ): (peer: Peer, signal: AbortSignal) => Access {
   return (peer, signal) => {
     function access<T>(
@@ -158,8 +173,17 @@ export function meshFiles(
           }),
         );
       } catch (error) {
-        const code = io.errorCode(error) ?? "policy";
-        return deny(code === "ENOENT" ? "missing" : code);
+        if (error instanceof io.FileCleanupError) {
+          if (operations?.report) operations.report(error.message);
+          else process.stderr.write(error.message + "\n");
+          deny("failed");
+        }
+        if (signal.aborted || lifetime?.aborted) deny("cancelled");
+        const code =
+          error instanceof Error && "code" in error ? error.code : undefined;
+        return deny(
+          typeof code === "string" ? (reasons.get(code) ?? "failed") : "failed",
+        );
       }
     }
     const acl =
@@ -223,6 +247,7 @@ export function meshFiles(
             check,
             acl,
             lifetime ? AbortSignal.any([signal, lifetime]) : signal,
+            operations,
           ),
         ),
     };

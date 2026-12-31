@@ -78,6 +78,15 @@ test("argument commitment binds the absolute folder and random salt", async () =
   const salt = new Uint8Array(32);
   const hash = await homeStartHash(action, "/one/repo", salt);
   expect(hash).toMatch(/^[a-f0-9]{64}$/);
+  for (const change of [
+    { address: "127.0.0.1" },
+    { port: 8787 },
+    { project: "another" },
+    { deviceKeyId: "c".repeat(64) },
+  ])
+    expect(
+      await homeStartHash({ ...action, ...change }, "/one/repo", salt),
+    ).not.toBe(hash);
   expect(await homeStartHash(action, "/two/repo", salt)).not.toBe(hash);
   expect(await homeStartHash(action, "/one/repo")).not.toBe(hash);
   await expect(homeStartHash(action, "repo")).rejects.toThrow();

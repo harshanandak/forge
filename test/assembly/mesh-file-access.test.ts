@@ -1,7 +1,8 @@
+import { runInNewContext } from "node:vm";
 import { setupAccess } from "./mesh-file-access.fixture.ts";
 import { expect, test, afterEach } from "bun:test";
 import { createHash } from "node:crypto";
-import { folderPage } from "../../src/adapters/fs/durable-io.ts";
+import { folderPage, writeVerified } from "../../src/adapters/fs/durable-io.ts";
 import { join } from "node:path";
 import {
   chmodSync,
@@ -506,4 +507,332 @@ windows(
     await expect(pending).rejects.toThrow();
   },
   20000,
+);
+
+test.skipIf(!["win32", "linux"].includes(process.platform))(
+  "source errors stay private and only a refused piece closes the iterator",
+  async () => {
+    const { open, path, dir } = setup();
+    const files = open(true);
+    await expect(
+      files.create(join(path, "absent"), [], 0, hash),
+    ).rejects.toMatchObject({ code: "missing" });
+    for (const kind of ["failed", "ended", "refused"]) {
+      let calls = 0;
+      const source: AsyncIterable<Uint8Array> = {
+        [Symbol.asyncIterator]() {
+          return {
+            next(): Promise<IteratorResult<Uint8Array>> {
+              if (kind === "failed")
+                return Promise.reject(
+                  Object.assign(new Error(path), { code: path }),
+                );
+              if (kind === "ended")
+                return Promise.resolve({ done: true, value: undefined });
+              return Promise.resolve({ done: false, value: data });
+            },
+            return(): Promise<never> {
+              calls++;
+              return Promise.reject(new Error(path));
+            },
+          };
+        },
+      };
+      await expect(files.create(path, source, 1, hash)).rejects.toMatchObject({
+        code: kind === "failed" ? "failed" : "changed",
+        message: "File access refused.",
+      });
+      expect(calls).toBe(kind === "refused" ? 1 : 0);
+      expect(readdirSync(dir)).toEqual([]);
+    }
+    await expect(files.create(path, [data], 5, "bad")).rejects.toMatchObject({
+      code: "changed",
+    });
+  },
+  15000,
+);
+linux(
+  "a group writable destination has its own reason",
+  async () => {
+    const { open, path, dir } = setup();
+    chmodSync(dir, 0o720);
+    await expect(
+      open(true).create(path, [data], 5, hash),
+    ).rejects.toMatchObject({ code: "writable-parent" });
+  },
+  5000,
+);
+
+const supported = test.skipIf(!["win32", "linux"].includes(process.platform));
+for (const code of ["EEXIST", "ENOENT"]) {
+  supported(
+    `source ${code} stays private`,
+    async () => {
+      const { open, path } = setup();
+      function* source() {
+        yield data;
+        throw Object.assign(new Error(path), { code });
+      }
+      await expect(
+        open(true).create(path, source(), 5, hash),
+      ).rejects.toMatchObject({
+        code: "failed",
+        message: "File access refused.",
+      });
+    },
+    15000,
+  );
+}
+for (const [code, reason] of [
+  ["ENOSPC", "no-space"],
+  ["EEXIST", "exists"],
+  ["EACCES", "permission"],
+] as const) {
+  supported(
+    `local ${code} returns ${reason}`,
+    async () => {
+      const { root, peer, path } = setup();
+      const files = meshFiles(root, true, undefined, undefined, {
+        write() {
+          throw Object.assign(new Error(path), { code });
+        },
+      })(peer, new AbortController().signal);
+      await expect(files.create(path, [data], 5, hash)).rejects.toMatchObject({
+        code: reason,
+        message: "File access refused.",
+      });
+    },
+    15000,
+  );
+}
+supported(
+  "listener shutdown reports failed removal after cancellation",
+  async () => {
+    const { root, peer, path } = setup();
+    const lifetime = new AbortController();
+    const writes = new Set<Promise<unknown>>();
+    const reports: string[] = [];
+    const ready = Promise.withResolvers<void>();
+    const files = meshFiles(root, true, lifetime.signal, writes, {
+      remove() {
+        throw Object.assign(new Error(path), { code: "EACCES" });
+      },
+      report(message) {
+        reports.push(message);
+      },
+    })(peer, new AbortController().signal);
+    async function* source() {
+      ready.resolve();
+      await new Promise<never>(() => {});
+      yield data;
+    }
+    const result = files
+      .create(path, source(), 5, hash)
+      .catch((error: unknown) => error);
+    await ready.promise;
+    lifetime.abort();
+    await Promise.allSettled(writes);
+    expect(await result).toMatchObject({
+      code: "failed",
+      message: "File access refused.",
+    });
+    expect(reports).toEqual(["Device file cleanup failed."]);
+  },
+  15000,
+);
+supported(
+  "dual sources prefer asynchronous bytes and synchronous next failures stay private",
+  async () => {
+    const { path, open } = setup();
+    const files = open(true);
+    const broken = {
+      [Symbol.iterator]() {
+        return {
+          next(): never {
+            throw new Error(path);
+          },
+        };
+      },
+    };
+    await expect(files.create(path, broken, 5, hash)).rejects.toMatchObject({
+      code: "failed",
+      message: "File access refused.",
+    });
+    const dual = {
+      ...broken,
+      async *[Symbol.asyncIterator]() {
+        yield await Promise.resolve(data);
+      },
+    };
+    await files.create(path, dual, 5, hash);
+    expect(readFileSync(path)).toEqual(data);
+  },
+  15000,
+);
+supported(
+  "cancellation between synchronous chunks stops before pulling the next chunk",
+  async () => {
+    const { root, peer, path } = setup();
+    const request = new AbortController();
+    let pulled = false;
+    function* chunks() {
+      yield data;
+      pulled = true;
+      yield data;
+    }
+    const files = meshFiles(root, true, undefined, undefined, {
+      write() {
+        request.abort();
+        return data.length;
+      },
+    })(peer, request.signal);
+    await expect(files.create(path, chunks(), 10, hash)).rejects.toMatchObject({
+      code: "cancelled",
+    });
+    expect(pulled).toBe(false);
+    expect(existsSync(path)).toBe(false);
+  },
+  15000,
+);
+supported(
+  "cancellation while closing the source ends the write and removes the partial file",
+  async () => {
+    const { root, peer, path, dir } = setup();
+    const request = new AbortController();
+    const source: AsyncIterable<Uint8Array> = {
+      [Symbol.asyncIterator]: () => ({
+        next: () => Promise.resolve({ done: false, value: data }),
+        get return() {
+          request.abort();
+          return () => new Promise<never>(() => {});
+        },
+      }),
+    };
+    const files = meshFiles(root, true)(peer, request.signal);
+    await expect(files.create(path, source, 1, hash)).rejects.toMatchObject({
+      message: "File access refused.",
+    });
+    expect(readdirSync(dir)).toEqual([]);
+  },
+  5000,
+);
+for (const stage of [
+  "creation",
+  "value",
+  "without signal",
+  "rejected",
+  "rejected without signal",
+]) {
+  supported(
+    `async source closes once and removes temporary files (${stage})`,
+    async () => {
+      const { path, dir } = setup();
+      const request = new AbortController();
+      const signal = stage.endsWith("without signal")
+        ? undefined
+        : request.signal;
+      let closed = 0;
+      const source: AsyncIterable<Uint8Array> = {
+        [Symbol.asyncIterator]() {
+          if (stage === "creation") request.abort();
+          return {
+            next: () =>
+              Promise.resolve({
+                done: false as const,
+                get value() {
+                  if (signal) request.abort();
+                  return (stage.startsWith("rejected")
+                    ? Promise.reject(new Error("late"))
+                    : new Promise<never>(() => {})) as unknown as Uint8Array;
+                },
+              }),
+            return() {
+              closed++;
+              return signal
+                ? new Promise<never>(() => {})
+                : Promise.resolve({ done: true as const, value: undefined });
+            },
+          };
+        },
+      };
+      const write = writeVerified(
+        path,
+        source,
+        5,
+        hash,
+        () => {},
+        { directory() {}, file() {}, holdDirectory: () => () => {} },
+        signal,
+      );
+      await expect(write).rejects.toThrow("File source failed.");
+      await Bun.sleep(5);
+      expect(closed).toBe(1);
+      expect(readdirSync(dir)).toEqual([]);
+    },
+    3000,
+  );
+}
+const copyGuard = { directory() {}, file() {}, holdDirectory: () => () => {} };
+for (const [name, value] of [
+  ["null", null],
+  ["null without signal", null],
+  ["string", "hello"],
+  ["array", [...data]],
+  ["promise", Promise.resolve(data)],
+  ["throwing return", null],
+  ["failed write", data],
+] as const) {
+  supported(
+    `copy refuses ${name} without waiting for source cleanup`,
+    async () => {
+      const { path, dir } = setup();
+      let closed = 0;
+      const source: AsyncIterable<Uint8Array> = {
+        [Symbol.asyncIterator]: () => ({
+          next: () =>
+            Promise.resolve({ done: false, value: value as Uint8Array }),
+          return() {
+            closed++;
+            if (name === "throwing return") throw new Error(path);
+            return new Promise<never>(() => {});
+          },
+        }),
+      };
+      const signal = name.endsWith("without signal")
+        ? undefined
+        : new AbortController().signal;
+      await expect(
+        writeVerified(path, source, 5, hash, () => {}, copyGuard, signal, {
+          write: () => 0,
+        }),
+      ).rejects.toThrow(
+        name === "failed write" ? "Incomplete write." : "File source failed.",
+      );
+      expect(closed).toBe(1);
+      expect(readdirSync(dir)).toEqual([]);
+    },
+    3000,
+  );
+}
+supported(
+  "copies synchronous and asynchronous bytes from another realm",
+  async () => {
+    const { path } = setup();
+    const bytes = runInNewContext(
+      "new Uint8Array([104,101,108,108,111])",
+    ) as Uint8Array;
+    for (const source of [
+      [bytes],
+      {
+        async *[Symbol.asyncIterator]() {
+          yield await Promise.resolve(bytes);
+        },
+      },
+    ]) {
+      await writeVerified(path, source, 5, hash, () => {}, copyGuard);
+      expect(readFileSync(path)).toEqual(data);
+      rmSync(path);
+    }
+  },
+  3000,
 );

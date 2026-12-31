@@ -9,6 +9,7 @@
         "type": "object",
         "properties": {
           "age": { "const": "stale" },
+          "cite": { "$ref": "defs.json#/$defs/Note/properties/cite" },
           "id": {
             "$ref": "defs.json#/$defs/NoteId"
           },

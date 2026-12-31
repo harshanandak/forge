@@ -5,6 +5,9 @@ import type { CommandOutbox } from "./command-outbox.ts";
 
 type Entry = ReturnType<CommandOutbox["list"]>[number];
 type Options = Parameters<typeof createStoredEditClient>[0] & {
+  background?: boolean;
+  enabled?: () => boolean;
+  saved?: (id: string) => boolean;
   box: CommandOutbox;
   validate: (
     op: Entry["op"],
@@ -40,13 +43,13 @@ export async function drainCommands(options: Options): Promise<Report> {
       entries,
     };
   }
-  const timeout = AbortSignal.timeout(15000);
+  const timeout = AbortSignal.timeout(options.background ? 5000 : 15000);
   const signal = options.signal
     ? AbortSignal.any([timeout, options.signal])
     : timeout;
   const stop = (): State => (timeout.aborted ? "limit" : "cancelled");
   const expired = new Promise<undefined>((resolve) => {
-    timeout.addEventListener("abort", () => resolve(undefined), { once: true });
+    signal.addEventListener("abort", () => resolve(undefined), { once: true });
   });
   const lock = await box
     .lock()
@@ -70,11 +73,9 @@ export async function drainCommands(options: Options): Promise<Report> {
     for (const entry of box.list(key)) {
       if (entry.state === "sent" || entry.state === "blocked") continue;
       if (signal.aborted) return finish(stop());
-      if (entries.length >= batch) return finish("limit");
       const { ref, op, input, requestId, actor, session, epoch } = entry;
       const uncertain = entry.state === "attempting";
       const row: Row = { ref, state: entry.state };
-      entries.push(row);
       function block(reason: string) {
         box.block(ref, reason, uncertain);
         row.state = "blocked";
@@ -93,6 +94,12 @@ export async function drainCommands(options: Options): Promise<Report> {
       }
       if (signal.aborted) return finish(stop());
       if (!current) return finish("sign_in_ended");
+      if (entry.tokenId !== current.id && options.saved?.(entry.tokenId))
+        continue;
+      if (entries.length >= batch) return finish("limit");
+      if (options.background && options.enabled?.() === false)
+        return finish("cancelled");
+      entries.push(row);
       if (entry.tokenId !== current.id || session.device !== current.device) {
         block("sign-in changed, check before sending again");
         continue;

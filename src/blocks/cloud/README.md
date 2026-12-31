@@ -38,6 +38,8 @@ The server does not send the token's expiry, so none is stored or shown. `forge 
 `forge issue list` to check the connection. `forge remote disconnect` removes it and stops any tunnel supervisor.
 
 Offline edits default to off. Run `forge remote edits --offline on` on this device.
+The background refresher sends saved comments when Home is reachable. After Forge exits,
+sending resumes on the next command connected to that Home.
 Run `forge remote edits --send` for one pass to the connected Home.
 Run `forge remote edits --offline off` to stop sending and keep saved edits.
 Run `forge remote edits --text` to review local references, or add `--all` for earlier Homes.

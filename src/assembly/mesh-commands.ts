@@ -736,12 +736,22 @@ const status: Run = async (args, { paths, signal: parent, warnings }) => {
   return { name, up: true, ...answer };
 };
 
-const pairing: Run = async ({ port }, { request, paths, signal }) => {
+const pairing: Run = async (
+  { port, on, address },
+  { request, paths, signal },
+) => {
   if (!process.stdout.isTTY || !attendedSession({ env: process.env }))
     refuse("HUMAN_REQUIRED", "Run this command yourself in a terminal.");
   const { pair } = await import("./mesh-pair.ts");
   return untilStopped(signal, (s) =>
-    pair(paths.deviceRoot, request.op === "mesh.invite", port, s),
+    pair(
+      paths.deviceRoot,
+      request.op === "mesh.invite",
+      port,
+      s,
+      on,
+      address as string | undefined,
+    ),
   );
 };
 

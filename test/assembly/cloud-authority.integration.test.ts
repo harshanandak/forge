@@ -19,6 +19,7 @@ import {
   inlineWorkPrimitives,
 } from "../../tools/bundle-work-primitives.ts";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -227,6 +228,7 @@ const LINK_RECORD = {
 const LINK_RECORDS = { records: [LINK_RECORD] };
 /** The status the cloud's command route gives each refusal (cloud/src/project.ts STATUS). */
 const HTTP: Record<string, number> = {
+  RATE_LIMITED: 429,
   NOT_FOUND: 404,
   INPUT_CONFLICT: 409,
   INPUT_INVALID: 400,
@@ -241,6 +243,7 @@ const HTTP: Record<string, number> = {
   LEASE_STALE: 409,
   LEASE_EXPIRED: 409,
   AUTH_DEVICE_MISMATCH: 403,
+  AUTH_FORBIDDEN: 403,
 };
 const CLOUD_HOLDER = {
   actor: { kind: "agent", id: "a2" },
@@ -8570,3 +8573,994 @@ test("hosted continuation crosses the catalog and warns on a legacy cut", () =>
       });
     },
   ));
+
+test(
+  "offline edits leave sessionless comments on the ordinary online path",
+  () =>
+    using(
+      {
+        prepare(s) {
+          openCloudFiles(s.home).write(
+            "settings.json",
+            JSON.stringify({ offlineEdits: "on" }),
+          );
+        },
+        steps: [
+          ({ url }) =>
+            url.endsWith("/capabilities")
+              ? Response.json({
+                  ok: true,
+                  value: {
+                    epoch: "sha256:" + "a".repeat(64),
+                    now: NOW,
+                    expiresAt: NOW + 60000,
+                  },
+                })
+              : answer(COMMENTED, "issue.comment"),
+          () => {
+            throw new Error("away");
+          },
+        ],
+      },
+      async (r) => {
+        const request = r.request("issue.comment", COMMENT);
+        expect(request.context.session).toBeUndefined();
+        expect(await r.assembly.catalog.invoke(request)).toMatchObject({
+          ok: true,
+          result: COMMENTED,
+        });
+        expect(
+          await r.assembly.catalog.invoke({ ...request, requestId: "r-2" }),
+        ).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+        expect(existsSync(join(r.s.deviceRoot, "command-outbox.sqlite"))).toBe(
+          false,
+        );
+      },
+    ),
+  30000,
+);
+
+for (const settings of [
+  undefined,
+  ...(process.platform === "win32" ? [] : ["unsafe"]),
+  "{",
+  '{"offlineEdits":"invalid"}',
+])
+  test(
+    "online comment explains invalid offline settings " + String(settings),
+    () =>
+      using(
+        {
+          prepare(s) {
+            if (settings !== undefined)
+              openCloudFiles(s.home).write("settings.json", settings);
+            if (settings === "unsafe")
+              chmodSync(join(dirname(s.credentials), "settings.json"), 0o644);
+          },
+          steps: [() => answer(COMMENTED, "issue.comment")],
+        },
+        async (r) => {
+          const request = r.request("issue.comment", COMMENT);
+          const reply = await r.assembly.catalog.invoke({
+            ...request,
+            context: { ...request.context, session: LEASE.holder.session },
+          });
+          expect(reply).toMatchObject({ ok: true, result: COMMENTED });
+          expect(reply.warnings).toHaveLength(settings === undefined ? 0 : 1);
+          if (settings === "unsafe")
+            expect(reply.warnings[0]?.message).toContain("open to others");
+          if (settings !== undefined)
+            expect(reply.warnings[0]?.message).toContain(
+              "Offline saving is off",
+            );
+        },
+      ),
+    30000,
+  );
+
+for (const path of [
+  "off",
+  "missing capability",
+  "damaged settings",
+  "no session",
+  "other session device",
+  "waiting while off",
+  "unreadable outbox",
+  "explicit intent_id sends a distinct write once and leaves the waiting edit alone",
+]) {
+  test("unresolved comment with " + path, () =>
+    using(
+      {
+        steps: [
+          ({ url }) =>
+            url.endsWith("/capabilities")
+              ? Response.json({}, { status: 404 })
+              : answer(COMMENTED, "issue.comment"),
+        ],
+      },
+      async (r) => {
+        const { openCommandOutbox, inspectCommands } =
+          await import("../../src/assembly/command-outbox.ts");
+        const explicit = path.startsWith("explicit");
+        const waiting = explicit || path.startsWith("waiting");
+        const box = await openCommandOutbox(r.s.deviceRoot);
+        try {
+          const ref = box.enqueue(
+            {
+              origin: fx.ORIGIN,
+              project: fx.PROJECT,
+              tokenId: fx.entry(NOW).id,
+              op: "issue.comment",
+              input: COMMENT,
+              actor: { kind: "agent", id: "a1" },
+              session: LEASE.holder.session,
+              epoch: "sha256:" + "a".repeat(64),
+              savedAt: NOW,
+              requestId: "lost",
+            },
+            () => true,
+          );
+          if (!waiting) box.attempt(ref, NOW, NOW + 60000);
+        } finally {
+          await box.close();
+        }
+        const off = path.endsWith("off");
+        openCloudFiles(r.s.home).write(
+          "settings.json",
+          path === "damaged settings"
+            ? "{"
+            : JSON.stringify({ offlineEdits: off ? "off" : "on" }),
+        );
+        if (path === "unreadable outbox")
+          writeFileSync(
+            join(r.s.deviceRoot, "command-outbox.sqlite"),
+            "broken",
+          );
+        const request = r.request("issue.comment", COMMENT);
+        const result = await r.assembly.catalog.invoke({
+          ...request,
+          ...(explicit ? { requestId: "intent-" + "a".repeat(64) } : {}),
+          context: {
+            ...request.context,
+            ...(path === "no session"
+              ? {}
+              : {
+                  session: {
+                    id: "s1",
+                    device: path === "other session device" ? "dev-2" : "dev-1",
+                  },
+                }),
+          },
+        });
+        if (explicit) expect(result.ok).toBe(true);
+        else {
+          expect(result).toMatchObject({
+            ok: false,
+            error: { retry: "reconcile_first" },
+          });
+          if (path !== "unreadable outbox")
+            expect(result.ok ? "" : result.error.message).toContain("Q1");
+        }
+        const sends = r.net.calls.filter((c) => c.url.endsWith("/command"));
+        expect(sends).toHaveLength(explicit ? 1 : 0);
+        if (path !== "unreadable outbox")
+          expect(await inspectCommands(r.s.deviceRoot)).toMatchObject([
+            { requestId: "lost", state: waiting ? "waiting" : "attempting" },
+          ]);
+      },
+    ),
+  );
+}
+
+for (const offlineEdits of ["off", "on"]) {
+  test(
+    "explicit intent with unreadable outbox and offline saving " + offlineEdits,
+    () =>
+      using(
+        { steps: [() => answer(COMMENTED, "issue.comment")] },
+        async (r) => {
+          openCloudFiles(r.s.home).write(
+            "settings.json",
+            JSON.stringify({ offlineEdits }),
+          );
+          mkdirSync(r.s.deviceRoot, { recursive: true });
+          writeFileSync(
+            join(r.s.deviceRoot, "command-outbox.sqlite"),
+            "broken",
+          );
+          const request = r.request("issue.comment", COMMENT);
+          expect(
+            await r.assembly.catalog.invoke({
+              ...request,
+              requestId: "intent-" + "a".repeat(64),
+              context: {
+                ...request.context,
+                session: { id: "s1", device: "dev-1" },
+              },
+            }),
+          ).toMatchObject({ ok: true, result: COMMENTED });
+          expect(
+            r.net.calls.filter((c) => c.url.endsWith("/command")),
+          ).toHaveLength(1);
+        },
+      ),
+    5000,
+  );
+}
+
+const commentCapabilities = () =>
+  Response.json({
+    ok: true,
+    value: {
+      epoch: "sha256:" + "a".repeat(64),
+      now: NOW,
+      expiresAt: NOW + 60000,
+    },
+  });
+
+function guardedComment(r: Rig) {
+  const request = r.request("issue.comment", COMMENT);
+  return r.assembly.catalog.invoke({
+    ...request,
+    context: { ...request.context, session: LEASE.holder.session },
+  });
+}
+
+function enableComments(r: Rig) {
+  openCloudFiles(r.s.home).write(
+    "settings.json",
+    JSON.stringify({ offlineEdits: "on" }),
+  );
+}
+
+test(
+  "guarded comment retains an INTERNAL outcome for reconciliation",
+  () =>
+    using(
+      { steps: [commentCapabilities, () => refusing("INTERNAL")] },
+      async (r) => {
+        enableComments(r);
+        expect(await guardedComment(r)).toMatchObject({
+          ok: false,
+          error: { observed: { state: "attempting" } },
+        });
+      },
+    ),
+  10000,
+);
+
+for (const failure of [
+  502,
+  503,
+  504,
+  "UNAVAILABLE",
+  "RATE_LIMITED",
+  "INTERNAL",
+  "waiting",
+] as const) {
+  test(
+    "guarded comment after capability failure " + failure,
+    () =>
+      using(
+        {
+          steps: [
+            commentCapabilities,
+            () => refusing("NOT_FOUND"),
+            ...(typeof failure === "string" && failure !== "waiting"
+              ? [
+                  () =>
+                    Response.json(
+                      { ok: false, error: { code: failure } },
+                      {
+                        status: {
+                          UNAVAILABLE: 503,
+                          RATE_LIMITED: 429,
+                          INTERNAL: 500,
+                        }[failure],
+                      },
+                    ),
+                  () => refusing("NOT_FOUND"),
+                ]
+              : []),
+            () =>
+              new Response("x".repeat(typeof failure === "number" ? 4097 : 1), {
+                status: typeof failure === "number" ? failure : 502,
+              }),
+            commentCapabilities,
+            () => answer(COMMENTED, "issue.comment"),
+          ],
+        },
+        async (r) => {
+          enableComments(r);
+          expect((await guardedComment(r)).ok).toBe(false);
+          if (typeof failure === "string" && failure !== "waiting")
+            expect((await guardedComment(r)).ok).toBe(false);
+          expect(await guardedComment(r)).toMatchObject({
+            ok: false,
+            error: { observed: { state: "waiting" } },
+          });
+          if (failure === "waiting")
+            expect(await guardedComment(r)).toMatchObject({
+              ok: true,
+              warnings: [
+                {
+                  code: "WRITE_RECOVERED",
+                  message: "Delivered the saved comment.",
+                },
+              ],
+            });
+        },
+      ),
+    10000,
+  );
+}
+
+for (const code of ["RATE_LIMITED", "AUTH_EXPIRED"]) {
+  test(
+    "saved comment remains sendable after " + code,
+    () =>
+      using(
+        {
+          steps: [
+            commentCapabilities,
+            () => refusing("INTERNAL"),
+            commentCapabilities,
+            () => refusing(code),
+            commentCapabilities,
+            () => answer(COMMENTED, "issue.comment"),
+          ],
+        },
+        async (r) => {
+          enableComments(r);
+          expect((await guardedComment(r)).ok).toBeFalse();
+          expect((await guardedComment(r)).ok).toBeFalse();
+          expect(await guardedComment(r)).toMatchObject({
+            ok: true,
+            warnings: [{ code: "WRITE_RECOVERED" }],
+          });
+        },
+      ),
+    10000,
+  );
+}
+
+for (const code of ["INPUT_CONFLICT", "AUTH_FORBIDDEN", "NOT_FOUND"]) {
+  test(
+    "saved comment survives Home refusal " + code,
+    () =>
+      using(
+        {
+          steps: [
+            commentCapabilities,
+            () => refusing("NOT_FOUND"),
+            () => new Response("x", { status: 502 }),
+            commentCapabilities,
+            () => refusing(code),
+          ],
+        },
+        async (r) => {
+          enableComments(r);
+          await guardedComment(r);
+          expect(await guardedComment(r)).toMatchObject({
+            error: { observed: { state: "waiting" } },
+          });
+          const result = await guardedComment(r);
+          const { inspectCommands } =
+            await import("../../src/assembly/command-outbox.ts");
+          expect(await inspectCommands(r.s.deviceRoot)).toMatchObject([
+            { ref: "Q2", state: "blocked", reason: "Home refused the command" },
+          ]);
+          expect(result.ok ? "" : result.error.message).toMatch(
+            /Q2.*still saved.*forge remote edits/,
+          );
+        },
+      ),
+    10000,
+  );
+}
+
+for (const supported of [true, false]) {
+  test(
+    "comment reservation checks the same held lock with support " + supported,
+    () =>
+      using(
+        {
+          steps: [
+            supported
+              ? commentCapabilities
+              : () =>
+                  Response.json(
+                    { ok: false, error: { code: "UNAVAILABLE" } },
+                    { status: 503 },
+                  ),
+            () => answer(COMMENTED, "issue.comment"),
+          ],
+        },
+        async (r) => {
+          enableComments(r);
+          const { openCommandOutbox } =
+            await import("../../src/assembly/command-outbox.ts");
+          const box = await openCommandOutbox(r.s.deviceRoot);
+          const lock = await box.lock();
+          try {
+            const result = await guardedComment(r);
+            expect(result.ok ? "" : result.error.message).toMatch(
+              /another command.*Nothing was saved or sent.*repeat/i,
+            );
+            expect(
+              openCloudFiles(r.s.home).read("pending-writes.json"),
+            ).toBeUndefined();
+          } finally {
+            lock.release();
+            await box.close();
+          }
+        },
+      ),
+    10000,
+  );
+}
+
+test(
+  "a comment the outbox refuses is neither sent nor blamed on the recovery record",
+  () =>
+    using({ steps: [commentCapabilities] }, async (r) => {
+      enableComments(r);
+      const body = "ghp_" + "a".repeat(30);
+      const request = r.request("issue.comment", { ...COMMENT, body });
+      const result = await r.assembly.catalog.invoke({
+        ...request,
+        context: { ...request.context, session: LEASE.holder.session },
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          message:
+            "Nothing was saved or sent. Review waiting edits with `forge remote edits`.",
+        },
+        warnings: [],
+      });
+      expect(JSON.stringify(result)).not.toContain(body);
+      expect(
+        r.net.calls.filter((c) => c.url.endsWith("/command")),
+      ).toHaveLength(0);
+    }),
+  10000,
+);
+
+test(
+  "a comment saved between online checks releases the new reservation before delivery",
+  () =>
+    using(
+      {
+        steps: [
+          commentCapabilities,
+          () => refusing("NOT_FOUND"),
+          () => new Response("x", { status: 502 }),
+          () => answer(COMMENTED, "issue.comment"),
+          commentCapabilities,
+          () => answer(COMMENTED, "issue.comment"),
+        ],
+      },
+      async (r) => {
+        enableComments(r);
+        expect((await guardedComment(r)).ok).toBeFalse();
+        const files = openCloudFiles(r.s.home);
+        files.write("settings.json", JSON.stringify({ offlineEdits: "off" }));
+        const writes =
+          await import("../../src/assembly/cloud-pending-writes.ts");
+        const original = writes.pendingWrite;
+        const gate = spyOn(writes, "pendingWrite").mockImplementationOnce(
+          async (...args) => {
+            enableComments(r);
+            expect(await guardedComment(r)).toMatchObject({
+              error: { observed: { ref: "Q2", state: "waiting" } },
+            });
+            files.write(
+              "settings.json",
+              JSON.stringify({ offlineEdits: "off" }),
+            );
+            return original(...args);
+          },
+        );
+        try {
+          const result = await guardedComment(r);
+          expect(result.ok ? "" : result.error.message).toContain(
+            "Q2 is still saved",
+          );
+          expect(files.read("pending-writes.json")).toBe("[]");
+        } finally {
+          gate.mockRestore();
+        }
+        const other = r.request(
+          "issue.comment",
+          { ...COMMENT, body: "another" },
+          { requestId: "r-3" },
+        );
+        expect(
+          (
+            await r.assembly.catalog.invoke({
+              ...other,
+              context: { ...other.context, session: LEASE.holder.session },
+            })
+          ).ok,
+        ).toBeTrue();
+        enableComments(r);
+        expect(await guardedComment(r)).toMatchObject({
+          ok: true,
+          warnings: [{ code: "WRITE_RECOVERED" }],
+        });
+      },
+    ),
+  10000,
+);
+
+for (const scenario of ["off", "on", "different"]) {
+  test(
+    "comment setting race " + scenario,
+    async () => {
+      const onlineFirst = scenario === "on";
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const paused = Promise.withResolvers<void>();
+      const sent = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const hold = async () => {
+        sent.resolve();
+        await finish.promise;
+        return answer(COMMENTED, "issue.comment");
+      };
+      const reply = () => answer(COMMENTED, "issue.comment");
+      await using(
+        {
+          steps: onlineFirst
+            ? [hold, commentCapabilities, reply]
+            : [
+                async () => {
+                  entered.resolve();
+                  await resume.promise;
+                  return commentCapabilities();
+                },
+                hold,
+                reply,
+              ],
+        },
+        async (r) => {
+          const writes =
+            await import("../../src/assembly/cloud-pending-writes.ts");
+          const original = writes.pendingWrite;
+          const gate = spyOn(writes, "pendingWrite").mockImplementation(
+            async (...args) => {
+              if (!onlineFirst && args[4] === "r-2") {
+                paused.resolve();
+                await sent.promise;
+              }
+              return original(...args);
+            },
+          );
+          if (!onlineFirst) enableComments(r);
+          const first = guardedComment(r);
+          void first.then(() => sent.resolve());
+          try {
+            await Promise.race([
+              (onlineFirst ? sent : entered).promise,
+              first.then((result) => {
+                throw new Error(JSON.stringify(result));
+              }),
+            ]);
+            openCloudFiles(r.s.home).write(
+              "settings.json",
+              JSON.stringify({ offlineEdits: onlineFirst ? "on" : "off" }),
+            );
+            const request = r.request(
+              "issue.comment",
+              scenario === "different"
+                ? { ...COMMENT, body: "another" }
+                : COMMENT,
+              { requestId: "r-2" },
+            );
+            const second = r.assembly.catalog.invoke({
+              ...request,
+              context: { ...request.context, session: LEASE.holder.session },
+            });
+            if (!onlineFirst) {
+              await Promise.race([
+                paused.promise,
+                second.then((result) => {
+                  throw new Error(JSON.stringify(result));
+                }),
+              ]);
+              resume.resolve();
+            }
+            const result = await second;
+            const sends = r.net.calls.filter((c) => c.url.endsWith("/command"));
+            expect(sends.map((c) => c.body)).toMatchObject(
+              scenario === "off"
+                ? [{ requestId: "r-1" }]
+                : [
+                    { requestId: "r-1" },
+                    { requestId: onlineFirst ? "r-1" : "r-2" },
+                  ],
+            );
+            expect(result.ok).toBe(scenario !== "off");
+          } finally {
+            gate.mockRestore();
+            resume.resolve();
+            finish.resolve();
+            await first;
+          }
+          expect((await first).ok).toBeTrue();
+        },
+      );
+    },
+    10000,
+  );
+}
+for (const onlineFirst of [true, false]) {
+  test(
+    "opposite capability answers share one comment id, online first " +
+      onlineFirst,
+    async () => {
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const temporary = () =>
+        Response.json(
+          { ok: false, error: { code: "UNAVAILABLE" } },
+          { status: 503 },
+        );
+      await using(
+        {
+          steps: [
+            onlineFirst ? temporary : commentCapabilities,
+            async () => {
+              entered.resolve();
+              await release.promise;
+              return answer(COMMENTED, "issue.comment");
+            },
+            onlineFirst ? commentCapabilities : temporary,
+            () => answer(COMMENTED, "issue.comment"),
+          ],
+        },
+        async (r) => {
+          enableComments(r);
+          const first = guardedComment(r);
+          try {
+            await entered.promise;
+            const request = r.request("issue.comment", COMMENT, {
+              requestId: "r-2",
+            });
+            const second = await r.assembly.catalog.invoke({
+              ...request,
+              context: { ...request.context, session: LEASE.holder.session },
+            });
+            const sends = r.net.calls.filter((c) => c.url.endsWith("/command"));
+            expect(sends.map((c) => c.body)).toMatchObject(
+              onlineFirst
+                ? [{ requestId: "r-1" }, { requestId: "r-1", replayOnly: true }]
+                : [{ requestId: "r-1" }],
+            );
+            expect(second.ok).toBe(onlineFirst);
+          } finally {
+            release.resolve();
+            expect((await first).ok).toBeTrue();
+          }
+        },
+      );
+    },
+    10000,
+  );
+}
+
+for (const scenario of [
+  "git",
+  "writable",
+  "unsafe",
+  "unreadable",
+  "denied",
+  "-wal",
+  "-journal",
+  "link",
+  "directory",
+]) {
+  test(
+    "comment and remote edits with outbox " + scenario,
+    () =>
+      using(
+        { steps: [() => answer(COMMENTED, "issue.comment")] },
+        async (r) => {
+          if (
+            process.platform === "win32" &&
+            ["writable", "unreadable", "denied", "link"].includes(scenario)
+          )
+            return;
+          const { root, home, deviceRoot } = r.s;
+          const { remoteEdits } =
+            await import("../../src/assembly/remote-edits.ts");
+          const list = () =>
+            remoteEdits(
+              {
+                root,
+                home,
+                deviceRoot,
+                env: {},
+                signal: new AbortController().signal,
+              },
+              {},
+            );
+          mkdirSync(deviceRoot, { recursive: true });
+          const path = join(deviceRoot, "command-outbox.sqlite");
+          if (scenario === "unsafe" || scenario === "unreadable") {
+            const { openCommandOutbox } =
+              await import("../../src/assembly/command-outbox.ts");
+            await (await openCommandOutbox(deviceRoot)).close();
+          }
+          if (scenario === "git" || scenario === "unsafe")
+            mkdirSync(join(deviceRoot, ".git"));
+          if (scenario === "writable") chmodSync(r.s.dir, 0o777);
+          if (scenario === "unreadable") chmodSync(path, 0);
+          if (scenario === "denied") chmodSync(deviceRoot, 0);
+          if (scenario.startsWith("-"))
+            writeFileSync(path + scenario, "leftover");
+          if (scenario === "link") symlinkSync("missing", path);
+          if (scenario === "directory") mkdirSync(path);
+          try {
+            const result = await guardedComment(r);
+            if (scenario === "git" || scenario === "writable") {
+              expect(await list()).toMatchObject({ entries: [] });
+              expect(result.ok).toBeTrue();
+              expect(r.net.calls).toHaveLength(1);
+              expect(existsSync(path)).toBeFalse();
+            } else {
+              await expect(list()).rejects.toThrow("Cannot read");
+              expect(result.ok).toBeFalse();
+              expect(r.net.calls).toHaveLength(0);
+            }
+          } finally {
+            chmodSync(deviceRoot, 0o700);
+            chmodSync(r.s.dir, 0o700);
+          }
+        },
+      ),
+    10000,
+  );
+}
+
+for (const late of [false, true]) {
+  test(
+    "already delivered comment appears before reservation, late " + late,
+    async () => {
+      let save: () => Promise<void>;
+      await using(
+        {
+          steps: [
+            async () => {
+              if (late) await save();
+              return commentCapabilities();
+            },
+            () => answer(COMMENTED, "issue.comment"),
+          ],
+        },
+        async (r) => {
+          enableComments(r);
+          save = async () => {
+            const { openCommandOutbox } =
+              await import("../../src/assembly/command-outbox.ts");
+            const box = await openCommandOutbox(r.s.deviceRoot);
+            try {
+              const ref = box.enqueue(
+                {
+                  origin: fx.ORIGIN,
+                  project: fx.PROJECT,
+                  tokenId: fx.entry(NOW).id,
+                  op: "issue.comment",
+                  input: COMMENT,
+                  actor: { kind: "agent", id: "a1" },
+                  session: LEASE.holder.session,
+                  epoch: "sha256:" + "a".repeat(64),
+                  savedAt: NOW,
+                  requestId: "lost",
+                },
+                () => true,
+              );
+              box.attempt(ref, NOW, NOW + 60000);
+              box.sent(ref, "c-1");
+            } finally {
+              await box.close();
+            }
+          };
+          if (!late) await save();
+          const reply = await guardedComment(r);
+          expect(reply.ok ? "" : reply.error.message).toMatch(
+            /Q1.*already delivered.*intent_id/,
+          );
+          expect(
+            r.net.calls.filter((c) => c.url.endsWith("/command")),
+          ).toHaveLength(0);
+        },
+      );
+    },
+    10000,
+  );
+}
+
+test(
+  "comment settings accept a byte order mark",
+  () =>
+    using(
+      {
+        steps: [commentCapabilities, () => answer(COMMENTED, "issue.comment")],
+      },
+      async (r) => {
+        openCloudFiles(r.s.home).write(
+          "settings.json",
+          '\uFEFF{"offlineEdits":"on"}',
+        );
+        expect((await guardedComment(r)).ok).toBeTrue();
+        expect(r.net.calls[0]?.url).toEndWith("/capabilities");
+      },
+    ),
+  10000,
+);
+for (const scenario of [
+  "on first",
+  "off first",
+  "different delivered",
+  "repeat",
+  "cancel",
+  "shared",
+  "shared delivered",
+  "release",
+  "no file",
+]) {
+  test(
+    "comment setting race cleanup " + scenario,
+    async () => {
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const sending = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const reply = () => answer(COMMENTED, "issue.comment");
+      await using(
+        {
+          steps:
+            scenario === "no file"
+              ? [reply]
+              : [
+                  async () => {
+                    entered.resolve();
+                    await resume.promise;
+                    return commentCapabilities();
+                  },
+                  ...(scenario === "repeat"
+                    ? [
+                        () => new Response("x", { status: 502 }),
+                        commentCapabilities,
+                      ]
+                    : []),
+                  async () => {
+                    sending.resolve();
+                    await finish.promise;
+                    return reply();
+                  },
+                  reply,
+                ],
+        },
+        async (r) => {
+          if (scenario === "no file") {
+            expect((await guardedComment(r)).ok).toBeTrue();
+            expect(
+              existsSync(join(r.s.deviceRoot, "command-outbox.sqlite")),
+            ).toBeFalse();
+            return;
+          }
+          const files = openCloudFiles(r.s.home);
+          const writes =
+            await import("../../src/assembly/cloud-pending-writes.ts");
+          const original = writes.pendingWrite;
+          const abort = new AbortController();
+          const paused = Promise.withResolvers<void>();
+          const both = Promise.withResolvers<void>();
+          let count = 0;
+          let saved: ReturnType<typeof guardedComment>;
+          const gate = spyOn(writes, "pendingWrite").mockImplementation(
+            async (...args) => {
+              if (args[4] === "r-1") {
+                if (scenario === "release") {
+                  const lock = args[0].lock.bind(args[0]);
+                  args[0].lock = () => {
+                    const held = lock();
+                    return {
+                      release() {
+                        held.release();
+                        throw new Error("release failed");
+                      },
+                    };
+                  };
+                }
+                return original(...args);
+              }
+              if (++count === (scenario.startsWith("shared") ? 2 : 1))
+                paused.resolve();
+              await sending.promise;
+              if (scenario === "cancel") args[7] = abort.signal;
+              const reservation = await original(...args);
+              if (scenario.startsWith("shared")) {
+                if (reservation?.recovered) both.resolve();
+                await both.promise;
+                if (scenario === "shared delivered") {
+                  finish.resolve();
+                  await saved;
+                }
+              } else if (scenario === "cancel") abort.abort();
+              else {
+                finish.resolve();
+                await saved;
+              }
+              return reservation;
+            },
+          );
+          const online = (requestId: string) => {
+            const request = r.request(
+              "issue.comment",
+              scenario === "different delivered"
+                ? { ...COMMENT, body: "different" }
+                : COMMENT,
+              { requestId },
+            );
+            return r.assembly.catalog.invoke({
+              ...request,
+              context: { ...request.context, session: LEASE.holder.session },
+            });
+          };
+          const start = async () => {
+            enableComments(r);
+            saved = guardedComment(r);
+            await entered.promise;
+            files.write("settings.json", '{"offlineEdits":"off"}');
+          };
+          try {
+            if (scenario !== "off first") await start();
+            if (scenario === "release") {
+              resume.resolve();
+              finish.resolve();
+              const result = await saved!;
+              expect(result.ok ? "" : result.error.message).toContain("Q1");
+              return;
+            }
+            const results = [online("r-2")];
+            if (scenario.startsWith("shared")) results.push(online("r-3"));
+            await paused.promise;
+            if (scenario === "off first") await start();
+            resume.resolve();
+            if (scenario === "repeat") {
+              expect((await saved!).ok).toBeFalse();
+              enableComments(r);
+              saved = guardedComment(r);
+            }
+            for (const result of await Promise.all(results)) {
+              expect(result.ok).toBeFalse();
+              if (!["cancel", "shared"].includes(scenario))
+                expect(result).toMatchObject({
+                  error: {
+                    code: "UNAVAILABLE",
+                    retry: "never",
+                    message:
+                      "Another command saved a comment meanwhile. Nothing was sent. Repeat this command.",
+                  },
+                });
+            }
+            expect(files.read("pending-writes.json")).toBe("[]");
+            expect(
+              r.net.calls.filter((c) => c.url.endsWith("/command")),
+            ).toHaveLength(scenario === "repeat" ? 2 : 1);
+          } finally {
+            gate.mockRestore();
+            resume.resolve();
+            finish.resolve();
+            await saved!;
+          }
+        },
+      );
+    },
+    10000,
+  );
+}

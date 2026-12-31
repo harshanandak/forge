@@ -1,3 +1,11 @@
+import { ForgeFailure } from "../../src/contract/failure.ts";
+import {
+  commandsPending,
+  pendingMarker,
+  restore,
+  reserveWake,
+} from "../../src/assembly/command-wake.ts";
+import { admitComment } from "../../src/assembly/comment-admission.ts";
 import { Database } from "bun:sqlite";
 import {
   afterEach,
@@ -5,9 +13,11 @@ import {
   expect,
   test,
   setDefaultTimeout,
+  spyOn,
 } from "bun:test";
 import {
   mkdtempSync,
+  existsSync,
   rmSync,
   readFileSync,
   mkdirSync,
@@ -151,7 +161,59 @@ test("refusals never echo payloads or save secrets, unsupported operations or in
   expect(readFileSync(path).includes(body)).toBeFalse();
 });
 
-test("the byte and entry limits never evict earlier commands", () => {
+function saveComment(directory = root, body = "comment") {
+  return admitComment(
+    directory,
+    { epoch: command.epoch },
+    dest,
+    { id: command.tokenId, device: command.session.device },
+    {
+      schemaVersion: "forge.invocation/1",
+      requestId: command.requestId,
+      op: command.op,
+      caller: "human",
+      context: { actor: command.actor, session: command.session },
+      input: { id: command.input.id, body },
+    },
+    1,
+    new AbortController().signal,
+    valid,
+  );
+}
+
+test("comment admission fails closed on locked, unreadable or unsafe storage", async () => {
+  const lock = await box.lock();
+  try {
+    await expect(saveComment()).rejects.toThrow("Nothing was saved or sent");
+  } finally {
+    lock.release();
+  }
+  const broken = join(root, "broken");
+  mkdirSync(broken);
+  writeFileSync(join(broken, "command-outbox.sqlite"), "unreadable", {
+    mode: 0o600,
+  });
+  await expect(saveComment(broken)).rejects.toThrow(
+    "Nothing was saved or sent",
+  );
+  await expect(saveComment(root, "ghp_" + "a".repeat(30))).rejects.toThrow(
+    "Nothing was saved or sent",
+  );
+  expect(box.count(dest)).toBe(0);
+});
+
+test("offline admission retains the original actor and request on reopen", async () => {
+  await expect(saveComment()).rejects.toThrow(
+    "Saved on this device as Q1. Run `forge remote edits --send` when Home is reachable.",
+  );
+  expect(box.get("Q1")).toMatchObject({
+    ...command,
+    input: { id: command.input.id, body: "comment" },
+    state: "waiting",
+  });
+});
+
+test("the byte and entry limits never evict earlier commands", async () => {
   const first = box.enqueue(command, valid);
   expect(() =>
     box.enqueue(
@@ -189,6 +251,7 @@ test("the byte and entry limits never evict earlier commands", () => {
   const last = box.enqueue({ ...command, requestId: "last" }, valid);
   expect(last).toBe("Q1000");
   expect(() => box.enqueue(command, valid)).toThrow(/full/);
+  await expect(saveComment()).rejects.toThrow("Nothing was saved or sent");
   expect(box.count(dest)).toBe(1000);
   expect(box.get(first)).toMatchObject(command);
   expect(box.list(dest).map((entry) => String(entry.ref))).toEqual(
@@ -225,3 +288,134 @@ test("a newer schema is refused byte for byte", async () => {
   await expect(openCommandOutbox(root)).rejects.toThrow();
   expect(readFileSync(path)).toEqual(before);
 });
+
+function repeatComment(seen?: ReturnType<CommandOutbox["get"]>) {
+  return admitComment(
+    root,
+    {
+      epoch: command.epoch,
+      home: { epoch: command.epoch, now: 1, expiresAt: 100 },
+    },
+    dest,
+    { id: command.tokenId, device: command.session.device },
+    {
+      schemaVersion: "forge.invocation/1",
+      requestId: "repeat",
+      op: command.op,
+      caller: "human",
+      context: { actor: command.actor, session: command.session },
+      input: command.input,
+    },
+    1,
+    new AbortController().signal,
+    valid,
+    seen,
+  );
+}
+
+for (const cleared of [true, false]) {
+  test(
+    "repeat remembers a delivered comment, cleared " + cleared,
+    async () => {
+      const ref = box.enqueue(command, valid);
+      const seen = box.get(ref);
+      box.attempt(ref, 1, 100);
+      if (cleared) box.discard(ref);
+      else box.sent(ref, "delivered");
+      await expect(repeatComment(seen)).rejects.toThrow(
+        /Q1.*probably delivered.*forge issue comments/,
+      );
+      expect(box.count(dest)).toBe(cleared ? 0 : 1);
+    },
+    10000,
+  );
+}
+
+test("cancel before sending keeps a saved comment", async () => {
+  const ref = box.enqueue(command, valid);
+  const edit = await repeatComment(box.get(ref));
+  try {
+    expect(() => edit.finish(false, new Error("cancelled"))).toThrow(
+      /Q1.*still saved/,
+    );
+    expect(box.get(ref)?.state).toBe("blocked");
+  } finally {
+    await edit.close();
+  }
+}, 10000);
+
+test("discard failure preserves the Home refusal", async () => {
+  const edit = await repeatComment();
+  const sql = new Database(path);
+  try {
+    sql.exec(
+      "CREATE TRIGGER fail BEFORE DELETE ON commands BEGIN SELECT RAISE(ABORT,'failed'); END",
+    );
+    expect(() =>
+      edit.finish(
+        false,
+        new ForgeFailure({
+          code: "INPUT_CONFLICT",
+          retry: "never",
+          message: "Home refused",
+        }),
+      ),
+    ).toThrow(/Home refused.*Q1/);
+  } finally {
+    sql.close();
+    await edit.close();
+  }
+}, 10000);
+test("only waiting and uncertain edits wake their own destination", async () => {
+  expect(commandsPending(root, dest)).toBe(false);
+  const first = box.enqueue(command, valid);
+  const second = box.enqueue({ ...command, requestId: "other" }, valid);
+  expect(commandsPending(root, { ...dest, project: "other" })).toBe(false);
+  box.block(first, "restored");
+  box.attempt(second, 1, 2);
+  expect(commandsPending(root, dest)).toBe(true);
+  box.sent(second, "comment-1");
+  expect(commandsPending(root, dest)).toBe(false);
+  await expect(saveComment()).rejects.toThrow("Saved on this device");
+  expect(commandsPending(root, dest)).toBe(true);
+  box.discard("Q3");
+  expect(commandsPending(root, dest)).toBe(false);
+}, 30000);
+
+test("pending commands throttle helpers across calls per Home including consecutive saves", () => {
+  const now = Date.now();
+  expect(reserveWake(root, dest, now)).toBe(true);
+  expect(reserveWake(root, { ...dest, project: "other" }, now + 100)).toBe(
+    false,
+  );
+  expect(
+    reserveWake(root, { ...dest, origin: "https://other.example" }, now + 100),
+  ).toBe(true);
+  expect(reserveWake(root, dest, now + 200)).toBe(false);
+  expect(reserveWake(root, dest, now + 250)).toBe(false);
+  expect(reserveWake(root, dest, now + 9900)).toBe(false);
+  expect(reserveWake(root, dest, now + 10300)).toBe(true);
+});
+
+test("marker recovery skips absent stores and scans all destinations just once", async () => {
+  const absent = join(root, "absent");
+  await restore(absent);
+  expect(existsSync(absent)).toBe(false);
+  const other = { ...command, project: "other", requestId: "second" };
+  box.enqueue(command, valid);
+  box.attempt(box.enqueue(other, valid), 1, 2);
+  for (const key of [dest, other]) pendingMarker(root, key).clear();
+  await restore(root);
+  for (const key of [dest, other])
+    expect(commandsPending(root, key)).toBe(true);
+  pendingMarker(root, dest).clear();
+  const store = await import("../../src/adapters/store-sqlite/index.ts");
+  const open = spyOn(store, "openDeviceRecordStore");
+  try {
+    await restore(root);
+    expect(open).not.toHaveBeenCalled();
+  } finally {
+    open.mockRestore();
+  }
+  expect(commandsPending(root, dest)).toBe(false);
+}, 30000);

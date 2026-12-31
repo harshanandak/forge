@@ -990,7 +990,12 @@ test("Home denial and expiry remain terminal across clock changes", async () => 
   const f = await home();
   await f.login.deny(f.user_code, f.identity);
   expect((await f.login.approve(f.user_code, f.identity)).ok).toBe(false);
-  refused(await f.login.poll(f.device_code), "access_denied");
+  expect(await f.login.poll(f.device_code)).toEqual({
+    ok: false,
+    error: "access_denied",
+    message:
+      "Home start denied. Request a new approval with serve up --approve.",
+  });
   for (const delta of [899, -2, -0.75]) {
     const g = await home();
     await g.login.approve(g.user_code, g.identity);

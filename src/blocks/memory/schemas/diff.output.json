@@ -12,6 +12,7 @@
         "version_unavailable"
       ]
     },
+    "cite": { "$ref": "defs.json#/$defs/Note/properties/cite" },
     "id": { "$ref": "defs.json#/$defs/NoteId" },
     "level": { "$ref": "defs.json#/$defs/Level" },
     "origin": { "$ref": "defs.json#/$defs/Origin" },

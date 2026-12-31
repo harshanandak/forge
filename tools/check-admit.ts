@@ -212,7 +212,11 @@ export async function admit(
     replay?: number;
     maxSeconds?: number;
   },
-  dependencies: { platform?: NodeJS.Platform; setup?: readonly string[] } = {},
+  dependencies: {
+    comparisonEnv?: NodeJS.ProcessEnv;
+    platform?: NodeJS.Platform;
+    setup?: readonly string[];
+  } = {},
 ) {
   const names = "clean,break,restore,replay,Windows time".split(",");
   const rows = names.map((name) => ({
@@ -416,7 +420,12 @@ export async function admit(
           await remove(path);
       }
     }
-    const base = await git("rev-parse", [comparisonBase({ cwd: root })]);
+    const base = await git("rev-parse", [
+      comparisonBase({
+        cwd: root,
+        env: dependencies.comparisonEnv ?? process.env,
+      }),
+    ]);
     await git("worktree", ["add", "--detach", worktree, base]);
     const guardTouchesModules = guards.some((path) =>
       /^node_modules(?:[\\/]|$)/i.test(path),

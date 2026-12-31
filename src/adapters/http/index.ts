@@ -1,3 +1,4 @@
+import type { HomeStart } from "../../contract/home-start.ts";
 // Outbound HTTPS to one Forge cloud origin and project: the device login routes and the lease routes.
 // It follows no redirect, sends a bearer token only on a lease request and only in the Authorization
 // header, bounds every request by a deadline and a size, and never repeats server text or the token.
@@ -487,8 +488,13 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
           parsed = parseRestoreJson(text);
         } else parsed = JSON.parse(text);
       } catch (error) {
-        if (error instanceof ForgeFailure) throw error;
         if (signal.aborted) throw error;
+        if (
+          path === "capabilities" &&
+          [502, 503, 504].includes(response.status)
+        )
+          return { status: response.status, value: {} };
+        if (error instanceof ForgeFailure) throw error;
         if (path === "capabilities" && error instanceof SyntaxError)
           return { status: response.status, value: {} };
         throw unavailable("the answer is not JSON");
@@ -527,7 +533,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
   }
   const post = async (
     route: "loginstart" | "loginpoll",
-    body: Readonly<Record<string, string | boolean>>,
+    body: Readonly<Record<string, string | boolean | HomeStart>>,
     caller: AbortSignal | undefined,
   ) =>
     (await exchange("POST", route, JSON.stringify(body), undefined, caller))
@@ -604,18 +610,23 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       state<State.StateReadResult>(token, body, signal),
     stateCommit: (token, body, signal) =>
       state<State.StateCommitResult>(token, body, signal),
-    async loginStart(device, signal, session, fanout, deviceKeyId) {
+    async loginStart(device, signal, session, fanout, deviceKeyId, homeStart) {
       const body = await post(
         "loginstart",
         {
           device,
           ...(session === undefined ? {} : { session }),
           ...(fanout === true ? { fanout } : {}),
+          ...(homeStart ? { homeStart } : {}),
           ...(deviceKeyId ? { deviceKeyId } : {}),
         },
         signal,
       );
       if (body.ok !== true) return refusal(body);
+      if (homeStart && body.purpose !== "forge/home-start/1")
+        return { kind: "refused", error: "unsupported" };
+      if (!homeStart && "purpose" in body)
+        throw unavailable("the login answer failed its checks");
       const challenge = {
         deviceCode: body.device_code,
         userCode: body.user_code,
@@ -649,10 +660,21 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         },
       };
     },
-    async loginPoll(deviceCode, signal) {
+    async loginPoll(deviceCode, signal, homeStart) {
       const body = await post("loginpoll", { device_code: deviceCode }, signal);
       if (body.ok !== true) return refusal(body);
       if (
+        homeStart &&
+        Object.keys(body).length === 3 &&
+        body.format === "forge/home-start-grant/1" &&
+        typeof body.grant === "string" &&
+        body.grant.length <= MAX_CREDENTIAL
+      )
+        return { kind: "grant", grant: body.grant };
+      if (
+        homeStart ||
+        "grant" in body ||
+        body.format === "forge/home-start-grant/1" ||
         typeof body.credential !== "string" ||
         body.credential.length > MAX_CREDENTIAL
       )
@@ -690,8 +712,12 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         COMMAND_STATUS[code as keyof typeof COMMAND_STATUS] === status
       )
         return { kind: "refused", code };
-      if (status >= 500 || status === 429)
-        throw unavailable("the Home is unavailable");
+      if (status >= 500 || status === 429) {
+        const failure = unavailable("the Home is unavailable");
+        if ([502, 503, 504].includes(status))
+          connectionFailures.set(failure, "unknown");
+        throw failure;
+      }
       const value = object(body.value);
       if (
         status !== 200 ||

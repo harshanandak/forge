@@ -246,6 +246,14 @@ const refuse = (error: LoginError, interval?: number): LoginRefusal =>
   interval === undefined
     ? { ok: false, error }
     : { ok: false, error, interval };
+const pollDenied = (home: boolean): LoginRefusal =>
+  home
+    ? {
+        ...refuse("access_denied"),
+        message:
+          "Home start denied. Request a new approval with serve up --approve.",
+      }
+    : refuse("access_denied");
 /** Copy only authenticated claims; provider credentials cannot follow extra fields. */
 function identityClaims(identity: IdentityClaims): IdentityClaims {
   const { issuer, subject, audience, expiresAt, authenticatedAt } = identity;
@@ -550,7 +558,7 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
           return refuse("invalid_grant");
         const time = now();
         if (expired(record, time)) return refuse("expired_token");
-        if (record.status === "denied") return refuse("access_denied");
+        if (record.status === "denied") return pollDenied(!!record.purpose);
         if (time < record.nextPoll) {
           record.interval += 5;
           record.nextPoll = time + record.interval * 1_000;
@@ -573,7 +581,7 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
           snapshot === undefined ||
           typeof record.approvalMac !== "string"
         )
-          return refuse("access_denied");
+          return pollDenied(!!record.purpose);
         return { ok: true, record, time, snapshot, identity };
       };
       const first = store.conditionalUpdate((state) => {
@@ -581,6 +589,7 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
         return checked.ok
           ? {
               ok: true as const,
+              home: !!checked.record.purpose,
               approvalMac: checked.record.approvalMac!,
               snapshot: checked.snapshot,
             }
@@ -592,7 +601,7 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
         APPROVAL_MAC_DOMAIN,
         first.snapshot,
       );
-      if (!same(first.approvalMac, expected)) return refuse("access_denied");
+      if (!same(first.approvalMac, expected)) return pollDenied(first.home);
       const result = store.conditionalUpdate((state) => {
         const checked = approved(state, false);
         if (!checked.ok) return checked;
@@ -600,7 +609,7 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
           !same(checked.record.approvalMac!, first.approvalMac) ||
           !sameTuple(checked.snapshot, first.snapshot)
         )
-          return refuse("access_denied");
+          return pollDenied(first.home);
         checked.record.nextPoll =
           checked.time + checked.record.interval * 1_000;
         checked.record.status = "consumed";
@@ -615,7 +624,7 @@ export function createDeviceLogin(options: DeviceLoginOptions): DeviceLogin {
       try {
         if (result.action) {
           if (home?.isOwner?.(result.identity, { ...result.action }) !== true)
-            return refuse("access_denied");
+            return pollDenied(true);
           return {
             ok: true,
             grant: await home.grant(result.identity, result.action),

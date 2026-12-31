@@ -1,3 +1,4 @@
+import { sameEntry } from "../../contract/file-identity.ts";
 import {
   type BigIntStats,
   type Dir,
@@ -10,6 +11,7 @@ import {
   fsyncSync,
   fstatSync,
   lstatSync,
+  lutimesSync,
   mkdirSync,
   mkdtempSync,
   linkSync,
@@ -32,6 +34,7 @@ import {
 import { lstat, readdir, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { types } from "node:util";
 import { ForgeFailure } from "../../contract/failure.ts";
 import type { PrivateCreation } from "../../ports/private-creation.ts";
 
@@ -250,15 +253,6 @@ function conflict(
   return new ForgeFailure(
     { code: "ACCOUNT_INTEGRITY", message, retry: "never" },
     reason,
-  );
-}
-
-function sameEntry(found: BigIntStats | undefined, held: BigIntStats) {
-  return (
-    found !== undefined &&
-    found.ino !== 0n &&
-    found.ino === held.ino &&
-    found.dev === held.dev
   );
 }
 
@@ -1042,36 +1036,71 @@ export async function folderPage(
 }
 
 export const openWindowsRead = (path: string): number => openSync(path, "r");
+function requireBytes(chunk: unknown): Uint8Array {
+  if (types.isUint8Array(chunk)) return chunk;
+  void Promise.resolve(chunk).catch(() => {});
+  throw new TypeError();
+}
+
 async function* interruptible(
   source: AsyncIterable<Uint8Array>,
-  signal: AbortSignal,
+  signal?: AbortSignal,
 ) {
   const iterator = source[Symbol.asyncIterator]();
-  let done = false;
+  const cancelled = Symbol();
+  async function next() {
+    if (!signal) return iterator.next();
+    const stopped = Promise.withResolvers<typeof cancelled>();
+    const abort = () => stopped.resolve(cancelled);
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      const started = iterator.next();
+      if (signal.aborted) abort();
+      return await Promise.race([started, stopped.promise]);
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  }
+  let close = true;
   try {
     while (true) {
-      signal.throwIfAborted();
-      const stopped = Promise.withResolvers<never>();
-      const abort = () => stopped.reject(signal.reason);
-      signal.addEventListener("abort", abort, { once: true });
-      let step;
-      try {
-        step = await Promise.race([iterator.next(), stopped.promise]);
-      } finally {
-        signal.removeEventListener("abort", abort);
-      }
-      if (step.done) {
-        done = true;
+      signal?.throwIfAborted();
+      close = false;
+      const step = await next();
+      if (step === cancelled) {
+        close = true;
+        signal?.throwIfAborted();
         return;
       }
-      yield step.value;
+      if (step.done) return;
+      close = true;
+      yield requireBytes(step.value);
     }
   } finally {
-    if (!done) {
-      const closing = iterator.return?.();
-      if (signal.aborted) void closing?.catch(() => {});
-      else await closing;
+    if (close)
+      void Promise.resolve()
+        .then(() => iterator.return?.())
+        .catch(() => {});
+  }
+}
+
+export class FileCleanupError extends Error {}
+
+async function* sourceChunks(
+  source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
+  signal?: AbortSignal,
+) {
+  try {
+    if (Symbol.asyncIterator in source) {
+      yield* interruptible(source, signal);
+    } else {
+      for (const chunk of source) {
+        yield requireBytes(chunk);
+        signal?.throwIfAborted();
+      }
     }
+  } catch {
+    throw new Error("File source failed.");
   }
 }
 
@@ -1087,10 +1116,19 @@ export async function writeVerified(
     holdDirectory?(path: string): () => void;
   },
   signal?: AbortSignal,
+  operations?: {
+    remove?: typeof removeSameEntry;
+    write?: (fd: number, chunk: Uint8Array) => number;
+  },
 ): Promise<void> {
   const parent = dirname(target);
   const info = statSync(parent);
-  const refused = new Error("File creation refused.");
+  const refused = Object.assign(new Error("File creation refused."), {
+    code: "policy",
+  });
+  const changed = Object.assign(new Error("File contents changed."), {
+    code: "changed",
+  });
   if (process.platform !== "win32") {
     if (info.uid !== process.getuid?.()) throw refused;
     if (info.mode & 0o022)
@@ -1116,30 +1154,83 @@ export async function writeVerified(
     if (windows) guard!.file(temp);
     const hash = createHash("sha256");
     let total = 0;
-    const chunks =
-      signal && Symbol.asyncIterator in source
-        ? interruptible(source, signal)
-        : source;
-    for await (const chunk of chunks) {
+    const write = operations?.write ?? writeSync;
+    for await (const chunk of sourceChunks(source, signal)) {
       check();
       total += chunk.length;
-      if (total > bytes || writeSync(fd, chunk) !== chunk.length) throw refused;
+      if (total > bytes) throw changed;
+      if (write(fd, chunk) !== chunk.length)
+        throw new Error("Incomplete write.");
       hash.update(chunk);
     }
-    if (total !== bytes || hash.digest("hex") !== sha256) throw refused;
+    if (total !== bytes || hash.digest("hex") !== sha256) throw changed;
     fsyncSync(fd);
     check();
     const held = linuxDeviceFs.fstat(fd);
     if (!sameEntry(inspect(temp), held) || held.nlink !== 1n) throw refused;
     publishExclusive(temp, target);
   } finally {
+    cleanup();
+  }
+  function cleanup() {
     try {
-      if (fd !== undefined && removeSameEntry(temp, linuxDeviceFs.fstat(fd)))
-        syncParentDirectory(target);
-    } finally {
-      if (fd !== undefined) closeSync(fd);
-      release?.();
-      if (folder && sameEntry(inspect(stage), folder)) rmdirSync(stage);
+      const remove = operations?.remove ?? removeSameEntry;
+      try {
+        if (fd !== undefined && remove(temp, linuxDeviceFs.fstat(fd)))
+          syncParentDirectory(target);
+      } finally {
+        if (fd !== undefined) closeSync(fd);
+        release?.();
+        if (folder && sameEntry(inspect(stage), folder)) rmdirSync(stage);
+      }
+    } catch {
+      throw new FileCleanupError("Device file cleanup failed.");
     }
   }
+}
+
+export function directoryMarker(
+  root: string,
+  id: string,
+): {
+  reserve(now: number, interval: number): boolean;
+  stamp(): number | undefined;
+  exists(): boolean;
+  mark(): void;
+  clear(): void;
+} {
+  const path = join(root, id);
+  return {
+    reserve(now, interval) {
+      try {
+        const previous = lstatSync(path, { throwIfNoEntry: false });
+        if (previous) {
+          if (
+            !previous.isDirectory() ||
+            (now >= previous.mtimeMs && now - previous.mtimeMs < interval)
+          )
+            return false;
+          rmdirSync(path);
+        }
+        mkdirSync(path, { mode: 0o700 });
+        lutimesSync(path, new Date(now), new Date(now));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    exists: () => existsSync(path),
+    stamp: () => lstatSync(path, { throwIfNoEntry: false })?.mtimeMs,
+    mark() {
+      if (!mkdirSync(path, { recursive: true, mode: 0o700 }))
+        lutimesSync(path, new Date(), new Date());
+    },
+    clear: () => {
+      try {
+        rmdirSync(path);
+      } catch {
+        return;
+      }
+    },
+  };
 }

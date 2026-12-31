@@ -1,3 +1,4 @@
+import { enabled } from "./comment-admission.ts";
 import { createCloudHttp } from "../adapters/http/index.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { captureShippedBlock, resolveConfiguredBlock } from "./capture.ts";
@@ -43,11 +44,12 @@ function describe(e: Row) {
   return `${label} ${e.createdAt} ${e.origin} ${e.project}`;
 }
 
-async function send(
+export async function send(
   deps: CloudLoginDeps,
   key: profile.CloudBinding,
   box: outbox.CommandOutbox,
-) {
+  background = false,
+): ReturnType<typeof drainCommands> {
   const files = profile.openCloudFiles(
     { deviceRoot: deps.deviceRoot },
     deps.security,
@@ -62,11 +64,22 @@ async function send(
     commandPolicy: cloudCommandPolicy,
     ...(deps.fetch ? { fetch: deps.fetch } : {}),
   });
+  const credentials = cloudCredentialStoreFor(files, deps);
   const report = await drainCommands({
+    enabled: () => enabled(files),
+    saved: (id) =>
+      credentials
+        .boundForOrigin(key.origin)
+        .some(
+          (k) =>
+            k.project === key.project &&
+            credentials.lookup(k, (deps.now ?? Date.now)())?.id === id,
+        ),
+    background,
     box,
     key,
     http,
-    credentials: cloudCredentialStoreFor(files, deps),
+    credentials,
     now: deps.now ?? Date.now,
     signal: deps.signal,
     validate(op, side, value) {

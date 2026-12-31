@@ -39,8 +39,6 @@
     "test/adapters/l5-state/inspection.integration.test.ts": 13567,
     "test/adapters/l5-state/list-prefix.test.ts": 3593,
     "test/adapters/l5-state/newer-durability.integration.test.ts": 667,
-    "test/adapters/l5-state/private-acl.integration.test.ts": 560,
-    "test/adapters/l5-state/private-acl.test.ts": 80,
     "test/adapters/l5-state/private-files.integration.test.ts": 353,
     "test/adapters/l5-state/private-owner.integration.test.ts": 40,
     "test/adapters/l5-state/private-repair.integration.test.ts": 6144,

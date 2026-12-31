@@ -764,3 +764,43 @@ test("an FTS offset expires with the earliest matching note", async () => {
     error: { code: "INPUT_INVALID" },
   });
 }, 30000);
+
+test("a gap in dense FTS hits still takes one range read and excludes the gap", async () => {
+  const state = memoryState();
+  for (const number of [1, 2, 3, 4])
+    state.put(
+      "note/00000000" + number,
+      { text: "marble", tags: ["fact"], links: [], previous: [] },
+      { expectRevision: 0 },
+    );
+  const hits = [1, 4, 3].map((number) => ({
+    number,
+    score: 5 - number,
+    current: true,
+    pending: false,
+  }));
+  const result = (await loadEntry("memory")["memory.search"]!({
+    input: { level: "device", query: "marble" },
+    config: {},
+    services: {
+      state,
+      levels: state,
+      searchIndex: {
+        query: () =>
+          Promise.resolve({
+            status: "ok",
+            hits,
+            scanned: 4,
+            maxNumber: 4,
+            hasMore: false,
+          }),
+      },
+    },
+  })) as SearchResult;
+  expect(result.hits.map((hit) => hit.id)).toEqual([
+    "device/note-1",
+    "device/note-3",
+    "device/note-4",
+  ]);
+  expect(state.counts).toMatchObject({ list: 1, listedRecords: 4, get: 0 });
+}, 30000);
