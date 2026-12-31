@@ -207,3 +207,18 @@ test("aborting a blocked commit leaves the record and the lock against other pro
     lock.release();
   }
 }, 30000);
+for (const offset of [-60000, 60000])
+  test(
+    "fresh approval commits exactly once at clock offset " + offset,
+    async () => {
+      const { root } = setup();
+      const issuedAt = 100000;
+      const open = () => homeMachine(root, target, () => issuedAt + offset);
+      const grant = { ...pin, expiresAt: issuedAt + 60000 };
+      await (await open()).commit(grant);
+      await expect((await open()).commit(grant)).rejects.toThrow(
+        "already used",
+      );
+    },
+    30000,
+  );

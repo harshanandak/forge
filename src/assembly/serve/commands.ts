@@ -1,4 +1,9 @@
 import { windowsDeletePending } from "../../adapters/process/windows-delete-pending.ts";
+import { hostname } from "node:os";
+import { validateOrigin, validateProject } from "../../adapters/http/index.ts";
+import { approveHomeStart } from "./home-approval.ts";
+import { homeMachine } from "./home-machine.ts";
+import { loginProgress, type CloudLoginDeps } from "../cloud-login.ts";
 import { cliOperation } from "../../contract/mcp.ts";
 import { cliWords } from "../../contract/naming.ts";
 import {
@@ -1117,7 +1122,42 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       return denyDevice(db, seal, stringArg(args, "id"), Date.now());
     }),
   ],
-  ...serverOperations({
+  ...serverOperations(listener()),
+  [
+    "serve.backup",
+    offlineHandler((args) =>
+      backupServeData({
+        dataDir: stringArg(args, "dataDir"),
+        outDir: stringArg(args, "out"),
+        openDatabase: openDatabaseAt,
+      }),
+    ),
+  ],
+  [
+    "serve.restore",
+    offlineHandler(async (args, warnings) => {
+      const host = await createServeV3Host();
+      try {
+        const { backupTime, ...result } = await restoreServeData({
+          fromDir: stringArg(args, "from"),
+          dataDir: stringArg(args, "dataDir"),
+          openDatabase: openDatabaseAt,
+          rotateRestoreEpoch: (db) => host.sync.rotateEpoch(db),
+        });
+        warnings.push({
+          code: "RESTORE_ROLLBACK",
+          message: `Restored the backup from ${backupTime}. Changes made after the backup are lost. Issue, comment, note and decision numbers used since then may be given to different work, so older references can point to the wrong item. Refresh clients. Check writes sent just before the restore before sending them again.`,
+        });
+        return result;
+      } finally {
+        await host.close();
+      }
+    }),
+  ],
+]);
+
+function listener(): { start: Start } {
+  return {
     async start(meta, args, signal, verify) {
       requireInitialized(meta);
       const stores = await projectStores(meta);
@@ -1207,40 +1247,8 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       if (failed) throw failure;
       return { host: address.host, port: address.port };
     },
-  }),
-  [
-    "serve.backup",
-    offlineHandler((args) =>
-      backupServeData({
-        dataDir: stringArg(args, "dataDir"),
-        outDir: stringArg(args, "out"),
-        openDatabase: openDatabaseAt,
-      }),
-    ),
-  ],
-  [
-    "serve.restore",
-    offlineHandler(async (args, warnings) => {
-      const host = await createServeV3Host();
-      try {
-        const { backupTime, ...result } = await restoreServeData({
-          fromDir: stringArg(args, "from"),
-          dataDir: stringArg(args, "dataDir"),
-          openDatabase: openDatabaseAt,
-          rotateRestoreEpoch: (db) => host.sync.rotateEpoch(db),
-        });
-        warnings.push({
-          code: "RESTORE_ROLLBACK",
-          message: `Restored the backup from ${backupTime}. Changes made after the backup are lost. Issue, comment, note and decision numbers used since then may be given to different work, so older references can point to the wrong item. Refresh clients. Check writes sent just before the restore before sending them again.`,
-        });
-        return result;
-      } finally {
-        await host.close();
-      }
-    }),
-  ],
-]);
-
+  };
+}
 function initialize(meta: OpenMeta, token?: string) {
   return { dataDir: meta.dataDir, adminToken: meta.registry.init(token) };
 }
@@ -1271,7 +1279,7 @@ function serverOperations({
     ["serve.status", handler()],
     ["serve.stop", handler()],
     ["serve.start", handler((meta, args, signal) => start(meta, args, signal))],
-    ["serve.up", (...call) => up(start, ...call)],
+    ["serve.up", serveUp()],
   ];
 }
 
@@ -1296,18 +1304,94 @@ function exactAddress(host: string) {
   );
 }
 
-async function up(start: Start, ...call: Parameters<ForegroundHandler>) {
+type ApprovalDeps = Pick<CloudLoginDeps, "fetch" | "now" | "wait" | "progress">;
+export function serveUp(deps: ApprovalDeps = {}): ForegroundHandler {
+  return (...call) => up(listener().start, deps, ...call);
+}
+async function up(
+  start: Start,
+  deps: ApprovalDeps,
+  ...call: Parameters<ForegroundHandler>
+) {
   const words = cliWords(cliOperation(call[1]))!;
   const command = "forge " + words.join(" ");
-  if (agentSession(process.env))
+  const args = { ...(call[0].input as Record<string, unknown>) };
+  call[0] = { ...call[0], input: args };
+  if (typeof args.approve !== "string" && agentSession(process.env))
     refuse(
       "HUMAN_REQUIRED",
       `Run ${command} yourself outside an agent session.`,
     );
-  const args = call[0].input as Record<string, unknown>;
   if (typeof args.host === "string" && !exactAddress(args.host))
     refuse("INPUT_INVALID", addressHelp(words[0]));
   const project = requireProjectName(stringArg(args, "project"));
+  if (typeof args.approve === "string") {
+    if (args.background === true)
+      refuse(
+        "INPUT_INVALID",
+        "--background with --approve comes later. Start in the foreground.",
+      );
+    if (typeof args.host !== "string" || !isIP(args.host))
+      refuse("INPUT_INVALID", "Add --host with a literal IP address.");
+    if (typeof args.port !== "number" || !args.port)
+      refuse("INPUT_INVALID", "Add --port with a fixed nonzero port.");
+    if (
+      call[0].dryRun ||
+      validateWithSchema(call[1].inputSchema, args, "redacted").length
+    )
+      refuse("INPUT_INVALID", "Check serve up --help.");
+    const split = args.approve.lastIndexOf("/");
+    const origin = validateOrigin(args.approve.slice(0, split));
+    const target = {
+      origin,
+      project: validateProject(args.approve.slice(split + 1)),
+    };
+    const progress = deps.progress ?? loginProgress;
+    const folder = serveDataDir(args);
+    args.dataDir = folder;
+    const stop = new AbortController();
+    const cancel = () => stop.abort();
+    const signal = call[3]
+      ? AbortSignal.any([call[3], stop.signal])
+      : stop.signal;
+    process.once("SIGINT", cancel);
+    try {
+      signal.throwIfAborted();
+      const machine = await homeMachine(
+        call[2].deviceRoot,
+        target,
+        deps.now,
+        signal,
+      );
+      progress(
+        `Machine: ${hostname()}. Approval service: ${origin}/${target.project}`,
+      );
+      const approved = await approveHomeStart({
+        ...deps,
+        ...target,
+        signal,
+        progress,
+        homeProject: project,
+        folder,
+        address: args.host,
+        port: args.port,
+        background: false,
+        deviceKeyId: machine.deviceKeyId,
+        signingPublicKey: machine.signingPublicKey,
+      });
+      const owner = await machine.commit(approved, signal);
+      if (owner) progress("Pinned Forge owner SHA-256: " + owner);
+    } catch (error) {
+      if (signal.aborted)
+        refuse(
+          "HOME_START_REFUSED",
+          "Approval cancelled. Run serve up --approve again.",
+        );
+      throw error;
+    } finally {
+      process.off("SIGINT", cancel);
+    }
+  }
   if (args.background === true && !child && !call[0].dryRun) {
     if (validateWithSchema(call[1].inputSchema, args, "redacted").length)
       refuse("INPUT_INVALID", `Check ${command} --help.`);

@@ -137,7 +137,7 @@ test("first approval binds the owner and reveals only the folder label", async (
   expect(lines.join(" ")).toContain("in home at 127.0.0.1 port 8080");
   expect(lines.join(" ")).not.toContain("private");
   expect(lines.join(" ")).toContain("abcd abcd abcd abcd");
-  expect(lines.join(" ")).toContain("first approval");
+  expect(lines.join(" ")).toContain("First approval: this machine will belong");
 });
 for (const [field, value] of Object.entries({
   origin: "https://other.org",
@@ -147,7 +147,7 @@ for (const [field, value] of Object.entries({
   port: 45678,
   background: false,
   folderLabel: "other",
-  ownerPrincipalId: "other",
+  ownerPrincipalId: "other\u202e",
   deviceKeyId: "1".repeat(64),
   nonce: "2".repeat(64),
   argsHash: "3".repeat(64),
@@ -155,7 +155,7 @@ for (const [field, value] of Object.entries({
   test("signed mismatch " + field, async () => {
     const { args } = journey({ changes: { [field]: value } });
     await expect(
-      approveHomeStart({ ...args, ownerPrincipalId, signingPublicKey }),
+      approveHomeStart({ ...args, signingPublicKey }),
     ).rejects.toThrow("Home was not started");
   });
 }
@@ -231,9 +231,7 @@ test("pinned approval stays quiet about first trust and uses fresh action fields
   const first = journey(),
     second = journey();
   for (const { args, lines, requests } of [first, second]) {
-    expect(
-      await approveHomeStart({ ...args, ownerPrincipalId, signingPublicKey }),
-    ).toEqual({
+    expect(await approveHomeStart({ ...args, signingPublicKey })).toEqual({
       origin,
       project,
       ownerPrincipalId,
@@ -242,7 +240,7 @@ test("pinned approval stays quiet about first trust and uses fresh action fields
         .nonce,
       expiresAt: 61000,
     });
-    expect(lines.join(" ")).not.toMatch(/fingerprint|first approval/);
+    expect(lines.join(" ")).not.toMatch(/fingerprint|First approval/);
   }
   const actions = [first, second].map(
     ({ requests }) =>
@@ -288,7 +286,7 @@ test("the HTTP boundary rejects grant-only login and extra Home fields", async (
 });
 
 test("signed clock offsets are bounded independently of the polling deadline", async () => {
-  for (const now of [-4000, 66000])
+  for (const now of [-59000, -4000, 61000, 66000])
     expect(
       (await approveHomeStart({ ...journey().args, now: () => now })).project,
     ).toBe(project);
@@ -314,3 +312,43 @@ test("a signed grant cannot be reused during clock tolerance", async () => {
     approveHomeStart({ ...second.args, now: () => 66000 }),
   ).rejects.toThrow("invalid reply");
 });
+
+for (const [code, reason] of [
+  ["rate_limited", "too many requests"],
+  ["capacity_exceeded", "service is full"],
+  ["AUTH_CONFIG_UNAVAILABLE", "not set up"],
+  ["issuance_failed", "not set up"],
+  ["unknown-private", "invalid reply"],
+] as const)
+  test(
+    "fixed Home refusal for " + code,
+    async () => {
+      for (const phase of ["start", "poll"]) {
+        const { args } = journey({
+          [phase]: { ok: false, error: { code, message: "private" } },
+        });
+        const result = await approveHomeStart(args).catch(
+          (error: Error) => error.message,
+        );
+        expect(result).toContain(reason);
+        expect(result).not.toContain("private");
+      }
+    },
+    5000,
+  );
+
+test("invalid input names only the field or folder leaf before connecting", async () => {
+  const { args, requests } = journey();
+  for (const [change, reason] of [
+    [{ origin: "http://private" }, "service address"],
+    [{ project: "private/" }, "project name"],
+    [{ folder: "private/sub/home/" }, "folder home must be an absolute path"],
+  ] as const) {
+    const result = await approveHomeStart({ ...args, ...change }).catch(
+      (error: Error) => error.message,
+    );
+    expect(result).toContain(reason);
+    expect(result).not.toContain("private");
+  }
+  expect(requests).toEqual([]);
+}, 5000);

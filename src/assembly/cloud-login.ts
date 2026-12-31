@@ -203,6 +203,7 @@ export async function pollForCredential(
   signal: AbortSignal,
   deadline: number,
   homeStart = false,
+  onRefusal?: (code: string) => void,
 ): Promise<string> {
   const now = deps.now ?? Date.now;
   const wait = deps.wait ?? sleep;
@@ -244,6 +245,7 @@ export async function pollForCredential(
       interval = Math.min(300, Math.max(result.interval ?? 0, interval + 5));
       continue;
     }
+    onRefusal?.(result.error);
     throw refusalFailure(result.error);
   }
 }
@@ -407,11 +409,7 @@ async function login(
   if (startPin.acceptedRotation || startPin.acceptedOrgMove)
     await confirmHostChange(deps, target.origin, startPin);
   const { fingerprint, firstTrust } = startPin;
-  const progress =
-    deps.progress ??
-    ((line: string) =>
-      process.stderr.write(`${line}
-`));
+  const progress = deps.progress ?? loginProgress;
   const warning = `Warning: ${target.origin} does not sign logins. A changed host cannot be detected.`;
   if (!fingerprint) progress(warning);
   else if (firstTrust)
@@ -724,4 +722,8 @@ export function createCloudLogin(deps: CloudLoginDeps): CloudLogin {
       remoteHold(input, deps, (path) => readSecretFile(path, "project", deps)),
     remoteMigrate: (input) => remote.migrate(input),
   };
+}
+
+export function loginProgress(line: string): void {
+  process.stderr.write(line + "\n");
 }

@@ -22,6 +22,21 @@ to one address of this device. Both commands default to loopback. For all IPv4 a
 `forge serve start --data-dir ../my-home --bind 0.0.0.0` only where you intend to expose Home
 on every interface.
 
+For an agent or unattended machine, add
+`--approve https://login.example.org/team --host 127.0.0.1 --port 8787`.
+Use the project of the sign-in service after the slash. Open the terminal link on
+another device, check the code, machine, folder and address, then approve.
+The first approval claims this machine for the approving account, so verify
+the service and its signing key fingerprint before you approve.
+Forge then pins the service, project, key and owner in private device storage.
+To change the service or owner, a person must stop the Home and remove
+`device-access/home.json` from the private device folder at a normal terminal,
+so the machine gets a new key and the next approval claims it again.
+Approval protects against well-behaved agents and strangers, but hostile
+software running as your user can bypass it.
+Each start needs fresh approval. Use a fixed nonzero port and a literal IP
+address. Background mode is unavailable with approval.
+
 Stop the running server before switching Forge builds on the host.
 Older builds take only a shared lock, so both builds could serve the same home at once.
 
