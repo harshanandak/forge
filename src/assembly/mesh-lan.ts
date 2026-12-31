@@ -15,6 +15,11 @@ export interface LanDiscoveryPort {
     signal: AbortSignal,
   ): Promise<Endpoint | undefined>;
 }
+export function privateLanIPv4(ip: string): boolean {
+  return (
+    isIP(ip) === 4 && /^(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)\./.test(ip)
+  );
+}
 export function literal(host: string): string | undefined {
   const raw = host.replace(/^\[([\da-f:]+)\]$/i, "$1");
   if (raw.includes("%")) return;
@@ -108,7 +113,8 @@ export function meshLan(
     if (
       ip === "::1" ||
       ip === "127.0.0.1" ||
-      /^(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168|169\.254)\./.test(ip) ||
+      privateLanIPv4(ip) ||
+      ip.startsWith("169.254.") ||
       /^(?:f[cd][\da-f]{2}|fe[89ab][\da-f]):/.test(ip)
     )
       return { host: ip, port };

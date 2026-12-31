@@ -55,7 +55,7 @@ const options = {
   signal,
   lookup: (_peer: JoinPeer): JoinPeer | undefined => undefined,
 };
-async function setup(lookup = options.lookup) {
+async function setup(lookup = options.lookup, lan = false) {
   let now = 0;
   const clock = () => now;
   let handler: (socket: Socket) => Promise<void>;
@@ -69,12 +69,19 @@ async function setup(lookup = options.lookup) {
   const roles: JoinPeer["role"][] = [];
   const invite = openInvite({
     ...config,
+    ...(lan && {
+      network: "lan" as const,
+      addresses: ["192.168.1.1"],
+      own: { ...i.own, lan: { host: "192.168.1.1", port } },
+    }),
     acceptedRole: "worker",
     pending(peer) {
       roles.push(peer.role);
     },
   });
-  handler = invite.answer;
+  handler = lan
+    ? (socket) => invite.answer(socket, "192.168.1.2")
+    : invite.answer;
   const codes: string[] = [];
   const sockets: Socket[] = [];
   const closeLinks = new Set<() => void>();
@@ -87,6 +94,7 @@ async function setup(lookup = options.lookup) {
   const client = {
     ...options,
     ...j,
+    ...(lan && { own: { ...j.own, lan: { host: "192.168.1.2", port: 4820 } } }),
     clock,
     line: invite.line,
     connect: dial,
@@ -118,7 +126,7 @@ async function setup(lookup = options.lookup) {
     await base.prove(randomBytes(32), signal);
     const { link, n } = await ready.promise;
     const b = base.binding;
-    const t = joinTranscript(b, i.own, n, body);
+    const t = joinTranscript(b, parsed.inviter, n, body, parsed.network);
     const claim = {
       body,
       signature: sign(
@@ -1033,4 +1041,151 @@ for (const stage of ["connect", "proof", "retry", "success"]) {
       }
     },
   );
+}
+
+for (const mode of ["ok", "expired", "wrong", "used"]) {
+  const s = await setup(options.lookup, true);
+  try {
+    assert(s.invite.line.startsWith("forge-join/3."));
+    const data = JSON.parse(
+      Buffer.from(s.invite.line.split(".")[1]!, "base64url").toString(),
+    ) as { inviter: { lan: { port: number } }; port: number };
+    data.inviter.lan.port = data.port = data.port === 4820 ? 4821 : 4820;
+    const line = "forge-join/3." + encode(data).toString("base64url");
+    await assert.rejects(join({ ...s.client, line }));
+    assert.equal(s.roles.length, 0);
+    s.advance(299999);
+    const ready = Promise.withResolvers<string>();
+    const result = join({
+      ...s.client,
+      clock: () => 9000000,
+      showCode: ready.resolve,
+    });
+    const value = await ready.promise;
+    if (mode === "used")
+      await assert.rejects(
+        join({
+          ...s.client,
+          ...other,
+          own: { ...other.own, lan: { host: "192.168.1.2", port: 4820 } },
+        }),
+        /used/,
+      );
+    if (mode === "expired") s.advance(1);
+    s.invite.confirm(mode === "wrong" ? "x" : value);
+    if (mode === "expired" || mode === "wrong") {
+      await assert.rejects(result, /expired|wrong-code/);
+      await assert.rejects(s.invite.result, /expired|wrong-code/);
+    } else {
+      assert.deepEqual(
+        (await result).peer.lan,
+        readJoinLine(s.invite.line).inviter.lan,
+      );
+      assert.deepEqual((await s.invite.result).peer.lan, {
+        host: "192.168.1.2",
+        port: 4820,
+      });
+    }
+  } finally {
+    s.close();
+  }
+}
+
+{
+  const s = await setup(options.lookup, true);
+  try {
+    const body = { ...j.own, lan: { host: "192.168.1.2", port: 4820 } };
+    const a = await s.wire(body);
+    const b = await s.wire(body);
+    assert.deepEqual(await b.send(encode(a.claim)), invalid);
+    assert.equal(s.roles.length, 0);
+  } finally {
+    s.close();
+  }
+}
+
+for (const mismatch of ["missing", "source", "role"]) {
+  const s = await setup(
+    mismatch === "role" ? () => ({ ...j.own, role: "hub" }) : options.lookup,
+    true,
+  );
+  try {
+    s.replace((raw) =>
+      s.invite.answer(
+        raw,
+        mismatch === "missing"
+          ? undefined
+          : mismatch === "source"
+            ? "192.168.1.3"
+            : "192.168.1.2",
+      ),
+    );
+    const attempt = await s.wire(s.client.own);
+    assert.deepEqual(
+      await attempt.send(encode(attempt.claim)),
+      mismatch !== "role" ? invalid : { status: "refused", reason: "trusted" },
+    );
+    assert.deepEqual(s.roles, []);
+  } finally {
+    s.close();
+  }
+}
+
+for (const lan of [false, true]) {
+  const s = await setup(options.lookup, lan);
+  try {
+    const line = s.invite.line.replace(
+      /^forge-join\/\d/,
+      lan ? "forge-join/2" : "forge-join/3",
+    );
+    await assert.rejects(join({ ...s.client, line }), /invalid/);
+    assert.deepEqual(s.roles, []);
+  } finally {
+    s.close();
+  }
+}
+
+for (const mode of ["retry", "expired", "role", "late", "key"]) {
+  const s = await setup(
+    mode === "key"
+      ? () => ({ ...j.own, publicKeyPem: other.own.publicKeyPem })
+      : options.lookup,
+    true,
+  );
+  try {
+    const a = await s.wire(
+      mode === "role" ? { ...s.client.own, role: "hub" } : s.client.own,
+    );
+    const reply = await a.send(encode(a.claim));
+    if (mode === "key") {
+      assert.deepEqual(reply, { status: "refused", reason: "trusted" });
+      continue;
+    }
+    assert.deepEqual(reply, { status: "pending" });
+    a.raw.destroy();
+    const code = Array.from(
+      digest(a.t).subarray(0, 8),
+      (x) => "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"[x & 31],
+    ).join("");
+    if (mode === "expired") s.advance(300001);
+    if (mode === "role" || mode === "expired") {
+      assert.equal(s.invite.confirm(code), "over");
+      const reason = mode === "role" ? "trusted" : "expired";
+      await assert.rejects(s.invite.result, { message: reason });
+      assert.deepEqual(await (await s.wire(s.client.own)).retry(a.t), {
+        status: "refused",
+        reason,
+      });
+      continue;
+    }
+    assert.equal(s.invite.confirm(code), "done");
+    if (mode === "late") s.advance(300001);
+    assert.deepEqual(await (await s.wire(s.client.own)).retry(a.t), {
+      status: "done",
+      peer: readJoinLine(s.invite.line).inviter,
+      grant: (await s.invite.result).grant,
+    });
+  } finally {
+    s.close();
+  }
 }

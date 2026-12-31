@@ -1,3 +1,4 @@
+import { privateLanIPv4 } from "./mesh-lan.ts";
 import { strongKey } from "../contract/strong-key.ts";
 import { isIP } from "node:net";
 import {
@@ -13,6 +14,7 @@ import {
 
 export type JoinPeer = Omit<MeshNodeConfig["peers"][number], "ssh">;
 export type JoinInvite = {
+  network?: "lan";
   inviter: JoinPeer;
   addresses: string[];
   port: number;
@@ -35,6 +37,13 @@ export type JoinReply =
     };
 
 const version = "forge-join/2";
+const networkVersion = "forge-join/3";
+function endpoint(value: JoinPeer) {
+  const result = peer(value);
+  if (!result.lan || result.tailscale || !privateLanIPv4(result.lan.host))
+    invalid();
+  return result;
+}
 const limit = 8192;
 function invalid(): never {
   throw new Error("Invalid join data");
@@ -130,7 +139,10 @@ export function makeJoinLine(input: JoinInvite): string {
     invite({ ...input, secret: randomBytes(32).toString("base64url") }),
   );
   const line =
-    version + "." + Buffer.from(JSON.stringify(data)).toString("base64url");
+    (input.network ? networkVersion : version) +
+    "." +
+    Buffer.from(JSON.stringify(data)).toString("base64url");
+  if (input.network) readJoinLine(line);
   if (line.length > limit) invalid();
   return line;
 }
@@ -142,17 +154,29 @@ export type OpenJoinInvite = JoinInvite & {
 
 export function readJoinLine(line: string): OpenJoinInvite {
   if (typeof line !== "string" || line.length > limit) invalid();
-  if (!line.startsWith(version + "."))
+  const lan = line.startsWith(networkVersion + ".");
+  if (!lan && !line.startsWith(version + "."))
     throw new Error("Unsupported forge-join version");
   const { secret, ...data } = canonical(
     bytes(line.slice(version.length + 1)),
     invite,
   );
+  if (lan) {
+    const route = endpoint(data.inviter).lan;
+    if (
+      !route ||
+      data.addresses.length !== 1 ||
+      route.host !== data.addresses[0] ||
+      route.port !== data.port
+    )
+      invalid();
+  }
   const key = bytes(secret, 32);
   const mac = (transcript: Buffer) =>
     createHmac("sha256", key).update(transcript).digest();
   return {
     ...data,
+    ...(lan && { network: "lan" as const }),
     authenticate: (transcript: Buffer) => mac(transcript).toString("base64url"),
     matches: (transcript: Buffer, tag: string) =>
       timingSafeEqual(mac(transcript), bytes(tag, 32)),
@@ -166,10 +190,22 @@ export function joinTranscript(
   inviter: JoinPeer,
   nonce: Buffer,
   body: JoinPeer,
+  network?: "lan",
 ): Buffer {
   bytes(binding, 32);
   if (nonce.length !== 32) invalid();
   return guarded(() => {
+    if (network)
+      return Buffer.from(
+        JSON.stringify([
+          networkVersion,
+          network,
+          binding,
+          endpoint(inviter),
+          nonce.toString("base64"),
+          endpoint(body),
+        ]),
+      );
     const key = createPublicKey(peer(inviter).publicKeyPem).export({
       format: "der",
       type: "spki",

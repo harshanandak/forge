@@ -93,7 +93,7 @@ const grantBytes = (g: GrantBody) =>
   ]);
 export interface LiveInvite {
   line: string;
-  answer(this: void, raw: Duplex): Promise<void>;
+  answer(this: void, raw: Duplex, source?: string): Promise<void>;
   confirm(typedCode: string): "none waiting" | "done" | "wrong code" | "over";
   result: Promise<JoinResult>;
   close(): void;
@@ -124,7 +124,10 @@ export function openInvite(d: InviteOptions): LiveInvite {
     clearTimeout(timer);
     if (reply.status === "done" && first) {
       const outcome: JoinResult = {
-        peer: known ?? { ...first.peer, role: reply.grant.role },
+        peer: (invite.network ? undefined : known) ?? {
+          ...first.peer,
+          role: reply.grant.role,
+        },
         grant: { ...reply.grant },
         requestedRole: first.peer.role,
         repair: !!known,
@@ -182,7 +185,12 @@ export function openInvite(d: InviteOptions): LiveInvite {
       finish(refused("invalid"));
       return "over";
     }
-    if (known === "conflict") {
+    if (
+      known === "conflict" ||
+      (invite.network &&
+        (d.acceptedRole !== first.peer.role ||
+          (known && known.role !== first.peer.role)))
+    ) {
       finish(refused("trusted"));
       return "over";
     }
@@ -190,7 +198,7 @@ export function openInvite(d: InviteOptions): LiveInvite {
     const body: GrantBody = {
       transcript: base64(hash(first.t)),
       nodeId,
-      role: known?.role ?? d.acceptedRole,
+      role: invite.network ? first.peer.role : (known?.role ?? d.acceptedRole),
       publicKeyPem,
       time: d.clock(),
     };
@@ -207,7 +215,12 @@ export function openInvite(d: InviteOptions): LiveInvite {
     );
     return "done";
   };
-  function check(raw: Buffer, b: string, n: Buffer): JoinReply {
+  function check(
+    raw: Buffer,
+    b: string,
+    n: Buffer,
+    source?: string,
+  ): JoinReply {
     if (raw.length === 96) {
       if (!first) return refused("invalid");
       const h = raw.subarray(0, 32);
@@ -221,11 +234,13 @@ export function openInvite(d: InviteOptions): LiveInvite {
         )
       )
         return refused("invalid");
-      if (d.clock() >= until) return refused("expired");
+      if (!invite.network && d.clock() >= until) return refused("expired");
       expire();
     } else {
       const { body, signature, mac } = readJoinClaim(raw);
-      const t = joinTranscript(b, invite.inviter, n, body);
+      if (invite.network && (!source || body.lan?.host !== source))
+        return refused("invalid");
+      const t = joinTranscript(b, invite.inviter, n, body, invite.network);
       if (
         !invite.matches(t, mac) ||
         !crypto.verify(
@@ -240,22 +255,26 @@ export function openInvite(d: InviteOptions): LiveInvite {
       expire();
       if (final) return final;
       const known = existing(d, body);
-      if (known === "conflict") finish(refused("trusted"));
+      if (
+        known === "conflict" ||
+        (invite.network && known && known.role !== body.role)
+      )
+        finish(refused("trusted"));
       else {
         first = { peer: body, t };
         d.pending?.(body);
-        until = d.clock() + ttl;
+        if (!invite.network) until = d.clock() + ttl;
         expire();
       }
     }
     return final ?? { status: "pending" };
   }
-  async function serve(link: Link, b: string, n: Buffer) {
+  async function serve(link: Link, b: string, n: Buffer, source?: string) {
     link.arm(false, limits.callerMs);
     const raw = await link.read(limit);
     let reply: JoinReply;
     try {
-      reply = check(raw, b, n);
+      reply = check(raw, b, n, source);
     } catch (error) {
       if (error === invalid) finish(refused("invalid"));
       reply = refused("invalid");
@@ -297,7 +316,7 @@ export function openInvite(d: InviteOptions): LiveInvite {
     }
     await link.close();
   }
-  async function answer(raw: Duplex) {
+  async function answer(raw: Duplex, source?: string) {
     if (closing || stop.signal.aborted || active >= 16) {
       raw.destroy();
       return;
@@ -307,7 +326,7 @@ export function openInvite(d: InviteOptions): LiveInvite {
     try {
       await session(raw, cancel, 5000, d.identity, (socket, n, b) => {
         const link = openLink(socket, raw, cancel, limits);
-        void serve(link, b, n).catch(link.fail);
+        void serve(link, b, n, source).catch(link.fail);
         return link.done;
       }).closed;
     } catch {
@@ -372,8 +391,13 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
       throw invalid;
     if (!first) resetAnswer?.();
     const { link, n, detachData } = channel;
-    if (existing(d, peer) === "conflict") return refused("trusted");
-    const t = first ?? joinTranscript(b, peer, n, d.own);
+    const saved = existing(d, peer);
+    if (
+      saved === "conflict" ||
+      (invite.network && saved && saved.role !== peer.role)
+    )
+      return refused("trusted");
+    const t = first ?? joinTranscript(b, peer, n, d.own, invite.network);
     const h = hash(t);
     const body = canonicalJoinPeer(d.own);
     const request = first
@@ -394,7 +418,7 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
     clearAnswer();
     if (!first) {
       first = t;
-      until = d.clock() + ttl;
+      if (!invite.network) until = d.clock() + ttl;
       d.showCode(code(t), peer);
     }
     return readJoinReply(await link.read(limit).catch(dropped));
@@ -445,6 +469,7 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
       const known = existing(d, peer);
       if (
         known === "conflict" ||
+        (invite.network && (grant.role !== own.role || d.clock() >= until)) ||
         grant.nodeId !== own.nodeId ||
         grant.publicKeyPem !== own.publicKeyPem ||
         !crypto.timingSafeEqual(
@@ -460,7 +485,7 @@ export async function join(d: JoinOptions): Promise<JoinResult> {
       )
         throw invalid;
       return {
-        peer: known ?? peer,
+        peer: invite.network ? peer : (known ?? peer),
         grant,
         requestedRole: own.role,
         repair: !!known,
