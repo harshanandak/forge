@@ -603,12 +603,13 @@ export async function answerDevices(
     [settingsPrefix.trimEnd()]: answerSettingsBundle(deviceRoot),
   });
   try {
+    const { markListener } = await import("./mesh-pair.ts");
     const listener = await listenMesh(
       config,
       { privateKey, handle },
       {
         port,
-        ...(addresses && { addresses }),
+        ...(addresses && { addresses, bindings: markListener(deviceRoot) }),
         limits: listenLimits,
         current: () => readLiveMeshNodeConfig(deviceRoot),
       },

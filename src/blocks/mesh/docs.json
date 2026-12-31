@@ -82,7 +82,7 @@
     },
     "mesh.join": {
       "title": "Join a trusted device",
-      "summary": "Paste privately and confirm the LAN fingerprint. Select a local interface with --address. Use --port for a local SSH forward.",
+      "summary": "Paste privately and confirm the LAN fingerprint. Select a local interface with --address. Use --port to set this computer's LAN service port or a local SSH forward.",
       "examples": [{ "input": {} }]
     },
     "mesh.tools-list": {

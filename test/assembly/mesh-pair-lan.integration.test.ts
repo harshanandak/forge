@@ -1,3 +1,4 @@
+import { answerDevices } from "../../src/assembly/mesh-commands.ts";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { meshIdentity } from "../../src/assembly/mesh-identity.ts";
@@ -24,7 +25,14 @@ for (const name of ["fresh", "named"]) {
     50000,
   );
 }
-async function exercise(name?: string) {
+for (const fault of ["loopback", "malformed"]) {
+  test(
+    "LAN invite refuses " + fault + " without saving identity",
+    () => exercise(undefined, fault),
+    50000,
+  );
+}
+async function exercise(name?: string, fault?: string) {
   const ip = Object.values(networkInterfaces())
     .flat()
     .find((e) => e && !e.internal && privateLanIPv4(e.address))?.address;
@@ -144,6 +152,34 @@ async function exercise(name?: string) {
       expect(readMeshNodeConfig(root).peers).toHaveLength(1);
       return;
     }
+    if (fault === "loopback") {
+      const occupied = createServer().listen(service, "127.0.0.1");
+      await once(occupied, "listening");
+      try {
+        const pc = side("pc");
+        await pc.wait(/already in use.*--port|forge-join\/3/);
+        expect(pc.output().includes("already in use")).toBe(true);
+        expect(await pc.done).not.toBe(0);
+        pristine(pc.root);
+      } finally {
+        occupied.close();
+      }
+      return;
+    }
+    if (fault === "malformed") {
+      const pc = side("pc");
+      const invite = await pc.wait(/forge-join\/3\.[\w-]+(?=\r?\n)/);
+      const client = side("client", await pickFreePort());
+      await client.wait(/Paste the invite line/);
+      client.send(invite);
+      await client.wait(/\[y\/N\]/);
+      client.send("yes");
+      await pc.wait(/Type the code/);
+      pc.send("00000000");
+      expect(await pc.done).not.toBe(0);
+      pristine(pc.root);
+      return;
+    }
     const interrupted = side("pc");
     await interrupted.wait(/forge-join\/3\./);
     interrupted.send("\x03");
@@ -195,15 +231,31 @@ async function exercise(name?: string) {
     expect(laptop.output().includes(line)).toBe(false);
     const listening = createServer().listen(custom, "127.0.0.1");
     await once(listening, "listening");
-    const again = side("declined");
-    await again.wait(/Paste the invite line/);
-    again.send(line);
-    await again.wait(new RegExp("This computer: .*:" + custom));
-    await again.wait(/\[y\/N\]/);
-    again.send("yes");
-    await again.wait(/may already trust.*new invite/);
-    expect(await again.done).not.toBe(0);
-    listening.close();
+    try {
+      const blocked = side("declined");
+      await blocked.wait(/Paste the invite line/);
+      blocked.send(line);
+      await blocked.wait(/already in use.*--port|This computer:/);
+      expect(blocked.output().includes("already in use")).toBe(true);
+      expect(await blocked.done).not.toBe(0);
+    } finally {
+      listening.close();
+    }
+    const listener = await answerDevices(laptop.root, custom, stop.signal, () =>
+      Promise.resolve([ip]),
+    );
+    try {
+      const again = side("declined");
+      await again.wait(/Paste the invite line/);
+      again.send(line);
+      await again.wait(new RegExp("This computer: .*:" + custom));
+      await again.wait(/\[y\/N\]/);
+      again.send("yes");
+      await again.wait(/may already trust.*new invite/);
+      expect(await again.done).not.toBe(0);
+    } finally {
+      await listener.close();
+    }
     const cancel = side("pc");
     const original = readMeshNodeConfig(pc.root);
     await cancel.wait(/forge-join\/3\./);

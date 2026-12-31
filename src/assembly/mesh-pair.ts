@@ -137,6 +137,69 @@ type InviteResult = Awaited<ReturnType<typeof openInvite>["result"]>;
 function describeLan(peer: JoinPeer) {
   return `${peer.nodeId} (${peer.role}) at ${peer.lan?.host}:${peer.lan?.port}. SHA-256 ${fingerprint(peer.publicKeyPem)}`;
 }
+function listenerFile(port: number) {
+  return (
+    "listener-" +
+    String(port).replace(/\d/g, (digit) =>
+      String.fromCharCode(97 + Number(digit)),
+    )
+  );
+}
+
+export function markListener(
+  root: string,
+): (hosts: string[], port: number) => void {
+  const files = pairingFiles(root);
+  const start = processStartTime(process.pid);
+  return (hosts: string[], port: number) => {
+    if (!start) return;
+    if (hosts.length)
+      files.write(
+        listenerFile(port),
+        [process.pid, start, port, ...hosts].join("\n"),
+      );
+    else files.remove(listenerFile(port));
+  };
+}
+
+async function checkPort(
+  root: string,
+  local: string,
+  port: number,
+  inviting: boolean,
+  signal: AbortSignal,
+) {
+  for (const bind of inviting ? [host] : [host, local]) {
+    const probe = createServer((socket) => socket.destroy());
+    try {
+      probe.listen({ host: bind, port, signal });
+      await once(probe, "listening", { signal });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== "EADDRINUSE" && code !== "EACCES") throw error;
+      if (!inviting && code === "EADDRINUSE") {
+        const [pid, start, active, ...hosts] =
+          pairingFiles(root).read(listenerFile(port))?.split("\n") ?? [];
+        if (
+          start &&
+          active === String(port) &&
+          hosts.includes(bind) &&
+          processStartTime(Number(pid)) === start
+        )
+          continue;
+      }
+      refuse(
+        "UNAVAILABLE",
+        inviting
+          ? "Port already in use. Stop your forge mesh listen or choose another --port."
+          : `Port ${port} is already in use. Choose another --port.`,
+      );
+    } finally {
+      probe.close();
+    }
+  }
+}
+
 async function invite(
   root: string,
   d: JoinDevice,
@@ -163,7 +226,7 @@ async function invite(
           route &&
           error instanceof Error &&
           "code" in error &&
-          error.code === "EADDRINUSE"
+          (error.code === "EADDRINUSE" || error.code === "EACCES")
         )
           refuse(
             "UNAVAILABLE",
@@ -443,25 +506,10 @@ export async function pair(
       if (!Number.isInteger(chosen) || chosen < 1 || chosen > 65535)
         refuse("INPUT_INVALID", "Choose a valid --port.");
       device.own.lan = { host: local, port: chosen };
-      if (!inviting) {
-        const peer = readJoinLine(line).inviter;
-        lookup(peer);
-        for (const bind of chosen === usual ? [] : [host, local]) {
-          const probe = createServer((socket) => socket.destroy());
-          try {
-            probe.listen({ host: bind, port: chosen, signal });
-            await once(probe, "listening", { signal });
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException)?.code !== "EADDRINUSE")
-              throw error;
-            refuse(
-              "UNAVAILABLE",
-              `Port ${chosen} is already in use. Choose another --port.`,
-            );
-          } finally {
-            probe.close();
-          }
-        }
+      const peer = inviting ? undefined : readJoinLine(line).inviter;
+      if (peer) lookup(peer);
+      await checkPort(root, local, chosen, inviting, signal);
+      if (peer) {
         say("This computer: " + describeLan(device.own));
         const answer = await ask(
           "Check the other screen. Trust " +
@@ -474,7 +522,10 @@ export async function pair(
       }
     } else if (!inviting) device.own.lan = { host, port: await pickFreePort() };
     if (!inviting) await saveIdentity();
-    const askCode: Ask = (prompt) => ask(prompt).then(saveIdentity);
+    const askCode: Ask = (prompt) =>
+      ask(prompt).then((code) =>
+        /^[2-9A-HJ-NP-Z]{8}$/.test(code) ? saveIdentity(code) : code,
+      );
     if (inviting) await invite(root, device, askCode, saveTrust);
     else
       await saveTrust(
