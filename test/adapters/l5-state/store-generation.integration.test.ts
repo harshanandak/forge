@@ -164,6 +164,30 @@ for (const runtime of [process.execPath, Bun.which("node")!]) {
     }
   }, 30_000);
 
+  for (const fault of [
+    "statement",
+    "close",
+    "readSnapshot",
+    "exportImage",
+    "withoutBusyWait",
+  ]) {
+    test(`failed wait reset protects ${fault} (${runtime})`, async () => {
+      const child = Bun.spawn(
+        [
+          runtime,
+          join(
+            import.meta.dirname,
+            "../../node-fixtures/state/store-timeout.mjs",
+          ),
+          fault,
+        ],
+        { stdout: "ignore", stderr: "pipe", windowsHide: true },
+      );
+      const errors = await new Response(child.stderr).text();
+      expect(await child.exited, errors).toBe(0);
+    }, 10_000);
+  }
+
   test(`file writes keep the current busy timeout (${runtime})`, async () => {
     const child = Bun.spawn(
       [
