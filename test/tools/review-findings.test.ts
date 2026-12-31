@@ -33,6 +33,10 @@ function run(
     },
     (cmd) => (cmd.includes("graphql") ? JSON.stringify(pages) : head),
     () => "now",
+    (args) => {
+      expect(args).toEqual(["ls-files", "-z", "--full-name", ":/"]);
+      return "src/contract/rooted-paths.ts\0test/tools/review-findings.test.ts\0";
+    },
   );
 }
 
