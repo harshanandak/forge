@@ -48,6 +48,8 @@ export function unavailableCopy(
   };
 }
 
+const issueNumber = (id: string) => /-(\d+)$/.exec(id)?.[1] ?? id;
+
 export async function present(
   root: string,
   home: Home | undefined,
@@ -67,19 +69,18 @@ export async function present(
     if (!rows.length) return answer;
     const list = op === "issue.list";
     const show = op === "issue.show";
-    const ids = new Set(
-      list
-        ? (answer.result as { items: { id: string }[] }).items.map(
-            (item) => item.id,
-          )
-        : [(input as { id?: string })?.id],
-    );
+    const shown = list
+      ? (answer.result as { items: { id: string }[] }).items.map((i) => i.id)
+      : [(input as { id?: string })?.id ?? ""];
+    const ids = new Map(shown.map((id) => [issueNumber(id), id]));
     const owns = (row: (typeof rows)[number]) =>
       row.tokenId === home.tokenId && row.session.device === home.device;
     const counts = new Map<string, number>();
     for (const row of rows) {
-      const { id, body } = row.input as { id: string; body: string };
-      if (!ids.has(id) || row.state === "sent") continue;
+      const saved = row.input as { id: string; body: string };
+      const { body } = saved;
+      const id = ids.get(issueNumber(saved.id));
+      if (id === undefined || row.state === "sent") continue;
       if (!owns(row)) {
         local.push({ message: row.ref + " needs a decision." });
         continue;
