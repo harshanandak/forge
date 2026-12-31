@@ -55,7 +55,6 @@ test("warm paths use caller values, with host defaults only at ordinary command 
     "assembly/identity",
     "assembly/resolve-outside",
     "adapters/store-sqlite/index",
-    "adapters/store-sqlite/private-acl",
     "adapters/fs/private-location",
     "adapters/vcs-git/index",
     "surface/command",
