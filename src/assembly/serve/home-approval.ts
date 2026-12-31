@@ -59,7 +59,7 @@ export async function approveHomeStart(input: Approval): Promise<{
     signal,
     progress,
     now = Date.now,
-    monotonic = () => performance.now(),
+    monotonic = () => Math.floor(performance.now()),
     folder,
     address,
     port,
@@ -136,7 +136,7 @@ export async function approveHomeStart(input: Approval): Promise<{
     );
     signal.throwIfAborted();
     progress(
-      `Start Home for ${input.homeProject} in ${folder} at ${address} port ${port} (${background ? "background" : "foreground"})`,
+      `Start Home for ${input.homeProject} in ${action.folderLabel} at ${address} port ${port} (${background ? "background" : "foreground"})`,
     );
     progress(
       `Machine key: ${deviceKeyId.slice(0, 16).match(/.{4}/g)?.join(" ")}`,

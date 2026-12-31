@@ -1,4 +1,4 @@
-import { test, expect, setDefaultTimeout } from "bun:test";
+import { spyOn, test, expect, setDefaultTimeout } from "bun:test";
 import { approveHomeStart } from "../../src/assembly/serve/home-approval.ts";
 import { createCloudHttp } from "../../src/adapters/http/index.ts";
 import {
@@ -103,6 +103,17 @@ function journey(
   };
   return { args, requests, lines, waits, issued: () => grant };
 }
+test("the default clock gives whole milliseconds to the poll time limit", async () => {
+  const timeout = spyOn(AbortSignal, "timeout");
+  try {
+    await approveHomeStart(journey().args);
+    expect(timeout.mock.calls.length).toBeGreaterThan(0);
+    for (const [delay] of timeout.mock.calls)
+      expect(Number.isInteger(delay)).toBe(true);
+  } finally {
+    timeout.mockRestore();
+  }
+}, 5000);
 test("first approval binds the owner and reveals only the folder label", async () => {
   const { args, requests, lines, waits } = journey();
   expect(await approveHomeStart(args)).toEqual({
@@ -123,7 +134,8 @@ test("first approval binds the owner and reveals only the folder label", async (
     (JSON.parse(requests[0]!) as { homeStart: HomeStart }).homeStart
       .folderLabel,
   ).toBe("home");
-  expect(lines.join(" ")).toContain(folder);
+  expect(lines.join(" ")).toContain("in home at 127.0.0.1 port 8080");
+  expect(lines.join(" ")).not.toContain("private");
   expect(lines.join(" ")).toContain("abcd abcd abcd abcd");
   expect(lines.join(" ")).toContain("first approval");
 });
