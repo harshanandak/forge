@@ -888,25 +888,29 @@ supported(
   15000,
 );
 for (const name of [".forge", "blocked"]) {
-  test(`copy description refuses the whole folder containing ${name}`, async () => {
-    const { root, dir, path, open } = setup();
-    writeFileSync(path, data);
-    const child = join(dir, name);
-    mkdirSync(child);
-    if (name === "blocked")
-      writeGuard(root, [
-        {
-          field: "path",
-          tool: "list_directory",
-          pathPrefixes: [child],
-          result: "block",
-          message: "stop",
-        },
-      ]);
-    await expect(open(true).describe(dir)).rejects.toMatchObject({
-      code: "policy",
-    });
-  }, 15000);
+  supported(
+    `copy description refuses the whole folder containing ${name}`,
+    async () => {
+      const { root, dir, path, open } = setup();
+      writeFileSync(path, data);
+      const child = join(dir, name);
+      mkdirSync(child);
+      if (name === "blocked")
+        writeGuard(root, [
+          {
+            field: "path",
+            tool: "list_directory",
+            pathPrefixes: [child],
+            result: "block",
+            message: "stop",
+          },
+        ]);
+      await expect(open(true).describe(dir)).rejects.toMatchObject({
+        code: "policy",
+      });
+    },
+    15000,
+  );
 }
 linux(
   "both copy probes refuse a group-writable parent",
@@ -922,21 +926,25 @@ linux(
   },
   15000,
 );
-test("concurrent copy probes preserve the winning folder", async () => {
-  const { path, open } = setup();
-  const files = open(true);
-  const results = await Promise.allSettled([
-    files.probe(path, true),
-    files.probe(path, true),
-  ]);
-  expect(
-    results.filter((r) => r.status === "fulfilled" && r.value),
-  ).toHaveLength(1);
-  const child = join(path, "keep");
-  writeFileSync(child, data);
-  expect(await files.probe(path, true)).toBe(false);
-  expect(readFileSync(child)).toEqual(data);
-}, 15000);
+supported(
+  "concurrent copy probes preserve the winning folder",
+  async () => {
+    const { path, open } = setup();
+    const files = open(true);
+    const results = await Promise.allSettled([
+      files.probe(path, true),
+      files.probe(path, true),
+    ]);
+    expect(
+      results.filter((r) => r.status === "fulfilled" && r.value),
+    ).toHaveLength(1);
+    const child = join(path, "keep");
+    writeFileSync(child, data);
+    expect(await files.probe(path, true)).toBe(false);
+    expect(readFileSync(child)).toEqual(data);
+  },
+  15000,
+);
 test.skipIf(process.platform !== "win32")(
   "copy folders have owner-only access",
   async () => {
@@ -960,7 +968,7 @@ supported(
     expect(await files.describe(dir)).toEqual(names);
     writeFileSync(join(dir, "extra"), data);
     await expect(files.describe(dir)).rejects.toMatchObject({
-      code: "permission",
+      code: "too-many",
     });
   },
   15000,

@@ -36,6 +36,7 @@ const reasons = new Map([
   ["EEXIST", "exists"],
   ["changed", "changed"],
   ["special", "special"],
+  ["tooMany", "too-many"],
 ]);
 function deny(code = "EACCES"): never {
   throw Object.assign(new Error("File access refused."), { code });
@@ -239,7 +240,7 @@ export function meshFiles(
           if (!info.isDirectory()) deny("special");
           return withFolder(path, async (at, verify) => {
             const page = await io.folderPage(at, "", 256, undefined, true);
-            if (page.cursor !== undefined) deny();
+            if (page.cursor !== undefined) deny("tooMany");
             verify();
             check();
             const allow = filePolicy(root, "list_directory");
