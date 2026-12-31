@@ -123,6 +123,7 @@ const allowed: Readonly<Record<string, readonly string[]>> = {
   HELD: ["never"],
   HOSTED_EVIDENCE_HEAD_MISMATCH: ["never"],
   HOSTED_EVIDENCE_UNVERIFIED: ["never"],
+  HOME_START_REFUSED: ["never"],
   HUMAN_REQUIRED: ["never"],
   ID_PREFIX_MISMATCH: ["never"],
   ID_PREFIX_UNAVAILABLE: ["never"],
