@@ -234,3 +234,50 @@ test("legacy provider instance targets retain explicit options", () => {
   });
   reject({ ...legacy, providers: { disabled: ["opencode"] } });
 });
+
+test("model bans identify the source model and ban across policy forms", () => {
+  const minimal = {
+    schemaVersion: policy.schemaVersion,
+    providers: {},
+    roles: { build: { provider: "claude", model: "beta" } },
+  };
+  expect(
+    bundle({ ...minimal, bannedModels: ["claude/beta"] }).routingPolicy,
+  ).toEqual({ available: false });
+  for (const [at, input] of [
+    ["/roles/build/model", minimal],
+    ["/targets/B/model", policy],
+    [
+      "/tiers/matrix/0/model",
+      {
+        ...policy,
+        roles: {},
+        targets: {},
+        tiers: { matrix: [{ role: "build", ...backup }] },
+      },
+    ],
+    [
+      "/targets/B/model",
+      {
+        ...policy,
+        roles: {},
+        tiers: { matrix: [] },
+        targets: { B: { providerInstanceId: "claude", model: " beta " } },
+      },
+    ],
+  ] as const) {
+    const result = compile({ ...input, bannedModels: ["other", " BETA "] });
+    if (result.ok) throw new Error("Accepted banned model");
+    expect(result.problems[0]).toMatchObject({
+      code: "FILE_INVALID",
+      at,
+      message: expect.stringContaining("/bannedModels/1"),
+    });
+  }
+});
+test("model bans are bounded and unique after normalization", () => {
+  const names = Array.from({ length: 512 }, (_, i) => String(i));
+  bundle({ ...policy, bannedModels: names });
+  for (const bannedModels of [["a", " A "], [" "], [...names, "extra"]])
+    reject({ ...policy, bannedModels });
+});

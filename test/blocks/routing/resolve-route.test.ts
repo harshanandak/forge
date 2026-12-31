@@ -528,3 +528,14 @@ test("missing and stale usage identify a choice made without data", () => {
     });
   }
 }, 5000);
+
+test("explicit IDs cannot inject a banned model even with a matching placement", () => {
+  const policy = validated({
+    ...saved,
+    targets: { base },
+    bannedModels: ["beta"],
+  });
+  expect(
+    resolveRoute(policy, scope, "build", now, { explicit: ["fast", "beta"] }),
+  ).toEqual({ ok: true, ...base });
+});
