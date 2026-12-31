@@ -201,6 +201,10 @@
     "Note": {
       "type": "object",
       "properties": {
+        "cite": {
+          "$ref": "defs.json#/$defs/NoteRef",
+          "description": "Current quote for this id."
+        },
         "age": { "enum": ["stale", "archived"] },
         "subject": { "$ref": "defs.json#/$defs/FactName" },
         "predicate": { "$ref": "defs.json#/$defs/FactName" },
@@ -400,9 +404,15 @@
     },
     "NoteRef": {
       "type": "string",
-      "pattern": "^(?:(?:device|project/[0-9a-f]{16})/)?note-[0-9]{1,9}$",
-      "maxLength": 40,
-      "description": "A note id. A bare note-3 means device/note-3; outputs are qualified."
+      "pattern": "^(?:(?:[a-z0-9][a-z0-9._:-]{0,63}|project/[0-9a-f]{16})/)?note-[0-9]{1,9}$",
+      "maxLength": 79,
+      "description": "Note id or scope/note-N quote. Bare ids mean device."
+    },
+    "QualifiedRefs": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": { "$ref": "defs.json#/$defs/NoteRef", "pattern": "^.+/" }
     },
     "LinkRefs": {
       "type": "array",

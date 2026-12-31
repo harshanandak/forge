@@ -65,9 +65,9 @@
       "$ref": "defs.json#/$defs/LinkRefs",
       "description": "On an edit, leave out to keep the stored links, or send [] to clear them."
     },
-    "replaces": { "$ref": "defs.json#/$defs/Replaces" },
+    "replaces": { "$ref": "defs.json#/$defs/QualifiedRefs", "maxItems": 8 },
     "coexistsWith": {
-      "$ref": "defs.json#/$defs/Links",
+      "$ref": "defs.json#/$defs/QualifiedRefs",
       "description": "Optional ids of notes to keep alongside this new note."
     },
     "reason": {

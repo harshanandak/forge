@@ -65,7 +65,7 @@ test("startup notes include only live rule text in scope order, with the legacy 
   const pointer = (await read({})).text.text;
   expect((await read({ notes: false })).text.text).toBe(pointer);
   expect((await read({ notes: true })).text.text).toBe(
-    `- [general] device/note-1 (created 2026-10-18) general first rule\n- [general] device/note-6 (created 2026-10-18) general second\n- [resolved] device/note-2 (created 2026-10-18) project first\n- [resolved] project/0123456789abcdef/note-1 (created 2026-10-18) project second\n${pointer}`,
+    `- [general] device/note-1 (created 2026-10-18) general first rule\n- [general] device/note-6 (created 2026-10-18) general second\n- [resolved] resolved/note-2 (created 2026-10-18) project first\n- [resolved] project/0123456789abcdef/note-1 (created 2026-10-18) project second\n${pointer}`,
   );
   expect(pointer).toContain("general 3, resolved 2.");
   expect(device.counts.putMany).toBe(0);
@@ -300,7 +300,7 @@ test("startup groups exact rules across levels and preserves each selected revis
   for (const level of ["device", `project/${projectId}`]) {
     for (let n = 1; n <= 10; n++) {
       const id = `${level}/note-${n}`;
-      expect(packet).toContain(`${id}@1`);
+      expect(packet).toContain(`${id.replace("device/", "resolved/")}@1`);
       expect(result.receipt.selected).toContainEqual({
         id,
         revision: 1,
