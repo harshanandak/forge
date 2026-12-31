@@ -10,7 +10,8 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { meshIdentity, withMeshLock } from "./mesh-identity.ts";
 import * as mesh from "./mesh-config.ts";
 import { join, openInvite, type JoinDevice } from "./mesh-join.ts";
-import type { JoinPeer } from "./mesh-join-codec.ts";
+import { selectLanAddress } from "./mesh-listen-addresses.ts";
+import { readJoinLine, type JoinPeer } from "./mesh-join-codec.ts";
 import { pickFreePort } from "./remote-connect.ts";
 
 const host = "127.0.0.1";
@@ -112,12 +113,17 @@ function terminal(parent: AbortSignal) {
 
 type Ask = ReturnType<typeof terminal>["ask"];
 type InviteResult = Awaited<ReturnType<typeof openInvite>["result"]>;
+function describeLan(peer: JoinPeer) {
+  return `${peer.nodeId} (${peer.role}) at ${peer.lan?.host}:${peer.lan?.port}. SHA-256 ${fingerprint(peer.publicKeyPem)}`;
+}
 async function invite(
   root: string,
   d: JoinDevice,
   ask: Ask,
   save: (result: InviteResult) => Promise<void>,
 ) {
+  const route = d.own.lan;
+  const bind = route?.host ?? host;
   let lock;
   try {
     lock = lockDirectory(path(root, "mesh-invite.lock"), processStartTime);
@@ -129,31 +135,69 @@ async function invite(
   const closeServer = () =>
     (closing ??= new Promise<void>((resolve) => server.close(() => resolve())));
   try {
-    server.listen({ host, port: 0, signal: d.signal });
-    await once(server, "listening", { signal: d.signal });
+    server.listen({ host: bind, port: route?.port ?? 0, signal: d.signal });
+    await once(server, "listening", { signal: d.signal }).catch(
+      (error: unknown) => {
+        if (
+          route &&
+          error instanceof Error &&
+          "code" in error &&
+          error.code === "EADDRINUSE"
+        )
+          refuse(
+            "UNAVAILABLE",
+            "Port already in use. Stop your forge mesh listen or choose another --port.",
+          );
+        throw error;
+      },
+    );
     const { port } = server.address() as AddressInfo;
-    d.own.lan = { host, port };
+    d.own.lan = { host: bind, port };
     const options: Parameters<typeof openInvite>[0] = {
       ...d,
-      addresses: [host],
+      ...(route && { network: "lan" as const }),
+      addresses: [bind],
       port,
       acceptedRole: "worker",
       pending(peer) {
         options.acceptedRole = peer.role;
         void ask(
-          `${safeText(peer.nodeId)} (${safeRole(peer.role)}) requests access. SHA-256 ${fingerprint(peer.publicKeyPem)}\nType the code shown on that device:`,
+          route
+            ? describeLan(peer) +
+                " requests access. Check the other screen. Type the code shown on that device:"
+            : `${safeText(peer.nodeId)} (${safeRole(peer.role)}) requests access. SHA-256 ${fingerprint(peer.publicKeyPem)}\nType the code shown on that device:`,
         )
           .then((code) => live.confirm(code))
           .catch(() => live.close());
       },
     };
     const live = openInvite(options);
-    server.on("connection", (socket) => void live.answer(socket));
+    const counts = new Map<string, number>();
+    server.on("connection", (socket) => {
+      const source = socket.remoteAddress;
+      if (route) {
+        if (!source || (counts.get(source) ?? 0) >= 4) {
+          socket.destroy();
+          return;
+        }
+        counts.set(source, (counts.get(source) ?? 0) + 1);
+        socket.once("close", () => {
+          const left = (counts.get(source) ?? 1) - 1;
+          if (left) counts.set(source, left);
+          else counts.delete(source);
+        });
+      }
+      void live.answer(socket, source);
+    });
+    if (route)
+      say("This computer: " + describeLan(d.own) + ". Ctrl+C cancels.");
     server.on("error", () => live.close());
     say(
       `Copy this line to the other device. Valid for 5 minutes.\n${live.line}`,
     );
-    const result = await live.result;
+    const result = await live.result.finally(() => {
+      if (route) live.close();
+    });
     void closeServer();
     await save(result);
     return result;
@@ -189,7 +233,10 @@ export function trustedPeer(
     const sameKey = fingerprint(p.publicKeyPem) === key;
     if (!name && !sameKey) continue;
     if (known || p === own || !name || !sameKey || p.nodeId !== peer.nodeId)
-      refuse("INPUT_CONFLICT", "This device name or key is already in use.");
+      refuse(
+        "INPUT_CONFLICT",
+        "This device name or key is already in use. Check the saved identity before using forge mesh untrust <name>.",
+      );
     if (p.role !== peer.role)
       refuse(
         "INPUT_CONFLICT",
@@ -207,13 +254,37 @@ export async function pair(
   inviting: boolean,
   port: unknown,
   parent: AbortSignal,
+  on?: unknown,
+  address?: string,
 ): Promise<object> {
   const tty = terminal(parent);
   const { signal, ask } = tty;
+  let lan = inviting && on === "lan";
+  let destination = "";
+  let identical = false;
   let remotePort: number | undefined;
   let lookupError: unknown;
   let shown: boolean | undefined;
   try {
+    if (
+      inviting &&
+      !lan &&
+      (address !== undefined || port !== undefined || on !== undefined)
+    )
+      refuse("INPUT_INVALID", "Use --on lan with --address or --port.");
+    const line = inviting ? "" : await ask("Paste the invite line:");
+    if (!inviting) {
+      const parsed = readJoinLine(line);
+      lan = parsed.network === "lan";
+      if (lan && port !== undefined)
+        refuse(
+          "INPUT_INVALID",
+          "Use --port only for a forwarded local invite.",
+        );
+      if (!lan && address !== undefined)
+        refuse("INPUT_INVALID", "Use --address only with a LAN invite.");
+    }
+    const local = lan ? selectLanAddress(address) : host;
     const keys = meshIdentity(root);
     const key = await keys.acquire();
     const own = await withMeshLock(root, () => {
@@ -245,7 +316,7 @@ export async function pair(
     const device: JoinDevice = {
       own,
       identity: { role: own.role, privateKey: key.privateKey },
-      clock: Date.now,
+      clock: lan ? () => Math.floor(performance.now()) : Date.now,
       signal,
       lookup(peer) {
         try {
@@ -268,12 +339,19 @@ export async function pair(
         signal.throwIfAborted();
         const cfg = mesh.readMeshNodeConfig(root);
         const { nodeId, role, publicKeyPem } = peer;
-        const lan = { host, port: Number(port ?? remotePort) };
+        const route =
+          lan && peer.lan
+            ? peer.lan
+            : { host, port: Number(port ?? remotePort) };
         const known = lookup(peer, cfg);
         if (!!known !== repair)
           refuse("INPUT_CONFLICT", "Trust changed during pairing.");
         if (known) {
-          known.lan = lan;
+          const unchanged =
+            lan &&
+            known.lan?.host === route.host &&
+            known.lan.port === route.port;
+          known.lan = route;
           keptOff = [
             ...(!cfg.enabled
               ? [{ label: "device access", setting: '"enabled": true' }]
@@ -287,13 +365,17 @@ export async function pair(
                 ]
               : []),
           ];
+          if (unchanged) {
+            identical = true;
+            return;
+          }
           return mesh.writeMeshNodeConfig(root, cfg);
         }
         mesh.writeMeshNodeConfig(root, {
           ...cfg,
           enabled: true,
           transports: { ...cfg.transports, lan: { enabled: true } },
-          peers: [...cfg.peers, { nodeId, role, publicKeyPem, lan }],
+          peers: [...cfg.peers, { nodeId, role, publicKeyPem, lan: route }],
         });
       }).catch((error: unknown) => {
         refuse(
@@ -311,15 +393,35 @@ export async function pair(
         );
       }
     }
-    if (!inviting) device.own.lan = { host, port: await pickFreePort() };
+    if (lan) {
+      device.own.lan = { host: local, port: Number(port ?? 4820) };
+      if (!inviting) {
+        const peer = readJoinLine(line).inviter;
+        lookup(peer);
+        say("This computer: " + describeLan(device.own));
+        const answer = await ask(
+          "Check the other screen. Trust " +
+            describeLan(peer) +
+            " if it accepts you? Sharing stays unchanged. [y/N]",
+        );
+        if (!/^(y|yes)$/i.test(answer))
+          refuse("INPUT_INVALID", "Pairing cancelled.");
+        destination = peer.lan?.host + ":" + peer.lan?.port;
+      }
+    } else if (!inviting) device.own.lan = { host, port: await pickFreePort() };
     if (inviting) await invite(root, device, ask, saveTrust);
     else
       await saveTrust(
         await join({
           ...device,
-          line: await ask("Paste the invite line:"),
+          line,
           async connect(_hosts, p, signal) {
-            const socket = connect({ host, port: Number(port ?? p), signal });
+            const socket = connect({
+              host: lan ? _hosts[0]! : host,
+              ...(lan && { localAddress: local }),
+              port: Number(port ?? p),
+              signal,
+            });
             await once(socket, "connect", { signal });
             return socket;
           },
@@ -329,6 +431,12 @@ export async function pair(
           },
         }),
       );
+    if (lan) {
+      say(
+        `Local trust ${identical ? "unchanged" : "saved"}. Sharing settings are unchanged. Run forge mesh listen --on lan --address ${local} --port ${device.own.lan?.port}`,
+      );
+      return { host: local, port: device.own.lan?.port };
+    }
     say(`Run forge mesh listen --port ${device.own.lan?.port}`);
     say("Both devices trust each other. Sharing settings are unchanged.");
     return { host, port: device.own.lan?.port };
@@ -336,6 +444,20 @@ export async function pair(
     if (signal.reason instanceof ForgeFailure) throw signal.reason;
     if (lookupError instanceof ForgeFailure) throw lookupError;
     if (error instanceof ForgeFailure) throw error;
+    if (
+      lan &&
+      error instanceof Error &&
+      ["expired", "wrong-code", "used"].includes(error.message)
+    )
+      refuse(
+        "UNAVAILABLE",
+        "Invitation expired, already claimed or code rejected. Start a new invite.",
+      );
+    if (destination && !signal.aborted)
+      refuse(
+        "UNAVAILABLE",
+        `Pairing with ${destination} stopped. Check the LAN and inbound TCP permission. Start a new invite.`,
+      );
     refuse("UNAVAILABLE", "Pairing stopped. Start a new invite.");
   } finally {
     tty.close();

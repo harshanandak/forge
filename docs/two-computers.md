@@ -10,16 +10,18 @@ Start in any empty folder. No project or Home is needed.
 
 1. PC — run `forge mesh key --name desk --role hub --json`.
 2. Laptop — run `forge mesh key --name laptop --role worker --json`.
-3. Check the name, role and key in each trust prompt against the other screen before confirming.
-   On the PC run the laptop's `result.trustCommand`. On the laptop run the PC's command with
-   ` --lan 192.168.1.20 --port 4820` appended. Both should report `saved` as `added`.
+3. PC — run `forge mesh invite --on lan --address 192.168.1.20`.
+   Laptop — run `forge join` and paste the private invitation at the hidden prompt.
+   Compare names, roles, addresses and SHA-256 fingerprints. Say yes on the laptop,
+   then enter its code on the PC within five minutes. Sharing remains off.
+   If prompted, repeat with `--address` and that computer's private IPv4 address.
 4. PC — confirm `forge mesh files on`. Every trusted peer can now list accessible folders.
    Leave `forge mesh listen --on lan --address 192.168.1.20 --port 4820` running.
 5. Laptop — run `forge mesh list desk`. Look for names and sizes under `result.entries`.
    Try `forge mesh list desk "My Documents"` for a folder under the PC's home directory.
 
 If listing fails, run `forge mesh status desk` on the laptop. Check `up`, both trust entries and the route.
-For two profiles on one machine use `127.0.0.1` in the trust command and `forge mesh listen --port 4820`.
+For two profiles on one machine use `forge mesh invite` and `forge join` and run the printed listener command.
 In a second PC terminal confirm `forge mesh files off` to stop listing. Tools have separate permissions.
 
 ## Optional guard rules

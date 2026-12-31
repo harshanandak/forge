@@ -25,11 +25,19 @@ For renewable access, run the returned `mintCommand` on the home after adjusting
 
 ## Pair two devices
 
+On a private network, run `forge mesh invite --on lan` on the PC and
+`forge join` on the laptop. Paste only at the hidden prompt. Check the names,
+roles, addresses and SHA-256 fingerprints on both screens. Say yes on the
+laptop and type its code on the PC within five minutes of creating the invite.
+Use `--address <ip>` on either computer to select its private IPv4 address.
+The PC can choose another service port with `--port`. Both default to 4820.
+Run the printed listener commands to answer requests. Sharing stays unchanged.
+Ctrl+C cancels. If connection fails, check inbound TCP access on the PC.
+
 For two local profiles, run `forge mesh invite` on one and `forge join` on the
 other. Paste the invite at the prompt within five minutes. Compare the device
 details and type the joining device's code on the inviting device. Both use
-loopback. Start the printed listener after pairing. For separate computers
-use the manual trust steps below or an existing port forward. Turn off files,
+loopback. Start the printed listener after pairing. For SSH forwarding use `forge join --port <local-port>`. Turn off files,
 tools and settings before pairing a new device.
 
 If the connection drops just after the inviting device finishes, start a fresh
