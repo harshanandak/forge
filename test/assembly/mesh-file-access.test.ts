@@ -857,3 +857,31 @@ supported(
   },
   15000,
 );
+supported(
+  "copy paths are described and probed without touching what exists",
+  async () => {
+    const { dir, path, open } = setup();
+    const files = open(true);
+    const made = join(dir, "made");
+    const link = join(dir, "link");
+    writeFileSync(path, data);
+    expect(await files.describe(path)).toBe(data.length);
+    expect(await files.probe(path, false)).toBe(false);
+    expect(await files.probe(path, true)).toBe(false);
+    expect(readFileSync(path)).toEqual(data);
+    expect(await files.probe(made, false)).toBe(true);
+    expect(existsSync(made)).toBe(false);
+    expect(await files.probe(made, true)).toBe(true);
+    expect(await files.probe(made, true)).toBe(false);
+    expect(await files.describe(made)).toEqual([]);
+    expect(await files.describe(dir)).toEqual(["data", "made"]);
+    symlinkSync(path, link, "file");
+    await expect(files.describe(link)).rejects.toThrow();
+    await expect(files.describe(join(dir, "gone"))).rejects.toMatchObject({
+      code: "missing",
+    });
+    await expect(open().probe(join(dir, "other"), true)).rejects.toThrow();
+    expect(existsSync(join(dir, "other"))).toBe(false);
+  },
+  15000,
+);
