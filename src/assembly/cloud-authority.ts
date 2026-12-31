@@ -747,11 +747,10 @@ export async function selectCloud(
               issueWrite,
               target ? enqueue : undefined,
               !!enabled,
-              saving && !enabled
-                ? () => saving.unresolved(deps.deviceRoot, http, command)
-                : undefined,
             )
           : undefined;
+        if (pending && saving && !enabled)
+          await saving.unresolved(deps.deviceRoot, http, command);
         return pending !== null;
       };
       if (enabled && admission && credential) {

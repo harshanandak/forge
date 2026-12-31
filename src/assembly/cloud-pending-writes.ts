@@ -42,7 +42,7 @@ async function locked<T>(
     }
     try {
       const entries = JSON.parse(files.read(file) ?? "[]") as Entry[];
-      return await run(entries);
+      return run(entries);
     } finally {
       held.release();
     }
@@ -61,7 +61,6 @@ export async function pendingWrite(
   retainUnknown = false,
   enqueue?: () => void,
   immediate = false,
-  check?: () => Promise<unknown>,
 ): Promise<
   | {
       requestId: string;
@@ -84,11 +83,7 @@ export async function pendingWrite(
     if (kept.length !== entries.length) files.write(file, JSON.stringify(kept));
   };
   try {
-    return await locked(files, signal, immediate, async (entries) => {
-      if (check) {
-        await check();
-        signal?.throwIfAborted();
-      }
+    return await locked(files, signal, immediate, (entries) => {
       const old = entries.find((e) => e.key === key);
       if (
         old &&

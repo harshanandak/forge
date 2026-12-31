@@ -9000,6 +9000,73 @@ for (const supported of [true, false]) {
   );
 }
 
+test(
+  "a comment saved between online checks releases the new reservation before delivery",
+  () =>
+    using(
+      {
+        steps: [
+          commentCapabilities,
+          () => refusing("NOT_FOUND"),
+          () => new Response("x", { status: 502 }),
+          () => answer(COMMENTED, "issue.comment"),
+          commentCapabilities,
+          () => answer(COMMENTED, "issue.comment"),
+        ],
+      },
+      async (r) => {
+        enableComments(r);
+        expect((await guardedComment(r)).ok).toBeFalse();
+        const files = openCloudFiles(r.s.home);
+        files.write("settings.json", JSON.stringify({ offlineEdits: "off" }));
+        const writes =
+          await import("../../src/assembly/cloud-pending-writes.ts");
+        const original = writes.pendingWrite;
+        const gate = spyOn(writes, "pendingWrite").mockImplementationOnce(
+          async (...args) => {
+            enableComments(r);
+            expect(await guardedComment(r)).toMatchObject({
+              error: { observed: { ref: "Q2", state: "waiting" } },
+            });
+            files.write(
+              "settings.json",
+              JSON.stringify({ offlineEdits: "off" }),
+            );
+            return original(...args);
+          },
+        );
+        try {
+          const result = await guardedComment(r);
+          expect(result.ok ? "" : result.error.message).toContain(
+            "Q2 is still saved",
+          );
+          expect(files.read("pending-writes.json")).toBe("[]");
+        } finally {
+          gate.mockRestore();
+        }
+        const other = r.request(
+          "issue.comment",
+          { ...COMMENT, body: "another" },
+          { requestId: "r-3" },
+        );
+        expect(
+          (
+            await r.assembly.catalog.invoke({
+              ...other,
+              context: { ...other.context, session: LEASE.holder.session },
+            })
+          ).ok,
+        ).toBeTrue();
+        enableComments(r);
+        expect(await guardedComment(r)).toMatchObject({
+          ok: true,
+          warnings: [{ code: "WRITE_RECOVERED" }],
+        });
+      },
+    ),
+  10000,
+);
+
 for (const scenario of ["off", "on", "different"]) {
   test(
     "comment setting race " + scenario,
