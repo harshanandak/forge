@@ -42,7 +42,7 @@ async function locked<T>(
     }
     try {
       const entries = JSON.parse(files.read(file) ?? "[]") as Entry[];
-      return run(entries);
+      return await run(entries);
     } finally {
       held.release();
     }
@@ -59,8 +59,9 @@ export async function pendingWrite(
   warnings: Warning[],
   signal?: AbortSignal,
   retainUnknown = false,
-  existingOnly = false,
+  enqueue?: () => void,
   immediate = false,
+  check?: () => Promise<unknown>,
 ): Promise<
   | {
       requestId: string;
@@ -83,7 +84,11 @@ export async function pendingWrite(
     if (kept.length !== entries.length) files.write(file, JSON.stringify(kept));
   };
   try {
-    return await locked(files, signal, immediate, (entries) => {
+    return await locked(files, signal, immediate, async (entries) => {
+      if (check) {
+        await check();
+        signal?.throwIfAborted();
+      }
       const old = entries.find((e) => e.key === key);
       if (
         old &&
@@ -105,7 +110,10 @@ export async function pendingWrite(
         old.shared = true;
         files.write(file, JSON.stringify(entries));
       }
-      if (!old && existingOnly) return null;
+      if (!old && enqueue) {
+        enqueue();
+        return null;
+      }
       if (!old) {
         if (entries.length >= 128) {
           const oldest = entries
@@ -165,7 +173,11 @@ export async function pendingWrite(
       };
     });
   } catch (error) {
-    if (error instanceof ForgeFailure && error.error.code === "INPUT_CONFLICT")
+    if (
+      error instanceof ForgeFailure &&
+      (error.error.code === "INPUT_CONFLICT" ||
+        error.error.retry === "reconcile_first")
+    )
       throw error;
     unavailable();
     return undefined;

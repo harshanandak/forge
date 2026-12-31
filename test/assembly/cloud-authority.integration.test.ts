@@ -8970,6 +8970,107 @@ for (const supported of [true, false]) {
   );
 }
 
+for (const scenario of ["off", "on", "different"]) {
+  test(
+    "comment setting race " + scenario,
+    async () => {
+      const onlineFirst = scenario === "on";
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const paused = Promise.withResolvers<void>();
+      const sent = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const hold = async () => {
+        sent.resolve();
+        await finish.promise;
+        return answer(COMMENTED, "issue.comment");
+      };
+      const reply = () => answer(COMMENTED, "issue.comment");
+      await using(
+        {
+          steps: onlineFirst
+            ? [hold, commentCapabilities, reply]
+            : [
+                async () => {
+                  entered.resolve();
+                  await resume.promise;
+                  return commentCapabilities();
+                },
+                hold,
+                reply,
+              ],
+        },
+        async (r) => {
+          const writes =
+            await import("../../src/assembly/cloud-pending-writes.ts");
+          const original = writes.pendingWrite;
+          const gate = spyOn(writes, "pendingWrite").mockImplementation(
+            async (...args) => {
+              if (!onlineFirst && args[4] === "r-2") {
+                paused.resolve();
+                await sent.promise;
+              }
+              return original(...args);
+            },
+          );
+          if (!onlineFirst) enableComments(r);
+          const first = guardedComment(r);
+          void first.then(() => sent.resolve());
+          try {
+            await Promise.race([
+              (onlineFirst ? sent : entered).promise,
+              first.then((result) => {
+                throw new Error(JSON.stringify(result));
+              }),
+            ]);
+            openCloudFiles(r.s.home).write(
+              "settings.json",
+              JSON.stringify({ offlineEdits: onlineFirst ? "on" : "off" }),
+            );
+            const request = r.request(
+              "issue.comment",
+              scenario === "different"
+                ? { ...COMMENT, body: "another" }
+                : COMMENT,
+              { requestId: "r-2" },
+            );
+            const second = r.assembly.catalog.invoke({
+              ...request,
+              context: { ...request.context, session: LEASE.holder.session },
+            });
+            if (!onlineFirst) {
+              await Promise.race([
+                paused.promise,
+                second.then((result) => {
+                  throw new Error(JSON.stringify(result));
+                }),
+              ]);
+              resume.resolve();
+            }
+            const result = await second;
+            const sends = r.net.calls.filter((c) => c.url.endsWith("/command"));
+            expect(sends.map((c) => c.body)).toMatchObject(
+              scenario === "off"
+                ? [{ requestId: "r-1" }]
+                : [
+                    { requestId: "r-1" },
+                    { requestId: onlineFirst ? "r-1" : "r-2" },
+                  ],
+            );
+            expect(result.ok).toBe(scenario !== "off");
+          } finally {
+            gate.mockRestore();
+            resume.resolve();
+            finish.resolve();
+            await first;
+          }
+          expect((await first).ok).toBeTrue();
+        },
+      );
+    },
+    10000,
+  );
+}
 for (const onlineFirst of [true, false]) {
   test(
     "opposite capability answers share one comment id, online first " +

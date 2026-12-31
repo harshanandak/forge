@@ -731,7 +731,7 @@ export async function selectCloud(
       const target = enabled
         ? await admission!.destination(files!, http, credential!, signal)
         : undefined;
-      const reserve = async () => {
+      const reserve = async (enqueue?: () => void) => {
         pending = credential
           ? await pendingWrite(
               files!,
@@ -745,8 +745,11 @@ export async function selectCloud(
               cacheWarnings,
               signal,
               issueWrite,
-              !!target,
+              target ? enqueue : undefined,
               !!enabled,
+              saving && !enabled
+                ? () => saving.unresolved(deps.deviceRoot, http, command)
+                : undefined,
             )
           : undefined;
         return pending !== null;

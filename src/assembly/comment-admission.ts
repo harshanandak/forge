@@ -172,7 +172,7 @@ export async function reserveComment(
   signal: AbortSignal,
   validate: (input: unknown) => boolean,
   seen?: Entry,
-  reserve?: () => Promise<boolean>,
+  reserve?: (enqueue: () => void) => Promise<boolean>,
 ): Promise<Edit | undefined> {
   const { actor, session } = request.context;
   const { origin, project } = http;
@@ -224,29 +224,35 @@ export async function reserveComment(
     );
     if (signal.aborted && old) throw new Reconcile(old.ref);
     signal.throwIfAborted();
-    if (!old && reserve && (await reserve())) {
+    const requestId = old?.requestId ?? request.requestId;
+    let queued = old?.ref;
+    const enqueue = () => {
+      if (!target) throw unavailable;
+      const { epoch } = target;
+      queued ??= box.enqueue(
+        {
+          origin,
+          project,
+          epoch,
+          tokenId: credential.id,
+          requestId,
+          savedAt: now,
+          op: "issue.comment",
+          input: request.input,
+          ...context,
+        },
+        (_, input) => validate(input),
+      );
+    };
+    if (!old && reserve && (await reserve(enqueue))) {
       lock.release();
       await box.close();
       return;
     }
     if (!target) throw unavailable;
     const { epoch, home } = target;
-    const requestId = old?.requestId ?? request.requestId;
-    let queued = old?.ref;
-    queued ??= box.enqueue(
-      {
-        origin,
-        project,
-        epoch,
-        tokenId: credential.id,
-        requestId,
-        savedAt: now,
-        op: "issue.comment",
-        input: request.input,
-        ...context,
-      },
-      (_, input) => validate(input),
-    );
+    if (!reserve && !queued) enqueue();
+    if (!queued) throw unavailable;
     const ref = queued;
     function saved(state: "waiting" | "attempting") {
       return new SavedComment({
