@@ -1,3 +1,7 @@
+import { once } from "node:events";
+import { createServer } from "node:net";
+import { meshIdentity } from "../../src/assembly/mesh-identity.ts";
+import { writeMeshNodeConfig } from "../../src/assembly/mesh-config.ts";
 import { pickFreePort } from "../../src/assembly/remote-connect.ts";
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
@@ -16,7 +20,7 @@ test("LAN pairing requires yes before a claim and saves reciprocal private route
   const service = await pickFreePort();
   const dir = mkdtempSync(join(tmpdir(), "forge-pair-"));
   const stop = new AbortController();
-  function side(name: string) {
+  function side(name: string, port?: number) {
     const root = join(dir, name);
     const child = spawn(
       "node",
@@ -26,12 +30,13 @@ test("LAN pairing requires yes before a claim and saves reciprocal private route
         `
  import {pair} from "./src/assembly/mesh-pair.ts";
  process.stdin.setRawMode=()=>process.stdin;
- await pair(process.argv[1],process.argv[2]==="pc",process.argv[2]==="pc"?Number(process.argv[4]):undefined,AbortSignal.timeout(40000),process.argv[2]==="pc"?"lan":undefined,process.argv[3]);
+ await pair(process.argv[1],process.argv[2]==="pc",process.argv[2]==="pc"?Number(process.argv[4]):Number(process.argv[5])||undefined,AbortSignal.timeout(40000),process.argv[2]==="pc"?"lan":undefined,process.argv[3]);
  `,
         root,
         name,
         ip!,
         String(service),
+        String(port),
       ],
       { signal: stop.signal },
     );
@@ -59,8 +64,34 @@ test("LAN pairing requires yes before a claim and saves reciprocal private route
     };
   }
   try {
+    const interrupted = side("pc");
+    await interrupted.wait(/forge-join\/3\./);
+    interrupted.send("\x03");
+    expect(await interrupted.done).not.toBe(0);
     const pc = side("pc");
     const line = await pc.wait(/forge-join\/3\.[\w-]+(?=\r?\n)/);
+    const pristine = (root: string) => {
+      expect(readMeshNodeConfig(root)).toMatchObject({
+        role: "off",
+        peers: [],
+      });
+      expect(readMeshNodeConfig(root).nodeId).toBeUndefined();
+      expect(meshIdentity(root).read()).toBeUndefined();
+    };
+    pristine(interrupted.root);
+    const busy = side("busy", service);
+    await busy.wait(/Paste the invite line/);
+    busy.send(line);
+    await busy.wait(/already in use.*--port/);
+    expect(await busy.done).not.toBe(0);
+    pristine(busy.root);
+    const invalid = join(dir, "invalid");
+    writeMeshNodeConfig(invalid, { v: 1, nodeId: "bad name", role: "hub" });
+    const bad = side("invalid");
+    await bad.wait(/1.*128.*letters/);
+    expect(await bad.done).not.toBe(0);
+    expect(readMeshNodeConfig(invalid).nodeId).toBe("bad name");
+    expect(meshIdentity(invalid).read()).toBeUndefined();
     const declined = side("declined");
     await declined.wait(/Paste the invite line/);
     declined.send(line);
@@ -68,7 +99,9 @@ test("LAN pairing requires yes before a claim and saves reciprocal private route
     declined.send("no");
     expect(await declined.done).not.toBe(0);
     expect(readMeshNodeConfig(declined.root).peers).toHaveLength(0);
-    const laptop = side("laptop");
+    pristine(declined.root);
+    const custom = await pickFreePort();
+    const laptop = side("declined", custom);
     await laptop.wait(/Paste the invite line/);
     laptop.send(line);
     await laptop.wait(/\[y\/N\]/);
@@ -84,10 +117,27 @@ test("LAN pairing requires yes before a claim and saves reciprocal private route
       );
       expect(readMeshNodeConfig(device.root).peers[0]?.lan).toEqual({
         host: ip,
-        port: device === pc ? 4820 : service,
+        port: device === pc ? custom : service,
       });
     }
     expect(laptop.output().includes(line)).toBe(false);
+    const listening = createServer().listen(custom, "127.0.0.1");
+    await once(listening, "listening");
+    const again = side("declined");
+    await again.wait(/Paste the invite line/);
+    again.send(line);
+    await again.wait(new RegExp("This computer: .*:" + custom));
+    await again.wait(/\[y\/N\]/);
+    again.send("yes");
+    await again.wait(/may already trust.*new invite/);
+    expect(await again.done).not.toBe(0);
+    listening.close();
+    const cancel = side("pc");
+    const original = readMeshNodeConfig(pc.root);
+    await cancel.wait(/forge-join\/3\./);
+    cancel.send("\x03");
+    expect(await cancel.done).not.toBe(0);
+    expect(readMeshNodeConfig(cancel.root)).toEqual(original);
   } finally {
     stop.abort();
     rmSync(dir, { recursive: true, force: true });
