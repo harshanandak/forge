@@ -42,6 +42,8 @@ function fixture() {
       env: {
         ...process.env,
         GITHUB_BASE_REF: "main",
+        GITHUB_EVENT_NAME: "",
+        GITHUB_EVENT_PATH: "",
         CHANGED_RUNNER: resolve("tools/test-changed.ts"),
       },
       encoding: "utf8",
