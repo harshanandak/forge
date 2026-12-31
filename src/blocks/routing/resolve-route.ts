@@ -122,6 +122,7 @@ export function resolveRouteChain(
         choices.push({
           provider: target.provider,
           model: target.model,
+          ...(target.account === undefined ? {} : { account: target.account }),
           options,
           ...(target.pool === undefined ? {} : { pool: target.pool }),
         });
@@ -129,7 +130,7 @@ export function resolveRouteChain(
   }
   if (context === undefined) {
     const [primary, ...fallbacks] = choices.map(
-      ({ provider, model, options }): Choice => ({ provider, model, options }),
+      ({ pool: _pool, ...choice }): Choice => choice,
     );
     return primary
       ? { ok: true, primary, fallbacks }
@@ -138,7 +139,7 @@ export function resolveRouteChain(
   const size = context.size ?? "normal";
   const paced = paceChain(choices, context.quota, { size, now });
   const [first, ...rest] = paced.chain.map(
-    ({ provider, model, options }): Choice => ({ provider, model, options }),
+    ({ pool: _pool, ...choice }): Choice => choice,
   );
   if (first === undefined)
     return choices.length === 0

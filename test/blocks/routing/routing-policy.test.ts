@@ -271,7 +271,7 @@ test("model bans identify the source model and ban across policy forms", () => {
     expect(result.problems[0]).toMatchObject({
       code: "FILE_INVALID",
       at,
-      message: expect.stringContaining("/bannedModels/1"),
+      message: "Model banned by /bannedModels/1.",
     });
   }
 });
@@ -280,4 +280,28 @@ test("model bans are bounded and unique after normalization", () => {
   bundle({ ...policy, bannedModels: names });
   for (const bannedModels of [["a", " A "], [" "], [...names, "extra"]])
     reject({ ...policy, bannedModels });
+});
+
+test("accounts require IDs and providers and cannot override disabled providers", () => {
+  for (const entry of [
+    { account: "one", model: "beta" },
+    { ...backup, account: "bad id" },
+  ])
+    reject({ ...policy, targets: { ...targets, B: entry } });
+  for (const account of ["One.1", "two_2"]) {
+    const input = {
+      ...policy,
+      roles: {},
+      tiers: { matrix: [{ role: "build", ...backup, account }] },
+    };
+    expect(bundle(input).routingPolicy).toMatchObject({
+      targets: { "matrix.build": { account } },
+    });
+    reject({
+      ...input,
+      targets: { A: { ...targets.C } },
+      temporary: [],
+      providers: { disabled: ["claude"] },
+    });
+  }
 });

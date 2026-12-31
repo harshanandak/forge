@@ -34,6 +34,7 @@ const scope = {
 const route = { target: name, scope };
 const FABLE_MODEL = /fable/i;
 const target = {
+  account: name,
   provider,
   model: text,
   options: { type: "object" },
@@ -48,7 +49,13 @@ const mapOf = (entry: SchemaObject) => ({
   maxProperties: 512,
 });
 const legacyTarget = closed(
-  { providerInstanceId: provider, model: text, effort, variant: effort },
+  {
+    providerInstanceId: provider,
+    account: name,
+    model: text,
+    effort,
+    variant: effort,
+  },
   ["providerInstanceId", "model"],
 );
 const matrixRow = {
@@ -120,6 +127,7 @@ import type {
 export type { RoutingPolicy } from "../../contract/routing.ts";
 type LegacyTarget = {
   providerInstanceId: Provider;
+  account?: string;
   model: string;
   effort?: string;
   variant?: string;
@@ -203,6 +211,7 @@ export function validateRoutingPolicy(
       targets[id] = {
         provider,
         model,
+        ...(entry.account === undefined ? {} : { account: entry.account }),
         options: variant
           ? { variant }
           : level
