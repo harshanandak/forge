@@ -7,15 +7,34 @@ import {
   savepointTransactions,
   sealFor,
 } from "../cloud/src/serve-bridge.ts";
+import {
+  PROMOTE_OPERATION,
+  RESUME_OPERATION,
+} from "../cloud/src/v3-authority.ts";
+import { archivedCheck } from "../cloud/src/v3-checkpoint.ts";
 import { importV3, refuseAdmit } from "../cloud/src/v3-import.ts";
+import {
+  promoteV3,
+  resumeV3,
+  serveAdminAuthority,
+} from "../cloud/src/v3-promote.ts";
 import {
   readPortableObject,
   restoreV3Object,
 } from "../cloud/src/v3-restore.ts";
+import type { Seal } from "../cloud/src/v3-seal.ts";
+import {
+  readV3GlobalControl,
+  readV3Root,
+  recoverV3,
+  unavailable,
+} from "../cloud/src/v3-store.ts";
 import { loadBinding } from "../src/adapters/store-sqlite/index.ts";
 import { reservePrivateFile } from "../src/adapters/store-sqlite/file-ops.ts";
 import { acquireServeExclusiveLock } from "../src/assembly/serve/backup.ts";
 import { wrapBinding } from "../src/assembly/serve/commands.ts";
+import { digestValue } from "../src/core/config/pointer.ts";
+import type { SqlDatabase } from "../src/ports/store.ts";
 import { isServeProjectName } from "../src/serve/project-name.ts";
 import { Registry } from "../src/serve/registry.ts";
 import { bundleFor, loadProjection } from "./import-v3.ts";
@@ -28,6 +47,44 @@ function openCopy(file: string) {
   if (!bytes.length) return new Database(":memory:", { safeIntegers: true });
   bytes.fill(1, 18, 20);
   return Database.deserialize(bytes, { safeIntegers: true });
+}
+
+function openForWork(db: SqlDatabase, seal: Seal, project: string) {
+  const { activationDigest } = readV3Root(db, seal);
+  if (activationDigest === undefined) throw unavailable();
+  const now = Date.now();
+  const call = () => ({
+    db,
+    seal,
+    project,
+    admit: refuseAdmit,
+    now,
+    image: recoverV3(
+      db,
+      seal,
+      archivedCheck(db, { admit: refuseAdmit, failure: unavailable }),
+    ),
+  });
+  promoteV3({
+    ...call(),
+    authority: serveAdminAuthority(
+      PROMOTE_OPERATION,
+      activationDigest,
+      activationDigest,
+      now,
+    ),
+  });
+  const resume = call();
+  const control = digestValue(readV3GlobalControl(db, resume.image));
+  resumeV3({
+    ...resume,
+    authority: serveAdminAuthority(
+      RESUME_OPERATION,
+      activationDigest,
+      control,
+      now,
+    ),
+  });
 }
 
 export async function importHome(args: string[]) {
@@ -58,6 +115,7 @@ export async function importHome(args: string[]) {
       comments: source.comments.length,
       links: source.links.length,
     },
+    repaired: source.repaired,
     leftBehind: report,
     leftBehindSha256: sha256,
   };
@@ -127,6 +185,7 @@ export async function importHome(args: string[]) {
             const ids = parity.diffs.slice(0, 10).map((d) => d.key);
             throw Error("Differences: " + ids.join(", "));
           }
+          openForWork(db, seal, project);
           return { ...summary, ok: true, parity };
         });
       } finally {

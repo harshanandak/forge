@@ -12,6 +12,7 @@ import {
 import { join } from "node:path";
 import { projectTemp } from "../support/project-temp.ts";
 import { importFailure, importHome } from "../../tools/import-home.ts";
+import { createV3Host } from "../../cloud/src/serve-bridge.ts";
 import { Registry } from "../../src/serve/registry.ts";
 import { acquireServeUpLock } from "../../src/assembly/serve/backup.ts";
 import * as f from "./local-import.fixture.ts";
@@ -188,4 +189,54 @@ test("a missing export is reported without its folder", async () => {
   expect(failure).toMatchObject({ ok: false });
   expect(JSON.stringify(failure)).toContain("ENOENT");
   expect(JSON.stringify(failure)).not.toContain("import-home-");
+});
+test("the imported Home accepts new work and continues the numbers", async () => {
+  const { home, path, apply } = fixture();
+  expect((await importHome(await apply())).ok).toBe(true);
+  const registry = new Registry(f.database(join(home, "serve-meta.sqlite")));
+  const seal = registry.sealFor("forge");
+  const db = f.database(path);
+  const host = createV3Host();
+  const now = Date.now();
+  const token = await host.tokens.issue(
+    db,
+    seal,
+    { device: "laptop", session: "s1", ttlMs: 3600000 },
+    now,
+  );
+  const { tokenId, device, session, expiresAt } = token;
+  const command = async (requestId: string, op: string, input: object) => {
+    const reply = await host.handler({
+      db,
+      seal,
+      now,
+      project: "forge",
+      route: "command",
+      method: "POST",
+      body: JSON.stringify({
+        op,
+        requestId,
+        input,
+        context: {
+          actor: { kind: "agent", id: "agent-1" },
+          session: { id: session, device },
+        },
+      }),
+      state: false,
+      search: "",
+      presented: token.token,
+      auth: { kind: "device", tokenId, device, session, expiresAt },
+    });
+    return reply.body;
+  };
+  try {
+    expect(
+      await command("one", "issue.create", { title: "Next" }),
+    ).toMatchObject({ ok: true, result: { id: "forge-3" } });
+    expect(
+      await command("two", "issue.comment", { id: "forge-1", body: "More" }),
+    ).toMatchObject({ ok: true });
+  } finally {
+    await host.close();
+  }
 });
