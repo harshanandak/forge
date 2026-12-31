@@ -1017,3 +1017,92 @@ for (const kind of ["file", "folder"]) {
     15000,
   );
 }
+for (const reason of [
+  "ended pairing",
+  "damaged rules",
+  "cancellation",
+  "shutdown",
+]) {
+  supported(
+    `copy probe and describe refuse after ${reason}`,
+    async () => {
+      const { root, peer, dir, path, config } = setup();
+      const request = new AbortController(),
+        lifetime = new AbortController();
+      const files = meshFiles(
+        root,
+        true,
+        lifetime.signal,
+      )(peer, request.signal);
+      if (reason === "ended pairing")
+        writeMeshNodeConfig(root, { ...config, peers: [] });
+      if (reason === "damaged rules")
+        writeFileSync(join(root, "mesh-guard.json"), "{");
+      if (reason === "cancellation") request.abort();
+      if (reason === "shutdown") lifetime.abort();
+      await expect(files.describe(dir)).rejects.toThrow();
+      await expect(files.probe(path, true)).rejects.toThrow();
+      expect(existsSync(path)).toBe(false);
+    },
+    15000,
+  );
+}
+supported(
+  "a staged copy reports copy-pending",
+  async () => {
+    const { dir, open } = setup();
+    writeFileSync(join(dir, ".mesh-copy-leftover"), data);
+    await expect(open(true).describe(dir)).rejects.toMatchObject({
+      code: "copy-pending",
+    });
+  },
+  15000,
+);
+test("copy description stops at 257 of 10000 names", async () => {
+  let reads = 0;
+  function* names() {
+    for (let i = 0; i < 10000; i++) {
+      reads++;
+      yield Buffer.from(String(i));
+    }
+  }
+  const { dir } = setup();
+  const page = await folderPage(dir, "", 256, undefined, true, names);
+  expect(reads).toBe(257);
+  expect(page.cursor).toBeDefined();
+}, 15000);
+for (const [label, owner, descriptor] of [
+  ["foreign owner", "S-1-5-21-42", "D:(A;;FA;;;SY)"],
+  ["Everyone", "", "D:(A;;FW;;;WD)"],
+  ["named account", "", "D:(A;;0x4;;;S-1-5-21-42)"],
+  ["Anonymous", "", "D:(A;;FA;;;AN)"],
+  ["Guests", "", "D:(A;;0x2;;;BG)"],
+  ["unreadable", "", ""],
+  ["normal", "", "D:AI(A;OICIID;0x1301bf;;;AU)(A;;0x6;;;BU)"],
+] as const) {
+  windows(
+    `copy parent permissions: ${label}`,
+    async () => {
+      const { root, peer, path, dir } = setup();
+      const native = windowsPrivateFiles();
+      let reads = 0;
+      const files = meshFiles(root, true, undefined, undefined, {
+        native: {
+          ...native,
+          inspectDirectory(at) {
+            const held = native.inspectDirectory!(at);
+            if (at !== dir) return held;
+            reads++;
+            return { ...held, owner: owner || native.sid, descriptor };
+          },
+        },
+      })(peer, new AbortController().signal);
+      const result = files.probe(path, true);
+      if (label === "normal") expect(await result).toBe(true);
+      else await expect(result).rejects.toThrow();
+      expect(existsSync(path)).toBe(label === "normal");
+      expect(reads).toBe(1);
+    },
+    15000,
+  );
+}

@@ -30,7 +30,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { lstat, readdir, rm } from "node:fs/promises";
+import { lstat, opendir, readdir, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { types } from "node:util";
@@ -994,15 +994,34 @@ export function folderEntryKind(
         ? "file"
         : "other";
 }
+async function* folderNames(folder: string) {
+  for await (const entry of await opendir(folder, {
+    encoding: "buffer" as BufferEncoding,
+    bufferSize: 1,
+  }))
+    yield Buffer.isBuffer(entry) ? entry : Buffer.from(entry.name);
+}
 export async function folderPage(
   folder: string,
   after: string,
   limit: number,
   allowed?: (name: string) => boolean,
   requireUtf8: boolean = false,
+  names: (
+    folder: string,
+  ) => AsyncIterable<Buffer> | Iterable<Buffer> = folderNames,
 ): Promise<{ entries: FolderEntry[]; cursor?: string }> {
   let kinds: Promise<import("node:fs").Dirent[]> | undefined;
-  const found = (await readdir(folder, { encoding: "buffer" }))
+  const kept: Buffer[] = [];
+  if (requireUtf8) {
+    for await (const raw of names(folder)) {
+      if (kept.length === limit) return { entries: [], cursor: "" };
+      kept.push(raw);
+    }
+  }
+  const found = (
+    requireUtf8 ? kept : await readdir(folder, { encoding: "buffer" })
+  )
     .map((raw) => {
       const name = raw.toString();
       if (Buffer.from(name).equals(raw)) return { name, valid: true };
@@ -1020,7 +1039,7 @@ export async function folderPage(
   const entries = await Promise.all(
     found.slice(0, limit).map(async (item): Promise<FolderEntry> => {
       const { name } = item;
-      if (!item.valid) return { name, kind: "other" };
+      if (requireUtf8 || !item.valid) return { name, kind: "other" };
       const info = await lstat(join(folder, name)).catch(() => undefined);
       const entry =
         info ??

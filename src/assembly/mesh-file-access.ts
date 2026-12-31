@@ -36,6 +36,7 @@ const reasons = new Map([
   ["EEXIST", "exists"],
   ["changed", "changed"],
   ["special", "special"],
+  ["copyPending", "copy-pending"],
   ["tooMany", "too-many"],
 ]);
 function deny(code = "EACCES"): never {
@@ -72,6 +73,7 @@ export async function withFolder<T>(
   folder: string,
   use: (at: string, verify: () => void) => Promise<T>,
   local = true,
+  parentGuard?: ReturnType<typeof windowsPrivateFiles>,
 ): Promise<T> {
   if (process.platform !== "linux") {
     const verify = () => {
@@ -80,11 +82,26 @@ export async function withFolder<T>(
     const locks: { close(): void }[] = [];
     try {
       if (local && process.platform === "win32") {
-        const native = windowsPrivateFiles();
+        const native = parentGuard ?? windowsPrivateFiles();
         const parts = [folder];
         while (dirname(parts[0]!) !== parts[0])
           parts.unshift(dirname(parts[0]!));
-        for (const part of parts) locks.push(native.inspectDirectory!(part));
+        for (const part of parts) {
+          const held = native.inspectDirectory!(part);
+          locks.push(held);
+          if (parentGuard && part === folder) {
+            const descriptor = held.descriptor.replace(
+              /\(A;[A-Z]*;(?:0x1301bf|0x1200af|0x[246]|DCLC|DC|LC);;;(?:AU|BU|S-1-5-11|S-1-5-32-545)\)/gi,
+              "",
+            );
+            const guard = privateFileGuard({
+              ...native,
+              inspectDirectory: () => ({ ...held, descriptor }),
+            });
+            if (!guard.inspectDeviceDirectory!(part).safe(true, true))
+              deny("writableParent");
+          }
+        }
       }
       verify();
       return await use(folder, verify);
@@ -125,6 +142,7 @@ export function meshFiles(
   lifetime?: AbortSignal,
   writes?: Set<Promise<unknown>>,
   operations?: Parameters<typeof io.writeVerified>[7] & {
+    native?: ReturnType<typeof windowsPrivateFiles>;
     report?(message: string): void;
   },
 ): (peer: Peer, signal: AbortSignal) => Access {
@@ -169,11 +187,17 @@ export function meshFiles(
         }
         check();
         if (windows && !io.inspect(dirname(path))) deny("missing");
-        return await withFolder(dirname(path), (at, verify) =>
-          use(join(at, basename(path)), () => {
-            verify();
-            check();
-          }),
+        return await withFolder(
+          dirname(path),
+          (at, verify) =>
+            use(join(at, basename(path)), () => {
+              verify();
+              check();
+            }),
+          true,
+          windows && tool === "create_directory"
+            ? (operations?.native ?? windowsPrivateFiles())
+            : undefined,
         );
       } catch (error) {
         if (error instanceof io.FileCleanupError) {
@@ -245,6 +269,7 @@ export function meshFiles(
             check();
             const allow = filePolicy(root, "list_directory");
             return page.entries.map(({ name }) => {
+              if (/^\.mesh-copy-/i.test(name)) deny("copyPending");
               allow(join(path, name));
               return name;
             });
