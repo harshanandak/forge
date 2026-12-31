@@ -132,7 +132,7 @@ test("only the repository receiving the push supplies the PR base", () => {
   expect(pullRequestBase([fork], "https://github.com/alice/other")).toBe(
     "main",
   );
-  expect(pullRequestBase([], "")).toBe("main");
+  expect(() => pullRequestBase([], "")).toThrow("GITHUB_BASE_REF");
   expect(() => pullRequestBase([fork], "")).toThrow("GITHUB_BASE_REF");
   expect(() =>
     pullRequestBase([{ ...fork, headRepositoryOwner: null }], url),
@@ -140,6 +140,10 @@ test("only the repository receiving the push supplies the PR base", () => {
   expect(() =>
     pullRequestBase([fork, { ...fork, baseRefName: "main" }], url),
   ).toThrow("GITHUB_BASE_REF");
+}, 10000);
+test("the pull request lookup names the repository even for a fork or GH_REPO", () => {
+  const args = pullRequestArgs("topic", "");
+  expect(args[args.indexOf("--repo") + 1]).toBe("harshanandak/forge");
 }, 10000);
 test("tracking the starting branch leaves the local PR head intact", () => {
   expect(pullRequestArgs("topic", "dev", "dev")).toContain("topic");

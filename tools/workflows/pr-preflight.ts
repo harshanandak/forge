@@ -147,6 +147,8 @@ export function pullRequestArgs(
   return [
     "pr",
     "list",
+    "--repo",
+    "harshanandak/forge",
     "--state",
     "open",
     "--head",
@@ -174,10 +176,11 @@ export function pullRequestBase(response: unknown, url: string) {
   const bases = new Set<unknown>();
   const ambiguous =
     "Cannot identify pull request base. Set GITHUB_BASE_REF by hand";
+  if (!repo) throw new Error(ambiguous);
   for (const row of response as Pull[]) {
     const owner = row?.headRepositoryOwner?.login;
     const name = row?.headRepository?.name;
-    if (!repo || !owner || !name) throw new Error(ambiguous);
+    if (!owner || !name) throw new Error(ambiguous);
     if ((owner + "/" + name).toLowerCase() === repo) bases.add(row.baseRefName);
   }
   if (bases.size > 1) throw new Error(ambiguous);
