@@ -949,3 +949,63 @@ test.skipIf(process.platform !== "win32")(
   },
   15000,
 );
+
+supported(
+  "copy descriptions accept 256 entries and refuse 257",
+  async () => {
+    const { dir, open } = setup();
+    const names = Array.from({ length: 256 }, (_, i) => String(i)).sort();
+    for (const name of names) writeFileSync(join(dir, name), data);
+    const files = open(true);
+    expect(await files.describe(dir)).toEqual(names);
+    writeFileSync(join(dir, "extra"), data);
+    await expect(files.describe(dir)).rejects.toMatchObject({
+      code: "permission",
+    });
+  },
+  15000,
+);
+
+linux(
+  "copy descriptions refuse invalid UTF-8 names",
+  async () => {
+    const { dir, open } = setup();
+    writeFileSync(
+      Buffer.concat([Buffer.from(dir + "/"), Buffer.from([255])]),
+      data,
+    );
+    await expect(open(true).describe(dir)).rejects.toThrow();
+  },
+  15000,
+);
+
+for (const kind of ["file", "folder"]) {
+  test.skipIf(
+    kind === "folder"
+      ? process.platform !== "linux"
+      : !["win32", "linux"].includes(process.platform),
+  )(
+    `failed parent sync after publishing a ${kind} preserves the destination`,
+    async () => {
+      const { root, peer, path } = setup();
+      const reports: string[] = [];
+      const files = meshFiles(root, true, undefined, undefined, {
+        syncParent() {
+          throw new Error("sync failed");
+        },
+        report(message) {
+          reports.push(message);
+        },
+      })(peer, new AbortController().signal);
+      const result =
+        kind === "folder"
+          ? files.probe(path, true)
+          : files.create(path, [data], data.length, hash);
+      await expect(result).rejects.toMatchObject({ code: "published" });
+      expect(reports).toHaveLength(1);
+      if (kind === "folder") expect(readdirSync(path)).toEqual([]);
+      else expect(readFileSync(path)).toEqual(data);
+    },
+    15000,
+  );
+}

@@ -188,6 +188,11 @@ export function meshFiles(
         );
       }
     }
+    function checkExisting(path: string, target: string, tool: Action) {
+      const real = windows ? io.canonicalPath(target) : path;
+      if (real !== path) deny();
+      filePolicy(root, tool)(real);
+    }
     const acl =
       process.platform === "win32"
         ? privateFileGuard(windowsPrivateFiles(), { requireOwner: true })
@@ -198,11 +203,28 @@ export function meshFiles(
           path,
           create ? "create_directory" : "write_file",
           (target, check) => {
-            if (io.inspect(target)) return Promise.resolve(false);
+            if (io.inspect(target)) {
+              if (windows)
+                checkExisting(
+                  path,
+                  target,
+                  create ? "create_directory" : "write_file",
+                );
+              return Promise.resolve(false);
+            }
             check();
             io.checkCopyParent(target);
             if (create && windows) io.guardedDirectory(target, acl)(false);
-            else if (create) io.createPrivateDirectory(target);
+            else if (create)
+              io.createPrivateDirectory(target, (folder) => {
+                try {
+                  (operations?.syncParent ?? io.syncParentDirectory)(folder);
+                } catch {
+                  throw new io.PublishedFileError(
+                    "Device folder parent sync failed.",
+                  );
+                }
+              });
             return Promise.resolve(true);
           },
         ),
@@ -210,13 +232,14 @@ export function meshFiles(
         access(path, "list_directory", async (target, check) => {
           const info = io.inspect(target);
           if (info?.isFile() && info.nlink === 1n) {
-            filePolicy(root, "read_file")(path);
+            checkExisting(path, target, "read_file");
             return Number(info.size);
           }
           if (!info) deny("missing");
           if (!info.isDirectory()) deny("special");
           return withFolder(path, async (at, verify) => {
-            const page = await io.folderPage(at, "", 257);
+            const page = await io.folderPage(at, "", 256, undefined, true);
+            if (page.cursor !== undefined) deny();
             verify();
             check();
             const allow = filePolicy(root, "list_directory");

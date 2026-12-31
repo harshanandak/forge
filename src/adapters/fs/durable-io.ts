@@ -58,9 +58,12 @@ export function syncParentDirectory(path: string): void {
   }
 }
 
-export function createPrivateDirectory(path: string): void {
+export function createPrivateDirectory(
+  path: string,
+  sync: typeof syncParentDirectory = syncParentDirectory,
+): void {
   mkdirSync(path, { mode: 0o700 });
-  syncParentDirectory(path);
+  sync(path);
 }
 
 export function createPrivateFile(
@@ -99,10 +102,11 @@ export function publishExclusive(
   from: string,
   to: string,
   onSyncFailure?: () => void,
+  sync: typeof syncParentDirectory = syncParentDirectory,
 ): void {
   linkSync(from, to);
   try {
-    syncParentDirectory(to);
+    sync(to);
   } catch (error) {
     if (!onSyncFailure) throw error;
     onSyncFailure();
@@ -995,12 +999,14 @@ export async function folderPage(
   after: string,
   limit: number,
   allowed?: (name: string) => boolean,
+  requireUtf8: boolean = false,
 ): Promise<{ entries: FolderEntry[]; cursor?: string }> {
   let kinds: Promise<import("node:fs").Dirent[]> | undefined;
   const found = (await readdir(folder, { encoding: "buffer" }))
     .map((raw) => {
       const name = raw.toString();
       if (Buffer.from(name).equals(raw)) return { name, valid: true };
+      if (requireUtf8) throw creationRefused();
       const escaped = raw
         .toString("latin1")
         .replace(
@@ -1157,6 +1163,7 @@ export async function writeVerified(
   guard?: CopyGuard,
   signal?: AbortSignal,
   operations?: {
+    syncParent?: typeof syncParentDirectory;
     remove?: typeof removeSameEntry;
     write?: (fd: number, chunk: Uint8Array) => number;
   },
@@ -1192,10 +1199,11 @@ export async function writeVerified(
     const held = linuxDeviceFs.fstat(fd);
     if (!sameEntry(inspect(temp), held) || held.nlink !== 1n)
       throw creationRefused();
-    publishExclusive(temp, target, () => {
+    const syncFailed = () => {
       published = true;
       throw new PublishedFileError("Device file directory sync failed.");
-    });
+    };
+    publishExclusive(temp, target, syncFailed, operations?.syncParent);
     published = true;
   } finally {
     cleanup();
