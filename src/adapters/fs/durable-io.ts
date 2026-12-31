@@ -1062,7 +1062,7 @@ async function* interruptible(
       signal.removeEventListener("abort", abort);
     }
   }
-  let close = false;
+  let close = true;
   try {
     while (true) {
       signal.throwIfAborted();
@@ -1075,7 +1075,9 @@ async function* interruptible(
       }
       if (step.done) return;
       close = true;
-      yield step.value;
+      const chunk = step.value;
+      if (!(chunk instanceof Uint8Array)) throw new TypeError();
+      yield chunk;
     }
   } finally {
     if (close && signal.aborted) void iterator.return?.().catch(() => {});
@@ -1092,7 +1094,10 @@ async function* sourceChunks(
   try {
     if (Symbol.asyncIterator in source) {
       const chunks = signal ? interruptible(source, signal) : source;
-      for await (const chunk of chunks) yield chunk;
+      for await (const chunk of chunks) {
+        if (!(chunk instanceof Uint8Array)) throw new TypeError();
+        yield chunk;
+      }
     } else {
       for (const chunk of source) {
         if (!(chunk instanceof Uint8Array)) throw new TypeError();

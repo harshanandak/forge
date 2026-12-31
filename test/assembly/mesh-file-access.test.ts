@@ -1,7 +1,7 @@
 import { setupAccess } from "./mesh-file-access.fixture.ts";
 import { expect, test, afterEach } from "bun:test";
 import { createHash } from "node:crypto";
-import { folderPage } from "../../src/adapters/fs/durable-io.ts";
+import { folderPage, writeVerified } from "../../src/adapters/fs/durable-io.ts";
 import { join } from "node:path";
 import {
   chmodSync,
@@ -715,3 +715,48 @@ supported(
   },
   5000,
 );
+for (const stage of ["creation", "value", "without signal"]) {
+  supported(
+    `async source closes once and removes temporary files (${stage})`,
+    async () => {
+      const { path, dir } = setup();
+      const request = new AbortController();
+      const signal = stage === "without signal" ? undefined : request.signal;
+      let closed = 0;
+      const source: AsyncIterable<Uint8Array> = {
+        [Symbol.asyncIterator]() {
+          if (stage === "creation") request.abort();
+          return {
+            next: () =>
+              Promise.resolve({
+                done: false as const,
+                get value() {
+                  if (signal) request.abort();
+                  return new Promise<never>(() => {}) as unknown as Uint8Array;
+                },
+              }),
+            return() {
+              closed++;
+              return signal
+                ? new Promise<never>(() => {})
+                : Promise.resolve({ done: true as const, value: undefined });
+            },
+          };
+        },
+      };
+      const write = writeVerified(
+        path,
+        source,
+        5,
+        hash,
+        () => {},
+        { directory() {}, file() {}, holdDirectory: () => () => {} },
+        signal,
+      );
+      await expect(write).rejects.toThrow("File source failed.");
+      expect(closed).toBe(1);
+      expect(readdirSync(dir)).toEqual([]);
+    },
+    3000,
+  );
+}
