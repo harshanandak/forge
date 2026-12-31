@@ -60,6 +60,7 @@ async function fixture(ttlMs = 3600000) {
     old: false,
     offline: false,
     denied: false,
+    denySend: false,
     restore: false,
     cancel: false,
     posts: 0,
@@ -71,9 +72,12 @@ async function fixture(ttlMs = 3600000) {
     commandPolicy: cloudCommandPolicy,
     fetch: async (_, init) => {
       if (control.offline) throw new Error("offline");
-      if (control.denied)
+      if (control.denied || (control.denySend && init.method === "POST"))
         return Response.json(
-          { ok: false, error: { code: "AUTH_INVALID" } },
+          {
+            ok: false,
+            error: { code: control.denySend ? "AUTH_REVOKED" : "AUTH_INVALID" },
+          },
           { status: 401 },
         );
       const write = init.method === "POST";
@@ -614,6 +618,15 @@ test("send shows Home receipts when local recording fails", async () => {
   try {
     const result = await edits(root, { send: true });
     expect(result.delivery).toBe("storage_error");
+    spy.mockResolvedValue({
+      state: "waiting_for_sign_in",
+      sent: 0,
+      blocked: 0,
+      entries: [],
+    });
+    expect((await edits(root, { send: true })).lines[0]).toBe(
+      "An earlier comment is waiting for another sign-in.",
+    );
     expect(result.entries.map((e) => [e.ref, e.permanentId])).toEqual([
       [first, "proj-1"],
       [second, "proj-2"],
@@ -688,12 +701,13 @@ for (const background of [true, false])
       const { run, enqueue, box, credential, seed, control } = await fixture();
       const ref = enqueue(await seed());
       const before = control.posts;
-      await run(
+      const waiting = await run(
         { lookup: () => ({ ...credential, id: "other" }) },
         background,
         () => true,
         (id) => id === credential.id,
       );
+      expect(waiting.state).toBe("waiting_for_sign_in");
       expect(box.get(ref)?.state).toBe("waiting");
       await run();
       await run();
@@ -701,6 +715,69 @@ for (const background of [true, false])
     },
     30000,
   );
+for (const phase of ["probe", "send"])
+  test(
+    "Home ends one sign-in at " + phase + " without delaying another",
+    async () => {
+      const { run, enqueue, seed, credential, control, box } = await fixture();
+      const id = await seed();
+      const first = enqueue(id),
+        second = enqueue(id, "other"),
+        third = enqueue(id);
+      control.denied = phase === "probe";
+      control.denySend = phase === "send";
+      expect(await run()).toMatchObject({
+        state: "sign_in_ended",
+        blocked: 2,
+        sent: 0,
+      });
+      for (const ref of [first, third]) {
+        const entry = box.get(ref);
+        expect(entry).toMatchObject({
+          state: "blocked",
+          reason: "Sign-in ended, check before sending again",
+        });
+        expect(entry?.state === "blocked" && !!entry.maybeSent).toBe(
+          ref === first && phase === "send",
+        );
+      }
+      control.denied = control.denySend = false;
+      expect(
+        await run(
+          { lookup: () => ({ ...credential, id: "other" }) },
+          true,
+          () => true,
+          () => true,
+        ),
+      ).toMatchObject({ sent: 1 });
+      expect(box.get(second)?.state).toBe("sent");
+    },
+    30000,
+  );
+
+test("a replacement during a refused probe leaves both sign-ins untouched", async () => {
+  const { run, enqueue, seed, control, box, credential } = await fixture();
+  const id = await seed();
+  const refs = [enqueue(id), enqueue(id, "other")];
+  control.denied = true;
+  let reads = 0;
+  expect(
+    await run({
+      lookup: () =>
+        ++reads === 1 ? credential : { ...credential, id: "other" },
+    }),
+  ).toMatchObject({ state: "sign_in_ended", blocked: 0 });
+  for (const ref of refs) expect(box.get(ref)?.state).toBe("waiting");
+}, 30000);
+
+test("offline probe leaves saved comments waiting", async () => {
+  const { run, enqueue, seed, control, box } = await fixture();
+  const ref = enqueue(await seed());
+  control.offline = true;
+  expect(await run()).toMatchObject({ state: "unavailable", blocked: 0 });
+  expect(box.get(ref)?.state).toBe("waiting");
+}, 30000);
+
 test("alternating saved sign-ins deliver comments in queue order", async () => {
   const { run, enqueue, seed, credential } = await fixture();
   const id = await seed();

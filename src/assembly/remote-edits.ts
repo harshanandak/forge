@@ -232,7 +232,9 @@ export async function remoteEdits(
       .map(summary);
     const lines = entries.map(describe);
     if (!lines.length) lines.push("Nothing is waiting to be sent.");
-    if (delivery) lines.unshift("Sending: " + delivery);
+    if (delivery === "waiting_for_sign_in")
+      lines.unshift("An earlier comment is waiting for another sign-in.");
+    else if (delivery) lines.unshift("Sending: " + delivery);
     else lines.unshift(status, ...(warning ? [warning] : []));
     if (key && rows.length > entries.length)
       lines.push("Next: forge remote edits --all");

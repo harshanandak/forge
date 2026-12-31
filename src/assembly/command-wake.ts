@@ -35,7 +35,10 @@ export async function restore(root: string): Promise<void> {
     for (const name of names)
       if (/^command-markers-v2-[a-f0-9]{64}$/.test(name))
         directoryMarker(root, name).clear();
-    directoryMarker(root, snapshot([...expected])).mark();
+    directoryMarker(
+      root,
+      snapshot([...new Set([...names, ...expected])]),
+    ).mark();
   }
 }
 export function commandsPending(root: string, key: Destination): boolean {

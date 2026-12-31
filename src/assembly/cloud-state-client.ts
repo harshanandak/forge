@@ -526,8 +526,12 @@ export interface StoredEditClient {
     validate: (result: unknown) => boolean,
   ): Promise<EditResult>;
 }
+const terminal = new Set(["AUTH_INVALID", "AUTH_REVOKED", "AUTH_EXPIRED"]);
 export function createStoredEditClient(
-  options: CloudLeaseOptions & { http: Pick<CloudHttp, "capabilities"> },
+  options: CloudLeaseOptions & {
+    http: Pick<CloudHttp, "capabilities">;
+    refusedCredential?: (credential: DeviceCredential) => void;
+  },
 ): StoredEditClient {
   const { stored, retryRead, contextFor } = cloudExchange(options);
   const { http, signal } = options;
@@ -540,12 +544,15 @@ export function createStoredEditClient(
         const answer = await retryRead(credential, (t) =>
           http.capabilities(t, limit),
         );
-        if (answer.kind === "refused")
+        if (answer.kind === "refused") {
+          if (terminal.has(answer.code))
+            options.refusedCredential?.(credential);
           return {
             kind: answer.code.startsWith("AUTH_")
               ? "sign_in_ended"
               : "unavailable",
           };
+        }
         if (
           answer.kind === "supported" &&
           carriesToken(answer.value, credential.token)
@@ -563,7 +570,8 @@ export function createStoredEditClient(
     ): Promise<EditResult> {
       let sent = false;
       try {
-        const { token, device } = await stored();
+        const credential = await stored();
+        const { token, device } = credential;
         const { requestId, op, input } = call;
         if (
           !["issue.create", "issue.comment", "memory.add"].includes(op) ||
@@ -595,6 +603,8 @@ export function createStoredEditClient(
               return { kind: "deadline_passed" };
           }
           if (answer.code === "AUTH_FORBIDDEN") return { kind: "refused" };
+          if (terminal.has(answer.code))
+            options.refusedCredential?.(credential);
           if (answer.code.startsWith("AUTH_")) return { kind: "sign_in_ended" };
           return {
             kind: ["INTERNAL", "UNAVAILABLE", "RATE_LIMITED"].includes(

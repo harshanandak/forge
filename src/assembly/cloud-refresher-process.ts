@@ -644,7 +644,12 @@ export async function runCloudReplyRefresherProcess(
           box,
           true,
         );
-        if (state === "complete" && pending(key)) {
+        if (
+          (state === "complete" ||
+            state === "waiting_for_sign_in" ||
+            (state === "sign_in_ended" && blocked > 0)) &&
+          pending(key)
+        ) {
           deferred.add(name);
           return sent + blocked > 0;
         }

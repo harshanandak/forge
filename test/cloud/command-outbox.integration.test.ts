@@ -406,6 +406,7 @@ test("marker recovery skips absent stores and rescans only after a change", asyn
   const other = { ...command, project: "other", requestId: "second" };
   box.enqueue(command, valid);
   box.attempt(box.enqueue(other, valid), 1, 2);
+  pendingMarker(root, { ...dest, project: "leftover" }).mark();
   for (const key of [dest, other]) pendingMarker(root, key).clear();
   await restore(root);
   for (const key of [dest, other])
