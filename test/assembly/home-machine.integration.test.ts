@@ -173,8 +173,12 @@ test("aborting a blocked commit leaves the record and the lock against other pro
     const controller = new AbortController();
     const start = performance.now();
     const pending = machine.commit(pin, controller.signal);
+    const opening = homeMachine(root, target, Date.now, controller.signal);
     setTimeout(() => controller.abort(), 50);
-    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(await Promise.allSettled([pending, opening])).toMatchObject([
+      { status: "rejected", reason: { name: "AbortError" } },
+      { status: "rejected", reason: { name: "AbortError" } },
+    ]);
     await expect(machine.commit(pin, controller.signal)).rejects.toMatchObject({
       name: "AbortError",
     });

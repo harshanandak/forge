@@ -78,6 +78,7 @@ export async function homeMachine(
   deviceRoot: string,
   target: PinTarget,
   now: () => number = Date.now,
+  opening?: AbortSignal,
 ): Promise<{
   deviceKeyId: string;
   signingPublicKey: string | undefined;
@@ -126,7 +127,7 @@ export async function homeMachine(
     check(data.pin, target);
     if (text === undefined) files.write(encode(data));
     return data;
-  });
+  }, opening);
   return {
     deviceKeyId: machine.deviceKeyId,
     signingPublicKey: machine.pin?.signingPublicKey,
