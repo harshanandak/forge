@@ -1,3 +1,4 @@
+import type { HomeStart } from "../contract/home-start.ts";
 import type {
   AmbientContext,
   LeaseConflict,
@@ -63,6 +64,7 @@ export type StartResult =
       readonly interval?: number;
     };
 export type PollResult =
+  | { readonly kind: "grant"; readonly grant: string }
   | { readonly kind: "credential"; readonly credential: string }
   | {
       readonly kind: "refused";
@@ -143,8 +145,13 @@ export interface CloudHttp {
     session?: string,
     fanout?: boolean,
     deviceKeyId?: string,
+    homeStart?: HomeStart,
   ): Promise<StartResult>;
-  loginPoll(deviceCode: string, signal?: AbortSignal): Promise<PollResult>;
+  loginPoll(
+    deviceCode: string,
+    signal?: AbortSignal,
+    homeStart?: boolean,
+  ): Promise<PollResult>;
   leaseWrite(
     token: string,
     route: LeaseRoute,
