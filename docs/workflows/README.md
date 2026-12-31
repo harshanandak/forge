@@ -105,8 +105,8 @@ bun tools/workflows/promote.ts check "$sha"
 bun tools/workflows/promote.ts advance "$sha"
 ```
 
-Only the owner at a terminal advances main. Advance checks again and requires
-the same main tip for the fast-forward. A red run leaves main in place. Fix
+Only the owner at a terminal advances main. Advance checks again and pushes
+without force, so main can only move forward. A red run leaves main in place. Fix
 forward on dev, dispatch again and name the newer green commit. Expedite an
 urgent fix through the same path and dispatch immediately. Never skip a gate.
 
@@ -117,7 +117,7 @@ and resolved conversations before retargeting. Leave force pushes disabled.
 
 ```sh
 gh api -X POST repos/{owner}/{repo}/git/refs -f ref=refs/heads/dev -f sha="$(gh api repos/{owner}/{repo}/commits/main --jq .sha)"
-echo '{"required_status_checks":{"strict":false,"contexts":["CI Gate"]},"enforce_admins":true,"required_pull_request_reviews":null,"restrictions":null,"required_conversation_resolution":true}' | gh api -X PUT repos/{owner}/{repo}/branches/dev/protection --input -
+echo '{"required_status_checks":{"strict":false,"contexts":["CI Gate"]},"enforce_admins":true,"required_pull_request_reviews":null,"restrictions":null,"required_linear_history":true,"required_conversation_resolution":true}' | gh api -X PUT repos/{owner}/{repo}/branches/dev/protection --input -
 gh pr list --base main --limit 1000 --json number --jq '.[].number' | while read -r n; do gh pr edit "$n" --base dev; done
 ```
 

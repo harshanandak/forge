@@ -139,14 +139,18 @@ test("promotion binds full dispatch evidence and fast-forward to the observed ma
         "advance",
         sha,
         (...args) => {
-          if (args.includes("push")) set("main", middle);
+          if (args.includes("push")) {
+            expect(args.join(" ")).not.toMatch(/force|\+/);
+            set("main", other);
+          }
           return git(...args);
         },
         api,
         person,
       ),
     ).toThrow("main moved");
-    expect(git("rev-parse", "main")).toBe(middle);
+    expect(git("rev-parse", "main")).toBe(other);
+    set("main", main);
     promote("advance", sha, git, api, person);
     expect(git("rev-parse", "main")).toBe(sha);
   } finally {

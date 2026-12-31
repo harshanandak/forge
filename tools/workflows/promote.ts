@@ -152,7 +152,6 @@ export function promote(
         "push",
         "--porcelain",
         "--no-follow-tags",
-        "--force-with-lease=refs/heads/main:" + main,
         "origin",
         sha + ":refs/heads/main",
       );
