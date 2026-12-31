@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [directory, label] = process.argv.slice(2);
@@ -23,7 +23,7 @@ const opened = await createSqliteStore(directory, {
       announced = true;
       const release = join(directory, "release");
       const deadline = performance.now() + 10_000;
-      process.send("locked");
+      writeFileSync(join(directory, "locked"), "");
       while (!existsSync(release)) {
         if (performance.now() >= deadline) throw new Error("missing release");
         Atomics.wait(sleep, 0, 0, 5);

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
@@ -133,11 +133,12 @@ for (const runtime of [process.execPath, Bun.which("node")!]) {
       const slow = writer(runtime, directory, "slow");
       try {
         await slow.ready;
-        const locked = new Promise<void>((resolve) =>
-          slow.process.once("message", () => resolve()),
-        );
+        let ended = false;
+        const end = () => (ended = true);
+        void slow.done.then(end, end);
         slow.process.send("start");
-        await locked;
+        while (!ended && !existsSync(join(directory, "locked")))
+          await Bun.sleep(5);
         try {
           expect(() =>
             owner.withoutBusyWait(() =>
