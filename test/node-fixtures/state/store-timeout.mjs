@@ -186,6 +186,35 @@ async function faults(db, holder, write) {
     });
     assert.equal(Number(db.get("PRAGMA busy_timeout").timeout), 100);
   });
+  check("retry restoration after acquiring the lock", () => {
+    const other = new DatabaseSync(options.path);
+    const restore = new Error("restore");
+    let acquired = false,
+      failed = false,
+      attempts = 0;
+    try {
+      mock.method(DatabaseSync.prototype, "exec", function (sql) {
+        if (acquired && !failed && sql === "PRAGMA busy_timeout=100") {
+          failed = true;
+          throw restore;
+        }
+        if (sql === "BEGIN IMMEDIATE") {
+          if (failed && ++attempts === 2) exec.call(other, "ROLLBACK");
+          exec.call(this, sql);
+          acquired = true;
+          return;
+        }
+        return exec.call(this, sql);
+      });
+      assert.throws(write, (error) => error === restore);
+      exec.call(other, "PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
+      write();
+      assert.equal(attempts, 2);
+      assert.equal(Number(db.get("PRAGMA busy_timeout").timeout), 100);
+    } finally {
+      other.close();
+    }
+  });
   for (const fault of [
     "extended",
     "lstatSync",
@@ -265,5 +294,25 @@ async function faults(db, holder, write) {
       });
     }
   }
+  const broken = await open();
+  broken.exec("PRAGMA busy_timeout=100");
+  check("close when the lock cannot be given back", () => {
+    const restore = new Error("restore");
+    const rollback = new Error("rollback");
+    let acquired = false;
+    mock.method(DatabaseSync.prototype, "exec", function (sql) {
+      if (acquired && sql === "PRAGMA busy_timeout=100") throw restore;
+      if (acquired && sql === "ROLLBACK") throw rollback;
+      const result = exec.call(this, sql);
+      if (sql === "BEGIN IMMEDIATE") acquired = true;
+      return result;
+    });
+    const insert = () => broken.exec("INSERT INTO entries VALUES (3)");
+    assert.throws(insert, (error) => error === restore);
+    assert.equal(restore.cause, rollback);
+    mock.restoreAll();
+    holder.withoutBusyWait(() => holder.exec("INSERT INTO entries VALUES (4)"));
+    assert.throws(insert, /Store is closed/);
+  });
   if (cases.length) throw new AggregateError(cases, "writer faults");
 }
