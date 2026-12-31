@@ -36,7 +36,20 @@ const schemaId = (path: string): string =>
   `https://forge.local/cloud-mcp/${path}`;
 const registry = new SchemaRegistry([
   ...SCHEMA_DOCUMENTS,
-  { ...Defs, $id: schemaId("schemas/defs.json") },
+  {
+    ...Defs,
+    $id: schemaId("schemas/defs.json"),
+    $defs: {
+      ...Defs.$defs,
+      NoteRef: {
+        type: "string",
+        pattern: "^(?:(?:device|project/[0-9a-f]{16})/)?note-[0-9]{1,9}$",
+        maxLength: 40,
+        description:
+          "A note id. A bare note-3 means device/note-3; outputs are qualified.",
+      },
+    },
+  },
   ...Object.entries(INPUTS).map(([path, schema]) => ({
     ...schema,
     $id: schemaId(path),

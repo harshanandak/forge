@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
 import { loadEntry, memoryState, ownerApproval } from "./lib.ts";
 
-function fixture() {
-  const state = memoryState(undefined, {
+function fixture(
+  state = memoryState(undefined, {
     caller: "human",
     defaultScope: "sidenote",
-  });
+  }),
+) {
   const entry = loadEntry("memory");
   return (op: string, input: object) =>
     Promise.resolve(
@@ -109,6 +110,76 @@ test("links and replacements persist canonical ids after quoted input", async ()
       id: "device/note-2",
       links: ["device/note-1"],
       replaces: ["device/note-1"],
+    },
+  });
+}, 10000);
+
+test("pending scope search quotes the stored scope", async () => {
+  const call = fixture();
+  await call("add", { level: "device", scope: "sidenote", text: "old" });
+  await call("add", {
+    id: "note-1",
+    expectRevision: 1,
+    scope: "forge",
+    tags: ["rule"],
+    text: "falcon",
+  });
+  expect(
+    await call("search", { query: "falcon", scope: "forge" }),
+  ).toMatchObject({ hits: [{ scope: "forge", cite: "sidenote/note-1" }] });
+}, 10000);
+
+test("completed add replays before resolving stale links but new intents check them", async () => {
+  const state = memoryState(undefined, { caller: "human" });
+  const call = fixture(state);
+  await call("add", { level: "device", scope: "sidenote", text: "first" });
+  const input = { level: "device", text: "second", links: ["sidenote/note-1"] };
+  const saved = await call("add", input);
+  const prior = state.get("note/000000002");
+  await call("add", {
+    id: "note-1",
+    scope: "forge",
+    expectRevision: 1,
+    text: "first",
+  });
+  await expect(call("add", input)).rejects.toThrow("forge/note-1");
+  Object.assign(state, { keyed: true, prior: () => prior });
+  expect(await call("add", input)).toEqual(saved);
+}, 10000);
+
+test("a stale second quote leaves the first proposal pending", async () => {
+  const call = fixture();
+  for (const text of ["first", "second"])
+    await call("add", {
+      level: "device",
+      scope: "sidenote",
+      tags: ["rule"],
+      text,
+    });
+  await expect(
+    call("withdraw", {
+      items: [
+        { id: "note-1", revision: 1 },
+        { id: "forge/note-2", revision: 1 },
+      ],
+      reason: "duplicate",
+    }),
+  ).rejects.toThrow("sidenote/note-2");
+  expect(await call("show", { id: "note-1" })).toMatchObject({
+    note: { status: "proposed", revision: 1 },
+  });
+}, 10000);
+
+test("hosted memory accepts only stable ids and bare note numbers", async () => {
+  const { hostedMemory } = await import("../../../src/blocks/memory/hosted.ts");
+  expect(
+    hostedMemory.tools.find((tool) => tool.name === "memory_show")?.inputSchema,
+  ).toMatchObject({
+    properties: {
+      id: {
+        maxLength: 40,
+        pattern: "^(?:(?:device|project/[0-9a-f]{16})/)?note-[0-9]{1,9}$",
+      },
     },
   });
 }, 10000);

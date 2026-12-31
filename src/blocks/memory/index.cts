@@ -1296,7 +1296,7 @@ function present(
 function row(source: Source, { id, record, value }: Note) {
   return {
     id,
-    cite: cite(id, value.scope),
+    cite: cite(id, (record.value as NoteValue).scope),
     ...label(source),
     revision: record.revision,
     trust: trustOf(record, value),
@@ -2852,7 +2852,7 @@ module.exports = {
     services: Services;
   }) => {
     const resolve = (id: string) => readRef(services.state, id);
-    input = {
+    const resolvedInput = () => ({
       ...input,
       ...(input.id && { id: resolve(input.id) }),
       ...(input.links && { links: input.links.map(resolve) }),
@@ -2860,7 +2860,8 @@ module.exports = {
       ...(input.coexistsWith && {
         coexistsWith: input.coexistsWith.map(resolve),
       }),
-    };
+    });
+    if (input.id !== undefined) input = resolvedInput();
     if (input.date !== undefined && !validDay(input.date))
       fail(
         "INPUT_INVALID",
@@ -3288,6 +3289,7 @@ module.exports = {
       const prior = retrying(target.state).prior?.(NOTE_PREFIX);
       if (prior)
         return { ...addedNote(target, prior, config), ...evidenceNotice };
+      input = resolvedInput();
       const counter = readCounter(target.state, NOTE_COUNTER);
       const number = counter.last + 1;
       const value = fields(
@@ -5374,8 +5376,11 @@ module.exports = {
     };
     const results: { id: string; status: string }[] = [];
     const seen = new Set<string>();
-    for (const item of input.items) {
-      const requested = readRef(services.state, item.id);
+    const items = input.items.map(({ id, revision }) => ({
+      requested: readRef(services.state, id),
+      revision,
+    }));
+    for (const { requested, revision } of items) {
       const found = await sourceFor(services, requested);
       const done = (id: string, status: string) => {
         if (seen.has(id)) return;
@@ -5396,7 +5401,7 @@ module.exports = {
       else if (!existing || !old || old.deleted === true) done(id, "not_found");
       else if (old.proposal === undefined && old.status !== "proposed")
         done(id, "not_proposed");
-      else if (existing.revision !== item.revision) done(id, "conflict");
+      else if (existing.revision !== revision) done(id, "conflict");
       else {
         const { proposal, ...kept } = old;
         const closed: Proposal = proposal ?? {
