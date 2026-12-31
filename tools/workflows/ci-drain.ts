@@ -17,7 +17,10 @@ const UNFINISHED_IN_LIFECYCLE_ORDER = [
   "in_progress",
 ];
 
+export const gateName = (base?: string) =>
+  base === "dev" ? "CI Gate (dev)" : "CI Gate";
 export type PullRequest = {
+  baseRefName?: string;
   number: number;
   title: string;
   isDraft: boolean;
@@ -47,7 +50,7 @@ export type Run = {
 
 export function gateState(pr: PullRequest): string {
   const gates = pr.statusCheckRollup.filter(
-    (check) => check.name === "CI Gate",
+    (check) => check.name === gateName(pr.baseRefName),
   );
   const undecided = gates.length > 0 ? gates : pr.statusCheckRollup;
   if (
@@ -140,7 +143,7 @@ function snapshot(): void {
       "--limit",
       String(PULL_REQUEST_LIMIT),
       "--json",
-      "number,title,isDraft,headRefOid,statusCheckRollup,comments,reviews",
+      "number,title,isDraft,baseRefName,headRefOid,statusCheckRollup,comments,reviews",
     ]),
   ) as PullRequest[];
   if (prs.length >= PULL_REQUEST_LIMIT)

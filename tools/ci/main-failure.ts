@@ -40,10 +40,11 @@ function admitted(run: Run) {
   if (
     run.repository?.full_name !== repository ||
     run.head_repository?.full_name !== repository ||
-    run.head_branch !== "main"
+    (run.head_branch !== "main" &&
+      !(run.head_branch === "dev" && run.event === "push"))
   )
     return false;
-  const path = run.path?.replace(/@(?:main|refs\/heads\/main)$/, "");
+  const path = strippedPath(run);
   return Object.entries(workflows).some(
     ([file, event]) =>
       path === `.github/workflows/${file}` && run.event === event,
@@ -54,7 +55,9 @@ const red = ({ conclusion }: Job | Run) =>
   conclusion === "failure" || conclusion === "cancelled";
 
 const strippedPath = (run: Run) =>
-  run.path?.replace(/@(?:main|refs\/heads\/main)$/, "");
+  run.path?.replace(/@(?:refs\/heads\/)?(main|dev)$/, (suffix, branch) =>
+    branch === run.head_branch ? "" : suffix,
+  );
 
 function newer(a: Run, b: Run) {
   const aNumber = a.run_number;
@@ -83,6 +86,7 @@ function supersededCancel(run: Run, candidates: readonly Run[]) {
   return candidates.some(
     (other) =>
       other.id !== run.id &&
+      other.head_branch === run.head_branch &&
       admitted(other) &&
       strippedPath(other) === strippedPath(run) &&
       newer(other, run),
@@ -222,7 +226,7 @@ export async function report(
         ...failed.map(({ name, conclusion }) => `- ${name} (${conclusion})`),
       ].join("\n");
       issue = await command<Issue>("issue.create", requestId, {
-        title: `Main CI ${run.conclusion}: run ${run.id}, attempt ${run.run_attempt}`,
+        title: `${run.head_branch === "dev" ? "Dev" : "Main"} CI ${run.conclusion}: run ${run.id}, attempt ${run.run_attempt}`,
         kind: "bug",
         labels: ["p1", "area:ci", "ci-main-breakage", marker],
         body,
@@ -249,7 +253,7 @@ export async function report(
     const since = Number.isFinite(createdAt) ? createdAt : completion(run);
     const created = `>=${new Date(since).toISOString()}`;
     const filters = new URLSearchParams({
-      branch: "main",
+      branch: run.head_branch,
       event: workflowEvent,
       created,
     });
@@ -262,6 +266,7 @@ export async function report(
       const run = await github<Run>(path);
       if (
         run?.id !== latest.id ||
+        run.head_branch !== latest.head_branch ||
         run.run_attempt !== n ||
         !admitted(run) ||
         !/^[a-f0-9]{40}$/.test(run.head_sha)
@@ -282,15 +287,19 @@ export async function report(
   const failures: string[] = [];
   const created = `>=${new Date(now - rerunSearchDays * day).toISOString()}`;
   for (const [file, event] of Object.entries(workflows)) {
-    const filters = new URLSearchParams({ branch: "main", event, created });
-    const path = `workflows/${file}/runs`;
-    const runs = await pages<Run>(path, "workflow_runs", `&${filters}`);
-    const admittedRuns = runs.filter(admitted);
-    for (const run of admittedRuns)
-      if (completion(run) >= cutoff)
-        await reconcile(run, admittedRuns).catch((error) =>
-          failures.push(diagnostic(error)),
-        );
+    for (const branch of event === "push" ? ["main", "dev"] : ["main"]) {
+      const filters = new URLSearchParams({ branch, event, created });
+      const path = `workflows/${file}/runs`;
+      const runs = await pages<Run>(path, "workflow_runs", `&${filters}`);
+      const admittedRuns = runs.filter(
+        (run) => run.head_branch === branch && admitted(run),
+      );
+      for (const run of admittedRuns)
+        if (completion(run) >= cutoff)
+          await reconcile(run, admittedRuns).catch((error) =>
+            failures.push(diagnostic(error)),
+          );
+    }
   }
   if (failures.length) throw new ReportError(failures.join("\n"));
 }

@@ -5,7 +5,7 @@ type Run = {
   run_number: number;
   head_sha: string;
   head_repository: { id: number };
-  pull_requests: { number: number }[];
+  pull_requests: { number: number; base: { ref: string } }[];
   status: string;
   conclusion: string;
 };
@@ -30,6 +30,7 @@ export function reuseGate(
   pr: number,
   current: number,
   api: (path: string) => string,
+  base = "main",
 ): boolean {
   if (
     !/^[a-f0-9]{40}$/.test(head) ||
@@ -71,12 +72,15 @@ export function reuseGate(
       if (run.pull_requests[0]?.number !== pr) continue;
       if (!newest || run.run_number > newest.run_number) newest = run;
     }
+    if (!base || newest?.pull_requests[0]?.base.ref !== base) return false;
     if (newest?.status !== "completed" || newest.conclusion !== "success")
       return false;
     const gates = page<Job>(
       api(`runs/${newest.id}/jobs?per_page=100`),
       "jobs",
-    ).filter((job) => job.name === "CI Gate");
+    ).filter(
+      (job) => job.name === (base === "dev" ? "CI Gate (dev)" : "CI Gate"),
+    );
     return (
       gates.length === 1 &&
       gates[0]?.status === "completed" &&
@@ -100,6 +104,7 @@ if (import.meta.main) {
         ["api", `repos/${env.GITHUB_REPOSITORY}/actions/${path}`],
         { encoding: "utf8", timeout: 15000, maxBuffer: 8 * 1024 * 1024 },
       ),
+    env.GITHUB_BASE_REF ?? "",
   );
   console.log(`reuse=${reuse}`);
 }

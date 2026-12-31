@@ -577,6 +577,18 @@ test("a passing check from another app cannot supersede a required failure with 
   });
 }, 1000);
 
+test("dev gate cannot satisfy main", async () => {
+  const f = fixture();
+  await f.receipt();
+  f.alter({
+    checks: [{ name: "CI Gate (dev)", state: "SUCCESS", bucket: "pass" }],
+  });
+  await refuses(f, "REQUIRED_CHECK_MISSING", {
+    ...config,
+    gate: { requiredChecks: ["CI Gate"] },
+  });
+}, 1000);
+
 test("named required checks must be present; unrelated failure is not required", async () => {
   const f = fixture();
   await f.receipt();

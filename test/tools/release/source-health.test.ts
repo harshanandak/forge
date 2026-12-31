@@ -233,6 +233,20 @@ test.each([
   1000,
 );
 
+test("release source refuses a dev gate on the same head", async () => {
+  const f = fixture();
+  f.jobs((_path, page) =>
+    collection(
+      "jobs",
+      jobs.map((job) =>
+        job.name === "CI Gate" ? { ...job, name: "CI Gate (dev)" } : job,
+      ),
+      page,
+    ),
+  );
+  expect(await f.run()).toMatchObject({ code: 1, writes: [] });
+}, 1000);
+
 test("release source requires all jobs from the latest attempt", async () => {
   const f = fixture();
   const rerun = { ...run, run_attempt: 2 };

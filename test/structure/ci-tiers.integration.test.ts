@@ -201,7 +201,8 @@ test("Changes selects the tier from the event and draft flag", () => {
 test("Changes preserves the diff, outputs and setup steps", () => {
   const changes = jobs.changes!;
   assert.deepEqual(changes.outputs, {
-    policy: "${{ steps.policy.outputs.policy }}",
+    policy:
+      "${{ steps.diff.outputs.fallback_policy || steps.policy.outputs.policy }}",
     reuse: "${{ steps.previous.outputs.reuse }}",
     scope: "${{ steps.diff.outputs.scope }}",
     windows: "${{ steps.diff.outputs.windows }}",
@@ -1101,6 +1102,17 @@ const expectedJobs: [string, string, Record<string, string>][] = [
     { ...mergeGroup, ...windows },
   ],
   ["dev push", pushJobs, { ...push, REF: "refs/heads/dev" }],
+  [
+    "clean dev product inputs",
+    docs + " VERIFY_PR VERIFY_WINDOWS PACK VERIFY_PACKED_PR NATIVE",
+    {
+      POLICY: "clean",
+      BASE_REF: "dev",
+      ...windows,
+      PACKED_CHANGED: "true",
+      NATIVE_CHANGED: "true",
+    },
+  ],
   ["clean dev PR", docs + " VERIFY_PR", { POLICY: "clean", BASE_REF: "dev" }],
   ...(["owner", "flagged"] as const).map(
     (policy): [string, string, Record<string, string>] => [
@@ -1368,7 +1380,10 @@ test("only a ready text edit with successful Changes can reuse CI Gate", () => {
     eligible +
     " && needs.changes.outputs.reuse == 'true' && needs.changes.result == 'success'";
   assert.equal(previous.if, eligible + " && github.base_ref != 'dev'");
-  assert.equal(gate.name, "CI Gate");
+  assert.equal(
+    gate.name,
+    "CI Gate${{ ((github.event_name == 'pull_request' && github.base_ref == 'dev') || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && ' (dev)' || '' }}",
+  );
   assert.equal(gate.steps[1]?.if, reuse);
   assert.equal(gate.steps[1]?.run, jobs["pr-title"]!.steps[0]!.run);
   assert.equal(gateStep.if, "${{ !(" + reuse + ") }}");
@@ -1608,8 +1623,11 @@ test("dev changes override Windows and pack selection without changing main", ()
     assert.equal(result.packed, true);
   }
   const clean = classify("clean", "src/registration.ts");
-  assert.equal(clean.windows, false);
-  assert.equal(clean.packed, false);
+  assert.deepEqual(clean, classify("", "src/registration.ts"));
+  assert.deepEqual(
+    classifyChange({ ...event, DEV_POLICY: "clean" }, () => null),
+    { ...classifyChange(event, () => null), fallback_policy: "owner" },
+  );
   assert.equal(clean.comment_guard, true);
   assert.equal(classify("", "docs/guide.md").scope, "docs");
   assert.equal(classify("", "src/registration.ts").windows, true);

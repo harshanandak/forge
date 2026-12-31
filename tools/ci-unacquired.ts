@@ -18,11 +18,12 @@ export type CurrentRun = {
   head_sha?: string;
   event?: string;
   head_branch?: string | null;
-  pull_requests?: readonly { base?: { sha?: string } }[];
+  pull_requests?: readonly { base?: { ref?: string; sha?: string } }[];
 };
-const mainRefPath = "git/ref/heads/main";
+const mainRefPath = (run: CurrentRun) => "git/ref/heads/" + run.head_branch;
 const isMainPush = (run: CurrentRun) =>
-  run.event === "push" && run.head_branch === "main";
+  run.event === "push" &&
+  (run.head_branch === "main" || run.head_branch === "dev");
 const workflowByteLimit = 256 * 1024;
 class WorkflowInputError extends Error {}
 
@@ -265,7 +266,14 @@ export function decideRerun(
       return false;
     return created.length < needed.filter((name) => name === template).length;
   });
-  const hasGate = run.jobs.some((job) => job.name === "CI Gate");
+  const gate = (
+    current.event === "pull_request"
+      ? current.pull_requests?.[0]?.base?.ref === "dev"
+      : current.event === "push" && current.head_branch === "dev"
+  )
+    ? "CI Gate (dev)"
+    : "CI Gate";
+  const hasGate = run.jobs.some((job) => job.name === gate);
   const rerun =
     (run.jobs.some(unacquired) || (missing.length > 0 && hasGate)) &&
     run.jobs.every(
@@ -273,7 +281,7 @@ export function decideRerun(
         job.conclusion === "success" ||
         job.conclusion === "skipped" ||
         unacquired(job) ||
-        job.name === "CI Gate",
+        job.name === gate,
     );
   if (
     rerun &&
@@ -337,7 +345,8 @@ export async function decisionAtHead(
       endpoint,
       env,
       fetch,
-      current.event === "pull_request" || endpoint.endsWith(mainRefPath),
+      current.event === "pull_request" ||
+        endpoint.endsWith(mainRefPath(current)),
     ),
 ): Promise<string> {
   try {
@@ -383,7 +392,7 @@ export async function decisionAtHead(
     if (new TextEncoder().encode(workflow).byteLength > workflowByteLimit)
       throw new WorkflowInputError("Head CI workflow exceeds 256 KB");
     const mainHead = isMainPush(current)
-      ? await read(`repos/${env.GH_REPO}/${mainRefPath}`)
+      ? await read(`repos/${env.GH_REPO}/${mainRefPath(current)}`)
           .then(
             (text) =>
               (JSON.parse(text) as { object?: { sha?: string } }).object?.sha,

@@ -343,6 +343,20 @@ test("does not rerun missing jobs on the third attempt or later", () => {
 
 test("does not rerun missing jobs when the CI Gate job is absent", () => {
   expect(decide(created).rerun).toBe(false);
+  const jobs = [...created, { ...gate, name: "CI Gate (dev)" }];
+  expect(decide(jobs).rerun).toBe(false);
+  expect(
+    decideRerun(
+      { conclusion: "failure", run_attempt: 1, jobs },
+      {
+        ...current,
+        run_attempt: 1,
+        event: "pull_request",
+        pull_requests: [{ base: { ref: "dev" } }],
+      },
+      needed,
+    ).rerun,
+  ).toBe(true);
 }, 1000);
 
 test("does not rerun missing jobs when the run did not fail", () => {
@@ -611,7 +625,7 @@ const ciJobTemplates = Object.values(
 const reusedGateJobs: CiJob[] = [
   named("Changes"),
   ...ciJobTemplates
-    .filter((name) => name !== "Changes" && name !== "CI Gate")
+    .filter((name) => name !== "Changes" && !name.startsWith("CI Gate"))
     .map((name) => ({ ...skipped, name })),
   gate,
 ];
@@ -772,7 +786,7 @@ test("rejects an unknown conditional job name expression as ambiguous", () => {
   const unknown =
     "${{ github.event.action == 'edited' && github.event.changes.base.ref.from == '' && 'Other title' || 'CI Gate' }}";
   const workflow = ciWorkflow.replace(
-    "    name: CI Gate",
+    /^ {4}name: CI Gate.*$/m,
     `    name: ${unknown}`,
   );
   expect(workflow).not.toBe(ciWorkflow);
@@ -1118,7 +1132,11 @@ const judgeRun = async (
     headEnv,
     (endpoint) => {
       endpoints.push(endpoint);
-      if (endpoint === mainRefEndpoint) return readMain();
+      if (
+        endpoint === mainRefEndpoint ||
+        endpoint === mainRefEndpoint.replace(/main$/, "dev")
+      )
+        return readMain();
       const workflow = workflowAtHead("24, 26");
       return Promise.resolve(
         latest.event === "pull_request"
@@ -1133,6 +1151,16 @@ const judgeRun = async (
   );
   return { endpoints, lines: decision.split("\n") };
 };
+test("dev pushes compare against dev and reject an older head", async () => {
+  const { endpoints, lines } = await judgeRun(
+    [...neverAcquiredLeg.slice(0, -1), { ...gate, name: "CI Gate (dev)" }],
+    { ...headRun, event: "push", head_branch: "dev" },
+    () => Promise.resolve(mainRef("d".repeat(40))),
+  );
+  expect(endpoints.at(-1)).toBe(mainRefEndpoint.replace(/main$/, "dev"));
+  expect(lines).toContain("rerun=false");
+}, 1000);
+
 const mainPush = { ...headRun, event: "push", head_branch: "main" };
 
 test("refuses to rerun an old main commit so the newest main run keeps its place", async () => {

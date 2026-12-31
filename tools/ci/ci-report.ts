@@ -6,6 +6,8 @@ type Entry = ReturnType<typeof jobRecord>;
 type Job = Record<string, string | null>;
 export type Run = Record<"id" | "run_attempt", number> &
   Record<"head_sha" | "event" | "conclusion", string | null> & {
+    head_branch?: string;
+    pull_requests?: { base: { ref: string } }[];
     jobs: Job[];
     records: Entry[];
   };
@@ -16,10 +18,15 @@ const minutes = (job: Job) =>
     ? Math.max(0, Date.parse(job.completed_at) - Date.parse(job.started_at)) /
       60000
     : 0;
+const gateName = (a: Run) =>
+  (a.event === "push" && a.head_branch === "dev") ||
+  (a.event === "pull_request" && a.pull_requests?.[0]?.base.ref === "dev")
+    ? "CI Gate (dev)"
+    : "CI Gate";
 const wall = (a: Run) => {
   const end = a.jobs.find(
     (j) =>
-      j.name === "CI Gate" && /^(success|failure)$/.test(j.conclusion ?? ""),
+      j.name === gateName(a) && /^(success|failure)$/.test(j.conclusion ?? ""),
   )?.completed_at;
   const start = Math.min(
     ...a.jobs.flatMap((j) =>
@@ -39,7 +46,10 @@ export function report(attempts: Run[]): string {
     (a, b) => a.id - b.id || a.run_attempt - b.run_attempt,
   );
   const heads = [
-    ...Map.groupBy(attempts, (a) => `${a.event}/${a.head_sha}`).values(),
+    ...Map.groupBy(
+      attempts,
+      (a) => `${a.event}/${gateName(a)}/${a.head_sha}`,
+    ).values(),
   ];
   const runs = [...Map.groupBy(attempts, (a) => a.id).values()];
   const samples = (final: boolean) =>
@@ -125,7 +135,7 @@ if (import.meta.main) {
     gh(
       `run list --repo ${repo} --workflow ci.yml --json databaseId,headSha,event,attempt,headBranch --jq`,
       [
-        'map(select(.event == "pull_request" or .headBranch == "main") | {id: .databaseId, head_sha: .headSha, event: .event, run_attempt: .attempt})',
+        'map(select(.event == "pull_request" or .headBranch == "main" or .headBranch == "dev") | {id: .databaseId, head_sha: .headSha, event: .event, run_attempt: .attempt})',
         ...process.argv.slice(2),
       ],
     ),

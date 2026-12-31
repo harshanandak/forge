@@ -1,4 +1,5 @@
 import { expect, test, setDefaultTimeout } from "bun:test";
+import { classifyChange } from "../../tools/ci/change-scope.ts";
 import { execFileSync } from "node:child_process";
 import {
   mkdtempSync,
@@ -47,6 +48,43 @@ test("PR policy reads both trees, counts thresholds and fails on missing history
       previous = head;
       return result;
     };
+    const event = {
+      EVENT: "pull_request",
+      BASE_SHA: base,
+      HEAD_SHA: base,
+      COMMENT_GUARD_PATHS: "src/core",
+    };
+    for (const path of [
+      "src/assembly/mesh-pair.ts",
+      "src/ports/device-identity.ts",
+      "src/assembly/mesh-identity.ts",
+      "cloud/src/merge-policy.ts",
+      "cloud/src/lane-approval.ts",
+      "cloud/src/serve-approvals.ts",
+      "src/serve/wal.ts",
+      "bin/install-native.ts",
+      "src/assembly/install-native.ts",
+      "tools/bundle-cli.ts",
+      "src/core/plain.ts",
+      "docs/plain.md",
+      "src/version.ts",
+    ]) {
+      write(path, "a");
+      const policy = next().class;
+      const clean = path.includes("plain.") || path === "src/version.ts";
+      expect(policy).toBe(clean ? "clean" : "flagged");
+      const selected = classifyChange({ ...event, DEV_POLICY: policy }, () => [
+        path,
+      ]);
+      const original = classifyChange(event, () => [path]);
+      expect(selected).toEqual(
+        clean
+          ? original
+          : { ...original, scope: "full", windows: true, packed: true },
+      );
+      if (path === "src/version.ts" || path.endsWith("install-native.ts"))
+        expect(selected.native).toBe(true);
+    }
     write("tools/a.ts", "a\n".repeat(299));
     write("src/core/b.ts", "b");
     expect(next()).toMatchObject({

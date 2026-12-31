@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'push' && format('ci-{0}', github.ref_name) || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && format('ci-dev-{0}', github.run_id) || github.event_name == 'push' && format('ci-{0}', github.ref_name) || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
@@ -58,7 +58,7 @@ jobs:
       actions: read
     runs-on: ubuntu-latest
     outputs:
-      policy: ${{ steps.policy.outputs.policy }}
+      policy: ${{ steps.diff.outputs.fallback_policy || steps.policy.outputs.policy }}
       reuse: ${{ steps.previous.outputs.reuse }}
       scope: ${{ steps.diff.outputs.scope }}
       windows: ${{ steps.diff.outputs.windows }}
@@ -971,7 +971,7 @@ jobs:
           if-no-files-found: error
 
   ci-gate:
-    name: CI Gate
+    name: CI Gate${{ ((github.event_name == 'pull_request' && github.base_ref == 'dev') || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && ' (dev)' || '' }}
     if: always()
     needs:
       [
@@ -1060,7 +1060,7 @@ jobs:
 
           if [ "$EVENT:$BASE_REF" = pull_request:dev ]; then
             case "$POLICY" in
-              clean) require "clean selection" "$WINDOWS_CHANGED:$PACKED_CHANGED:$NATIVE_CHANGED" "false:false:false" ;;
+              clean) ;;
               flagged|owner) require "dev selection" "$SCOPE:$WINDOWS_CHANGED:$PACKED_CHANGED" "full:true:true" ;;
               *) echo "::error::Missing dev policy"; ok=0 ;;
             esac

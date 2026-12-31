@@ -602,8 +602,7 @@ export function classifyChange(
 ) {
   const result = classifyEvent(env, readPaths);
   if (env.EVENT !== "pull_request" || !env.DEV_POLICY) return result;
-  if (env.DEV_POLICY === "clean")
-    return { ...result, native: false, windows: false, packed: false };
+  if (env.DEV_POLICY === "clean") return result;
   return { ...result, scope: "full", windows: true, packed: true };
 }
 
@@ -611,6 +610,7 @@ function classifyEvent(
   {
     EVENT,
     SCHEDULED_RUN,
+    DEV_POLICY,
     VERIFIED_BEFORE,
     BASE_SHA,
     HEAD_SHA,
@@ -679,6 +679,9 @@ function classifyEvent(
     return {
       scope: "full",
       ...fullRisks,
+      ...(EVENT === "pull_request" && DEV_POLICY === "clean"
+        ? { fallback_policy: "owner" }
+        : {}),
       ...subsystems,
       native: true,
       native_packages: true,
