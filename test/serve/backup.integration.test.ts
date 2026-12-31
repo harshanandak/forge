@@ -13,6 +13,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1028,3 +1029,39 @@ test("restore leaves the backup untouched when a parent alias points into it", a
     expect(backupBytes(from)).toEqual(original);
   });
 }, 30_000);
+
+for (const kind of ["fresh", "old", "removed", "link"]) {
+  if (kind === "link" && process.platform === "win32") continue;
+  test(`Home operations handle a legacy waiting file (${kind})`, async () => {
+    await withTempDir(async (root) => {
+      const dataDir = join(root, "data");
+      await (await startServer(dataDir, "serve.up")).stop();
+      const marker = join(dataDir, "serve-meta.sqlite.waiting");
+      const target = join(root, "sentinel");
+      writeFileSync(target, "unchanged");
+      if (kind === "link") symlinkSync(target, marker);
+      else writeFileSync(marker, "unchanged", { mode: 0o600 });
+      if (kind === "old") utimesSync(marker, 1, 1);
+      for (const op of ["serve.up", "serve.start"]) {
+        const server = await startServer(dataDir, op);
+        try {
+          if (kind === "removed" && op === "serve.up") rmSync(marker);
+          await invoke("serve.status", { dataDir });
+        } finally {
+          await server.stop();
+        }
+      }
+      const out = join(root, "backup");
+      await invoke("serve.backup", { dataDir, out });
+      const restored = join(root, "restored");
+      await invoke("serve.restore", { from: out, dataDir: restored });
+      for (const dir of [out, restored])
+        expect(readdirSync(dir).some((name) => name.endsWith(".waiting"))).toBe(
+          false,
+        );
+      expect(readFileSync(target, "utf8")).toBe("unchanged");
+      if (kind !== "removed")
+        expect(readFileSync(marker, "utf8")).toBe("unchanged");
+    });
+  }, 30_000);
+}

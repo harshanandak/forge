@@ -38,6 +38,8 @@ import {
 import { inspectRecoveryFile } from "./recovery.ts";
 import { probeFilesystem, type FilesystemProbe } from "./filesystem.ts";
 import {
+  announceWait,
+  waiting,
   ensureIgnoredDirectory,
   acquireFile,
   releaseFile,
@@ -146,13 +148,114 @@ function advanceStoreGeneration(raw: Binding): void {
   }
 }
 
+function requireBusy(error: unknown): void {
+  const sqlite = error as NodeJS.ErrnoException & { errcode?: number };
+  if (
+    sqlite.code !== "SQLITE_BUSY" &&
+    ((sqlite.errcode ?? sqlite.errno ?? 0) & 255) !== 5
+  )
+    throw error;
+}
+
+function waitSignal(path: string): string {
+  const key = process.platform === "win32" ? path.toLowerCase() : path;
+  const hash = createHash("sha256").update(key).digest("hex");
+  return join(
+    storeTemp(),
+    `forge-${process.getuid?.() ?? "user"}-${hash}.waiting`,
+  );
+}
+
+const pendingTimeout = new WeakMap<Binding, number>();
+
+function busyTimeout(raw: Binding): number {
+  const pending = pendingTimeout.get(raw);
+  if (pending !== undefined) {
+    raw.exec(`PRAGMA busy_timeout=${pending}`);
+    pendingTimeout.delete(raw);
+  }
+  const timeout = Number(readOne(raw, "PRAGMA busy_timeout")?.timeout);
+  if (!Number.isSafeInteger(timeout) || timeout < 0)
+    throw new Error("Could not read the SQLite busy timeout");
+  return timeout;
+}
+
+function beginWrite(raw: Binding, signal: string | undefined): void {
+  const begin = () => {
+    raw.exec("BEGIN IMMEDIATE");
+  };
+  if (!signal) return begin();
+  const timeout = busyTimeout(raw);
+  if (!timeout) return begin();
+  const start = performance.now();
+  const deadline = start + timeout;
+  if (existsSync(signal) && waiting(signal)) {
+    const until = start + Math.min(timeout / 2, 125);
+    const sleep = new Int32Array(new SharedArrayBuffer(4));
+    while (waiting(signal)) {
+      const left = until - performance.now();
+      if (left <= 0) break;
+      Atomics.wait(sleep, 0, 0, Math.min(2, left));
+    }
+  }
+  raw.exec("PRAGMA busy_timeout=0");
+  let primary: unknown;
+  let acquired = false;
+  try {
+    try {
+      begin();
+    } catch (error) {
+      requireBusy(error);
+      const withdraw = announceWait(signal);
+      try {
+        raw.exec(
+          `PRAGMA busy_timeout=${Math.max(0, Math.floor(deadline - performance.now()))}`,
+        );
+        begin();
+      } finally {
+        withdraw();
+      }
+    }
+    acquired = true;
+  } catch (error) {
+    primary = error;
+    throw error;
+  } finally {
+    restoreTimeout(raw, timeout, acquired, primary);
+  }
+}
+
+function restoreTimeout(
+  raw: Binding,
+  timeout: number,
+  acquired: boolean,
+  primary: unknown,
+): void {
+  try {
+    raw.exec(`PRAGMA busy_timeout=${timeout}`);
+  } catch (error) {
+    if (!acquired) {
+      pendingTimeout.set(raw, timeout);
+      if (primary instanceof Error)
+        Reflect.defineProperty(primary, "cause", {
+          value: error,
+          configurable: true,
+        });
+      return;
+    }
+    raw.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 function transactionWithGeneration<T>(
   raw: Binding,
   body: () => T,
   locked?: () => void,
   beforeCommit?: () => void,
+  begin = () => raw.exec("BEGIN IMMEDIATE"),
 ): T {
-  raw.exec("BEGIN IMMEDIATE");
+  begin();
   try {
     locked?.();
     const before = transactionState(raw);
@@ -1358,6 +1461,10 @@ export function createSqliteStore(
           `PRAGMA busy_timeout=${storeTimeout(options.busyTimeoutMs)}; PRAGMA foreign_keys=ON;`,
         );
         if (!options.readOnly) applyDurability(binding, path);
+        const signal =
+          options.readOnly || path === ":memory:"
+            ? undefined
+            : waitSignal(path);
         let db = binding;
         let restoring = false;
         let ownsFence = false;
@@ -1458,6 +1565,7 @@ export function createSqliteStore(
                 assertOpen();
                 exit?.verify?.();
               },
+              () => beginWrite(db, signal),
             );
           } finally {
             active = false;
@@ -1588,6 +1696,7 @@ export function createSqliteStore(
             let releaseFence = true;
             let approvedMarker: number | undefined;
             const priorDb = db;
+            const writeTimeout = busyTimeout(priorDb);
             const priorMemoryDirectory = memoryDirectory;
             const step = (name: string): void => {
               hooks.step?.(name);
@@ -1605,7 +1714,7 @@ export function createSqliteStore(
               step("validated");
               candidate = connect(candidatePath, false);
               candidate.exec(
-                "PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON",
+                `PRAGMA busy_timeout=${writeTimeout}; PRAGMA foreign_keys=ON`,
               );
               applyDurability(candidate, candidatePath);
               prepareCandidate(wrap(candidate));
@@ -1686,7 +1795,9 @@ export function createSqliteStore(
                 step("renamed");
                 db = connect(path, false);
               }
-              db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
+              db.exec(
+                `PRAGMA busy_timeout=${writeTimeout}; PRAGMA foreign_keys=ON`,
+              );
               applyDurability(db, memory ? candidatePath : path);
               check(wrap(db));
               validate(wrap(db));
@@ -1726,7 +1837,9 @@ export function createSqliteStore(
                     }
                   }
                   db = connect(path, false);
-                  db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON");
+                  db.exec(
+                    `PRAGMA busy_timeout=${writeTimeout}; PRAGMA foreign_keys=ON`,
+                  );
                   applyDurability(db, path);
                   identity = statSync(path, { bigint: true });
                 }
@@ -1886,23 +1999,12 @@ export function createSqliteStore(
           },
           withoutBusyWait(body) {
             assertOpen();
-            const timeoutQuery = prepare("PRAGMA busy_timeout");
-            let timeout: number;
-            try {
-              timeout = Number(
-                (timeoutQuery.get() as SqlRow | undefined)?.timeout,
-              );
-            } finally {
-              timeoutQuery.finalize?.();
-            }
-            if (!Number.isSafeInteger(timeout) || timeout < 0)
-              throw new Error("Could not read the SQLite busy timeout");
-            const connection = db;
-            connection.exec("PRAGMA busy_timeout=0");
+            const timeout = busyTimeout(db);
+            db.exec("PRAGMA busy_timeout=0");
             try {
               return withoutAuthorityBusyWait(body);
             } finally {
-              connection.exec(`PRAGMA busy_timeout=${timeout}`);
+              db.exec(`PRAGMA busy_timeout=${timeout}`);
             }
           },
         };
