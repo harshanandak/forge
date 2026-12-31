@@ -517,7 +517,7 @@ export async function selectCloud(
   const views = invoked.cacheReplies
     ? offlineViews(openCloudFiles(location, security, {}))
     : undefined;
-  let viewer: Awaited<ReturnType<typeof resolveCredential>> | undefined;
+  let viewer: { id: string; device: string } | undefined;
   const present = async (answer: ResultEnvelope) =>
     viewer && !isIntentRequest(request.requestId)
       ? (await import("./comment-views.ts")).present(
@@ -641,8 +641,25 @@ export async function selectCloud(
       views && commandsPending(deps.deviceRoot, { origin, project });
     if (waking) void startRefresher(true);
     const key = { origin, identity, project };
-    if (views && (cacheable || continuation))
-      viewer = await resolveCredential(credentials, key, clockNow());
+    if (views && (cacheable || continuation)) {
+      try {
+        viewer = await resolveCredential(credentials, key, clockNow());
+      } catch (error) {
+        if (!(
+          error instanceof ForgeFailure && error.error.code === "AUTH_EXPIRED"
+        ))
+          throw error;
+        const saved = credentials.lookup(key, -Infinity);
+        if (!saved || !(saved.renewal?.pending ?? credentials.pending?.(key)))
+          throw error;
+        viewer = saved;
+      }
+    }
+    const checkViewer = (entry = credentials.lookup(key, -Infinity)) => {
+      if (viewer && (entry?.id !== viewer.id || entry.device !== viewer.device))
+        throw fail("AUTH_REQUIRED", "The sign-in changed. Retry the read.");
+      return entry;
+    };
     const copyKey =
       fallback && viewer
         ? canonicalJson([viewer.id, viewer.device, declared, cacheInput])
@@ -824,10 +841,25 @@ export async function selectCloud(
         });
       }
       if (views && credential) viewer = credential;
-      const active = credential ?? viewer;
+      const readStore: typeof credentials =
+        viewer && !credential
+          ? {
+              ...credentials,
+              lookup: (key, now) => {
+                const entry = credentials.lookup(key, now);
+                return entry && checkViewer(entry);
+              },
+              async renew(key, now) {
+                const entry = await credentials.renew?.(key, now);
+                return entry && checkViewer(entry);
+              },
+              pending: () =>
+                checkViewer()?.renewal?.pending ?? credentials.pending?.(key),
+            }
+          : credentials;
       const client = createCloudLeaseClient({
         key,
-        credentials: active ? { lookup: () => active } : credentials,
+        credentials: credential ? { lookup: () => credential } : readStore,
         now: clockNow,
         http: {
           ...http,
@@ -962,7 +994,8 @@ export async function selectCloud(
         fallback &&
         !deps.signal?.aborted &&
         (connection || (sent && deadline.aborted))
-      )
+      ) {
+        checkViewer();
         return present(
           (await import("./comment-views.ts")).unavailableCopy(
             request.op,
@@ -971,6 +1004,7 @@ export async function selectCloud(
             cacheWarnings,
           ),
         );
+      }
       if (
         prefixHint &&
         error instanceof ForgeFailure &&
@@ -1101,6 +1135,7 @@ export async function selectCloud(
             ? "Recovered an earlier unconfirmed write."
             : "Returned the earlier unconfirmed write. No new write was made. For a deliberate second copy, include a new intent_id with the original fields in --input JSON.",
       });
+    if (viewer && (cacheable || continuation)) checkViewer();
     if (cacheable && session !== undefined) {
       session.store(
         declared,

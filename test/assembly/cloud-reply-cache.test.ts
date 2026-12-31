@@ -1815,3 +1815,27 @@ for (const mode of ["revoked", "replacement", "age", "gateway", "settings"]) {
     15000,
   );
 }
+
+test("offline renewal refuses a sign-in replaced during a read", async () => {
+  const r = await rig({
+    refresher: false,
+    steps: [
+      async () => {
+        const id = "bbbbbbbbbbbbbbbb";
+        await credentialStore(openCloudFiles(r.s.home)).save(
+          fx.entry(NOW, { id, token: fx.tokenFor(id, "B".repeat(43)) }),
+        );
+        return answer();
+      },
+    ],
+  });
+  try {
+    openCloudFiles(r.s.home).write("settings.json", '{"offlineEdits":"on"}');
+    await expect(
+      r.select("issue.show", { id: "forge-1" }),
+    ).rejects.toMatchObject({ error: { code: "AUTH_REQUIRED" } });
+    expect(await storedRows(r.cache)).toEqual([]);
+  } finally {
+    r.close();
+  }
+});
