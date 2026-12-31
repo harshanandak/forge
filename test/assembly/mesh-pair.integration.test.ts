@@ -1,3 +1,8 @@
+import { once } from "node:events";
+import { createServer } from "node:net";
+import { networkInterfaces } from "node:os";
+import { privateLanIPv4 } from "../../src/assembly/mesh-lan.ts";
+import { pickFreePort } from "../../src/assembly/remote-connect.ts";
 import {
   afterEach,
   beforeEach,
@@ -273,4 +278,96 @@ attended("an expired invitation closes without adding trust", async () => {
   expect(await server.done).not.toBe(0);
   await refusesConnections(port);
   expect(readMeshNodeConfig(a.root).peers).toEqual([]);
+});
+
+function privateAddress() {
+  const ip = Object.values(networkInterfaces())
+    .flat()
+    .find((e) => e && !e.internal && privateLanIPv4(e.address))?.address;
+  if (!ip) throw Error("No private IPv4 for LAN pairing");
+  return ip;
+}
+
+attended(
+  "LAN pairing prints a working listener command for status",
+  async () => {
+    const ip = privateAddress();
+    const port = await pickFreePort();
+    const pc = start(
+      a,
+      "mesh",
+      "invite",
+      "--on",
+      "lan",
+      "--address",
+      ip,
+      "--port",
+      String(port),
+    );
+    const line = await pc.wait(/forge-join\/3\.[\w-]+(?=\r?\n)/);
+    const laptop = start(b, "join", "--address", ip);
+    await laptop.wait(/Paste the invite line/);
+    laptop.send(line + "\r");
+    await laptop.wait(/\[y\/N\]/);
+    laptop.send("yes\r");
+    const code = (await laptop.wait(/inviting device: [A-Z2-9]{8}/)).slice(-8);
+    await pc.wait(/Type the code/);
+    pc.send(code + "\r");
+    const command = await pc.wait(
+      /mesh listen --on lan --address [\d.]+ --port \d+(?=\r?\n)/,
+    );
+    for (const side of [pc, laptop]) expect(await side.done).toBe(0);
+    expect(laptop.output().includes(line)).toBe(false);
+    expect(readMeshNodeConfig(a.root).peers[0]?.lan).toEqual({
+      host: ip,
+      port: 4820,
+    });
+    const peer = readMeshNodeConfig(b.root).peers[0]!;
+    expect(peer.lan).toEqual({ host: ip, port });
+    expect(command).toBe(
+      "mesh listen --on lan --address " + ip + " --port " + port,
+    );
+    const listener = start(a, ...command.split(" "));
+    await listener.wait(/Listening on .* port \d+ for:/);
+    expect(await b.run("mesh", "status", peer.nodeId, "--json")).toMatchObject({
+      ok: true,
+      result: { name: peer.nodeId, up: true },
+    });
+    listener.send("\x03");
+    await listener.done;
+  },
+);
+
+attended("a busy LAN invitation port leaves trust unchanged", async () => {
+  const ip = privateAddress();
+  const occupied = createServer();
+  occupied.listen(0, ip);
+  await once(occupied, "listening");
+  try {
+    const address = occupied.address();
+    if (!address || typeof address === "string")
+      throw Error("Missing LAN port");
+    expect(
+      (await a.run("mesh", "key", "--name", "pc", "--role", "worker")).ok,
+    ).toBe(true);
+    const before = readMeshNodeConfig(a.root);
+    const pc = start(
+      a,
+      "mesh",
+      "invite",
+      "--on",
+      "lan",
+      "--address",
+      ip,
+      "--port",
+      String(address.port),
+    );
+    await pc.wait(
+      /Port already in use\. Stop your forge mesh listen or choose another --port\./,
+    );
+    expect(await pc.done).not.toBe(0);
+    expect(readMeshNodeConfig(a.root)).toEqual(before);
+  } finally {
+    occupied.close();
+  }
 });

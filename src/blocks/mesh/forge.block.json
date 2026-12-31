@@ -164,7 +164,7 @@
       "cli": "mesh.guard.check"
     },
     "mesh.invite": {
-      "input": "schemas/tools-empty.json",
+      "input": "schemas/invite.json",
       "output": "schemas/listen-output.json",
       "context": "device",
       "foregroundOnly": true,
