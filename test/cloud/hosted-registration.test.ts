@@ -465,12 +465,12 @@ function outcome(read: () => unknown) {
 }
 
 type Row = Record<string, unknown>;
-function variants(row: Row): Row[] {
+function variants(row: Row, damaged: unknown[] = [null, false]): Row[] {
   const rows = [row, { ...row, extra: true }];
   for (const key of Object.keys(row)) {
     const missing = { ...row };
     delete missing[key];
-    rows.push(missing, { ...row, [key]: false });
+    rows.push(missing, ...damaged.map((value) => ({ ...row, [key]: value })));
   }
   return rows;
 }
@@ -572,7 +572,7 @@ function nestedDamage(value: unknown): unknown[] {
   if (!value || typeof value !== "object") return [];
   const row = value as Row;
   return [
-    ...variants(row).slice(1),
+    ...variants(row, [false]).slice(1),
     ...Object.entries(row).flatMap(([key, item]) =>
       nestedDamage(item).map((damaged) => ({ ...row, [key]: damaged })),
     ),
