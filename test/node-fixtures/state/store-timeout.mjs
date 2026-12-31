@@ -294,5 +294,25 @@ async function faults(db, holder, write) {
       });
     }
   }
+  const broken = await open();
+  broken.exec("PRAGMA busy_timeout=100");
+  check("close when the lock cannot be given back", () => {
+    const restore = new Error("restore");
+    const rollback = new Error("rollback");
+    let acquired = false;
+    mock.method(DatabaseSync.prototype, "exec", function (sql) {
+      if (acquired && sql === "PRAGMA busy_timeout=100") throw restore;
+      if (acquired && sql === "ROLLBACK") throw rollback;
+      const result = exec.call(this, sql);
+      if (sql === "BEGIN IMMEDIATE") acquired = true;
+      return result;
+    });
+    const insert = () => broken.exec("INSERT INTO entries VALUES (3)");
+    assert.throws(insert, (error) => error === restore);
+    assert.equal(restore.cause, rollback);
+    mock.restoreAll();
+    holder.withoutBusyWait(() => holder.exec("INSERT INTO entries VALUES (4)"));
+    assert.throws(insert, /Store is closed/);
+  });
   if (cases.length) throw new AggregateError(cases, "writer faults");
 }

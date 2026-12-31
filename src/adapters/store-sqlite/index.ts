@@ -167,6 +167,7 @@ function waitSignal(path: string): string {
 }
 
 const pendingTimeout = new WeakMap<Binding, number>();
+const unreleased = new WeakSet<Binding>();
 
 function busyTimeout(raw: Binding): number {
   const pending = pendingTimeout.get(raw);
@@ -246,6 +247,7 @@ function restoreTimeout(
     try {
       raw.exec("ROLLBACK");
     } catch (rollback) {
+      unreleased.add(raw);
       if (error instanceof Error)
         Reflect.defineProperty(error, "cause", {
           value: rollback,
@@ -1577,6 +1579,10 @@ export function createSqliteStore(
             );
           } finally {
             active = false;
+            if (unreleased.has(db)) {
+              closed = true;
+              db.close();
+            }
           }
         };
         const execute = <T>(body: () => T): T =>
