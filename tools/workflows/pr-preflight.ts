@@ -170,7 +170,7 @@ export function pullRequestBase(response: unknown, url: string) {
   if (!Array.isArray(response))
     throw new Error("Invalid pull request response");
   const repo =
-    /(?:^https:\/\/|^ssh:\/\/git@|^git@)github\.com[/:]([^/]+\/[^/]+?)(?:\.git)?\/?$/i
+    /^(?:https:\/\/github\.com\/|ssh:\/\/git@(?:ssh\.)?github\.com(?::\d+)?\/|git@(?:ssh\.)?github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/i
       .exec(url)?.[1]
       ?.toLowerCase();
   const bases = new Set<unknown>();

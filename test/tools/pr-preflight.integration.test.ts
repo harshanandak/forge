@@ -127,7 +127,13 @@ const fork = {
 };
 test("only the repository receiving the push supplies the PR base", () => {
   const url = "git@github.com:Alice/forge.git";
-  expect(pullRequestBase([fork], url)).toBe("dev");
+  for (const remote of [
+    url,
+    "https://github.com/alice/forge",
+    "ssh://git@github.com:22/alice/forge.git",
+    "ssh://git@ssh.github.com:443/alice/forge.git",
+  ])
+    expect(pullRequestBase([fork], remote)).toBe("dev");
   expect(pullRequestBase([fork], "https://github.com/bob/forge")).toBe("main");
   expect(pullRequestBase([fork], "https://github.com/alice/other")).toBe(
     "main",
