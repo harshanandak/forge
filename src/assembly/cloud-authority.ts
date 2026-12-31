@@ -549,20 +549,17 @@ export async function selectCloud(
   };
   deps.signal?.throwIfAborted();
   let session: ReplyCacheSession | undefined;
+  const openSession = async (create: boolean) =>
+    (await loadReplyCache()).replyCacheSession(
+      location,
+      { origin, identity, project },
+      security,
+      create,
+      cacheUnavailable,
+    );
   let wakeSaved: (() => Promise<boolean>) | undefined;
   try {
-    session =
-      cacheable || invalidates
-        ? await (
-            await loadReplyCache()
-          ).replyCacheSession(
-            location,
-            { origin, identity, project },
-            security,
-            cacheable,
-            cacheUnavailable,
-          )
-        : undefined;
+    if (cacheable || invalidates) session = await openSession(cacheable);
     const valid = (value: unknown) =>
       block.validate(
         operation.declaration.output,
@@ -1180,8 +1177,10 @@ export async function selectCloud(
           : cacheWarnings,
     });
   } catch (error) {
-    if (error instanceof ForgeFailure && error.error.code.startsWith("AUTH_"))
+    if (error instanceof ForgeFailure && error.error.code.startsWith("AUTH_")) {
+      if (views) session ??= await openSession(false);
       session?.revoke();
+    }
     if (
       error instanceof ForgeFailure &&
       error.error.observed &&

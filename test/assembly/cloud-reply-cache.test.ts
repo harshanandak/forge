@@ -1872,3 +1872,27 @@ test("a copy cleared while Home is being asked is not shown", async () => {
     r.close();
   }
 }, 15000);
+
+test("a refused read that is never cached clears the offline copies", async () => {
+  const r = await rig({
+    refresher: false,
+    steps: [
+      () => answer(),
+      () => refusing("AUTH_FORBIDDEN", 403),
+      () => {
+        throw new Error("away");
+      },
+    ],
+  });
+  try {
+    openCloudFiles(r.s.home).write("settings.json", '{"offlineEdits":"on"}');
+    await r.select("issue.show", { id: "forge-1" });
+    await expect(
+      r.select("issue.list", { cursor: "next" }),
+    ).rejects.toMatchObject({ error: { code: "AUTH_FORBIDDEN" } });
+    const reply = await r.select("issue.show", { id: "forge-1" });
+    expect(JSON.stringify(reply)).toContain("no copy");
+  } finally {
+    r.close();
+  }
+}, 15000);
