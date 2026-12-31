@@ -803,3 +803,24 @@ test("former CLI names keep text output and name the command to type", async () 
     expect(stderr).toContain("Use sample.echo.list.");
   }
 }, 5000);
+
+for (const output of ["text", "value", "pretty"])
+  test(`a ${output} answer still shows notes about waiting edits`, async () => {
+    const entry = {
+      ...candidate(),
+      outputSchema: { "x-cli-output": output },
+    };
+    const catalog = {
+      ...fakeCatalog([entry], {
+        ok: true,
+        op: entry.op,
+        status: "OK",
+        result: "hello",
+        warnings: [],
+        local: [{ message: "Q6 sent." }],
+      }),
+      textLines: () => ["plain line"],
+    };
+    const answer = await runCli(catalog, ["sample", "echo", "hello"]);
+    expect(answer.stderr).toBe("Q6 sent.\n");
+  }, 5000);

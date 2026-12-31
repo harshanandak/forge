@@ -303,6 +303,7 @@ test("only matching comments follow Home records and delivery notices appear onc
       result: {
         lease: { live: true },
         attempts: [{ live: true }],
+        participants: [{ live: true }],
         revision: 7,
       },
       fetchedAt: 1,

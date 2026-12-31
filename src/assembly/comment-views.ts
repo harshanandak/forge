@@ -19,6 +19,7 @@ export function unavailableCopy(
   const {
     lease: _lease,
     attempts: _attempts,
+    participants: _participants,
     ...result
   } = (copy?.result ?? {}) as Record<string, unknown>;
   return {
