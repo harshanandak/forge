@@ -141,8 +141,10 @@ export async function pendingWrite(
         requestId: id,
         recovered: !!old,
         async clear(outcome) {
+          const late = outcome !== "delivered" && !!signal?.aborted;
+          const stop = late || outcome === "delivered" ? undefined : signal;
           try {
-            await locked(files, undefined, false, (rows) => {
+            await locked(files, stop, late, (rows) => {
               if (
                 outcome === "unconfirmed" &&
                 rows.some(
