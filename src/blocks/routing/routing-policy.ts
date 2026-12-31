@@ -34,6 +34,7 @@ const scope = {
 const route = { target: name, scope };
 const FABLE_MODEL = /fable/i;
 const target = {
+  account: name,
   provider,
   model: text,
   options: { type: "object" },
@@ -48,7 +49,13 @@ const mapOf = (entry: SchemaObject) => ({
   maxProperties: 512,
 });
 const legacyTarget = closed(
-  { providerInstanceId: provider, model: text, effort, variant: effort },
+  {
+    providerInstanceId: provider,
+    account: name,
+    model: text,
+    effort,
+    variant: effort,
+  },
   ["providerInstanceId", "model"],
 );
 const matrixRow = {
@@ -81,6 +88,7 @@ const routingSchema = {
           ]),
         ),
       }),
+      bannedModels: { ...list(text), maxItems: 512 },
       roles: { type: "object" },
       targets: mapOf({
         anyOf: [closed(target, ["provider", "model"]), legacyTarget],
@@ -119,11 +127,13 @@ import type {
 export type { RoutingPolicy } from "../../contract/routing.ts";
 type LegacyTarget = {
   providerInstanceId: Provider;
+  account?: string;
   model: string;
   effort?: string;
   variant?: string;
 };
 type Input = {
+  bannedModels?: string[];
   targets?: Record<string, Target | LegacyTarget>;
   temporary?: readonly Override[];
   roles: Routes["roles"];
@@ -163,9 +173,31 @@ export function validateRoutingPolicy(
   const issue = validateWithSchema(routingSchema, value, "redacted")[0];
   if (issue) return fail(issue.pointer, `The ${issue.keyword} rule failed.`);
   const input = value as Input;
-  if (!input.targets && !input.tiers && !input.temporary) return unavailable;
+  const normalize = (model: string) => model.trim().toLowerCase();
+  const bans = new Map<string, number>();
+  for (const [i, model] of (input.bannedModels ?? []).entries()) {
+    const key = normalize(model);
+    if (bans.has(key)) return fail(`/bannedModels/${i}`, "Duplicate model.");
+    bans.set(key, i);
+  }
+  function checkModel(model: string, at: string) {
+    const index = bans.get(normalize(model));
+    if (index !== undefined)
+      return fail(`${at}/model`, `Model banned by /bannedModels/${index}.`);
+  }
+  if (!input.targets && !input.tiers && !input.temporary) {
+    for (const [role, entry] of Object.entries(input.roles)) {
+      if ("model" in entry && typeof entry.model === "string") {
+        const problem = checkModel(entry.model, `/roles/${role}`);
+        if (problem) return problem;
+      }
+    }
+    return unavailable;
+  }
   const targets: Record<string, Target> = {};
   for (const [id, entry] of Object.entries(input.targets ?? {})) {
+    const problem = checkModel(entry.model, `/targets/${id}`);
+    if (problem) return problem;
     if ("provider" in entry) targets[id] = entry;
     else {
       if (!input.tiers || (entry.effort && entry.variant))
@@ -179,6 +211,7 @@ export function validateRoutingPolicy(
       targets[id] = {
         provider,
         model,
+        ...(entry.account === undefined ? {} : { account: entry.account }),
         options: variant
           ? { variant }
           : level
@@ -198,6 +231,8 @@ export function validateRoutingPolicy(
       const { role, ...binding } = row;
       roles[role] = binding;
     } else {
+      const problem = checkModel(row.model, at);
+      if (problem) return problem;
       const { role, effort: level, ...entry } = row;
       const id = `matrix.${role}`;
       if (Object.hasOwn(targets, id)) return fail(at, "Duplicate target.");

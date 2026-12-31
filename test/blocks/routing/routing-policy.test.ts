@@ -234,3 +234,74 @@ test("legacy provider instance targets retain explicit options", () => {
   });
   reject({ ...legacy, providers: { disabled: ["opencode"] } });
 });
+
+test("model bans identify the source model and ban across policy forms", () => {
+  const minimal = {
+    schemaVersion: policy.schemaVersion,
+    providers: {},
+    roles: { build: { provider: "claude", model: "beta" } },
+  };
+  expect(
+    bundle({ ...minimal, bannedModels: ["claude/beta"] }).routingPolicy,
+  ).toEqual({ available: false });
+  for (const [at, input] of [
+    ["/roles/build/model", minimal],
+    ["/targets/B/model", policy],
+    [
+      "/tiers/matrix/0/model",
+      {
+        ...policy,
+        roles: {},
+        targets: {},
+        tiers: { matrix: [{ role: "build", ...backup }] },
+      },
+    ],
+    [
+      "/targets/B/model",
+      {
+        ...policy,
+        roles: {},
+        tiers: { matrix: [] },
+        targets: { B: { providerInstanceId: "claude", model: " beta " } },
+      },
+    ],
+  ] as const) {
+    const result = compile({ ...input, bannedModels: ["other", " BETA "] });
+    if (result.ok) throw new Error("Accepted banned model");
+    expect(result.problems[0]).toMatchObject({
+      code: "FILE_INVALID",
+      at,
+      message: "Model banned by /bannedModels/1.",
+    });
+  }
+});
+test("model bans are bounded and unique after normalization", () => {
+  const names = Array.from({ length: 512 }, (_, i) => String(i));
+  bundle({ ...policy, bannedModels: names });
+  for (const bannedModels of [["a", " A "], [" "], [...names, "extra"]])
+    reject({ ...policy, bannedModels });
+});
+
+test("accounts require IDs and providers and cannot override disabled providers", () => {
+  for (const entry of [
+    { account: "one", model: "beta" },
+    { ...backup, account: "bad id" },
+  ])
+    reject({ ...policy, targets: { ...targets, B: entry } });
+  for (const account of ["One.1", "two_2"]) {
+    const input = {
+      ...policy,
+      roles: {},
+      tiers: { matrix: [{ role: "build", ...backup, account }] },
+    };
+    expect(bundle(input).routingPolicy).toMatchObject({
+      targets: { "matrix.build": { account } },
+    });
+    reject({
+      ...input,
+      targets: { A: { ...targets.C } },
+      temporary: [],
+      providers: { disabled: ["claude"] },
+    });
+  }
+});

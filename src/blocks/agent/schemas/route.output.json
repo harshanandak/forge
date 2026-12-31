@@ -13,6 +13,7 @@
     "catalogHash"
   ],
   "properties": {
+    "account": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$" },
     "role": {
       "type": "string",
       "minLength": 1
@@ -29,7 +30,15 @@
       "type": "object"
     },
     "fallbacks": {
-      "type": "array"
+      "type": "array",
+      "items": {
+        "properties": {
+          "account": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+          }
+        }
+      }
     },
     "modelRules": {},
     "policyHash": {

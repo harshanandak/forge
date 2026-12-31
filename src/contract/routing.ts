@@ -2,6 +2,7 @@ import type { ConfigProblem } from "./config-schema.ts";
 export type Provider =
   "codex" | "claude" | "opencode" | "antigravity" | "acpRegistry_devin" | "pi";
 export type Target = {
+  readonly account?: string;
   readonly provider: Provider;
   readonly model: string;
   readonly options?: Readonly<Record<string, string>>;
@@ -120,6 +121,7 @@ export type RouteResult =
       ok: true;
       provider: Target["provider"];
       model: string;
+      account?: string;
       options: Readonly<Record<string, string>>;
     };
 

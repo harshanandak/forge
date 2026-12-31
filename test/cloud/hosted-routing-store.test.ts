@@ -594,3 +594,34 @@ test("disabling resolution preserves the stored record", () => {
     sqlite.close();
   }
 }, 30000);
+
+test("hosted routes preserve primary and fallback account IDs", () => {
+  const { sqlite, db } = setup();
+  try {
+    const store = createSqliteHostedRoutingStore(db, "epoch-1");
+    const { scope } = makeInput();
+    const entry = { provider: "claude", model: "alpha" };
+    const input = makeInput({
+      scope: {
+        ...scope,
+        placements: { ...scope.placements, second: scope.placements.base! },
+      },
+      policy: {
+        schemaVersion: "forge.routing-policy/2",
+        providers: {},
+        roles: { build: { target: "base" } },
+        targets: {
+          base: { ...entry, account: "One.1", fallbacks: ["second"] },
+          second: { ...entry, account: "two_2" },
+        },
+      },
+    });
+    expect(refreshHostedRoutingInput(store, ADMIN, input, NOW).ok).toBe(true);
+    expect(resolveHostedRoute(store, SAM, "build", NOW)).toMatchObject({
+      primary: { account: "One.1" },
+      fallbacks: [{ account: "two_2" }],
+    });
+  } finally {
+    sqlite.close();
+  }
+});

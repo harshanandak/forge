@@ -528,3 +528,58 @@ test("missing and stale usage identify a choice made without data", () => {
     });
   }
 }, 5000);
+
+test("explicit IDs cannot inject a banned model even with a matching placement", () => {
+  const policy = validated({
+    ...saved,
+    targets: { base },
+    bannedModels: ["beta"],
+  });
+  expect(
+    resolveRoute(policy, scope, "build", now, { explicit: ["fast", "beta"] }),
+  ).toEqual({ ok: true, ...base });
+});
+
+test("account IDs survive pacing and provider denial covers every account", () => {
+  const targets = {
+    base: { ...base, account: "One.1", fallbacks: ["fast"] },
+    fast: { ...base, account: "two_2" },
+  };
+  const policy = validated({ ...saved, targets });
+  const local = {
+    ...scope,
+    placements: { ...scope.placements, fast: scope.placements.base! },
+  };
+  for (const context of [undefined, {}]) {
+    expect(
+      resolveRouteChain(policy, local, "build", now, context),
+    ).toMatchObject({
+      primary: { account: "One.1" },
+      fallbacks: [{ account: "two_2" }],
+    });
+    expect(
+      resolveRouteChain(
+        policy,
+        {
+          ...local,
+          restrictions: {
+            ...scope.restrictions,
+            user: { deniedProviders: ["claude"] },
+          },
+        },
+        "build",
+        now,
+        context,
+      ),
+    ).toEqual(denied);
+  }
+});
+test("account-free answers retain their serialized shape and key order", () => {
+  const policy = validated({
+    ...saved,
+    targets: { base: { ...base, pool: "shared", fallbacks: ["fast"] }, fast },
+  });
+  expect(JSON.stringify(resolveRouteChain(policy, scope, "build", now))).toBe(
+    JSON.stringify({ ok: true, primary: base, fallbacks: [fast] }),
+  );
+});
