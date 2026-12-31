@@ -28,7 +28,7 @@ import {
   requirePrivateEntry,
 } from "../../adapters/store-sqlite/private-files.ts";
 import { quoteArgument } from "../../adapters/node-runtime/catalog.ts";
-import { isIP } from "node:net";
+import { createServer, isIP } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import { defaultCloudFetch } from "../../adapters/http/index.ts";
 import { isPrivateOriginHost } from "../../adapters/http/origin.ts";
@@ -1236,6 +1236,11 @@ async function up(
   if (typeof args.host === "string" && !exactAddress(args.host))
     refuse("INPUT_INVALID", addressHelp(words[0]));
   const project = requireProjectName(stringArg(args, "project"));
+  let step = "open home";
+  let resumeProject: string | undefined;
+  let done = "nothing";
+  let reason = homeFailure("disk");
+  const bindHelp = "Check the host and port.";
   let check: (() => Promise<void>) | undefined;
   let release: (() => void) | undefined;
   if (typeof args.approve === "string") {
@@ -1257,6 +1262,22 @@ async function up(
       project: validateProject(request.slice(split + 1)),
     };
 
+    if (!child) {
+      const probe = createServer((socket) => socket.destroy());
+      try {
+        const { host, port } = args;
+        await new Promise<void>((resolve, reject) => {
+          probe.once("error", reject);
+          probe.listen(port, host, () =>
+            probe.close((error) => (error ? reject(error) : resolve())),
+          );
+        });
+      } catch (error) {
+        step = "start";
+        reason = bindHelp;
+        return failStart(error);
+      }
+    }
     if (args.background === true && !child) return launch();
     const folder = serveDataDir(args);
     args.dataDir = folder;
@@ -1336,10 +1357,6 @@ async function up(
       warnings,
     };
   }
-  let step = "open home";
-  let resumeProject: string | undefined;
-  let done = "nothing";
-  let reason = homeFailure("disk");
   const run = handler(async (meta, input, signal) => {
     const { registry, dataDir } = meta;
     await check?.();
@@ -1414,7 +1431,7 @@ async function up(
     }
     done += ", project registered";
     step = "start";
-    reason = "Check the host and port.";
+    reason = bindHelp;
     return start(
       meta,
       {
@@ -1479,6 +1496,11 @@ async function up(
         "HOME_START_REFUSED",
         "Approval cancelled. Run serve up --approve again.",
       );
+    return failStart(error);
+  } finally {
+    release?.();
+  }
+  function failStart(error: unknown): never {
     if (step === "open home" && error instanceof ForgeFailure) {
       if (error.error.code === "INPUT_INVALID" || call[0].dryRun) throw error;
       reason = error.error.message;
@@ -1506,7 +1528,5 @@ async function up(
       "UNAVAILABLE",
       `Failed at ${step}. Completed: ${done}. ${reason} Retry: ${command} ${flags}`,
     );
-  } finally {
-    release?.();
   }
 }
