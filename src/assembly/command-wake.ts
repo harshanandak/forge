@@ -31,10 +31,8 @@ export function reserveWake(
   root: string,
   key: Destination,
   now: number,
-  saved: boolean,
 ): boolean {
   const id = digestValue(key.origin).slice(7);
   const marker = directoryMarker(root, "command-wake-" + id);
-  if (saved) marker.clear();
-  return saved || marker.reserve(now, CLOUD_REPLY_REFRESH_RESPAWN_MS);
+  return marker.reserve(now, CLOUD_REPLY_REFRESH_RESPAWN_MS);
 }

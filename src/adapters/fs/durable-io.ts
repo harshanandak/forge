@@ -1150,6 +1150,7 @@ export function directoryMarker(
   id: string,
 ): {
   reserve(now: number, interval: number): boolean;
+  stamp(): number | undefined;
   exists(): boolean;
   mark(): void;
   clear(): void;
@@ -1175,7 +1176,11 @@ export function directoryMarker(
       }
     },
     exists: () => existsSync(path),
-    mark: () => mkdirSync(path, { recursive: true, mode: 0o700 }),
+    stamp: () => lstatSync(path, { throwIfNoEntry: false })?.mtimeMs,
+    mark() {
+      if (!mkdirSync(path, { recursive: true, mode: 0o700 }))
+        lutimesSync(path, new Date(), new Date());
+    },
     clear: () => {
       try {
         rmdirSync(path);

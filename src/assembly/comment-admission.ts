@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import {
   isCloudConnectionFailure,
   carriesToken,
@@ -198,7 +199,13 @@ export async function reserveComment(
   });
   let lock;
   try {
-    lock = await box.lock().catch((error: unknown) => {
+    const acquiring = box.lock().catch(async (error: unknown) => {
+      if (!(error instanceof Error && /locked|busy/i.test(error.message)))
+        throw error;
+      await delay(350, undefined, { signal });
+      return box.lock();
+    });
+    lock = await acquiring.catch((error: unknown) => {
       if (error instanceof Error && /locked|busy/i.test(error.message))
         throw new ForgeFailure({
           code: "UNAVAILABLE",

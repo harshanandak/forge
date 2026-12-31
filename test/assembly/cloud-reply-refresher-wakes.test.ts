@@ -490,6 +490,8 @@ test("the supervisor notices a new binding, a read on an idle project and a sett
   );
 });
 
+const reportState = (state: "complete" | "unavailable" | "sign_in_ended") =>
+  Promise.resolve({ state, sent: 0, blocked: 0, entries: [] });
 for (const mode of [
   "missing",
   "empty",
@@ -497,6 +499,7 @@ for (const mode of [
   "off",
   "disabled",
   "offline",
+  "two",
   "ended",
   "recover",
 ]) {
@@ -516,6 +519,10 @@ for (const mode of [
         }
         const files = openCloudFiles({ deviceRoot });
         await credentialStore(files).save(fx.entry(NOW));
+        if (mode === "two")
+          await credentialStore(files).save(
+            fx.entry(NOW, { identity: KEY_B.identity, project: KEY_B.project }),
+          );
         if (mode !== "off")
           files.write("settings.json", JSON.stringify({ offlineEdits: "on" }));
         const { openCommandOutbox } =
@@ -542,6 +549,11 @@ for (const mode of [
                 },
                 () => true,
               );
+              if (mode === "two")
+                box.enqueue(
+                  { ...box.get(ref)!, ...KEY_B, requestId: "second" },
+                  () => true,
+                );
               if (mode === "recover") {
                 const { pendingMarker } =
                   await import("../../src/assembly/command-wake.ts");
@@ -556,16 +568,16 @@ for (const mode of [
         const edits = await import("../../src/assembly/remote-edits.ts");
         const attempts: number[] = [];
         let time = NOW;
-        spyOn(edits, "sendEdits").mockImplementation((_deps, _key, outbox) => {
+        spyOn(edits, "send").mockImplementation((_deps, _key, outbox) => {
           attempts.push(time - NOW);
-          if (mode === "ended")
-            return Promise.resolve("sign_in_ended" as const);
+          if (mode === "two" && attempts.length === 1) time += 500;
+          if (mode === "ended") return reportState("sign_in_ended" as const);
           if (mode === "recover" && attempts.length === 2) {
             outbox.attempt("Q1", 1, 2);
             outbox.sent("Q1", "comment-1");
-            return Promise.resolve("complete" as const);
+            return reportState("complete" as const);
           }
-          return Promise.resolve("unavailable" as const);
+          return reportState("unavailable" as const);
         });
         const outcome = await runCloudReplyRefresherProcess(
           {
@@ -591,7 +603,8 @@ for (const mode of [
         expect(outcome).toBe("idle");
         if (mode === "missing")
           expect(existsSync(deviceRoot + "/command-outbox.sqlite")).toBe(false);
-        if (mode === "offline") {
+        if (mode === "two") expect(attempts).toHaveLength(30);
+        else if (mode === "offline") {
           expect(time - NOW).toBe(CLOUD_REPLY_REFRESH_IDLE_MS);
           expect(attempts.length).toBe(15);
         } else
@@ -606,45 +619,62 @@ for (const mode of [
   );
 }
 
-test("socket recovery wakes a waiting send before its next backoff", async () => {
-  const edits = await import("../../src/assembly/remote-edits.ts");
-  const { openCommandOutbox } =
-    await import("../../src/assembly/command-outbox.ts");
-  const f = await daemon([KEY], { connectAt: 1500 });
-  await f.clock.runUntil(100);
-  openCloudFiles(f.home).write(
-    "settings.json",
-    JSON.stringify({ offlineEdits: "on" }),
+for (const later of [false, true])
+  test(
+    later
+      ? "a later comment restarts a settled attempt"
+      : "socket recovery wakes a waiting send before its next backoff",
+    async () => {
+      const edits = await import("../../src/assembly/remote-edits.ts");
+      const { openCommandOutbox } =
+        await import("../../src/assembly/command-outbox.ts");
+      const f = await daemon([KEY], { connectAt: 1500 });
+      await f.clock.runUntil(100);
+      openCloudFiles(f.home).write(
+        "settings.json",
+        JSON.stringify({ offlineEdits: "on" }),
+      );
+      const box = await openCommandOutbox(join(f.home, ".forge"));
+      try {
+        box.enqueue(
+          {
+            ...KEY,
+            op: "issue.comment",
+            input: { id: "forge-1", body: "saved" },
+            session: { id: "s1", device: "dev-1" },
+            tokenId: fx.entry(NOW).id,
+            epoch: "epoch",
+            savedAt: NOW,
+            requestId: "saved-request",
+            actor: { kind: "agent", id: "agent-1" },
+          },
+          () => true,
+        );
+      } finally {
+        await box.close();
+      }
+      const attempts: number[] = [];
+      spyOn(edits, "send").mockImplementation(() => {
+        attempts.push(f.clock.now() - NOW);
+        return reportState(
+          attempts.length === 1
+            ? ("unavailable" as const)
+            : ("sign_in_ended" as const),
+        );
+      });
+      await f.clock.runUntil(2200);
+      if (later) {
+        const next = await openCommandOutbox(join(f.home, ".forge"));
+        try {
+          next.enqueue({ ...next.get("Q1")!, requestId: "later" }, () => true);
+        } finally {
+          await next.close();
+        }
+        await f.clock.runUntil(5000);
+      }
+      expect(await f.close()).toBe("idle");
+      expect(attempts.slice(0, 2)).toEqual([1000, 1500]);
+      expect(attempts).toHaveLength(later ? 3 : 2);
+    },
+    30000,
   );
-  const box = await openCommandOutbox(join(f.home, ".forge"));
-  try {
-    box.enqueue(
-      {
-        ...KEY,
-        op: "issue.comment",
-        input: { id: "forge-1", body: "saved" },
-        session: { id: "s1", device: "dev-1" },
-        tokenId: fx.entry(NOW).id,
-        epoch: "epoch",
-        savedAt: NOW,
-        requestId: "saved-request",
-        actor: { kind: "agent", id: "agent-1" },
-      },
-      () => true,
-    );
-  } finally {
-    await box.close();
-  }
-  const attempts: number[] = [];
-  spyOn(edits, "sendEdits").mockImplementation(() => {
-    attempts.push(f.clock.now() - NOW);
-    return Promise.resolve(
-      attempts.length === 1
-        ? ("unavailable" as const)
-        : ("sign_in_ended" as const),
-    );
-  });
-  await f.clock.runUntil(2200);
-  expect(await f.close()).toBe("idle");
-  expect(attempts).toEqual([1000, 1500]);
-}, 30000);

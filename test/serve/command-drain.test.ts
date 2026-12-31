@@ -141,12 +141,19 @@ async function fixture(ttlMs = 3600000) {
   const credentials = {
     lookup: () => ({ id: tokenId, device, token: token.token }),
   };
-  const run = (override?: typeof credentials, background = false) =>
+  const run = (
+    override?: typeof credentials,
+    background = false,
+    enabled = () => true,
+    saved = (_id: string) => false,
+  ) =>
     drainCommands({
       box,
       key,
       http,
       background,
+      enabled,
+      saved,
       signal: abort.signal,
       now: () => now,
       credentials: override ?? credentials,
@@ -233,6 +240,7 @@ async function fixture(ttlMs = 3600000) {
   }
   return {
     root,
+    credential,
     box,
     run,
     control,
@@ -648,7 +656,7 @@ for (const mode of ["old", "denied"] as const)
     expect(await probe()).toBeUndefined();
   });
 
-test("background delivery releases the outbox after one second even if a probe stalls", async () => {
+test("background delivery releases the outbox after five seconds even if a probe stalls", async () => {
   const { box, run, enqueue } = await fixture();
   const ref = enqueue();
   const timer = new AbortController();
@@ -663,7 +671,7 @@ test("background delivery releases the outbox after one second even if a probe s
       },
       true,
     );
-    expect(timeout.mock.calls[0]?.[0]).toBe(1000);
+    expect(timeout.mock.calls[0]?.[0]).toBe(5000);
     expect(result.state).toBe("limit");
     expect(box.get(ref)?.state).toBe("waiting");
     (await box.lock()).release();
@@ -671,3 +679,52 @@ test("background delivery releases the outbox after one second even if a probe s
     timeout.mockRestore();
   }
 }, 10000);
+
+for (const background of [true, false])
+  test(
+    "another saved checkout keeps its comment waiting, background=" +
+      background,
+    async () => {
+      const { run, enqueue, box, credential, seed, control } = await fixture();
+      const ref = enqueue(await seed());
+      const before = control.posts;
+      await run(
+        { lookup: () => ({ ...credential, id: "other" }) },
+        background,
+        () => true,
+        (id) => id === credential.id,
+      );
+      expect(box.get(ref)?.state).toBe("waiting");
+      await run();
+      await run();
+      expect(control.posts - before).toBe(1);
+    },
+    30000,
+  );
+for (const allowed of [0, 1])
+  test(
+    "switching off stops delivery after " + allowed + " comments",
+    async () => {
+      const { run, enqueue, box, seed, control } = await fixture();
+      const id = await seed();
+      const refs = [enqueue(id), enqueue(id)];
+      const before = control.posts;
+      await run(undefined, true, () => control.posts - before < allowed);
+      expect(control.posts - before).toBe(allowed);
+      expect(box.get(refs[allowed]!)?.state).toBe("waiting");
+    },
+    30000,
+  );
+
+test("a comment waits for a short background lock", async () => {
+  const { box, comment, seed } = await fixture();
+  const id = await seed();
+  const lock = await box.lock();
+  const timer = setTimeout(() => lock.release(), 100);
+  try {
+    await comment(id);
+  } finally {
+    clearTimeout(timer);
+    lock.release();
+  }
+}, 30000);

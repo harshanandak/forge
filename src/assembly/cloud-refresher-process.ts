@@ -1,4 +1,5 @@
-import { restore, commandsPending, sendable } from "./command-wake.ts";
+import { directoryMarker } from "../adapters/fs/durable-io.ts";
+import { restore, pendingMarker, sendable } from "./command-wake.ts";
 import {
   privateLocation,
   privateRoot,
@@ -261,7 +262,7 @@ export async function runCloudReplyRefresherProcess(
   const deviceRoot = privateRoot(location);
   const pending = (key: ReplyCacheKey) =>
     env[CLOUD_REPLY_REFRESH_DISABLE_ENV] !== "1" &&
-    commandsPending(deviceRoot, key);
+    pendingMarker(deviceRoot, key).stamp();
   let acquired: { release(): void };
   try {
     if (env[CLOUD_REPLY_REFRESH_DISABLE_ENV] !== "1")
@@ -430,8 +431,7 @@ export async function runCloudReplyRefresherProcess(
           else {
             refresher.live(live);
             if (live && pending(key)) {
-              const attempt = sending.get(projectName(key));
-              if (attempt) attempt.next = now();
+              sending.delete(projectName(key));
               supervisor.end();
             }
           }
@@ -585,34 +585,46 @@ export async function runCloudReplyRefresherProcess(
       return false;
     }
   }
-  const sending = new Map<string, { next: number; until: number }>();
-  const paused = new Set<string>();
+  const sending = new Map<
+    string,
+    { stamp: number; next: number; until: number }
+  >();
   async function sendWaiting(key: ReplyCacheKey) {
-    const name = projectName(key);
-    if (!pending(key)) {
-      sending.delete(name);
-      paused.delete(name);
-      return;
+    const name = projectName(key),
+      stamp = pending(key);
+    if (!stamp) return void sending.delete(name);
+    let attempt = sending.get(name);
+    if (attempt?.stamp !== stamp) {
+      attempt = {
+        stamp,
+        next: now(),
+        until: now() + CLOUD_REPLY_REFRESH_IDLE_MS,
+      };
+      sending.set(name, attempt);
     }
-    if (paused.has(name)) return;
-    const attempt = sending.get(name) ?? {
-      next: now(),
-      until: now() + CLOUD_REPLY_REFRESH_IDLE_MS,
-    };
     if (now() < attempt.next) return;
-    sending.delete(name);
+    attempt.next = Infinity;
     if (now() >= attempt.until) return;
-    paused.add(name);
     try {
       const { enabled } = await import("./comment-admission.ts");
       if (!enabled(openCloudFiles(location))) return;
-      const { sendEdits } = await import("./remote-edits.ts");
+      const { send } = await import("./remote-edits.ts");
       const commands = await import("./command-outbox.ts");
-      if (!(await commands.inspectCommands(deviceRoot)).length) return;
+      if (!directoryMarker(deviceRoot, "command-outbox.sqlite").exists())
+        return;
       const box = await commands.openCommandOutbox(deviceRoot);
       try {
-        if (!box.list(key).some(sendable)) return;
-        const state = await sendEdits(
+        if (!box.list(key).some(sendable)) {
+          const lock = await box.lock();
+          try {
+            if (!box.list(key).some(sendable))
+              pendingMarker(deviceRoot, key).clear();
+          } finally {
+            lock.release();
+          }
+          return;
+        }
+        const { state } = await send(
           {
             root: process.cwd(),
             home: config.home,
@@ -626,23 +638,17 @@ export async function runCloudReplyRefresherProcess(
           },
           { ...key, schema: 1 },
           box,
+          true,
         );
-        if (state === "complete" || !pending(key)) {
-          paused.delete(name);
-          return;
-        }
         if (
-          !["busy", "unavailable", "unknown", "not_reached", "limit"].includes(
+          ["busy", "unavailable", "unknown", "not_reached", "limit"].includes(
             state,
           )
         )
-          return;
-        paused.delete(name);
-        attempt.next = Math.min(
-          attempt.until,
-          now() + CLOUD_REPLY_REFRESH_FAILURE_BACKOFF_MS,
-        );
-        sending.set(name, attempt);
+          attempt.next = Math.min(
+            attempt.until,
+            now() + CLOUD_REPLY_REFRESH_FAILURE_BACKOFF_MS,
+          );
       } finally {
         await box.close();
       }
@@ -724,7 +730,7 @@ export async function runCloudReplyRefresherProcess(
       await reconcile();
       for (const runtime of runtimes.values()) stampActive(runtime);
       if (
-        !sending.size &&
+        ![...sending.values()].some((s) => Number.isFinite(s.next)) &&
         ![...runtimes.values()].some((runtime) => runtime.active !== undefined)
       )
         break;

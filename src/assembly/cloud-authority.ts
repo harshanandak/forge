@@ -578,7 +578,7 @@ export async function selectCloud(
         },
       },
     );
-    const startRefresher = (pending = false, saved = false) => {
+    const startRefresher = (pending = false) => {
       const launch = refresherOptions(deps);
       if (
         deps.env[CLOUD_REPLY_REFRESH_DISABLE_ENV] === "1" ||
@@ -615,13 +615,10 @@ export async function selectCloud(
         startCloudReplyRefresher(options);
         return;
       }
-      if (!reserveWake(deps.deviceRoot, options.key, clockNow(), saved)) return;
-      return launchRefresher(options)?.then(
-        () => true,
-        () => false,
-      );
+      if (!reserveWake(deps.deviceRoot, options.key, clockNow())) return;
+      return launchRefresher(options);
     };
-    wakeSaved = () => startRefresher(true, true) ?? Promise.resolve(false);
+    wakeSaved = () => startRefresher(true) ?? Promise.resolve(false);
     await restore(deps.deviceRoot).catch(() => undefined);
     const waking = commandsPending(deps.deviceRoot, { origin, project });
     if (waking) void startRefresher(true);

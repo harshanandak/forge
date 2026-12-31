@@ -115,14 +115,12 @@ export function cloudReplyRefresherEnvironment(
 export function startCloudReplyRefresher(
   options: CloudReplyRefresherStartOptions,
 ): boolean {
-  const handoff = launchRefresher(options);
-  void handoff?.catch(() => {});
-  return handoff !== undefined;
+  return launchRefresher(options) !== undefined;
 }
 
 export function launchRefresher(
   options: CloudReplyRefresherStartOptions,
-): Promise<void> | undefined {
+): Promise<boolean> | undefined {
   if (
     !isAbsolute(options.home) ||
     !CLOUD_REPLY_REFRESH_DEVICE.test(options.device)
@@ -133,13 +131,8 @@ export function launchRefresher(
     privateRoot(privateLocation(options.env, options.home)!),
     options.key.origin,
   ].join("\0");
-  const recent = recentSpawns.get(memoryKey);
-  if (
-    options.session &&
-    recent !== undefined &&
-    withinRespawnInterval(recent, now)
-  )
-    return;
+  const recent = options.session && recentSpawns.get(memoryKey);
+  if (recent !== undefined && withinRespawnInterval(recent, now)) return;
   const previous = options.session?.readMeta(CLOUD_REPLY_REFRESH_SPAWN_META);
   if (
     previous !== undefined &&
@@ -170,17 +163,22 @@ export function launchRefresher(
     ),
   };
   try {
-    return handoff.start(
-      executable,
-      [
-        ...CLOUD_REPLY_REFRESH_BASELINE_WASM_ARGS,
-        options.entrypoint ?? cloudReplyRefresherEntrypoint(),
-      ],
-      {
-        cwd: options.cwd,
-        env: cloudReplyRefresherEnvironment(config, options.env),
-      },
-    );
+    return handoff
+      .start(
+        executable,
+        [
+          ...CLOUD_REPLY_REFRESH_BASELINE_WASM_ARGS,
+          options.entrypoint ?? cloudReplyRefresherEntrypoint(),
+        ],
+        {
+          cwd: options.cwd,
+          env: cloudReplyRefresherEnvironment(config, options.env),
+        },
+      )
+      .then(
+        () => true,
+        () => false,
+      );
   } catch {
     return;
   }

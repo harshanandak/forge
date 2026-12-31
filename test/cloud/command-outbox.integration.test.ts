@@ -382,24 +382,19 @@ test("only waiting and uncertain edits wake their own destination", async () => 
   expect(commandsPending(root, dest)).toBe(false);
 }, 30000);
 
-test("pending commands throttle helpers across calls per Home except immediately after saving", () => {
+test("pending commands throttle helpers across calls per Home including consecutive saves", () => {
   const now = Date.now();
-  expect(reserveWake(root, dest, now, false)).toBe(true);
+  expect(reserveWake(root, dest, now)).toBe(true);
+  expect(reserveWake(root, { ...dest, project: "other" }, now + 100)).toBe(
+    false,
+  );
   expect(
-    reserveWake(root, { ...dest, project: "other" }, now + 100, false),
-  ).toBe(false);
-  expect(
-    reserveWake(
-      root,
-      { ...dest, origin: "https://other.example" },
-      now + 100,
-      false,
-    ),
+    reserveWake(root, { ...dest, origin: "https://other.example" }, now + 100),
   ).toBe(true);
-  expect(reserveWake(root, dest, now + 200, true)).toBe(true);
-  expect(reserveWake(root, dest, now + 250, false)).toBe(true);
-  expect(reserveWake(root, dest, now + 10100, false)).toBe(false);
-  expect(reserveWake(root, dest, now + 10300, false)).toBe(true);
+  expect(reserveWake(root, dest, now + 200)).toBe(false);
+  expect(reserveWake(root, dest, now + 250)).toBe(false);
+  expect(reserveWake(root, dest, now + 9900)).toBe(false);
+  expect(reserveWake(root, dest, now + 10300)).toBe(true);
 });
 
 test("marker recovery skips absent stores and scans all destinations just once", async () => {
