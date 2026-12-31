@@ -1888,7 +1888,7 @@ test("a refused read that is never cached clears the offline copies", async () =
     openCloudFiles(r.s.home).write("settings.json", '{"offlineEdits":"on"}');
     await r.select("issue.show", { id: "forge-1" });
     await expect(
-      r.select("issue.list", { cursor: "next" }),
+      r.select("issue.list", { after: "1:abc" }),
     ).rejects.toMatchObject({ error: { code: "AUTH_FORBIDDEN" } });
     const reply = await r.select("issue.show", { id: "forge-1" });
     expect(JSON.stringify(reply)).toContain("no copy");
