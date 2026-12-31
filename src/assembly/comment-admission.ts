@@ -244,7 +244,14 @@ export async function reserveComment(
         (_, input) => validate(input),
       );
     };
-    if (!old && reserve && (await reserve(enqueue))) {
+    const tryEnqueue = () => {
+      try {
+        enqueue();
+      } catch {
+        queued = undefined;
+      }
+    };
+    if (!old && reserve && (await reserve(tryEnqueue))) {
       lock.release();
       await box.close();
       return;

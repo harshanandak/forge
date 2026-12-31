@@ -9001,6 +9001,33 @@ for (const supported of [true, false]) {
 }
 
 test(
+  "a comment the outbox refuses is neither sent nor blamed on the recovery record",
+  () =>
+    using({ steps: [commentCapabilities] }, async (r) => {
+      enableComments(r);
+      const body = "ghp_" + "a".repeat(30);
+      const request = r.request("issue.comment", { ...COMMENT, body });
+      const result = await r.assembly.catalog.invoke({
+        ...request,
+        context: { ...request.context, session: LEASE.holder.session },
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          message:
+            "Nothing was saved or sent. Review waiting edits with `forge remote edits`.",
+        },
+        warnings: [],
+      });
+      expect(JSON.stringify(result)).not.toContain(body);
+      expect(
+        r.net.calls.filter((c) => c.url.endsWith("/command")),
+      ).toHaveLength(0);
+    }),
+  10000,
+);
+
+test(
   "a comment saved between online checks releases the new reservation before delivery",
   () =>
     using(
