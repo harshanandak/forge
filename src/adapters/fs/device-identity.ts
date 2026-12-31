@@ -195,17 +195,10 @@ export function homeMachineFile(
     read: () => files.read(file),
     write: (text) => files.write(file, text),
     lockPath() {
-      const name = "home.lock.sqlite";
-      const path = join(deviceRoot, "device-access", name);
-      if (files.read(name) === undefined) {
-        files.scratch().remove();
-        try {
-          createPrivateEmptyFile(path);
-        } catch (error) {
-          if (code(error) !== "EEXIST") refuse();
-        }
-        if (files.read(name) === undefined) refuse();
-      }
+      const path = join(deviceRoot, "device-access", "home.lock.sqlite");
+      files.scratch().remove();
+      const entry = lstatSync(path, { throwIfNoEntry: false });
+      if (entry && (!entry.isFile() || entry.nlink !== 1)) refuse();
       return path;
     },
   };

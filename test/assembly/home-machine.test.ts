@@ -161,7 +161,7 @@ test("two processes committing one nonce together have exactly one winner", asyn
     await Promise.all(children.map((child) => child.exited));
   }
 }, 30000);
-test("aborting a blocked commit promptly leaves the record untouched", async () => {
+test("aborting a blocked commit leaves the record and the lock against other processes untouched", async () => {
   const { root, file } = setup();
   const machine = await homeMachine(root, target);
   const before = readFileSync(file, "utf8");
@@ -180,6 +180,16 @@ test("aborting a blocked commit promptly leaves the record untouched", async () 
     });
     expect(performance.now() - start).toBeLessThan(1000);
     expect(readFileSync(file, "utf8")).toBe(before);
+    const child = contender(root);
+    try {
+      await child.stdin.end();
+      expect(await Promise.race([child.exited, Bun.sleep(1500)])).toBe(
+        undefined,
+      );
+    } finally {
+      child.kill();
+      await child.exited;
+    }
   } finally {
     lock.release();
   }
