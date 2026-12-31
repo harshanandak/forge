@@ -186,6 +186,35 @@ async function faults(db, holder, write) {
     });
     assert.equal(Number(db.get("PRAGMA busy_timeout").timeout), 100);
   });
+  check("retry restoration after acquiring the lock", () => {
+    const other = new DatabaseSync(options.path);
+    const restore = new Error("restore");
+    let acquired = false,
+      failed = false,
+      attempts = 0;
+    try {
+      mock.method(DatabaseSync.prototype, "exec", function (sql) {
+        if (acquired && !failed && sql === "PRAGMA busy_timeout=100") {
+          failed = true;
+          throw restore;
+        }
+        if (sql === "BEGIN IMMEDIATE") {
+          if (failed && ++attempts === 2) exec.call(other, "ROLLBACK");
+          exec.call(this, sql);
+          acquired = true;
+          return;
+        }
+        return exec.call(this, sql);
+      });
+      assert.throws(write, (error) => error === restore);
+      exec.call(other, "PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
+      write();
+      assert.equal(attempts, 2);
+      assert.equal(Number(db.get("PRAGMA busy_timeout").timeout), 100);
+    } finally {
+      other.close();
+    }
+  });
   for (const fault of [
     "extended",
     "lstatSync",

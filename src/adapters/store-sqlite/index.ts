@@ -234,8 +234,8 @@ function restoreTimeout(
   try {
     raw.exec(`PRAGMA busy_timeout=${timeout}`);
   } catch (error) {
+    pendingTimeout.set(raw, timeout);
     if (!acquired) {
-      pendingTimeout.set(raw, timeout);
       if (primary instanceof Error)
         Reflect.defineProperty(primary, "cause", {
           value: error,
@@ -243,7 +243,15 @@ function restoreTimeout(
         });
       return;
     }
-    raw.exec("ROLLBACK");
+    try {
+      raw.exec("ROLLBACK");
+    } catch (rollback) {
+      if (error instanceof Error)
+        Reflect.defineProperty(error, "cause", {
+          value: rollback,
+          configurable: true,
+        });
+    }
     throw error;
   }
 }
