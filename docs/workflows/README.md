@@ -25,7 +25,7 @@ By default, typecheck, lint, format check, a build and the source scans all run,
 
 Leave tests to GitHub CI unless jobs have queued for over 10 minutes. Then choose one flag. Test steps, and the build that `--filter` needs, run only if every step before them passed.
 
-- `--affected` adds `test:changed` for files changed since your local `origin/main`. Fetch first. It excludes the source scans listed in `tools/workflows/source-scans.ts` because they already ran.
+- `--affected` adds `test:changed` for files changed since the pull request base on `origin` (otherwise `origin/main`). Preflight needs a named branch and working `gh` unless you set `GITHUB_BASE_REF` to the base branch by hand. Fetch first. It excludes the source scans listed in `tools/workflows/source-scans.ts` because they already ran.
 - `--filter` replaces the source scans with only the test files matching the pattern.
 - `--all` replaces the build and source scans with the whole `test` script. It is slow; CI remains the full gate.
 

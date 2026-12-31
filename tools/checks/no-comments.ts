@@ -1,3 +1,4 @@
+import { comparisonBase } from "./comparison-base.ts";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -156,14 +157,14 @@ export function main(args: string[] = process.argv.slice(2)): void {
     const { values } = parseArgs({
       args,
       options: {
-        base: { type: "string", default: "origin/main" },
+        base: { type: "string" },
         root: { type: "string", multiple: true },
         bun: { type: "string" },
       },
     });
     result = checkComments({
       root: process.cwd(),
-      base: values.base,
+      base: comparisonBase({ explicit: values.base }),
       ...(values.root ? { roots: values.root } : {}),
       ...(values.bun ? { lintExecutable: values.bun } : {}),
     });

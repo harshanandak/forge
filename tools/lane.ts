@@ -17,6 +17,7 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
+import { comparisonBase } from "./checks/comparison-base.ts";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -574,7 +575,11 @@ async function laneAuto(
         stepVerdict(reviewer) === "ACT";
       const changed = run(
         "git",
-        ["rev-list", "--count", "origin/main..HEAD"],
+        [
+          "rev-list",
+          "--count",
+          comparisonBase({ cwd: lane.worktree }) + "..HEAD",
+        ],
         lane.worktree,
       );
       const built = changed !== "0";

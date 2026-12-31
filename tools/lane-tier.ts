@@ -1,3 +1,4 @@
+import { comparisonBase } from "./checks/comparison-base.ts";
 import { spawnSync } from "node:child_process";
 import { gitExecutable } from "./git-executable.ts";
 
@@ -75,7 +76,11 @@ export function laneTier(worktree: string): LaneTier {
       patterns[key].push(new Bun.Glob(glob));
     }
   }
-  const base = git(worktree, ["merge-base", origin, "HEAD"]).trim();
+  const base = git(worktree, [
+    "merge-base",
+    comparisonBase({ cwd: worktree }),
+    "HEAD",
+  ]).trim();
   const files = git(worktree, [
     "diff",
     "--no-renames",

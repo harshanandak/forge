@@ -37,14 +37,22 @@ type Admit = (
     replay?: number;
     maxSeconds?: number;
   },
-  dependencies?: { platform?: NodeJS.Platform; setup?: readonly string[] },
+  dependencies?: {
+    comparisonEnv?: NodeJS.ProcessEnv;
+    platform?: NodeJS.Platform;
+    setup?: readonly string[];
+  },
 ) => Promise<Result>;
 async function load(): Promise<Admit> {
   const url = new URL("../../tools/check-admit.ts", import.meta.url);
   expect(existsSync(fileURLToPath(url))).toBe(true);
   const module = (await import(url.href)) as { admit?: Admit };
   expect(typeof module.admit).toBe("function");
-  return module.admit!;
+  return (input, dependencies) =>
+    module.admit!(input, {
+      ...dependencies,
+      comparisonEnv: { GITHUB_BASE_REF: "main" },
+    });
 }
 const names = ["clean", "break", "restore", "replay", "Windows time"];
 const setup = [process.execPath, "-e", ""];

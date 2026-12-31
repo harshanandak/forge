@@ -39,7 +39,13 @@ function fixture() {
   const run = (command: string, args: string[]) => {
     const result = spawnSync(command, args, {
       cwd: work,
-      env: { ...process.env, CHANGED_RUNNER: resolve("tools/test-changed.ts") },
+      env: {
+        ...process.env,
+        GITHUB_BASE_REF: "main",
+        GITHUB_EVENT_NAME: "",
+        GITHUB_EVENT_PATH: "",
+        CHANGED_RUNNER: resolve("tools/test-changed.ts"),
+      },
       encoding: "utf8",
       timeout: 10_000,
       windowsHide: true,

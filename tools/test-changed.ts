@@ -1,3 +1,4 @@
+import { comparisonBase } from "./checks/comparison-base.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { gitExecutable } from "./git-executable.ts";
@@ -20,17 +21,11 @@ function changedBase(): string {
     throw new Error(
       "test:changed requires a complete checkout at the repository root",
     );
-  const upstream = git(
-    "show-ref",
-    "--verify",
-    "--hash",
-    "refs/remotes/origin/main",
-  );
+  const ref = comparisonBase();
+  const upstream = git("show-ref", "--verify", "--hash", ref);
   const base = git("merge-base", "--all", "HEAD", upstream);
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(base))
-    throw new Error(
-      "test:changed requires a unique merge base with origin/main",
-    );
+    throw new Error(`test:changed requires a unique merge base with ${ref}`);
   return base;
 }
 

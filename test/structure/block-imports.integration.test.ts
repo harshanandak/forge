@@ -1,3 +1,4 @@
+import { comparisonBase } from "../../tools/checks/comparison-base.ts";
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -21,10 +22,10 @@ function git(...args: string[]) {
 
 function mergeBase() {
   try {
-    return git("merge-base", "HEAD", "origin/main").trim();
+    return git("merge-base", "HEAD", comparisonBase({ cwd: repoRoot })).trim();
   } catch (cause) {
     throw new Error(
-      "Block import guard needs the merge base of HEAD and origin/main. Fetch origin/main and its history.",
+      "Block import guard needs the merge base of HEAD and the comparison branch. Fetch the branch and its history.",
       { cause },
     );
   }

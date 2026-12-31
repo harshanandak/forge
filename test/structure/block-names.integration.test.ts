@@ -1,3 +1,5 @@
+import { comparisonBase } from "../../tools/checks/comparison-base.ts";
+import { gitExecutable } from "../../tools/git-executable.ts";
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
@@ -65,7 +67,7 @@ function counts(inputs: readonly SourceFile[]) {
 }
 
 function git(...args: string[]) {
-  return execFileSync("git", args, {
+  return execFileSync(gitExecutable(), args, {
     cwd: repoRoot,
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
@@ -85,7 +87,11 @@ test.skipIf(
 )(
   "single-block names can only decline in each host folder",
   () => {
-    const base = git("merge-base", "HEAD", "origin/main").trim();
+    const base = git(
+      "merge-base",
+      "HEAD",
+      comparisonBase({ cwd: repoRoot }),
+    ).trim();
     const previous = new Set(
       git("ls-tree", "-r", "--name-only", base).split("\n").filter(source),
     );
