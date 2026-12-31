@@ -546,6 +546,9 @@ export async function loadProjection(options: {
     const eventRows = Number(
       source.get("SELECT COUNT(*) AS n FROM state_events")!.n,
     );
+    const requestRows = Number(
+      source.get("SELECT COUNT(*) AS n FROM state_requests")!.n,
+    );
     const leaseRows = Number(
       source.get("SELECT COUNT(*) AS n FROM state_leases")!.n,
     );
@@ -725,6 +728,17 @@ export async function loadProjection(options: {
               count: eventRows,
               reason:
                 "local event history is verified then discarded; the v3 head is the replayed frames",
+            },
+          ]
+        : []),
+      ...(requestRows > 0
+        ? [
+            {
+              namespace: "*",
+              shape: "request-receipts:*",
+              count: requestRows,
+              reason:
+                "receipts that recognize a repeated request are dropped; repeating an old request after the import counts as new",
             },
           ]
         : []),

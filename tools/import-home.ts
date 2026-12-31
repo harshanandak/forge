@@ -1,4 +1,5 @@
-import { existsSync, lstatSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -19,6 +20,15 @@ import { isServeProjectName } from "../src/serve/project-name.ts";
 import { Registry } from "../src/serve/registry.ts";
 import { bundleFor, loadProjection } from "./import-v3.ts";
 import { parityReport, parityTarget } from "./import-v3-compare.ts";
+
+function openCopy(file: string) {
+  const wal = lstatSync(file + "-wal", { throwIfNoEntry: false });
+  if (wal?.size) throw Error("The Home is running or was not stopped cleanly");
+  const bytes = readFileSync(file);
+  if (!bytes.length) return new Database(":memory:", { safeIntegers: true });
+  bytes.fill(1, 18, 20);
+  return Database.deserialize(bytes, { safeIntegers: true });
+}
 
 export async function importHome(args: string[]) {
   const { values } = parseArgs({
@@ -64,7 +74,7 @@ export async function importHome(args: string[]) {
     const stat = lstatSync(file);
     if (!stat.isFile() || stat.nlink !== 1)
       throw Error("Expected a regular Home file with a single link");
-    return wrapBinding(connect(file, !apply));
+    return wrapBinding(apply ? connect(file, false) : openCopy(file));
   };
   const lock = apply ? await acquireServeExclusiveLock(home) : undefined;
   try {

@@ -51,13 +51,19 @@ function fixture(live = false) {
   owner.put("forge/memory", "note/one", "private", f.actor, {
     expectRevision: 0,
   });
+  owner.put("forge/memory", "note/two", "private", f.actor, {
+    expectRevision: 0,
+    requestId: "sent-once",
+  });
   if (live) owner.acquire(f.ns, "issue:work-1", f.holder, 60000, "live");
   db.exec("PRAGMA journal_mode=DELETE");
   const records = Number(db.get("SELECT COUNT(*) AS n FROM state_records")!.n);
   const eventHighWaterMark = Number(
     db.get("SELECT MAX(sequence) AS n FROM state_events")!.n,
   );
-  const registry = new Registry(f.database(join(home, "serve-meta.sqlite")));
+  const meta = f.database(join(home, "serve-meta.sqlite"));
+  meta.exec("PRAGMA journal_mode=WAL");
+  const registry = new Registry(meta);
   registry.init();
   const path = join(home, "forge.sqlite");
   registry.register("forge", path, f.at);
@@ -87,6 +93,10 @@ test("preview leaves Home unchanged and acknowledged import preserves content an
   const preview = await importHome(args);
   expect(preview.ok).toBe(true);
   expect(JSON.stringify(preview.leftBehind)).toContain("note");
+  const receipts = preview.leftBehind.records.find(
+    ({ shape }) => shape === "request-receipts:*",
+  );
+  expect(receipts?.count).toBe(1);
   expect(readdirSync(home)).toEqual(["serve-meta.sqlite"]);
   expect((await importHome([...args, "--apply"])).ok).toBe(false);
   const command = await apply();
