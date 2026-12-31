@@ -6,7 +6,9 @@ import { join, resolve } from "node:path";
 import { gitExecutable } from "../../tools/git-executable.ts";
 import { changedTestGroups } from "../../tools/test-changed.ts";
 import {
-  preflightBranch,
+  pullRequestArgs,
+  pullRequestBase,
+  upstreamArgs,
   preflightSteps,
   runSteps,
 } from "../../tools/workflows/pr-preflight.ts";
@@ -118,28 +120,19 @@ test("affected team-boundary runs once across scans and serial tests", () => {
 }, 30000);
 
 function lookup(upstream: string, expected: string, forks: boolean[]) {
-  return preflightBranch((command, args) => {
-    if (command === "gh") {
-      expect(args[args.indexOf("--head") + 1]).toBe(expected);
-      expect(args[args.indexOf("--json") + 1]).toContain("isCrossRepository");
-      expect(Number(args[args.indexOf("--limit") + 1])).toBeGreaterThan(2);
-    } else if (!args.includes("--show-current")) {
-      expect(args).toContain("--format=%(upstream:remoteref)");
-      expect(args.at(-1)).toBe("local");
-    }
-    const stdout =
-      command === "gh"
-        ? JSON.stringify(
-            forks.map((isCrossRepository) => ({
-              isCrossRepository,
-              baseRefName: isCrossRepository ? "wrong" : "stack",
-            })),
-          )
-        : args.includes("--show-current")
-          ? "local"
-          : upstream;
-    return { stdout, status: 0, pid: 1, output: [], stderr: "", signal: null };
-  });
+  const tracking = upstreamArgs("local");
+  expect(tracking).toContain("--format=%(upstream:remoteref)");
+  expect(tracking.at(-1)).toBe("local");
+  const args = pullRequestArgs("local", upstream);
+  expect(args[args.indexOf("--head") + 1]).toBe(expected);
+  expect(args[args.indexOf("--json") + 1]).toContain("isCrossRepository");
+  expect(Number(args[args.indexOf("--limit") + 1])).toBeGreaterThan(2);
+  return pullRequestBase(
+    forks.map((isCrossRepository) => ({
+      isCrossRepository,
+      baseRefName: isCrossRepository ? "wrong" : "stack",
+    })),
+  );
 }
 test("preflight uses the tracked branch and ignores forks before checking uniqueness", () => {
   expect(
