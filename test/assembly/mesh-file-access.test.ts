@@ -715,13 +715,21 @@ supported(
   },
   5000,
 );
-for (const stage of ["creation", "value", "without signal"]) {
+for (const stage of [
+  "creation",
+  "value",
+  "without signal",
+  "rejected",
+  "rejected without signal",
+]) {
   supported(
     `async source closes once and removes temporary files (${stage})`,
     async () => {
       const { path, dir } = setup();
       const request = new AbortController();
-      const signal = stage === "without signal" ? undefined : request.signal;
+      const signal = stage.endsWith("without signal")
+        ? undefined
+        : request.signal;
       let closed = 0;
       const source: AsyncIterable<Uint8Array> = {
         [Symbol.asyncIterator]() {
@@ -732,7 +740,9 @@ for (const stage of ["creation", "value", "without signal"]) {
                 done: false as const,
                 get value() {
                   if (signal) request.abort();
-                  return new Promise<never>(() => {}) as unknown as Uint8Array;
+                  return (stage.startsWith("rejected")
+                    ? Promise.reject(new Error("late"))
+                    : new Promise<never>(() => {})) as unknown as Uint8Array;
                 },
               }),
             return() {
@@ -754,6 +764,7 @@ for (const stage of ["creation", "value", "without signal"]) {
         signal,
       );
       await expect(write).rejects.toThrow("File source failed.");
+      await Bun.sleep(5);
       expect(closed).toBe(1);
       expect(readdirSync(dir)).toEqual([]);
     },

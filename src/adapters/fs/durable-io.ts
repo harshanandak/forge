@@ -1042,6 +1042,12 @@ export async function folderPage(
 }
 
 export const openWindowsRead = (path: string): number => openSync(path, "r");
+function requireBytes(chunk: unknown): Uint8Array {
+  if (chunk instanceof Uint8Array) return chunk;
+  void Promise.resolve(chunk).catch(() => {});
+  throw new TypeError();
+}
+
 async function* interruptible(
   source: AsyncIterable<Uint8Array>,
   signal: AbortSignal,
@@ -1075,9 +1081,7 @@ async function* interruptible(
       }
       if (step.done) return;
       close = true;
-      const chunk = step.value;
-      if (!(chunk instanceof Uint8Array)) throw new TypeError();
-      yield chunk;
+      yield requireBytes(step.value);
     }
   } finally {
     if (close && signal.aborted) void iterator.return?.().catch(() => {});
@@ -1094,14 +1098,10 @@ async function* sourceChunks(
   try {
     if (Symbol.asyncIterator in source) {
       const chunks = signal ? interruptible(source, signal) : source;
-      for await (const chunk of chunks) {
-        if (!(chunk instanceof Uint8Array)) throw new TypeError();
-        yield chunk;
-      }
+      for await (const chunk of chunks) yield requireBytes(chunk);
     } else {
       for (const chunk of source) {
-        if (!(chunk instanceof Uint8Array)) throw new TypeError();
-        yield chunk;
+        yield requireBytes(chunk);
         signal?.throwIfAborted();
       }
     }
