@@ -1,59 +1,19 @@
-import {
-  paceChain,
-  type PaceCandidate,
-  type PaceSize,
-  type QuotaSnapshot,
-} from "./quota-pace.ts";
+import { paceChain } from "./quota-pace.ts";
 import { routeOptions, type RouteTarget } from "./route-options.ts";
 import { activeTemporary, type RoutingPolicy } from "./routing-policy.ts";
 
-type Identity = { user: string; zoneOrOrg: string; project: string };
-type Restrictions = {
-  readonly deniedProviders?: readonly RouteTarget["provider"][];
-  readonly deniedTargets?: readonly string[];
-};
-export type VerifiedScope = Readonly<Identity> & {
-  readonly placements: Readonly<
-    Record<
-      string,
-      Pick<RouteTarget, "provider" | "model"> & { zoneOrOrg: string }
-    >
-  >;
-  readonly restrictions: Readonly<Record<keyof Identity, Restrictions>>;
-};
-
-export type RouteContext = {
-  readonly quota?: QuotaSnapshot;
-  readonly size?: PaceSize;
-  readonly explicit?: readonly string[];
-};
-
-export type QuotaDiagnostics = {
-  readonly snapshotAt?: string;
-  readonly chosenWithoutUsage?: boolean;
-  readonly size: PaceSize;
-  readonly candidates: readonly PaceCandidate[];
-  readonly warning?: string;
-};
-
-export type RouteResult =
-  | {
-      ok: false;
-      code:
-        | "POLICY_UNAVAILABLE"
-        | "UNKNOWN_ROLE"
-        | "SCOPE_MISMATCH"
-        | "NO_ELIGIBLE_TARGET"
-        | "QUOTA_EXHAUSTED";
-      retryAt?: string;
-    }
-  | {
-      ok: true;
-      provider: RouteTarget["provider"];
-      model: string;
-      options: Readonly<Record<string, string>>;
-    };
-
+import type {
+  Identity,
+  VerifiedScope,
+  RouteContext,
+  RouteResult,
+} from "../../contract/routing.ts";
+export type {
+  VerifiedScope,
+  RouteContext,
+  QuotaDiagnostics,
+  RouteResult,
+} from "../../contract/routing.ts";
 export function matches(
   scope: VerifiedScope,
   filter: Partial<Identity> = {},
@@ -88,17 +48,8 @@ function eligible(scope: VerifiedScope, id: string, target: RouteTarget) {
   );
 }
 
-type Choice = Omit<Extract<RouteResult, { ok: true }>, "ok">;
+import type { Choice, Chain } from "../../contract/routing.ts";
 type Row = Choice & { readonly pool?: string };
-type Chain =
-  | Extract<RouteResult, { ok: false }>
-  | {
-      ok: true;
-      primary: Choice;
-      fallbacks: Choice[];
-      quota?: QuotaDiagnostics;
-    };
-
 export function eligibleChain(
   policy: Extract<RoutingPolicy, { available: true }>,
   scope: VerifiedScope,

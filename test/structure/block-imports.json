@@ -28,7 +28,7 @@
     "policy": 2,
     "project": 2,
     "report": 2,
-    "routing": 2,
+    "routing": 1,
     "work": 14
   },
   "tools/check-admit.ts": {

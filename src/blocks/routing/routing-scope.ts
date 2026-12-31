@@ -1,14 +1,7 @@
 import type { ConfigProblem } from "../../contract/config-schema.ts";
-import type { VerifiedScope } from "./resolve-route.ts";
 
-type SingleScope = Omit<VerifiedScope, "restrictions">;
-type Project = Pick<SingleScope, "placements">;
-export type RoutingScope =
-  | SingleScope
-  | (Pick<SingleScope, "user" | "zoneOrOrg"> & {
-      readonly projects: Readonly<Record<string, Project>>;
-    });
-
+import type { RoutingScope, SingleScope } from "../../contract/routing.ts";
+export type { RoutingScope } from "../../contract/routing.ts";
 export function selectRoutingScope(
   scope: RoutingScope,
   project: unknown,

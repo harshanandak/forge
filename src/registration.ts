@@ -156,8 +156,8 @@ export const requireWorkConfig: () => typeof WorkConfig = registration(
   new URL("./blocks/work/config-host.ts", import.meta.url),
 );
 
-import type * as Routing from "./blocks/routing/host.ts";
-export const requireRouting: () => typeof Routing = registration(
+import type * as Routing from "./contract/routing.ts";
+export const requireRouting: () => Routing.RoutingHost = registration(
   "forge/routing",
   new URL("./blocks/routing/host.ts", import.meta.url),
 );
@@ -189,7 +189,6 @@ const bundle = registration<typeof Bundle>(
   new URL("./blocks/agent-config/bundle-host.ts", import.meta.url),
 );
 export function requireBundle(): typeof Bundle {
-  requireRouting();
   return bundle();
 }
 export type AgentConfigManifest = Bundle.AgentConfigManifest;

@@ -6,13 +6,13 @@ export {
 export { selectRoutingScope } from "./routing-scope.ts";
 import type { selectRoutingScope } from "./routing-scope.ts";
 import type { RoutingPolicy } from "./routing-policy.ts";
-import { eligibleChain, matches, type VerifiedScope } from "./resolve-route.ts";
+import { eligibleChain, matches } from "./resolve-route.ts";
 export { resolveRouteChain } from "./resolve-route.ts";
 
-export type CheckedRouting = {
-  policy: Extract<RoutingPolicy, { available: true }>;
-  scope: VerifiedScope;
-};
+import type { CheckedRouting } from "../../contract/routing.ts";
+export type { CheckedRouting } from "../../contract/routing.ts";
+export { validateRoutingPolicy } from "./routing-policy.ts";
+export { deniedPlacements } from "./routing-scope.ts";
 
 export function restrictRouting(
   policy: Extract<RoutingPolicy, { available: true }>,
