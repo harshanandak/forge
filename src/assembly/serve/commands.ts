@@ -1160,7 +1160,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
 
 function listener(): { start: Start } {
   return {
-    async start(meta, args, signal, verify) {
+    async start(meta, args, signal, verify, check) {
       requireInitialized(meta);
       const stores = await projectStores(meta);
       const port = typeof args.port === "number" ? args.port : 0;
@@ -1199,6 +1199,8 @@ function listener(): { start: Start } {
       }
       let address: Awaited<ReturnType<typeof server.listen>>;
       try {
+        await check?.();
+        signal?.throwIfAborted();
         address = await server.listen(port, bind);
       } catch (error) {
         try {
@@ -1270,6 +1272,7 @@ type Start = (
   args: Record<string, unknown>,
   signal?: AbortSignal,
   verify?: (address: Address) => Promise<string>,
+  check?: () => Promise<void>,
 ) => Promise<Address>;
 
 function serverOperations({
@@ -1327,6 +1330,8 @@ async function up(
   if (typeof args.host === "string" && !exactAddress(args.host))
     refuse("INPUT_INVALID", addressHelp(words[0]));
   const project = requireProjectName(stringArg(args, "project"));
+  let check: (() => Promise<void>) | undefined;
+  let release: (() => void) | undefined;
   if (typeof args.approve === "string") {
     if (typeof args.host !== "string" || !isIP(args.host))
       refuse("INPUT_INVALID", "Add --host with a literal IP address.");
@@ -1383,11 +1388,13 @@ async function up(
         deviceKeyId: machine.deviceKeyId,
         signingPublicKey: machine.signingPublicKey,
       });
-      channel?.check();
+      await channel?.check();
       const owner = await machine.commit(approved, signal);
       if (owner) progress("Pinned Forge owner SHA-256: " + owner);
       channel?.finish();
-      if (channel) call[3] = signal;
+      call[3] = signal;
+      check = channel?.check;
+      release = () => process.off("SIGINT", cancel);
     } catch (error) {
       channel?.finish(
         error instanceof ForgeFailure
@@ -1401,7 +1408,7 @@ async function up(
         );
       throw error;
     } finally {
-      process.off("SIGINT", cancel);
+      if (!release) process.off("SIGINT", cancel);
     }
   }
   if (args.background === true && !child && !call[0].dryRun) return launch();
@@ -1429,6 +1436,8 @@ async function up(
   let reason = homeFailure("disk");
   const run = handler(async (meta, input, signal) => {
     const { registry, dataDir } = meta;
+    await check?.();
+    signal?.throwIfAborted();
     step = "init";
     reason = "Check the private admin.token file and directory permissions.";
     const file = join(dataDir, "admin.token");
@@ -1544,6 +1553,7 @@ async function up(
         reason = "Could not close the server cleanly.";
         return `Forge ready at ${origin} for ${project}. Admin token in admin.token under --data-dir.\n`;
       },
+      check,
     );
   });
   try {
@@ -1585,5 +1595,7 @@ async function up(
       "UNAVAILABLE",
       `Failed at ${step}. Completed: ${done}. ${reason} Retry: ${command} ${flags}`,
     );
+  } finally {
+    release?.();
   }
 }

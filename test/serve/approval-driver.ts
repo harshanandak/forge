@@ -1,3 +1,7 @@
+import { spyOn } from "bun:test";
+import * as io from "../../src/adapters/fs/durable-io.ts";
+import * as backup from "../../src/assembly/serve/backup.ts";
+import * as servers from "../../src/serve/server.ts";
 import { homeMachine } from "../../src/assembly/serve/home-machine.ts";
 import { acquireSqliteLock } from "../../src/adapters/store-sqlite/index.ts";
 import { processStartTime } from "../../src/adapters/process/index.ts";
@@ -25,6 +29,62 @@ const root = process.env.HOME!;
 const input = JSON.parse(process.argv.at(-1)!) as Record<string, unknown>;
 const controller = new AbortController();
 const mode = process.env.TEST_MODE!;
+const launch = process.env.FORGE_SERVE_LAUNCH;
+if (launch && (mode === "opening" || mode === "binding")) {
+  const cancel = () => {
+    io.replaceDurable(
+      join(tmpdir(), launch, "parent"),
+      join(tmpdir(), launch, "aborted"),
+    );
+    writeFileSync(join(root, "injected"), "");
+  };
+  const lock = backup.acquireServeUpLock;
+  spyOn(backup, "acquireServeUpLock").mockImplementation(async (...args) => {
+    const result = await lock(...args);
+    if (mode === "opening") cancel();
+    return result;
+  });
+  const create = servers.createServeServer;
+  spyOn(servers, "createServeServer").mockImplementation((...args) => {
+    const server = create(...args);
+    if (mode === "binding") cancel();
+    spyOn(server, "listen").mockImplementation(() => {
+      writeFileSync(join(root, "listened"), "");
+      throw Error("unexpected bind");
+    });
+    return server;
+  });
+}
+if (launch && mode === "confirmed-exit") {
+  const replace = io.replaceDurable;
+  spyOn(io, "replaceDurable").mockImplementation((from, to) => {
+    replace(from, to);
+    if (to === join(tmpdir(), launch, "confirmed")) process.exit(0);
+  });
+}
+if (!launch && mode === "cleanup") {
+  const remove = io.removePrivateTreeNow;
+  spyOn(io, "removePrivateTreeNow").mockImplementation((path) => {
+    remove(path);
+    throw Error("cleanup failed");
+  });
+}
+if (launch && mode === "read-error") {
+  const read = io.readPrivateText;
+  let failed = false;
+  spyOn(io, "readPrivateText").mockImplementation((...args) => {
+    if (
+      !failed &&
+      args[1] === join(tmpdir(), launch, "parent") &&
+      existsSync(join(root, "observed"))
+    ) {
+      failed = true;
+      writeFileSync(join(root, "injected"), "");
+      throw Object.assign(Error("temporary"), { code: "EIO" });
+    }
+    return read(...args);
+  });
+}
 let cancelled = 0;
 if (!process.env.FORGE_SERVE_LAUNCH && mode.startsWith("abort")) {
   const timer = setInterval(() => {
@@ -49,7 +109,7 @@ if (mode === "running" && !process.env.FORGE_SERVE_LAUNCH) {
   );
 }
 const { fetch: request, signingPublicKey } = await service(
-  mode,
+  mode === "cleanup" ? "denied" : mode,
   controller,
   () => {},
   (action) => {

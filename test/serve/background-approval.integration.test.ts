@@ -12,6 +12,11 @@ import { control } from "../../src/assembly/serve/background.ts";
 import { freePort } from "./support.ts";
 setDefaultTimeout(45000);
 for (const mode of [
+  "opening",
+  "binding",
+  "confirmed-exit",
+  "cleanup",
+  "read-error",
   "abort-before",
   "abort-wait",
   "abort-after",
@@ -124,7 +129,19 @@ for (const mode of [
             "Approval cancelled. Run serve up --approve again.",
           );
           expect(result.elapsed).toBeLessThan(800);
-        } else if (mode === "ok") {
+        } else if (mode === "opening" || mode === "binding") {
+          expect(existsSync(join(root, "injected"))).toBe(true);
+          expect(existsSync(join(root, "listened"))).toBe(false);
+          if (mode === "opening")
+            expect(existsSync(join(dataDir, "admin.token"))).toBe(false);
+          expect(result.ok).not.toBe(true);
+        } else if (mode === "confirmed-exit") {
+          expect(result.code).toBe("UNAVAILABLE");
+        } else if (mode === "cleanup") {
+          expect(result.message).toContain("denied");
+        } else if (mode === "ok" || mode === "read-error") {
+          if (mode === "read-error")
+            expect(existsSync(join(root, "injected"))).toBe(true);
           expect(result.ok).toBe(true);
           expect(lines.match(/Code: BCDF-GHJK/g)).toHaveLength(1);
           expect(lines).toMatch(

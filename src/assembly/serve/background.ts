@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -198,26 +199,36 @@ export function approvalRequest(): string {
 }
 
 export function approvalChannel(stop: AbortController): {
-  check: () => void;
+  check: () => Promise<void>;
   progress: (line: string) => void;
   pending: (seconds: number) => void;
   finish: (failure?: string) => void;
 } {
   const folder = join(tmpdir(), launch!);
-  const parent = read(folder, "parent");
-  const check = () => {
+  let parent: string | undefined;
+  let errors = 0;
+  const check = (tick = false) => {
+    const value = read(folder, "parent");
+    parent ??= value;
+    const pid = Number(parent?.split(":")[0]);
+    const expected = parent?.slice(parent.indexOf(":") + 1);
+    const actual = parent && processStartTime(pid);
     if (
-      !parent ||
-      read(folder, "parent") !== parent ||
-      processStartTime(Number(parent.split(":")[0])) !==
-        parent.slice(parent.indexOf(":") + 1)
-    ) {
+      (value === undefined
+        ? attempt(() => !!inspect(channel("parent"))) !== false
+        : value === parent && !actual && !processIsGone(pid, expected)) &&
+      (!tick || ++errors <= 2)
+    )
+      return false;
+    errors = 0;
+    if (!parent || value !== parent || actual !== expected) {
       clearInterval(parentWatch);
       stop.abort();
       if (parent) attempt(() => removePrivateTreeNow(folder));
     }
+    return true;
   };
-  parentWatch = setInterval(check, 250);
+  parentWatch = setInterval(() => check(true), 250);
   check();
   const lines: string[] = [];
   let seconds = 0;
@@ -245,7 +256,10 @@ export function approvalChannel(stop: AbortController): {
     );
   }
   return {
-    check,
+    async check() {
+      while (!stop.signal.aborted && !check()) await delay(250);
+      stop.signal.throwIfAborted();
+    },
     progress(line) {
       if (!valid([...lines, line]))
         refuse("HOME_START_REFUSED", "Approval output too large.");
@@ -342,6 +356,7 @@ export async function background(
   signal?.addEventListener("abort", cancel, { once: true });
   const approval =
     typeof input.approve === "string" ? approvalReader(folder) : undefined;
+  let failed = false;
   try {
     signal?.throwIfAborted();
     const args = { ...input };
@@ -396,6 +411,7 @@ export async function background(
             }
             await delay(50);
           }
+          if (!isDeepStrictEqual(current(dir), info)) break;
           if (reply === killOnCloseReady)
             warnings.push({
               code: "UNAVAILABLE",
@@ -419,6 +435,7 @@ export async function background(
     }
     return refuse("UNAVAILABLE", "Home did not start. " + retry(noun));
   } catch (error) {
+    failed = true;
     if (signal?.aborted)
       refuse(
         "HOME_START_REFUSED",
@@ -429,6 +446,7 @@ export async function background(
     throw error;
   } finally {
     signal?.removeEventListener("abort", cancel);
-    removePrivateTreeNow(folder);
+    if (failed) attempt(() => removePrivateTreeNow(folder));
+    else removePrivateTreeNow(folder);
   }
 }
