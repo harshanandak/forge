@@ -8,10 +8,15 @@ import {
   rmSync,
   readdirSync,
   mkdirSync,
+  renameSync,
 } from "node:fs";
 import { join } from "node:path";
 import { projectTemp } from "../support/project-temp.ts";
-import { importFailure, importHome } from "../../tools/import-home.ts";
+import {
+  importFailure,
+  importHome,
+  openPinned,
+} from "../../tools/import-home.ts";
 import { createV3Host } from "../../cloud/src/serve-bridge.ts";
 import { Registry } from "../../src/serve/registry.ts";
 import { acquireServeUpLock } from "../../src/assembly/serve/backup.ts";
@@ -239,4 +244,27 @@ test("the imported Home accepts new work and continues the numbers", async () =>
   } finally {
     await host.close();
   }
+});
+
+test("a Home file replaced while it is opened is refused and closed", () => {
+  const dir = mkdtempSync(join(projectTemp(), "import-home-"));
+  dirs.push(dir);
+  const file = join(dir, "home.sqlite");
+  writeFileSync(file, "checked");
+  writeFileSync(join(dir, "other.sqlite"), "other");
+  let closed = 0;
+  const handle = { close: () => void closed++ };
+  expect(openPinned(file, () => handle)).toBe(handle);
+  expect(() =>
+    openPinned(file, () => {
+      renameSync(join(dir, "other.sqlite"), file);
+      return handle;
+    }),
+  ).toThrow("replaced while it was opened");
+  expect(closed).toBe(1);
+});
+
+test("an unexpected failure is reported without its text", () => {
+  const reason = importFailure(Error("ACL failed for /private/folder")).reason;
+  expect(reason).toBe("Import failed");
 });

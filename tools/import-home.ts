@@ -40,9 +40,34 @@ import { Registry } from "../src/serve/registry.ts";
 import { bundleFor, loadProjection } from "./import-v3.ts";
 import { parityReport, parityTarget } from "./import-v3-compare.ts";
 
+class Refusal extends Error {}
+
+export function openPinned<T extends { close(): void }>(
+  file: string,
+  openFile: (file: string) => T,
+) {
+  const identity = () => {
+    const stat = lstatSync(file, { bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n)
+      throw new Refusal("Expected a regular Home file with a single link");
+    return [stat.dev, stat.ino].join(":");
+  };
+  const expected = identity();
+  const opened = openFile(file);
+  try {
+    if (identity() !== expected)
+      throw new Refusal("A Home file was replaced while it was opened");
+    return opened;
+  } catch (error) {
+    opened.close();
+    throw error;
+  }
+}
+
 function openCopy(file: string) {
   const wal = lstatSync(file + "-wal", { throwIfNoEntry: false });
-  if (wal?.size) throw Error("The Home is running or was not stopped cleanly");
+  if (wal?.size)
+    throw new Refusal("The Home is running or was not stopped cleanly");
   const bytes = readFileSync(file);
   if (!bytes.length) return new Database(":memory:", { safeIntegers: true });
   bytes.fill(1, 18, 20);
@@ -102,7 +127,7 @@ export async function importHome(args: string[]) {
   const dir = values["data-dir"],
     ack = values["accept-left-behind"];
   if (!from || !project || !dir || !isServeProjectName(project))
-    throw Error("Expected --from, --data-dir and --project");
+    throw new Refusal("Expected --from, --data-dir and --project");
   const source = await loadProjection({
     backup: join(from, "backup.sqlite"),
     manifest: join(from, "source.json"),
@@ -128,12 +153,12 @@ export async function importHome(args: string[]) {
   const metaPath = join(home, "serve-meta.sqlite");
   if (!existsSync(metaPath)) return refuse("Missing Home");
   const connect = await loadBinding();
-  const open = (file: string) => {
-    const stat = lstatSync(file);
-    if (!stat.isFile() || stat.nlink !== 1)
-      throw Error("Expected a regular Home file with a single link");
-    return wrapBinding(apply ? connect(file, false) : openCopy(file));
-  };
+  const open = (file: string) =>
+    wrapBinding(
+      openPinned(file, (path) =>
+        apply ? connect(path, false) : openCopy(path),
+      ),
+    );
   const lock = apply ? await acquireServeExclusiveLock(home) : undefined;
   try {
     const meta = open(metaPath);
@@ -183,7 +208,7 @@ export async function importHome(args: string[]) {
           const parity = parityReport(source, parityTarget(db, seal));
           if (!parity.ok) {
             const ids = parity.diffs.slice(0, 10).map((d) => d.key);
-            throw Error("Differences: " + ids.join(", "));
+            throw new Refusal("Differences: " + ids.join(", "));
           }
           openForWork(db, seal, project);
           return { ...summary, ok: true, parity };
@@ -202,7 +227,7 @@ export async function importHome(args: string[]) {
 export function importFailure(error: unknown) {
   const { code } = Object(error) as { code?: unknown };
   const reason =
-    error instanceof Error && typeof code !== "string"
+    error instanceof Refusal
       ? error.message
       : "Import failed" + (typeof code === "string" ? ": " + code : "");
   return { ok: false, reason };
