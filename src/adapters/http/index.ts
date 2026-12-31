@@ -467,6 +467,8 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         void response.body?.cancel().catch(() => undefined);
         return { status: 404, value: {} };
       }
+      const gateway =
+        path === "command" && [502, 503, 504].includes(response.status);
       let parsed: unknown;
       try {
         const text = await readBody(response, limit, signal);
@@ -487,6 +489,8 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
           if (!checked.ok) throw unavailable("the answer exceeds JSON limits");
           parsed = parseRestoreJson(text);
         } else parsed = JSON.parse(text);
+        if (gateway && typeof object(parsed)?.ok !== "boolean")
+          throw new SyntaxError("a gateway answered");
       } catch (error) {
         if (signal.aborted) throw error;
         if (
@@ -497,8 +501,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         if (error instanceof ForgeFailure) throw error;
         if (path === "capabilities" && error instanceof SyntaxError)
           return { status: response.status, value: {} };
-        if (path === "command" && [502, 503, 504].includes(response.status))
-          throw error;
+        if (gateway) throw error;
         throw unavailable("the answer is not JSON");
       }
       const value =

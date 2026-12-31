@@ -1721,7 +1721,14 @@ test("oversized ready orders warn on fresh and cached replies", async () => {
     r.close();
   }
 }, 30000);
-for (const mode of ["revoked", "replacement", "age", "gateway", "settings"]) {
+for (const mode of [
+  "revoked",
+  "replacement",
+  "age",
+  "gateway",
+  "gateway-json",
+  "settings",
+]) {
   test(
     "offline copy after " + mode,
     async () => {
@@ -1738,7 +1745,9 @@ for (const mode of ["revoked", "replacement", "age", "gateway", "settings"]) {
               : []),
           mode === "gateway"
             ? () => new Response("bad gateway", { status: 502 })
-            : away,
+            : mode === "gateway-json"
+              ? () => Response.json({ message: "Bad Gateway" }, { status: 502 })
+              : away,
         ],
       });
       try {
