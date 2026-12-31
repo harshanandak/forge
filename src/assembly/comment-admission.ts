@@ -298,7 +298,12 @@ export async function reserveComment(
         let status = "is still saved";
         try {
           if (!old) return box.discard(ref);
-          box.block(ref, "Home refused the command", attempting);
+          const code = error instanceof ForgeFailure ? error.error.code : "";
+          if (
+            code !== "RATE_LIMITED" &&
+            !(code.startsWith("AUTH_") && code !== "AUTH_FORBIDDEN")
+          )
+            box.block(ref, "Home refused the command", attempting);
         } catch {
           status = "could not be updated and may still be saved";
         }

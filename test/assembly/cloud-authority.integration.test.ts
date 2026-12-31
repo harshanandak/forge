@@ -228,6 +228,7 @@ const LINK_RECORD = {
 const LINK_RECORDS = { records: [LINK_RECORD] };
 /** The status the cloud's command route gives each refusal (cloud/src/project.ts STATUS). */
 const HTTP: Record<string, number> = {
+  RATE_LIMITED: 429,
   NOT_FOUND: 404,
   INPUT_CONFLICT: 409,
   INPUT_INVALID: 400,
@@ -8888,6 +8889,35 @@ for (const failure of [
                 },
               ],
             });
+        },
+      ),
+    10000,
+  );
+}
+
+for (const code of ["RATE_LIMITED", "AUTH_EXPIRED"]) {
+  test(
+    "saved comment remains sendable after " + code,
+    () =>
+      using(
+        {
+          steps: [
+            commentCapabilities,
+            () => refusing("INTERNAL"),
+            commentCapabilities,
+            () => refusing(code),
+            commentCapabilities,
+            () => answer(COMMENTED, "issue.comment"),
+          ],
+        },
+        async (r) => {
+          enableComments(r);
+          expect((await guardedComment(r)).ok).toBeFalse();
+          expect((await guardedComment(r)).ok).toBeFalse();
+          expect(await guardedComment(r)).toMatchObject({
+            ok: true,
+            warnings: [{ code: "WRITE_RECOVERED" }],
+          });
         },
       ),
     10000,
