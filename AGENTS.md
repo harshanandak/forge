@@ -23,6 +23,7 @@ Runbook: [docs/workflows/README.md](docs/workflows/README.md).
 | Need            | Run                                              |
 | --------------- | ------------------------------------------------ |
 | Record help     | `bun tools/workflows/help-fingerprints.ts`       |
+| Promote dev     | `bun tools/workflows/promote.ts check <sha>`     |
 | Pre-push gate   | `bun tools/workflows/pr-preflight.ts`            |
 | PR checks       | `bun tools/workflows/ci-drain.ts`                |
 | Review ready    | `bun tools/workflows/review-ready.ts`            |
@@ -30,7 +31,7 @@ Runbook: [docs/workflows/README.md](docs/workflows/README.md).
 | Cancel stale CI | `bun tools/workflows/ci-drain.ts --cancel-stale` |
 | Group failures  | `bun tools/workflows/ci-failures.ts <logs>`      |
 
-Script recurring friction or >2x speedups in `tools/workflows/` and list here in the same PR.
+Script repeat work or >2x speedups in `tools/workflows/`. List in the same PR.
 
 ## Standards
 
