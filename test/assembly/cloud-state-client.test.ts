@@ -2227,22 +2227,14 @@ function queue(tokenId: string, count: number): CommandOutbox {
       ref: `Q${i + 1}`,
     }),
   );
-  return {
+  return Object.assign({} as CommandOutbox, {
     list: () => rows,
     lock: () => Promise.resolve({ release() {} }),
-    block(ref, reason) {
+    block(ref: string, reason: string) {
       const i = rows.findIndex((r) => r.ref === ref);
       rows[i] = { ...rows[i]!, state: "blocked", reason };
     },
-    close: never,
-    enqueue: never,
-    get: never,
-    count: never,
-    attempt: never,
-    sent: never,
-    acknowledge: never,
-    discard: never,
-  };
+  });
 }
 
 test("ended sign-in respects cancellation and resumes in batches", async () => {
