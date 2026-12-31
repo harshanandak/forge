@@ -1055,7 +1055,9 @@ async function* interruptible(
     const abort = () => stopped.resolve(cancelled);
     signal.addEventListener("abort", abort, { once: true });
     try {
-      return await Promise.race([start(), stopped.promise]);
+      const started = start();
+      if (signal.aborted) abort();
+      return await Promise.race([started, stopped.promise]);
     } finally {
       signal.removeEventListener("abort", abort);
     }

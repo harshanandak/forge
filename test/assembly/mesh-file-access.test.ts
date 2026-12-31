@@ -693,3 +693,25 @@ supported(
   },
   15000,
 );
+supported(
+  "cancellation while closing the source ends the write and removes the partial file",
+  async () => {
+    const { root, peer, path, dir } = setup();
+    const request = new AbortController();
+    const source: AsyncIterable<Uint8Array> = {
+      [Symbol.asyncIterator]: () => ({
+        next: () => Promise.resolve({ done: false, value: data }),
+        get return() {
+          request.abort();
+          return () => new Promise<never>(() => {});
+        },
+      }),
+    };
+    const files = meshFiles(root, true)(peer, request.signal);
+    await expect(files.create(path, source, 1, hash)).rejects.toMatchObject({
+      message: "File access refused.",
+    });
+    expect(readdirSync(dir)).toEqual([]);
+  },
+  5000,
+);
