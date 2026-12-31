@@ -323,7 +323,7 @@ async function resetFault(db, holder, write, fault) {
   const prototype = process.versions.bun
     ? (await import("bun:sqlite")).Database.prototype
     : (await import("node:sqlite")).DatabaseSync.prototype;
-  const { exec, close } = prototype;
+  const { exec } = prototype;
   const reset = new Error("reset");
   const closing = new Error("close");
   const fatal = fault === "statement" || fault === "close";
@@ -338,14 +338,17 @@ async function resetFault(db, holder, write, fault) {
     if (!failed && sql === "PRAGMA busy_timeout=37") {
       failed = true;
       connection = this;
+      if (fault === "close") {
+        const close = connection.close.bind(connection);
+        connection.close = () => {
+          close();
+          throw closing;
+        };
+      }
       throw reset;
     }
     if (fatal && sql === "ROLLBACK") throw new Error("rollback");
     return exec.call(this, sql);
-  };
-  prototype.close = function () {
-    close.call(this);
-    if (fault === "close") throw closing;
   };
   try {
     assert.throws(
@@ -376,7 +379,6 @@ async function resetFault(db, holder, write, fault) {
     }
   } finally {
     prototype.exec = exec;
-    prototype.close = close;
     if (!fatal) statement.all();
   }
 }
