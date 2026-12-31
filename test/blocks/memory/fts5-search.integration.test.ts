@@ -436,34 +436,61 @@ test("indexed cursors distinguish boss from bos", async () => {
 test("two indexed sources page past a full window and rank rare older matches first", async () => {
   const h = await harness();
   for (const level of ["device", "project"]) {
-    for (let start = 0; start < 501; start += 25) {
-      const notes = Array.from(
-        { length: Math.min(25, 501 - start) },
-        (_, i) => ({
-          id:
-            (level === "device" ? level : "project/aaaaaaaaaaaaaaaa") +
-            "/note-" +
-            (start + i + 1),
-          tags: ["fact"],
-          links: [],
-          text: {
-            kind: "untrusted",
-            source: "seed",
-            text:
-              start + i === 0
-                ? "rareword commonword"
-                : "commonword item" + (start + i),
+    const source = level === "device" ? level : "project/aaaaaaaaaaaaaaaa";
+    done(
+      await h.call("memory.restore", {
+        approval: ownerApproval,
+        format: "forge.memory.export/2",
+        level,
+        notes: [
+          {
+            id: source + "/note-1",
+            tags: ["fact"],
+            links: [],
+            text: {
+              kind: "untrusted",
+              source: "seed",
+              text: "rareword commonword",
+            },
           },
-        }),
+        ],
+      }),
+    );
+    const state = new LocalState(
+      level === "device"
+        ? join(h.deviceRoot, "records.sqlite")
+        : join(h.root, ".forge", "state.sqlite"),
+    );
+    try {
+      const owner = (await state.open(true))!;
+      const seed = owner.get("forge/memory", "note/000000001")!;
+      const note = seed.value as { restored: { sourceId: string } };
+      const counter = owner.get("forge/memory", "meta/note-counter")!;
+      owner.putMany(
+        "forge/memory",
+        [
+          ...Array.from({ length: 500 }, (_, i) => ({
+            key: "note/" + String(i + 2).padStart(9, "0"),
+            value: {
+              ...note,
+              text: "commonword item" + (i + 1),
+              restored: {
+                ...note.restored,
+                sourceId: source + "/note-" + (i + 2),
+              },
+            },
+            expectRevision: 0,
+          })),
+          {
+            key: counter.key,
+            value: { last: 501 },
+            expectRevision: counter.revision,
+          },
+        ],
+        seed.updatedBy,
       );
-      done(
-        await h.call("memory.restore", {
-          approval: ownerApproval,
-          format: "forge.memory.export/2",
-          level,
-          notes,
-        }),
-      );
+    } finally {
+      await state.close();
     }
   }
   const ids = new Set<string>();
