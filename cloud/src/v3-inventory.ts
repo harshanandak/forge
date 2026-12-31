@@ -55,7 +55,7 @@ export function inventoryPageV3(
   prefix: string,
   query: URLSearchParams,
 ) {
-  if (!hosted.workRecords) throw unavailable();
+  hosted.records("work");
   const raw = query.get("limit") ?? "200";
   const limit = Number(raw);
   if (
