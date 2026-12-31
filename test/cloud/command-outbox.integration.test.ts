@@ -1,6 +1,8 @@
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import {
   commandsPending,
+  pendingMarker,
+  restore,
   reserveWake,
 } from "../../src/assembly/command-wake.ts";
 import { admitComment } from "../../src/assembly/comment-admission.ts";
@@ -11,9 +13,11 @@ import {
   expect,
   test,
   setDefaultTimeout,
+  spyOn,
 } from "bun:test";
 import {
   mkdtempSync,
+  existsSync,
   rmSync,
   readFileSync,
   mkdirSync,
@@ -397,3 +401,26 @@ test("pending commands throttle helpers across calls per Home except immediately
   expect(reserveWake(root, dest, now + 10100, false)).toBe(false);
   expect(reserveWake(root, dest, now + 10300, false)).toBe(true);
 });
+
+test("marker recovery skips absent stores and scans all destinations just once", async () => {
+  const absent = join(root, "absent");
+  await restore(absent);
+  expect(existsSync(absent)).toBe(false);
+  const other = { ...command, project: "other", requestId: "second" };
+  box.enqueue(command, valid);
+  box.attempt(box.enqueue(other, valid), 1, 2);
+  for (const key of [dest, other]) pendingMarker(root, key).clear();
+  await restore(root);
+  for (const key of [dest, other])
+    expect(commandsPending(root, key)).toBe(true);
+  pendingMarker(root, dest).clear();
+  const store = await import("../../src/adapters/store-sqlite/index.ts");
+  const open = spyOn(store, "openDeviceRecordStore");
+  try {
+    await restore(root);
+    expect(open).not.toHaveBeenCalled();
+  } finally {
+    open.mockRestore();
+  }
+  expect(commandsPending(root, dest)).toBe(false);
+}, 30000);

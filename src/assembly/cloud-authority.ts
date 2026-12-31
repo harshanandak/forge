@@ -1,4 +1,4 @@
-import { commandsPending, reserveWake } from "./command-wake.ts";
+import { restore, commandsPending, reserveWake } from "./command-wake.ts";
 import {
   validateListItemsOutput,
   validateTrackerItem,
@@ -622,6 +622,7 @@ export async function selectCloud(
       );
     };
     wakeSaved = () => startRefresher(true, true) ?? Promise.resolve(false);
+    await restore(deps.deviceRoot).catch(() => undefined);
     const waking = commandsPending(deps.deviceRoot, { origin, project });
     if (waking) void startRefresher(true);
     if (cacheable && session !== undefined) {

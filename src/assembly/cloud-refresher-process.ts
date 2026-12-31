@@ -1,4 +1,4 @@
-import { commandsPending } from "./command-wake.ts";
+import { restore, commandsPending, sendable } from "./command-wake.ts";
 import {
   privateLocation,
   privateRoot,
@@ -264,6 +264,8 @@ export async function runCloudReplyRefresherProcess(
     commandsPending(deviceRoot, key);
   let acquired: { release(): void };
   try {
+    if (env[CLOUD_REPLY_REFRESH_DISABLE_ENV] !== "1")
+      await restore(deviceRoot).catch(() => undefined);
     const first = initialKeys.find(pending);
     if (first) {
       const cache = await openReplyCache(
@@ -609,14 +611,7 @@ export async function runCloudReplyRefresherProcess(
       if (!(await commands.inspectCommands(deviceRoot)).length) return;
       const box = await commands.openCommandOutbox(deviceRoot);
       try {
-        if (
-          !box
-            .list(key)
-            .some(
-              (row) => row.state === "waiting" || row.state === "attempting",
-            )
-        )
-          return;
+        if (!box.list(key).some(sendable)) return;
         const state = await sendEdits(
           {
             root: process.cwd(),

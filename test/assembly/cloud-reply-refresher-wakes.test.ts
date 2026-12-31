@@ -542,6 +542,11 @@ for (const mode of [
                 },
                 () => true,
               );
+              if (mode === "recover") {
+                const { pendingMarker } =
+                  await import("../../src/assembly/command-wake.ts");
+                pendingMarker(deviceRoot, KEY).clear();
+              }
               if (mode === "blocked") box.block(ref, "restored");
             }
           } finally {
