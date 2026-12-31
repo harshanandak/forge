@@ -164,7 +164,10 @@ function publishedSettings(deviceRoot: string): MeshNodeConfig | undefined {
     const held = inspect(path, requireEntry(path));
     if (held) return readSnapshot(deviceRoot, path, held, true);
   } catch (error) {
-    if (error instanceof SettingsReplaced) throw error;
+    if (error instanceof SettingsReplaced) {
+      pause(5);
+      throw error;
+    }
   }
   return invalidMeshConfig();
 }
