@@ -64,6 +64,8 @@ try {
   });
   assert.equal(timeout(), 37);
   if (process.argv.includes("faults")) await faults(db, holder, write);
+  else if (process.argv[2])
+    await resetFault(db, holder, write, process.argv[2]);
 } finally {
   for (const handle of handles.reverse()) await handle.close();
   rmSync(directory, { recursive: true, force: true });
@@ -315,4 +317,66 @@ async function faults(db, holder, write) {
     assert.throws(insert, /Store is closed/);
   });
   if (cases.length) throw new AggregateError(cases, "writer faults");
+}
+
+async function resetFault(db, holder, write, fault) {
+  const prototype = process.versions.bun
+    ? (await import("bun:sqlite")).Database.prototype
+    : (await import("node:sqlite")).DatabaseSync.prototype;
+  const { exec, close } = prototype;
+  const reset = new Error("reset");
+  const closing = new Error("close");
+  const fatal = fault === "statement" || fault === "close";
+  if (fault === "readSnapshot")
+    db.exec(
+      "CREATE TABLE state_store_generation AS SELECT 1 AS id, lower(hex(randomblob(16))) AS identity, 1 AS generation",
+    );
+  const statement = db.prepare("SELECT 1");
+  let failed = false;
+  let connection;
+  prototype.exec = function (sql) {
+    if (!failed && sql === "PRAGMA busy_timeout=37") {
+      failed = true;
+      connection = this;
+      throw reset;
+    }
+    if (fatal && sql === "ROLLBACK") throw new Error("rollback");
+    return exec.call(this, sql);
+  };
+  prototype.close = function () {
+    close.call(this);
+    if (fault === "close") throw closing;
+  };
+  try {
+    assert.throws(
+      fatal ? write : () => db.withoutBusyWait(() => {}),
+      (error) => error === reset,
+    );
+    if (fatal) {
+      if (fault === "close") assert.equal(reset.cause.cause, closing);
+      holder.withoutBusyWait(() =>
+        holder.exec("INSERT INTO entries VALUES (4)"),
+      );
+      assert.throws(() => statement.all(), /Store is closed/);
+    } else {
+      const wait = () => {
+        const query = connection.prepare("PRAGMA busy_timeout");
+        try {
+          return Number(query.get().timeout);
+        } finally {
+          query.finalize?.();
+        }
+      };
+      if (fault === "exportImage") db.exportImage();
+      else
+        db[fault](() =>
+          assert.equal(wait(), fault === "readSnapshot" ? 37 : 0),
+        );
+      assert.equal(wait(), 37);
+    }
+  } finally {
+    prototype.exec = exec;
+    prototype.close = close;
+    if (!fatal) statement.all();
+  }
 }

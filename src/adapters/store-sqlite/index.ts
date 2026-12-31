@@ -169,12 +169,16 @@ function waitSignal(path: string): string {
 const pendingTimeout = new WeakMap<Binding, number>();
 const unreleased = new WeakSet<Binding>();
 
-function busyTimeout(raw: Binding): number {
+function retryTimeout(raw: Binding): void {
   const pending = pendingTimeout.get(raw);
   if (pending !== undefined) {
     raw.exec(`PRAGMA busy_timeout=${pending}`);
     pendingTimeout.delete(raw);
   }
+}
+
+function busyTimeout(raw: Binding): number {
+  retryTimeout(raw);
   const timeout = Number(readOne(raw, "PRAGMA busy_timeout")?.timeout);
   if (!Number.isSafeInteger(timeout) || timeout < 0)
     throw new Error("Could not read the SQLite busy timeout");
@@ -1501,6 +1505,7 @@ export function createSqliteStore(
         };
         let closed = false;
         let active = false;
+        const statements = new Set<() => void>();
         let snapshotActive = false;
         const assertOpen = (): void => {
           if (closed) throw new Error("Store is closed");
@@ -1577,12 +1582,24 @@ export function createSqliteStore(
               },
               () => beginWrite(db, signal),
             );
-          } finally {
-            active = false;
+          } catch (error) {
             if (unreleased.has(db)) {
               closed = true;
-              db.close();
+              for (const cleanup of [...statements, () => db.close()]) {
+                try {
+                  cleanup();
+                } catch (cause) {
+                  if (error instanceof Error && error.cause instanceof Error)
+                    Reflect.defineProperty(error.cause, "cause", {
+                      value: cause,
+                      configurable: true,
+                    });
+                }
+              }
             }
+            throw error;
+          } finally {
+            active = false;
           }
         };
         const execute = <T>(body: () => T): T =>
@@ -1658,6 +1675,7 @@ export function createSqliteStore(
             const destination = join(directory, "snapshot.db");
             try {
               // SQLite creates a consistent complete image, including WAL contents, without INSERT replay.
+              retryTimeout(db);
               db.exec(`VACUUM INTO '${destination.replaceAll("'", "''")}'`);
               adoptPrivateFile(destination, hooks.fs);
               const captured = connect(destination, true);
@@ -1897,6 +1915,7 @@ export function createSqliteStore(
               let queryOnly = false;
               let began = false;
               try {
+                retryTimeout(db);
                 db.exec("PRAGMA query_only=ON");
                 queryOnly = true;
                 db.exec("BEGIN");
@@ -1978,16 +1997,22 @@ export function createSqliteStore(
           prepare(sql, params = []) {
             const statement = prepare(sql);
             const columnCount = statementColumnCount(statement);
-            let finished = false;
             const finish = (): void => {
-              if (finished) return;
-              finished = true;
-              statement.finalize?.();
+              if (statements.delete(finish)) statement.finalize?.();
+            };
+            statements.add(finish);
+            const guarded = <T>(body: () => T): T => {
+              try {
+                return execute(body);
+              } catch (error) {
+                finish();
+                throw error;
+              }
             };
             return {
               columnCount,
               all: () =>
-                execute(() => {
+                guarded(() => {
                   try {
                     return statement.all(...params) as SqlRow[];
                   } finally {
@@ -1995,7 +2020,7 @@ export function createSqliteStore(
                   }
                 }),
               run: () =>
-                execute(() => {
+                guarded(() => {
                   try {
                     const result = statement.run(...params);
                     return {
@@ -2018,7 +2043,8 @@ export function createSqliteStore(
             try {
               return withoutAuthorityBusyWait(body);
             } finally {
-              db.exec(`PRAGMA busy_timeout=${timeout}`);
+              pendingTimeout.set(db, timeout);
+              retryTimeout(db);
             }
           },
         };
