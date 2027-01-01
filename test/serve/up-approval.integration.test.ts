@@ -1,9 +1,14 @@
 import { test, expect, setDefaultTimeout, afterEach } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
+import { writePrivateTextAtomic } from "../../src/adapters/fs/durable-io.ts";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { serveUp } from "../../src/assembly/serve/commands.ts";
+import { acquireServeUpLock } from "../../src/assembly/serve/backup.ts";
+import initInput from "../../src/blocks/serve/schemas/init-input.json" with { type: "json" };
+import { foreground, serveUp } from "../../src/assembly/serve/commands.ts";
 import { service } from "./approval-service.ts";
 import type { McpCandidate } from "../../src/contract/mcp.ts";
 import type { OperationDeclaration } from "../../src/generated/types.ts";
@@ -35,13 +40,46 @@ async function fixture(mode = "ok") {
   roots.push(root);
   const dataDir = join(root, "home"),
     deviceRoot = join(root, "device");
+  const record =
+    mode === "damaged"
+      ? "{"
+      : mode === "pid-one"
+        ? JSON.stringify({ pid: 1, started: "ended", id: "old" })
+        : undefined;
+  if (record) {
+    const op = "serve.init";
+    const init = await foreground.get(op)!(
+      {
+        schemaVersion: "forge.invocation/1",
+        requestId: "init",
+        op,
+        input: { dataDir },
+        caller: "human",
+        context: {},
+      },
+      {
+        ...target,
+        op,
+        declaration: manifest.operations[op] as unknown as OperationDeclaration,
+        inputSchema: initInput,
+      },
+      { root, stateRoot: root, manifestRoot: root, deviceRoot },
+    );
+    const { adminToken } = init.result as { adminToken: string };
+    if (process.platform === "win32")
+      privateFileGuard(windowsPrivateFiles(), { requireOwner: true }).directory(
+        dataDir,
+      );
+    writePrivateTextAtomic(join(dataDir, "admin.token"), adminToken);
+    writePrivateTextAtomic(join(dataDir, "serve.log"), record);
+  }
   const origin = "https://example.org",
     project = "sample",
     port = await freePort();
   const lines: string[] = [];
   const controller = new AbortController();
   const { fetch, requests } = await service(mode, controller, () =>
-    expect(existsSync(dataDir)).toBe(false),
+    expect(existsSync(dataDir)).toBe(record !== undefined),
   );
   const run = (extra: Record<string, unknown> = {}, send = fetch) =>
     serveUp({
@@ -69,7 +107,7 @@ async function fixture(mode = "ok") {
       { root, stateRoot: root, manifestRoot: root, deviceRoot },
       controller.signal,
     );
-  return { run, dataDir, lines, controller, port, requests };
+  return { run, dataDir, lines, controller, port, requests, record };
 }
 test("invalid approval flags and an unapproved agent never contact the service or initialize", async () => {
   const f = await fixture();
@@ -120,7 +158,17 @@ test("a person who requests approval still needs it", async () => {
   await expect(withoutAgentEnv(() => f.run())).rejects.toThrow("denied");
   expect(existsSync(f.dataDir)).toBe(false);
 });
-for (const mode of ["local", "approved"])
+test("a damaged record cannot bypass a running Home's folder lock", async () => {
+  const f = await fixture("damaged");
+  const lock = await acquireServeUpLock(f.dataDir);
+  try {
+    await expect(f.run()).rejects.toThrow("already starting or running");
+    expect(readFileSync(join(f.dataDir, "serve.log"), "utf8")).toBe("{");
+  } finally {
+    lock.release();
+  }
+});
+for (const mode of ["local", "approved", "pid-one", "damaged"])
   test(mode + " start reaches the listening Home", async () => {
     const f = await fixture(mode);
     const running = mode === "local" ? withoutAgentEnv(() => f.run()) : f.run();
@@ -132,7 +180,9 @@ for (const mode of ["local", "approved"])
         (async () => {
           for (let i = 0; i < 100; i++) {
             await Bun.sleep(100);
-            if (!existsSync(join(f.dataDir, "serve.log"))) continue;
+            const log = join(f.dataDir, "serve.log");
+            if (!existsSync(log) || readFileSync(log, "utf8") === f.record)
+              continue;
             const response = await fetch(
               "http://127.0.0.1:" + f.port + "/healthz",
             ).catch(() => undefined);

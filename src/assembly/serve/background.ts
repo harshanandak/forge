@@ -121,7 +121,7 @@ export async function serveUntilStopped(
   }
 }
 
-function runningRecord(dir: string) {
+function runningRecord(dir: string, foreground = false) {
   let raw: string;
   try {
     raw = readHome(dir, log);
@@ -146,16 +146,27 @@ function runningRecord(dir: string) {
   if (
     !info ||
     !Number.isSafeInteger(info.pid) ||
-    info.pid < 2 ||
+    info.pid < 1 ||
     typeof info.started !== "string" ||
     typeof info.id !== "string"
-  )
+  ) {
+    if (foreground) return;
     refuse("UNAVAILABLE", "Invalid serve.log. Check the Home record.");
+  }
   return info;
 }
 
-function current(dir: string, stop = false, noun = "serve") {
-  const info = runningRecord(dir);
+export function homeRunning(dir: string, foreground: boolean): boolean {
+  return current(dir, false, "serve", foreground) !== undefined;
+}
+
+function current(
+  dir: string,
+  stop = false,
+  noun = "serve",
+  foreground = false,
+) {
+  const info = runningRecord(dir, foreground);
   if (!info) return;
   const actual = processStartTime(info.pid);
   if (actual === info.started) return info;

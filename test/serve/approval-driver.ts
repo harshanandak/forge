@@ -94,12 +94,19 @@ if (mode === "foreground-health-close" || mode === "foreground-health-failed") {
 if (mode.startsWith("foreground-health")) {
   const send = http.defaultCloudFetch;
   spyOn(http, "defaultCloudFetch").mockImplementation(async (url, init) => {
+    if (mode === "foreground-health-project" && url.endsWith("/members"))
+      throw Error("unexpected project probe");
     const response = await send(url, init);
     if (url.endsWith("/healthz") && response.ok) {
       if (mode === "foreground-health-failed") throw Error("probe failed");
       if (mode === "foreground-health-close") controller.abort();
-      else if (mode === "foreground-health-term") process.emit("SIGTERM");
-      else if (!process.emit("SIGINT") || process.emit("SIGINT"))
+      else if (mode === "foreground-health-term") {
+        if (!process.emit("SIGTERM") || process.emit("SIGINT"))
+          throw Error("SIGINT handler survived SIGTERM");
+      } else if (mode === "foreground-health-mixed") {
+        if (!process.emit("SIGINT") || process.emit("SIGTERM"))
+          throw Error("SIGTERM handler survived SIGINT");
+      } else if (!process.emit("SIGINT") || process.emit("SIGINT"))
         throw Error("only the first signal may be handled");
     }
     return response;
@@ -188,6 +195,13 @@ if (
   const create = servers.createServeServer;
   spyOn(servers, "createServeServer").mockImplementation((...args) => {
     const server = create(...args);
+    if (mode === "foreground-binding-close-plain") {
+      const close = server.close.bind(server);
+      spyOn(server, "close").mockImplementation(async () => {
+        await close();
+        throw Error(root);
+      });
+    }
     if (mode.includes("binding")) cancel();
     spyOn(server, "listen").mockImplementation(() => {
       writeFileSync(join(root, "listened"), "");

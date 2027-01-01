@@ -18,6 +18,9 @@ for (const mode of [
   "foreground-opening-plain",
   "foreground-binding-plain",
   "foreground-health-term",
+  "foreground-health-mixed",
+  "foreground-health-project",
+  "foreground-binding-close-plain",
   "foreground-health-close",
   "foreground-health-failed",
   "foreground-ready",
@@ -118,6 +121,12 @@ for (const mode of [
           expect(lines).toContain(
             "Warning: Could not close the Serve registry.",
           );
+          expect(lines).toContain(
+            "Warning: Could not close the server cleanly.",
+          );
+          expect(lines).not.toContain(root);
+        }
+        if (mode === "foreground-binding-close-plain") {
           expect(lines).toContain(
             "Warning: Could not close the server cleanly.",
           );

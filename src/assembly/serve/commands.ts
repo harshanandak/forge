@@ -12,6 +12,7 @@ import {
   background,
   child,
   control,
+  homeRunning,
   serveUntilStopped,
   startupFailure,
 } from "./background.ts";
@@ -1103,32 +1104,21 @@ function listener(): { start: Start } {
         await stores.closeAll().catch(() => undefined);
         throw error;
       }
-      let address: Awaited<ReturnType<typeof server.listen>>;
+      let address: Awaited<ReturnType<typeof server.listen>> | undefined;
+      let failure: unknown;
+      let failed = false;
       try {
         await check?.();
         signal?.throwIfAborted();
         address = await server.listen(port, bind);
-      } catch (error) {
-        try {
-          await server.close();
-        } catch {
-          await host.close().catch(() => undefined);
-          throw error;
-        }
-        await host.close().catch(() => undefined);
-        throw error;
-      }
-      let failure: unknown;
-      let failed = false;
-      try {
         const ready = await verify?.(address);
-        const { host, port } = address;
+        const { host, port: boundPort } = address;
         await serveUntilStopped(
           meta.dataDir,
           "http://" +
             (host.includes(":") ? "[" + host + "]" : host) +
             ":" +
-            port,
+            boundPort,
           meta.registry.projects().map((p) => p.projectId),
           ready,
           (s) => waitForServeStop(s, child ? undefined : ready),
@@ -1142,29 +1132,26 @@ function listener(): { start: Start } {
         failed &&
         ((!child && verify !== undefined) ||
           (signal?.aborted && failure === signal.reason));
-      try {
-        await server.close();
-      } catch (error) {
-        if (warnOnClose)
-          process.stderr.write(
-            "Warning: Could not close the server cleanly.\n",
-          );
-        if (!failed) {
-          failed = true;
-          failure = error;
+      const close = async (
+        name: "server" | "host",
+        shutdown: () => Promise<void>,
+      ) => {
+        try {
+          await shutdown();
+        } catch (error) {
+          if (warnOnClose)
+            process.stderr.write(
+              `Warning: Could not close the ${name} cleanly.\n`,
+            );
+          if (!failed) {
+            failed = true;
+            failure = error;
+          }
         }
-      }
-      try {
-        await host.close();
-      } catch (error) {
-        if (warnOnClose)
-          process.stderr.write("Warning: Could not close the host cleanly.\n");
-        if (!failed) {
-          failed = true;
-          failure = error;
-        }
-      }
-      if (failed) throw failure;
+      };
+      await close("server", () => server.close());
+      await close("host", () => host.close());
+      if (failed || !address) throw failure;
       return { host: address.host, port: address.port };
     },
   };
@@ -1235,15 +1222,21 @@ export function serveUp(deps: ApprovalDeps = {}): ForegroundHandler {
     )
       return up(start, deps, ...call);
     const stop = new AbortController();
-    const cancel = () => stop.abort();
+    const detach = () => {
+      process.off("SIGINT", cancel);
+      process.off("SIGTERM", cancel);
+    };
+    const cancel = () => {
+      detach();
+      stop.abort();
+    };
     call[3] = call[3] ? AbortSignal.any([call[3], stop.signal]) : stop.signal;
     process.once("SIGINT", cancel);
     process.once("SIGTERM", cancel);
     try {
       return await up(start, deps, ...call);
     } finally {
-      process.off("SIGINT", cancel);
-      process.off("SIGTERM", cancel);
+      detach();
     }
   };
 }
@@ -1291,8 +1284,7 @@ async function up(
     };
 
     if (!child) {
-      const status = await control(serveDataDir(args), false);
-      if ("running" in status && status.running)
+      if (homeRunning(serveDataDir(args), args.background !== true))
         refuse(
           "UNAVAILABLE",
           `Home is already running. Run forge ${words[0]} stop first.`,
@@ -1502,6 +1494,7 @@ async function up(
           return body.value;
         };
         await probe("/healthz");
+        if (!child) signal?.throwIfAborted();
         step = "verify project";
         reason = "Authenticated project check failed.";
         const result = await probe("/p/" + project + "/members", token);
