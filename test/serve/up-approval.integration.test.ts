@@ -132,7 +132,7 @@ for (const mode of ["local", "approved"])
         (async () => {
           for (let i = 0; i < 100; i++) {
             await Bun.sleep(100);
-            if (!existsSync(f.dataDir)) continue;
+            if (!existsSync(join(f.dataDir, "serve.log"))) continue;
             const response = await fetch(
               "http://127.0.0.1:" + f.port + "/healthz",
             ).catch(() => undefined);
