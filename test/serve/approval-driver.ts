@@ -1,3 +1,6 @@
+import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
+import * as sqlite from "../../src/adapters/store-sqlite/index.ts";
+import * as http from "../../src/adapters/http/index.ts";
 import { spyOn } from "bun:test";
 import * as io from "../../src/adapters/fs/durable-io.ts";
 import * as backup from "../../src/assembly/serve/backup.ts";
@@ -30,10 +33,26 @@ const root = process.env.HOME!;
 const input = JSON.parse(process.argv.at(-1)!) as Record<string, unknown>;
 const controller = new AbortController();
 const mode = process.env.TEST_MODE!;
+if (mode.startsWith("foreground-") && mode.endsWith("-plain")) {
+  for (const key of [...AGENT_MARKERS, "FORGE_HARNESS"])
+    delete process.env[key];
+}
 const launch = process.env.FORGE_SERVE_LAUNCH;
-if (!launch && mode.startsWith("record-")) {
+const exits = mode === "confirmed-exit" || mode === "record-missing-gone";
+if (!launch && (exits || mode.startsWith("record-"))) {
   const read = io.readPrivateText;
   let tries = 0;
+  let record = "";
+  const waitForExit = () => {
+    const { pid, started } = JSON.parse(record) as {
+      pid: number;
+      started: string;
+    };
+    for (let n = 0; !processes.processIsGone(pid, started); n++) {
+      if (n === 200) process.exit(3);
+      Bun.sleepSync(25);
+    }
+  };
   spyOn(io, "readPrivateText").mockImplementation((...args) => {
     if (
       args[1] === join(root, "home", "serve.log") &&
@@ -44,16 +63,61 @@ if (!launch && mode.startsWith("record-")) {
       ) as { folder: string };
       if (existsSync(join(tmpdir(), folder, "confirmed"))) {
         writeFileSync(join(root, "injected"), String(++tries));
+        if (exits) waitForExit();
         if (mode.startsWith("record-missing"))
           throw Object.assign(Error(), { code: "ENOENT" });
         if (mode === "record-invalid") return "{";
-        if (tries === 1) throw Object.assign(Error(), { code: "EIO" });
-      }
+        if (mode === "record-once" && tries === 1)
+          throw Object.assign(Error(), { code: "EIO" });
+      } else record = read(...args) ?? "";
     }
     return read(...args);
   });
 }
-if (mode === "foreground-close" || mode === "foreground-bind-error") {
+const listeners = () =>
+  ["SIGINT", "SIGTERM"].map((name) => process.listenerCount(name)).join();
+const before = listeners();
+if (mode === "foreground-health-close" || mode === "foreground-health-failed") {
+  const connect = await sqlite.loadBinding();
+  spyOn(sqlite, "loadBinding").mockResolvedValue((path, readOnly) => {
+    const db = connect(path, readOnly);
+    if (path.endsWith("serve-meta.sqlite")) {
+      const close = db.close.bind(db);
+      spyOn(db, "close").mockImplementation(() => {
+        close();
+        throw Error(root);
+      });
+    }
+    return db;
+  });
+}
+if (mode.startsWith("foreground-health")) {
+  const send = http.defaultCloudFetch;
+  spyOn(http, "defaultCloudFetch").mockImplementation(async (url, init) => {
+    const response = await send(url, init);
+    if (url.endsWith("/healthz") && response.ok) {
+      if (mode === "foreground-health-failed") throw Error("probe failed");
+      if (mode === "foreground-health-close") controller.abort();
+      else if (mode === "foreground-health-term") process.emit("SIGTERM");
+      else if (!process.emit("SIGINT") || process.emit("SIGINT"))
+        throw Error("only the first signal may be handled");
+    }
+    return response;
+  });
+  const write = io.writePrivateTextAtomic;
+  spyOn(io, "writePrivateTextAtomic").mockImplementation((...args) => {
+    if (args[0] === join(root, "home", "serve.log"))
+      writeFileSync(join(root, "published"), "");
+    return write(...args);
+  });
+}
+if (
+  mode === "foreground-health-failed" ||
+  mode === "foreground-ready" ||
+  mode === "foreground-health-close" ||
+  mode === "foreground-close" ||
+  mode === "foreground-bind-error"
+) {
   const create = servers.createServeServer;
   spyOn(servers, "createServeServer").mockImplementation((...args) => {
     const server = create(...args);
@@ -63,15 +127,18 @@ if (mode === "foreground-close" || mode === "foreground-bind-error") {
         throw Object.assign(Error(), { code: "EADDRINUSE" });
       });
     else {
-      const close = server.close.bind(server);
-      spyOn(server, "close").mockImplementation(async () => {
-        await close();
-        throw Error("close failed");
-      });
+      if (mode !== "foreground-ready") {
+        const close = server.close.bind(server);
+        spyOn(server, "close").mockImplementation(async () => {
+          await close();
+          throw Error("close failed");
+        });
+      }
       const timer = setInterval(() => {
         if (!existsSync(join(root, "home", "serve.log"))) return;
         clearInterval(timer);
-        controller.abort();
+        if (mode === "foreground-ready") process.emit("SIGINT");
+        else controller.abort();
       }, 10);
       timer.unref();
     }
@@ -101,7 +168,7 @@ if (!launch && mode.startsWith("lookup-")) {
 }
 if (
   (launch || mode.startsWith("foreground-")) &&
-  (mode.endsWith("opening") || mode.endsWith("binding"))
+  (mode.includes("opening") || mode.includes("binding"))
 ) {
   const cancel = () => {
     if (!launch) controller.abort();
@@ -115,13 +182,13 @@ if (
   const lock = backup.acquireServeUpLock;
   spyOn(backup, "acquireServeUpLock").mockImplementation(async (...args) => {
     const result = await lock(...args);
-    if (mode.endsWith("opening")) cancel();
+    if (mode.includes("opening")) cancel();
     return result;
   });
   const create = servers.createServeServer;
   spyOn(servers, "createServeServer").mockImplementation((...args) => {
     const server = create(...args);
-    if (mode.endsWith("binding")) cancel();
+    if (mode.includes("binding")) cancel();
     spyOn(server, "listen").mockImplementation(() => {
       writeFileSync(join(root, "listened"), "");
       throw Error("unexpected bind");
@@ -129,7 +196,7 @@ if (
     return server;
   });
 }
-if (launch && (mode === "confirmed-exit" || mode === "record-missing-gone")) {
+if (launch && exits) {
   const replace = io.replaceDurable;
   spyOn(io, "replaceDurable").mockImplementation((from, to) => {
     replace(from, to);
@@ -283,3 +350,5 @@ try {
     ),
   );
 }
+if (mode.startsWith("foreground-") && before !== listeners())
+  throw Error("signal listener leaked");

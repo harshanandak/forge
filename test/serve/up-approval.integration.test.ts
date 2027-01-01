@@ -1,5 +1,6 @@
 import { test, expect, setDefaultTimeout, afterEach } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serveUp } from "../../src/assembly/serve/commands.ts";
@@ -81,6 +82,31 @@ test("invalid approval flags and an unapproved agent never contact the service o
   expect(f.requests()).toBe(0);
   expect(existsSync(f.dataDir)).toBe(false);
 });
+test("a busy port fails before approval", async () => {
+  const f = await fixture();
+  const busy = createServer();
+  await new Promise<void>((resolve, reject) => {
+    busy.once("error", reject);
+    busy.listen(f.port, "127.0.0.1", resolve);
+  });
+  try {
+    await expect(f.run()).rejects.toThrow(
+      "Port already in use. Stop the other listener.",
+    );
+    expect(f.requests()).toBe(0);
+    expect(existsSync(f.dataDir)).toBe(false);
+  } finally {
+    busy.close();
+  }
+});
+test("a nonlocal address fails before approval", async () => {
+  const f = await fixture();
+  await expect(f.run({ host: "192.0.2.1" })).rejects.toThrow(
+    "Check the host and port.",
+  );
+  expect(f.requests()).toBe(0);
+  expect(existsSync(f.dataDir)).toBe(false);
+});
 for (const mode of ["cancel", "offline", "denied", "expired", "wrong"]) {
   test("no Home or pin after " + mode, async () => {
     const f = await fixture(mode);
@@ -106,7 +132,7 @@ for (const mode of ["local", "approved"])
         (async () => {
           for (let i = 0; i < 100; i++) {
             await Bun.sleep(100);
-            if (!existsSync(f.dataDir)) continue;
+            if (!existsSync(join(f.dataDir, "serve.log"))) continue;
             const response = await fetch(
               "http://127.0.0.1:" + f.port + "/healthz",
             ).catch(() => undefined);
@@ -116,10 +142,16 @@ for (const mode of ["local", "approved"])
         })(),
       ]);
       if (mode === "local") expect(f.requests()).toBe(0);
-      else
+      else {
+        for (const background of [true, false])
+          await expect(f.run({ background })).rejects.toThrow(
+            "Home is already running. Run forge serve stop first.",
+          );
+        expect(f.requests()).toBe(2);
         expect(f.lines.join("\n")).toMatch(
           /First approval:.*example.org\.[\s\S]*\/device\?code=[\s\S]*[a-f0-9]{64}/,
         );
+      }
     } finally {
       f.controller.abort();
       await running;

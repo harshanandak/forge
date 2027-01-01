@@ -28,7 +28,7 @@ import {
   requirePrivateEntry,
 } from "../../adapters/store-sqlite/private-files.ts";
 import { quoteArgument } from "../../adapters/node-runtime/catalog.ts";
-import { isIP } from "node:net";
+import { createServer, isIP } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import { defaultCloudFetch } from "../../adapters/http/index.ts";
 import { isPrivateOriginHost } from "../../adapters/http/origin.ts";
@@ -897,19 +897,19 @@ const handler =
         failed = true;
         failure = error;
       }
-      if (failed) {
-        await closeAsWarning(
-          () => meta.close(),
-          [],
-          "Could not close the Serve registry.",
-        );
-        throw failure;
-      }
+      const previous = warnings.length;
       await closeAsWarning(
         () => meta.close(),
         warnings,
         "Could not close the Serve registry.",
       );
+      if (failed) {
+        if (declaredOp === "serve.up" && !child && warnings.length > previous)
+          process.stderr.write(
+            "Warning: Could not close the Serve registry.\n",
+          );
+        throw failure;
+      }
       return { ok: true, op, status: "OK", result: result!, warnings };
     } finally {
       lock.release();
@@ -1138,9 +1138,17 @@ function listener(): { start: Start } {
         failed = true;
         failure = error;
       }
+      const warnOnClose =
+        failed &&
+        ((!child && verify !== undefined) ||
+          (signal?.aborted && failure === signal.reason));
       try {
         await server.close();
       } catch (error) {
+        if (warnOnClose)
+          process.stderr.write(
+            "Warning: Could not close the server cleanly.\n",
+          );
         if (!failed) {
           failed = true;
           failure = error;
@@ -1149,6 +1157,8 @@ function listener(): { start: Start } {
       try {
         await host.close();
       } catch (error) {
+        if (warnOnClose)
+          process.stderr.write("Warning: Could not close the host cleanly.\n");
         if (!failed) {
           failed = true;
           failure = error;
@@ -1217,7 +1227,25 @@ function exactAddress(host: string) {
 
 type ApprovalDeps = Pick<CloudLoginDeps, "fetch" | "now" | "wait" | "progress">;
 export function serveUp(deps: ApprovalDeps = {}): ForegroundHandler {
-  return (...call) => up(listener().start, deps, ...call);
+  return async (...call) => {
+    const start = listener().start;
+    if (
+      child ||
+      (call[0].input as Record<string, unknown>)?.background === true
+    )
+      return up(start, deps, ...call);
+    const stop = new AbortController();
+    const cancel = () => stop.abort();
+    call[3] = call[3] ? AbortSignal.any([call[3], stop.signal]) : stop.signal;
+    process.once("SIGINT", cancel);
+    process.once("SIGTERM", cancel);
+    try {
+      return await up(start, deps, ...call);
+    } finally {
+      process.off("SIGINT", cancel);
+      process.off("SIGTERM", cancel);
+    }
+  };
 }
 async function up(
   start: Start,
@@ -1236,6 +1264,11 @@ async function up(
   if (typeof args.host === "string" && !exactAddress(args.host))
     refuse("INPUT_INVALID", addressHelp(words[0]));
   const project = requireProjectName(stringArg(args, "project"));
+  let step = "open home";
+  let resumeProject: string | undefined;
+  let done = "nothing";
+  let reason = homeFailure("disk");
+  const bindHelp = "Check the host and port.";
   let check: (() => Promise<void>) | undefined;
   let release: (() => void) | undefined;
   if (typeof args.approve === "string") {
@@ -1257,6 +1290,28 @@ async function up(
       project: validateProject(request.slice(split + 1)),
     };
 
+    if (!child) {
+      const status = await control(serveDataDir(args), false);
+      if ("running" in status && status.running)
+        refuse(
+          "UNAVAILABLE",
+          `Home is already running. Run forge ${words[0]} stop first.`,
+        );
+      const probe = createServer((socket) => socket.destroy());
+      try {
+        const { host, port } = args;
+        await new Promise<void>((resolve, reject) => {
+          probe.once("error", reject);
+          probe.listen(port, host, () =>
+            probe.close((error) => (error ? reject(error) : resolve())),
+          );
+        });
+      } catch (error) {
+        step = "start";
+        reason = bindHelp;
+        return failStart(error);
+      }
+    }
     if (args.background === true && !child) return launch();
     const folder = serveDataDir(args);
     args.dataDir = folder;
@@ -1268,7 +1323,7 @@ async function up(
     const signal = call[3]
       ? AbortSignal.any([call[3], stop.signal])
       : stop.signal;
-    process.once("SIGINT", cancel);
+    if (child) process.once("SIGINT", cancel);
     try {
       signal.throwIfAborted();
       const machine = await homeMachine(
@@ -1336,10 +1391,6 @@ async function up(
       warnings,
     };
   }
-  let step = "open home";
-  let resumeProject: string | undefined;
-  let done = "nothing";
-  let reason = homeFailure("disk");
   const run = handler(async (meta, input, signal) => {
     const { registry, dataDir } = meta;
     await check?.();
@@ -1414,7 +1465,7 @@ async function up(
     }
     done += ", project registered";
     step = "start";
-    reason = "Check the host and port.";
+    reason = bindHelp;
     return start(
       meta,
       {
@@ -1455,6 +1506,7 @@ async function up(
         reason = "Authenticated project check failed.";
         const result = await probe("/p/" + project + "/members", token);
         if (!Array.isArray(result?.members)) throw new Error();
+        if (!child) signal?.throwIfAborted();
         step = "stop";
         reason = "Could not close the server cleanly.";
         return `Forge ready at ${origin} for ${project}. Admin token in admin.token under --data-dir.\n`;
@@ -1479,11 +1531,18 @@ async function up(
         "HOME_START_REFUSED",
         "Approval cancelled. Run serve up --approve again.",
       );
+    return failStart(error);
+  } finally {
+    release?.();
+  }
+  function failStart(error: unknown): never {
     if (step === "open home" && error instanceof ForgeFailure) {
       if (error.error.code === "INPUT_INVALID" || call[0].dryRun) throw error;
       reason = error.error.message;
     }
-    if (step === "open home" || step === "init")
+    if (call[3]?.aborted && error === call[3].reason)
+      reason = "Start cancelled.";
+    else if (step === "open home" || step === "init")
       reason += homeDetail(error, serveDataDir(args));
     if ((error as NodeJS.ErrnoException).code === "EADDRINUSE")
       reason = "Port already in use. Stop the other listener.";
@@ -1506,7 +1565,5 @@ async function up(
       "UNAVAILABLE",
       `Failed at ${step}. Completed: ${done}. ${reason} Retry: ${command} ${flags}`,
     );
-  } finally {
-    release?.();
   }
 }
