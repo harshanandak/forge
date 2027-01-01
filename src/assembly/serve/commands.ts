@@ -1141,6 +1141,10 @@ function listener(): { start: Start } {
       try {
         await server.close();
       } catch (error) {
+        if (failed && signal?.aborted && failure === signal.reason)
+          process.stderr.write(
+            "Warning: Could not close the server cleanly.\n",
+          );
         if (!failed) {
           failed = true;
           failure = error;
@@ -1149,6 +1153,8 @@ function listener(): { start: Start } {
       try {
         await host.close();
       } catch (error) {
+        if (failed && signal?.aborted && failure === signal.reason)
+          process.stderr.write("Warning: Could not close the host cleanly.\n");
         if (!failed) {
           failed = true;
           failure = error;
@@ -1472,6 +1478,10 @@ async function up(
         reason = "Authenticated project check failed.";
         const result = await probe("/p/" + project + "/members", token);
         if (!Array.isArray(result?.members)) throw new Error();
+        if (!child && signal?.aborted) {
+          reason = "Start cancelled.";
+          signal.throwIfAborted();
+        }
         step = "stop";
         reason = "Could not close the server cleanly.";
         return `Forge ready at ${origin} for ${project}. Admin token in admin.token under --data-dir.\n`;

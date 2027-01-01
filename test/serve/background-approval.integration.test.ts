@@ -1,3 +1,4 @@
+import { createServer } from "node:net";
 import { expect, test, setDefaultTimeout } from "bun:test";
 import {
   writeFileSync,
@@ -12,6 +13,10 @@ import { control } from "../../src/assembly/serve/background.ts";
 import { freePort } from "./support.ts";
 setDefaultTimeout(45000);
 for (const mode of [
+  "foreground-health",
+  "foreground-health-plain",
+  "foreground-health-close",
+  "foreground-ready",
   "foreground-close",
   "foreground-bind-error",
   "record-once",
@@ -57,7 +62,10 @@ for (const mode of [
           project: "workshop",
           host: "127.0.0.1",
           port,
-          approve: "https://example.org/sample",
+          approve:
+            mode === "foreground-health-plain"
+              ? undefined
+              : "https://example.org/sample",
           background: !mode.startsWith("foreground-"),
         }),
       ],
@@ -78,6 +86,37 @@ for (const mode of [
       stderr = new Response(proc.stderr).text();
     try {
       const file = join(root, "observed");
+      if (mode.startsWith("foreground-health") || mode === "foreground-ready") {
+        await proc.exited;
+        const result = JSON.parse(await stdout) as { message: string };
+        const lines = await stderr;
+        if (mode === "foreground-ready") {
+          expect(lines).toContain("Forge ready");
+          expect(result).toMatchObject({ ok: true });
+          return;
+        }
+        expect(lines).not.toContain("Forge ready");
+        expect(existsSync(join(root, "published"))).toBe(false);
+        expect(existsSync(join(dataDir, "serve.log"))).toBe(false);
+        const listener = createServer();
+        await new Promise<void>((resolve, reject) =>
+          listener
+            .once("error", reject)
+            .listen(port, "127.0.0.1", () => listener.close(() => resolve())),
+        );
+        if (mode === "foreground-health-plain") {
+          expect(result.message).toMatch(/Start cancelled.*Retry: .*serve up/);
+          expect(result.message).not.toContain("Could not close");
+        } else {
+          expect(result).toMatchObject({
+            code: "HOME_START_REFUSED",
+            message: "Approval cancelled. Run serve up --approve again.",
+          });
+          if (mode === "foreground-health-close")
+            expect(lines).toContain("Could not close the server cleanly");
+        }
+        return;
+      }
       if (mode === "running") {
         await proc.exited;
         expect(existsSync(file)).toBe(false);
