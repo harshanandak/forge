@@ -633,7 +633,6 @@ const listen: Run = async (
   { paths, signal: parent },
 ) => {
   const kinds = on as string[];
-  const chosen = Number(port ?? (kinds.length ? meshPort : 0));
   const { deviceRoot } = paths;
   if (agentSession(process.env))
     refuse(
@@ -663,6 +662,15 @@ const listen: Run = async (
     }
   }
   return untilStopped(parent, async (signal) => {
+    const files = kinds.includes("lan")
+      ? (await import("./mesh-pair.ts")).pairingFiles(deviceRoot)
+      : undefined;
+    const chosen = Number(
+      port ??
+        (Number(files?.read("listener-port")) || (kinds.length ? meshPort : 0)),
+    );
+    if (files && (!Number.isInteger(chosen) || chosen < 1 || chosen > 65535))
+      refuse("INPUT_INVALID", "Choose a valid --port.");
     const listener = await answerDevices(
       deviceRoot,
       chosen,
@@ -674,20 +682,22 @@ const listen: Run = async (
         : undefined,
       copy === true,
     ).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "EADDRINUSE") throw error;
+      if (
+        error.code !== "EADDRINUSE" &&
+        !(error.code === "EACCES" && error.syscall === "listen")
+      )
+        throw error;
       refuse(
         "UNAVAILABLE",
-        `Port ${chosen} on ${"address" in error ? String(error.address) : "127.0.0.1"} is already in use. Choose another --port.`,
+        `Port ${chosen} on ${"address" in error ? String(error.address) : "127.0.0.1"} is already in use or blocked. Choose another --port.`,
       );
     });
-    if (kinds.includes("lan")) {
-      try {
-        const { pairingFiles } = await import("./mesh-pair.ts");
-        pairingFiles(deviceRoot).write("listener-port", String(listener.port));
-      } catch (error) {
-        await listener.close();
-        throw error;
-      }
+    try {
+      files?.write("listener-port", String(listener.port));
+    } catch {
+      process.stderr.write(
+        "Could not save the listener port. Use --port next time.\n",
+      );
     }
     process.stderr.write(
       `Listening on ${listener.hosts.join(", ")} port ${listener.port} for: ${listener.names.join(", ")}. Press Ctrl-C to stop.\n`,
