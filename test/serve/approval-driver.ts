@@ -42,8 +42,9 @@ if (!launch && mode.startsWith("lookup-")) {
       };
       if (
         existsSync(join(tmpdir(), folder, "confirmed")) &&
-        (mode === "lookup-unknown" || misses++ === 0)
+        (mode !== "lookup-once" || misses++ === 0)
       ) {
+        if (mode === "lookup-abort") controller.abort();
         writeFileSync(join(root, "injected"), "");
         return undefined;
       }

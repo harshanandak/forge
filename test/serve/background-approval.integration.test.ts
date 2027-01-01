@@ -18,6 +18,7 @@ for (const mode of [
   "foreground-binding",
   "lookup-once",
   "lookup-unknown",
+  "lookup-abort",
   "cleanup-success",
   "confirmed-exit",
   "cleanup",
@@ -154,7 +155,7 @@ for (const mode of [
         } else if (mode === "confirmed-exit") {
           expect(result.code).toBe("UNAVAILABLE");
           expect(result.message).toContain("Home did not start");
-        } else if (mode === "lookup-unknown") {
+        } else if (mode === "lookup-unknown" || mode === "lookup-abort") {
           expect(result.code).toBe("UNAVAILABLE");
           expect(result.message).toMatch(
             /confirmed.*could not.*forge serve status/i,

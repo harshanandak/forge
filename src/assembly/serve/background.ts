@@ -363,6 +363,7 @@ export async function background(
   const approval =
     typeof input.approve === "string" ? approvalReader(folder) : undefined;
   let failed = false;
+  let homeConfirmed = false;
   try {
     signal?.throwIfAborted();
     const args = { ...input };
@@ -417,6 +418,7 @@ export async function background(
             }
             await delay(50);
           }
+          homeConfirmed = true;
           for (let n = 0; ; n++) {
             if (!isDeepStrictEqual(runningRecord(dir), info))
               refuse("UNAVAILABLE", "Home did not start. " + retry(noun));
@@ -455,7 +457,7 @@ export async function background(
     return refuse("UNAVAILABLE", "Home did not start. " + retry(noun));
   } catch (error) {
     failed = true;
-    if (signal?.aborted)
+    if (signal?.aborted && !homeConfirmed)
       refuse(
         "HOME_START_REFUSED",
         approval
