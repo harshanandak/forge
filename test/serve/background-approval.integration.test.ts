@@ -18,6 +18,9 @@ for (const mode of [
   "foreground-opening-plain",
   "foreground-binding-plain",
   "foreground-health-term",
+  "foreground-health-mixed",
+  "foreground-health-project",
+  "foreground-binding-close-plain",
   "foreground-health-close",
   "foreground-health-failed",
   "foreground-ready",
@@ -123,11 +126,19 @@ for (const mode of [
           );
           expect(lines).not.toContain(root);
         }
+        if (mode === "foreground-binding-close-plain") {
+          expect(lines).toContain(
+            "Warning: Could not close the server cleanly.",
+          );
+          expect(lines).not.toContain(root);
+        }
         if (mode === "foreground-health-failed") {
           expect(result.message).toContain("Failed at health");
         } else if (mode.endsWith("-plain")) {
           expect(result.message).toMatch(/Start cancelled.*Retry: .*serve up/);
           expect(result.message).not.toContain("Could not close");
+          if (mode !== "foreground-binding-close-plain")
+            expect(lines).not.toContain("Could not close");
         } else {
           expect(result).toMatchObject({
             code: "HOME_START_REFUSED",
@@ -164,6 +175,8 @@ for (const mode of [
         await proc.exited;
         if (mode === "foreground-close" || mode === "foreground-bind-error") {
           const result = JSON.parse(await stdout) as { message: string };
+          if (mode === "foreground-bind-error")
+            expect(await stderr).not.toContain("Could not close");
           expect(result.message).toMatch(
             mode === "foreground-close"
               ? /Failed at stop.*Completed:.*listening.*Could not close/
