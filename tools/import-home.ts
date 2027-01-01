@@ -1,11 +1,12 @@
 import { Database } from "bun:sqlite";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   prefixFor,
   savepointTransactions,
   sealFor,
+  serveKvSchema,
 } from "../cloud/src/serve-bridge.ts";
 import {
   PROMOTE_OPERATION,
@@ -31,13 +32,16 @@ import {
 } from "../cloud/src/v3-store.ts";
 import { loadBinding } from "../src/adapters/store-sqlite/index.ts";
 import { reservePrivateFile } from "../src/adapters/store-sqlite/file-ops.ts";
-import { acquireServeExclusiveLock } from "../src/assembly/serve/backup.ts";
+import {
+  acquireServeExclusiveLock,
+  requireCompleteRestore,
+} from "../src/assembly/serve/backup.ts";
 import { wrapBinding } from "../src/assembly/serve/commands.ts";
 import { digestValue } from "../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../src/ports/store.ts";
 import { isServeProjectName } from "../src/serve/project-name.ts";
 import { ForgeFailure } from "../src/contract/failure.ts";
-import { comparablePath, Registry } from "../src/serve/registry.ts";
+import { Registry } from "../src/serve/registry.ts";
 import { bundleFor, loadProjection } from "./import-v3.ts";
 import { parityReport, parityTarget } from "./import-v3-compare.ts";
 
@@ -62,6 +66,25 @@ export function openPinned<T extends { close(): void }>(
   } catch (error) {
     opened.close();
     throw error;
+  }
+}
+
+function sameProject(registered: string, path: string) {
+  if (registered === path) return true;
+  if (basename(registered) !== basename(path)) return false;
+  try {
+    const a = lstatSync(dirname(registered), { bigint: true });
+    const b = lstatSync(dirname(path), { bigint: true });
+    return (
+      a.isDirectory() &&
+      b.isDirectory() &&
+      a.dev !== 0n &&
+      a.ino !== 0n &&
+      a.dev === b.dev &&
+      a.ino === b.ino
+    );
+  } catch {
+    return false;
   }
 }
 
@@ -191,9 +214,7 @@ export async function importHome(args: string[]) {
       if (
         !registry.initialized ||
         !registered ||
-        (registered !== path &&
-          (process.platform !== "win32" ||
-            comparablePath(registered) !== comparablePath(path)))
+        !sameProject(registered, path)
       )
         return refuse("Project not registered");
       if (
@@ -214,12 +235,13 @@ export async function importHome(args: string[]) {
         const empty = () =>
           db
             .all(
-              "SELECT type, name FROM sqlite_schema WHERE NOT (type='index' AND tbl_name='forge_serve_kv' AND name='sqlite_autoindex_forge_serve_kv_1' AND sql IS NULL)",
+              "SELECT type, name, sql FROM sqlite_schema WHERE NOT (type='index' AND tbl_name='forge_serve_kv' AND name='sqlite_autoindex_forge_serve_kv_1' AND sql IS NULL)",
             )
             .every(
               (row) =>
                 row.type === "table" &&
                 row.name === "forge_serve_kv" &&
+                row.sql === `CREATE TABLE ${serveKvSchema}` &&
                 !db.get("SELECT 1 FROM forge_serve_kv LIMIT 1"),
             );
         if (!empty()) return refuse("Project is not empty");
@@ -261,6 +283,7 @@ export async function importHome(args: string[]) {
       cleanup(() => meta.close());
     }
   };
+  if (!apply) requireCompleteRestore(readdirSync(home));
   const lock = apply ? await acquireServeExclusiveLock(home) : undefined;
   let result;
   try {

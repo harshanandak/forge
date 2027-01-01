@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as commands from "../../src/assembly/serve/commands.ts";
 import * as locks from "../../src/assembly/serve/backup.ts";
 import { V3_IMPORT_TOTALS } from "../../cloud/src/v3-import.ts";
@@ -438,7 +439,8 @@ test("only the empty serve table and its automatic index are allowed", async () 
   );
   expect((await importHome(args)).ok).toBe(true);
   for (const sql of [
-    "CREATE INDEX extra ON forge_serve_kv(value)",
+    "ALTER TABLE forge_serve_kv ADD COLUMN extra TEXT",
+    "ALTER TABLE forge_serve_kv DROP COLUMN extra; CREATE INDEX extra ON forge_serve_kv(value)",
     "DROP INDEX extra; CREATE TRIGGER extra AFTER INSERT ON forge_serve_kv BEGIN SELECT 1; END",
   ]) {
     change(sql);
@@ -448,4 +450,59 @@ test("only the empty serve table and its automatic index are allowed", async () 
         reason: "Project is not empty",
       });
   }
+});
+
+test("a different registered folder leaves both project files unchanged", async () => {
+  const { home, path, args, apply } = fixture();
+  const command = await apply();
+  const other = join(home, "..", "other");
+  mkdirSync(other);
+  const otherFile = join(other, "forge.sqlite");
+  writeFileSync(path, "");
+  writeFileSync(otherFile, "untouched");
+  const registered = join(home, "..", "Home");
+  const meta = f.database(join(home, "serve-meta.sqlite"));
+  meta.run("UPDATE serve_projects SET path=?", [
+    join(registered, "forge.sqlite"),
+  ]);
+  f.cleanup();
+  const original = fs.lstatSync;
+  const stat = spyOn(fs, "lstatSync").mockImplementation(
+    new Proxy(original, {
+      apply(target, receiver, params) {
+        if (params[0] === registered) params[0] = other;
+        return Reflect.apply(target, receiver, params) as ReturnType<
+          typeof original
+        >;
+      },
+    }),
+  );
+  try {
+    for (const input of [args, command])
+      expect(await importHome(input)).toMatchObject({
+        ok: false,
+        reason: "Project not registered",
+      });
+    expect(readFileSync(path).length).toBe(0);
+    expect(readFileSync(otherFile, "utf8")).toBe("untouched");
+  } finally {
+    stat.mockRestore();
+  }
+});
+
+test("preview refuses an unfinished restore without taking the lock", async () => {
+  const { home, args } = fixture();
+  mkdirSync(join(home, ".serve-restore-pending"));
+  const before = readdirSync(home);
+  expect(await importHome(args).catch(importFailure)).toMatchObject({
+    ok: false,
+    reason: "INPUT_CONFLICT: Home is in use or conflicts with this import",
+  });
+  expect(readdirSync(home)).toEqual(before);
+});
+
+test("zero-byte WAL and rollback journals allow import", async () => {
+  const { path, apply } = fixture();
+  for (const suffix of ["-wal", "-journal"]) writeFileSync(path + suffix, "");
+  expect((await importHome(await apply())).ok).toBe(true);
 });

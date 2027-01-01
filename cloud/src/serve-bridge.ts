@@ -372,6 +372,7 @@ export function savepointTransactions(db: SqlDatabase): SqlDatabase {
 }
 
 const KV_TABLE = "forge_serve_kv";
+export const serveKvSchema = `${KV_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)`;
 const SYNC_EPOCH_SALT_KEY = "sync_epoch_salt";
 
 function epochFor(state: HostState, image: Pick<V3Image, "root">): string {
@@ -647,9 +648,7 @@ function storageState(db: SqlDatabase): HostState {
       return Promise.resolve();
     },
   };
-  wrapped.exec(
-    `CREATE TABLE IF NOT EXISTS ${KV_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
-  );
+  wrapped.exec(`CREATE TABLE IF NOT EXISTS ${serveKvSchema}`);
   const state: HostState = {
     image: undefined,
     presence: createPresence({
