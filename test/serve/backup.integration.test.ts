@@ -152,7 +152,15 @@ const startServer = async (
     healthy = await fetch(`${url}/healthz`, {
       signal: AbortSignal.timeout(2_000),
     })
-      .then((response) => response.status === 200)
+      .then(
+        (response) =>
+          response.status === 200 &&
+          (
+            JSON.parse(readFileSync(join(dataDir, "serve.log"), "utf8")) as {
+              address: string;
+            }
+          ).address === url,
+      )
       .catch(() => false);
     if (!healthy)
       await new Promise((resolveWait) => setTimeout(resolveWait, 250));
