@@ -525,6 +525,8 @@ To abandon a half restore, stop. To retry, send page 0 again: it clears the stag
 
 ## Offline v3 import (step 7)
 
+For a local project moving to an empty Home project, follow [Import into a Home](store-export.md#import-into-a-home).
+
 A local store is imported into v3 with the `tools/import-v3.ts` tool plus the `cloud/src/v3-import.ts` library: an unsigned bundle is produced locally, re-sealed by the Worker library and restored stopped into an empty project, with an acknowledgement-gated left-behind report. The admin route that triggers this in production is still pending; start a fresh project for v3.
 
 Use only an owner-pinned standalone SQLite backup produced with SQLite backup/VACUUM INTO, without WAL, SHM or journal companions. Never point this tool at a running tracker. The source manifest has exactly `sha256` (lowercase SHA-256 of the complete file), `eventHighWaterMark` (last event sequence), `records` (exact current row count) and `at` (canonical ISO UTC projection time). `forge store export --out <folder>` writes this pair as `backup.sqlite` and `source.json` (exactly these four keys), plus a separate `export-info.json` with `schemaVersion`, `tables`, `elapsedMs` and `forgeVersion` that nothing reads.

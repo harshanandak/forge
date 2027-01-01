@@ -1,3 +1,7 @@
+import * as locks from "../../src/assembly/serve/backup.ts";
+import { V3_IMPORT_TOTALS } from "../../cloud/src/v3-import.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
+
 import * as comparison from "../../tools/import-v3-compare.ts";
 import { spyOn, expect, test, setDefaultTimeout, afterEach } from "bun:test";
 import { createHash } from "node:crypto";
@@ -268,3 +272,88 @@ test("an unexpected failure is reported without its text", () => {
   const reason = importFailure(Error("ACL failed for /private/folder")).reason;
   expect(reason).toBe("Import failed");
 });
+
+test("known failures use fixed messages and unknown codes stay private", () => {
+  expect(
+    importFailure(
+      new ForgeFailure({
+        code: "INPUT_INVALID",
+        message: "private",
+        retry: "never",
+      }),
+    ).reason,
+  ).toBe("INPUT_INVALID: Invalid import input");
+  expect(importFailure({ code: "/private" }).reason).toBe("Import failed");
+});
+
+test("preview and apply enforce the same transcript limit", async () => {
+  const { args, apply, path } = fixture();
+  const command = await apply();
+  const limits = V3_IMPORT_TOTALS[0];
+  const previous = limits[1];
+  try {
+    Reflect.set(limits, 1, 0);
+    for (const input of [args, command])
+      expect(await importHome(input).catch(importFailure)).toMatchObject({
+        ok: false,
+        reason: "STORAGE_LIMIT_EXCEEDED: Import exceeds Home capacity",
+      });
+    expect(readdirSync(join(path, ".."))).not.toContain("forge.sqlite");
+  } finally {
+    Reflect.set(limits, 1, previous);
+  }
+});
+
+test("refused import leaves empty metadata untouched", async () => {
+  const { home, apply } = fixture();
+  const command = await apply();
+  const file = join(home, "serve-meta.sqlite");
+  writeFileSync(file, "");
+  expect((await importHome(command)).ok).toBe(false);
+  expect(readFileSync(file).length).toBe(0);
+});
+
+test("cleanup failure preserves committed success", async () => {
+  const command = await fixture().apply();
+  const acquire = locks.acquireServeExclusiveLock;
+  const spy = spyOn(locks, "acquireServeExclusiveLock").mockImplementationOnce(
+    async (dir) => {
+      const lock = await acquire(dir);
+      return {
+        ...lock,
+        release() {
+          lock.release();
+          throw Error("private");
+        },
+      };
+    },
+  );
+  try {
+    expect(await importHome(command)).toMatchObject({
+      ok: true,
+      warning: "Import committed but cleanup failed",
+    });
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("both modes refuse a rollback journal even for a missing project", async () => {
+  const { path, args, apply } = fixture();
+  const command = await apply();
+  writeFileSync(path + "-journal", "pending");
+  for (const input of [args, command])
+    expect(await importHome(input).catch(importFailure)).toMatchObject({
+      ok: false,
+      reason: "The Home is running or was not stopped cleanly",
+    });
+});
+
+test.skipIf(process.platform !== "win32")(
+  "Windows accepts another casing of the Home folder",
+  async () => {
+    const { args, home } = fixture();
+    args[3] = home.toUpperCase();
+    expect((await importHome(args)).ok).toBe(true);
+  },
+);

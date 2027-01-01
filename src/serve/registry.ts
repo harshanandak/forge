@@ -25,7 +25,7 @@ const isConstraintError = (error: unknown): boolean => {
   );
 };
 
-const comparablePath = (path: string): string =>
+export const comparablePath = (path: string): string =>
   process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
 
 export interface ProjectRecord {

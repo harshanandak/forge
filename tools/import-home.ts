@@ -36,7 +36,8 @@ import { wrapBinding } from "../src/assembly/serve/commands.ts";
 import { digestValue } from "../src/core/config/pointer.ts";
 import type { SqlDatabase } from "../src/ports/store.ts";
 import { isServeProjectName } from "../src/serve/project-name.ts";
-import { Registry } from "../src/serve/registry.ts";
+import { ForgeFailure } from "../src/contract/failure.ts";
+import { comparablePath, Registry } from "../src/serve/registry.ts";
 import { bundleFor, loadProjection } from "./import-v3.ts";
 import { parityReport, parityTarget } from "./import-v3-compare.ts";
 
@@ -64,10 +65,13 @@ export function openPinned<T extends { close(): void }>(
   }
 }
 
+function checkStopped(file: string) {
+  for (const suffix of ["-wal", "-journal"])
+    if (lstatSync(file + suffix, { throwIfNoEntry: false })?.size)
+      throw new Refusal("The Home is running or was not stopped cleanly");
+}
+
 function openCopy(file: string) {
-  const wal = lstatSync(file + "-wal", { throwIfNoEntry: false });
-  if (wal?.size)
-    throw new Refusal("The Home is running or was not stopped cleanly");
   const bytes = readFileSync(file);
   if (!bytes.length) return new Database(":memory:", { safeIntegers: true });
   bytes.fill(1, 18, 20);
@@ -153,19 +157,36 @@ export async function importHome(args: string[]) {
   const metaPath = join(home, "serve-meta.sqlite");
   if (!existsSync(metaPath)) return refuse("Missing Home");
   const connect = await loadBinding();
-  const open = (file: string) =>
-    wrapBinding(
-      openPinned(file, (path) =>
-        apply ? connect(path, false) : openCopy(path),
-      ),
-    );
-  const lock = apply ? await acquireServeExclusiveLock(home) : undefined;
-  try {
+  let committed = false;
+  let warning = false;
+  function cleanup(close: () => void) {
+    try {
+      close();
+    } catch (error) {
+      if (!committed) throw error;
+      warning = true;
+    }
+  }
+  const run = (write: boolean) => {
+    const open = (file: string) =>
+      wrapBinding(
+        openPinned(file, (path) =>
+          write ? connect(path, false) : openCopy(path),
+        ),
+      );
+    checkStopped(metaPath);
     const meta = open(metaPath);
     try {
       const registry = new Registry(meta);
       const path = join(home, project + ".sqlite");
-      if (!registry.initialized || registry.project(project)?.path !== path)
+      const registered = registry.project(project)?.path;
+      if (
+        !registry.initialized ||
+        !registered ||
+        (registered !== path &&
+          (process.platform !== "win32" ||
+            comparablePath(registered) !== comparablePath(path)))
+      )
         return refuse("Project not registered");
       if (
         apply &&
@@ -173,11 +194,13 @@ export async function importHome(args: string[]) {
         ack !== sha256
       )
         return refuse("Expected --accept-left-behind with preview hash");
-      if (!existsSync(path)) {
-        if (!apply) return { ...summary, ok: true };
-        reservePrivateFile(path);
-      }
-      const raw = open(path);
+      checkStopped(path);
+      const missing = !existsSync(path);
+      if (missing && write) reservePrivateFile(path);
+      const raw =
+        missing && !write
+          ? wrapBinding(new Database(":memory:", { safeIntegers: true }))
+          : open(path);
       try {
         const db = savepointTransactions(raw);
         const empty = () =>
@@ -189,9 +212,13 @@ export async function importHome(args: string[]) {
                 !db.get("SELECT 1 FROM forge_serve_kv LIMIT 1"),
             );
         if (!empty()) return refuse("Project is not empty");
-        if (!apply) return { ...summary, ok: true };
+
         const seal = sealFor(registry.sealFor(project));
-        return db.transaction(() => {
+        if (!write) {
+          importV3(db, seal, bundle, sha256);
+          return { ...summary, ok: true };
+        }
+        const result = db.transaction(() => {
           if (!empty()) return refuse("Project is not empty");
           const { r2Key, portable: bytes } = importV3(db, seal, bundle, ack);
           const portable = readPortableObject(seal, r2Key, bytes);
@@ -213,23 +240,53 @@ export async function importHome(args: string[]) {
           openForWork(db, seal, project);
           return { ...summary, ok: true, parity };
         });
+        committed = result.ok;
+        return result;
       } finally {
-        raw.close();
+        cleanup(() => raw.close());
       }
     } finally {
-      meta.close();
+      cleanup(() => meta.close());
     }
+  };
+  const lock = apply ? await acquireServeExclusiveLock(home) : undefined;
+  let result;
+  try {
+    const preview = run(false);
+    if (!apply || !preview.ok) return preview;
+    result = run(true);
   } finally {
-    lock?.release();
+    if (lock) cleanup(() => lock.release());
   }
+  return warning
+    ? { ...result, warning: "Import committed but cleanup failed" }
+    : result;
 }
 
 export function importFailure(error: unknown) {
-  const { code } = Object(error) as { code?: unknown };
+  const code: unknown =
+    error instanceof ForgeFailure
+      ? error.error.code
+      : (Object(error) as { code?: unknown }).code;
+  const messages = new Map([
+    ["INPUT_INVALID", "Invalid import input"],
+    ["INPUT_CONFLICT", "Home is in use or conflicts with this import"],
+    ["STORAGE_LIMIT_EXCEEDED", "Import exceeds Home capacity"],
+    ["UNAVAILABLE", "Import unavailable"],
+    ["ENOENT", "Required file is missing"],
+    ["EACCES", "Access denied"],
+    ["EPERM", "Operation denied"],
+    ["SQLITE_BUSY", "Database is busy"],
+  ]);
+  const known = typeof code === "string" && messages.has(code);
   const reason =
     error instanceof Refusal
-      ? error.message
-      : "Import failed" + (typeof code === "string" ? ": " + code : "");
+      ? error.message.startsWith("Differences:")
+        ? "Imported content differs from export"
+        : error.message
+      : known
+        ? code + ": " + messages.get(code)!
+        : "Import failed";
   return { ok: false, reason };
 }
 
