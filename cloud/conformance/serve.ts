@@ -1167,3 +1167,22 @@ await main().catch((error: unknown) => {
 });
 rmSync(dataDir, { recursive: true, force: true });
 rmSync(projectDir, { recursive: true, force: true });
+
+if (!process.exitCode) {
+  const cloud = join(import.meta.dirname, "..");
+  const repo = dirname(cloud);
+  for (const [cwd, program, ...args] of [
+    [repo, "bun", "install", "--frozen-lockfile"],
+    [repo, "bun", "run", "gen"],
+    [cloud, "bun", "install", "--frozen-lockfile"],
+    [cloud, "node", "../test/serve/home-start.conformance.ts"],
+  ] as const) {
+    const result = spawnSync(program, args, {
+      cwd,
+      stdio: "inherit",
+      timeout: 240_000,
+      env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
+    });
+    assert.equal(result.status, 0, "packed Home start conformance failed");
+  }
+}

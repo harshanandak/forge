@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -80,11 +87,13 @@ export const storedOf = (shown: string): string =>
 export interface WorkerOptions {
   readonly origin: string;
   readonly config: string;
+  readonly wrangler?: string;
   readonly vars: Readonly<Record<string, string>>;
   readonly stateDir: string;
   readonly logName?: string;
   readonly readyPath?: string;
   readonly attempts?: number;
+  readonly tls?: { key: string; cert: string };
 }
 
 function killWorkerTree(worker: ChildProcess | undefined): void {
@@ -112,11 +121,33 @@ export async function startWorker(
   mkdirSync(options.stateDir, { recursive: true });
   const logPath = join(options.stateDir, options.logName ?? "wrangler.log");
   const log = openSync(logPath, "w");
-  const args = ["x", "wrangler", "dev", "--local", "--config", options.config];
-  for (const [key, value] of Object.entries(options.vars))
-    args.push("--var", `${key}:${value}`);
+  const args = options.wrangler ? [options.wrangler] : ["x", "wrangler"];
+  args.push("dev", "--local", "--config", options.config);
+  if (options.tls)
+    args.push(
+      "--local-protocol",
+      "https",
+      "--https-key-path",
+      options.tls.key,
+      "--https-cert-path",
+      options.tls.cert,
+    );
+  if (options.tls) {
+    const file = join(options.stateDir, "tester.env");
+    writeFileSync(
+      file,
+      Object.entries(options.vars)
+        .map(([key, value]) => key + "=" + JSON.stringify(value))
+        .join("\n"),
+      { mode: 0o600 },
+    );
+    args.push("--env-file", file, "--log-level", "error");
+  } else {
+    for (const [key, value] of Object.entries(options.vars))
+      args.push("--var", `${key}:${value}`);
+  }
   args.push("--persist-to", join(options.stateDir, "state"));
-  const worker = spawn("bun", args, {
+  const worker = spawn(options.wrangler ? process.execPath : "bun", args, {
     detached: process.platform !== "win32",
     stdio: ["ignore", log, log],
     windowsHide: true,
