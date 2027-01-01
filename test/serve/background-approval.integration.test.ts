@@ -15,6 +15,8 @@ setDefaultTimeout(45000);
 for (const mode of [
   "foreground-health",
   "foreground-health-plain",
+  "foreground-opening-plain",
+  "foreground-binding-plain",
   "foreground-health-term",
   "foreground-health-close",
   "foreground-health-failed",
@@ -64,10 +66,9 @@ for (const mode of [
           project: "workshop",
           host: "127.0.0.1",
           port,
-          approve:
-            mode === "foreground-health-plain"
-              ? undefined
-              : "https://example.org/sample",
+          approve: mode.endsWith("-plain")
+            ? undefined
+            : "https://example.org/sample",
           background: !mode.startsWith("foreground-"),
         }),
       ],
@@ -88,7 +89,11 @@ for (const mode of [
       stderr = new Response(proc.stderr).text();
     try {
       const file = join(root, "observed");
-      if (mode.startsWith("foreground-health") || mode === "foreground-ready") {
+      if (
+        mode.startsWith("foreground-health") ||
+        mode.endsWith("-plain") ||
+        mode === "foreground-ready"
+      ) {
         expect(await proc.exited).toBe(0);
         const result = JSON.parse(await stdout) as { message: string };
         const lines = await stderr;
@@ -120,7 +125,7 @@ for (const mode of [
         }
         if (mode === "foreground-health-failed") {
           expect(result.message).toContain("Failed at health");
-        } else if (mode === "foreground-health-plain") {
+        } else if (mode.endsWith("-plain")) {
           expect(result.message).toMatch(/Start cancelled.*Retry: .*serve up/);
           expect(result.message).not.toContain("Could not close");
         } else {

@@ -1237,8 +1237,8 @@ export function serveUp(deps: ApprovalDeps = {}): ForegroundHandler {
     const stop = new AbortController();
     const cancel = () => stop.abort();
     call[3] = call[3] ? AbortSignal.any([call[3], stop.signal]) : stop.signal;
-    process.on("SIGINT", cancel);
-    process.on("SIGTERM", cancel);
+    process.once("SIGINT", cancel);
+    process.once("SIGTERM", cancel);
     try {
       return await up(start, deps, ...call);
     } finally {
@@ -1506,10 +1506,7 @@ async function up(
         reason = "Authenticated project check failed.";
         const result = await probe("/p/" + project + "/members", token);
         if (!Array.isArray(result?.members)) throw new Error();
-        if (!child && signal?.aborted) {
-          reason = "Start cancelled.";
-          signal.throwIfAborted();
-        }
+        if (!child) signal?.throwIfAborted();
         step = "stop";
         reason = "Could not close the server cleanly.";
         return `Forge ready at ${origin} for ${project}. Admin token in admin.token under --data-dir.\n`;
@@ -1543,7 +1540,9 @@ async function up(
       if (error.error.code === "INPUT_INVALID" || call[0].dryRun) throw error;
       reason = error.error.message;
     }
-    if (step === "open home" || step === "init")
+    if (call[3]?.aborted && error === call[3].reason)
+      reason = "Start cancelled.";
+    else if (step === "open home" || step === "init")
       reason += homeDetail(error, serveDataDir(args));
     if ((error as NodeJS.ErrnoException).code === "EADDRINUSE")
       reason = "Port already in use. Stop the other listener.";

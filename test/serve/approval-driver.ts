@@ -33,7 +33,7 @@ const root = process.env.HOME!;
 const input = JSON.parse(process.argv.at(-1)!) as Record<string, unknown>;
 const controller = new AbortController();
 const mode = process.env.TEST_MODE!;
-if (mode === "foreground-health-plain") {
+if (mode.startsWith("foreground-") && mode.endsWith("-plain")) {
   for (const key of [...AGENT_MARKERS, "FORGE_HARNESS"])
     delete process.env[key];
 }
@@ -99,8 +99,8 @@ if (mode.startsWith("foreground-health")) {
       if (mode === "foreground-health-failed") throw Error("probe failed");
       if (mode === "foreground-health-close") controller.abort();
       else if (mode === "foreground-health-term") process.emit("SIGTERM");
-      else if (!process.emit("SIGINT") || !process.emit("SIGINT"))
-        throw Error("missing listener");
+      else if (!process.emit("SIGINT") || process.emit("SIGINT"))
+        throw Error("only the first signal may be handled");
     }
     return response;
   });
@@ -168,7 +168,7 @@ if (!launch && mode.startsWith("lookup-")) {
 }
 if (
   (launch || mode.startsWith("foreground-")) &&
-  (mode.endsWith("opening") || mode.endsWith("binding"))
+  (mode.includes("opening") || mode.includes("binding"))
 ) {
   const cancel = () => {
     if (!launch) controller.abort();
@@ -182,13 +182,13 @@ if (
   const lock = backup.acquireServeUpLock;
   spyOn(backup, "acquireServeUpLock").mockImplementation(async (...args) => {
     const result = await lock(...args);
-    if (mode.endsWith("opening")) cancel();
+    if (mode.includes("opening")) cancel();
     return result;
   });
   const create = servers.createServeServer;
   spyOn(servers, "createServeServer").mockImplementation((...args) => {
     const server = create(...args);
-    if (mode.endsWith("binding")) cancel();
+    if (mode.includes("binding")) cancel();
     spyOn(server, "listen").mockImplementation(() => {
       writeFileSync(join(root, "listened"), "");
       throw Error("unexpected bind");
