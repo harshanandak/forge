@@ -77,8 +77,8 @@ async function faults(db, holder, write) {
   const { syncBuiltinESMExports } = await import("node:module");
   const { default: fs } = await import("node:fs");
   const { createHash } = await import("node:crypto");
-  const key =
-    process.platform === "win32" ? options.path.toLowerCase() : options.path;
+  const path = fs.realpathSync(options.path);
+  const key = process.platform === "win32" ? path.toLowerCase() : path;
   const signal = join(
     tmpdir(),
     `forge-${process.getuid?.() ?? "user"}-${createHash("sha256").update(key).digest("hex")}.waiting`,

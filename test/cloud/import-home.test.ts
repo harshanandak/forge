@@ -96,6 +96,7 @@ function fixture(live = false) {
 }
 test("preview leaves Home unchanged and acknowledged import preserves content and floor", async () => {
   const { args, home, apply, backup, bytes } = fixture();
+  const before = readdirSync(home).sort();
   const preview = await importHome(args);
   expect(preview.ok).toBe(true);
   expect(JSON.stringify(preview.leftBehind)).toContain("note");
@@ -103,7 +104,7 @@ test("preview leaves Home unchanged and acknowledged import preserves content an
     ({ shape }) => shape === "request-receipts:*",
   );
   expect(receipts?.count).toBe(1);
-  expect(readdirSync(home)).toEqual(["serve-meta.sqlite"]);
+  expect(readdirSync(home).sort()).toEqual(before);
   expect((await importHome([...args, "--apply"])).ok).toBe(false);
   const command = await apply();
   expect(await importHome(command)).toMatchObject({
