@@ -415,9 +415,7 @@ for (const kind of ["revoked", "malformed", "oversized", "continuous"])
         if (kind === "revoked")
           expect(readLiveMeshNodeConfig(dir).peers).toHaveLength(0);
         else if (kind === "continuous")
-          expect(readLiveMeshNodeConfig(dir)).toEqual(
-            validateMeshNodeConfig(config),
-          );
+          expect(() => readLiveMeshNodeConfig(dir)).toThrow("UNAVAILABLE");
         else expect(() => readLiveMeshNodeConfig(dir)).toThrow("INPUT_INVALID");
         if (kind === "continuous") expect(reads).toBe(6);
         if (kind === "malformed") expect(reads).toBe(4);
@@ -477,7 +475,7 @@ test("a listener waits out a save that has unlinked the opened settings", () => 
   }
 }, 5000);
 
-test("a listener keeps the last settings when a save outlasts all three waits", () => {
+test("a listener refuses detached settings when a save outlasts all three waits", () => {
   const dir = deviceDir();
   writeMeshNodeConfig(dir, config);
   const realFstat = fs.fstatSync;
@@ -497,7 +495,7 @@ test("a listener keeps the last settings when a save outlasts all three waits", 
     },
   );
   try {
-    expect(readLiveMeshNodeConfig(dir)).toEqual(validateMeshNodeConfig(config));
+    expect(() => readLiveMeshNodeConfig(dir)).toThrow("UNAVAILABLE");
     expect(waits).toEqual([5, 5, 5]);
   } finally {
     wait.mockRestore();
@@ -526,7 +524,7 @@ test("a malformed or hard-linked settings file is refused without any wait", () 
 
 for (const kind of ["at open", "with a reused file number"])
   test.skipIf(process.platform === "win32")(
-    "a listener keeps its settings when every read races saves " + kind,
+    "a listener refuses settings when every read races saves " + kind,
     () => {
       const dir = deviceDir();
       writeMeshNodeConfig(dir, config);
@@ -562,9 +560,7 @@ for (const kind of ["at open", "with a reused file number"])
         },
       );
       try {
-        expect(readLiveMeshNodeConfig(dir)).toEqual(
-          validateMeshNodeConfig(config),
-        );
+        expect(() => readLiveMeshNodeConfig(dir)).toThrow("UNAVAILABLE");
       } finally {
         read.mockRestore();
         opened.mockRestore();
@@ -866,7 +862,8 @@ test.skipIf(process.platform !== "win32")(
     const read = spyOn(durableIo, "readPrivateText").mockImplementation(
       (...args) => {
         const text = open(...args);
-        if (hidden && ++reads === 3) {
+        if (++reads <= 2) throw new Error("read interrupted");
+        if (reads === 3) {
           hidden = false;
           writeMeshNodeConfig(dir, { ...config, peers: [] });
           hidden = true;
@@ -884,3 +881,29 @@ test.skipIf(process.platform !== "win32")(
   },
   5000,
 );
+
+test("two saves on the last retry cannot preserve a removed device", () => {
+  const dir = deviceDir();
+  writeMeshNodeConfig(dir, config);
+  const open = durableIo.readPrivateText;
+  let reads = 0;
+  const read = spyOn(durableIo, "readPrivateText").mockImplementation(
+    (...args) => {
+      const text = open(...args);
+      reads++;
+      if (reads <= 2) throw new Error("read interrupted");
+      if (reads === 3) writeMeshNodeConfig(dir, config);
+      if (reads === 4) writeMeshNodeConfig(dir, { ...config, peers: [] });
+      return text;
+    },
+  );
+  try {
+    expect(() => readLiveMeshNodeConfig(dir)).toThrow("UNAVAILABLE");
+    expect(reads).toBe(4);
+    expect(
+      resolvePinnedPeer(readLiveMeshNodeConfig(dir), "other"),
+    ).toBeUndefined();
+  } finally {
+    read.mockRestore();
+  }
+}, 5000);

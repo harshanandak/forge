@@ -64,15 +64,16 @@ export function hasMeshNodeConfig(deviceRoot: string): boolean {
     return invalidMeshConfig();
   }
 }
-class SettingsReplaced extends Error {
-  readonly config: MeshNodeConfig;
-  constructor(config: MeshNodeConfig) {
-    super("Settings were replaced while they were read");
-    this.config = config;
-  }
-}
+class SettingsReplaced extends Error {}
 function wasReplaced(path: string, opened: BigIntStats): boolean {
-  const current = inspect(path);
+  const current =
+    inspect(path) ??
+    (process.platform === "win32"
+      ? inspect(
+          path,
+          attempt(() => requireEntry(path)),
+        )
+      : undefined);
   if (!current) return true;
   if (
     current.nlink > 1n ||
@@ -121,7 +122,8 @@ function readSnapshot(
   const config = validateMeshNodeConfig(parseJsonWithUniqueNames(text));
   if (live) {
     if (!identity) invalidMeshConfig();
-    if (wasReplaced(path, identity)) throw new SettingsReplaced(config);
+    if (wasReplaced(path, identity))
+      throw new SettingsReplaced("Settings changed during read");
   }
   return config;
 }
@@ -191,7 +193,11 @@ export function readLiveMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
       pause(5);
     } catch (error) {
       if (retries > 0) continue;
-      if (error instanceof SettingsReplaced) return error.config;
+      if (error instanceof SettingsReplaced)
+        refuse(
+          "UNAVAILABLE",
+          "Mesh settings changed during the read. Try again.",
+        );
       throw error;
     }
 }
