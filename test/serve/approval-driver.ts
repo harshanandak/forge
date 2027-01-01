@@ -1,4 +1,5 @@
 import { AGENT_MARKERS } from "../../src/assembly/identity.ts";
+import * as sqlite from "../../src/adapters/store-sqlite/index.ts";
 import * as http from "../../src/adapters/http/index.ts";
 import { spyOn } from "bun:test";
 import * as io from "../../src/adapters/fs/durable-io.ts";
@@ -73,11 +74,34 @@ if (!launch && (exits || mode.startsWith("record-"))) {
     return read(...args);
   });
 }
+const listeners = () =>
+  ["SIGINT", "SIGTERM"].map((name) => process.listenerCount(name)).join();
+const before = listeners();
+if (mode === "foreground-health-close" || mode === "foreground-health-failed") {
+  const connect = await sqlite.loadBinding();
+  spyOn(sqlite, "loadBinding").mockResolvedValue((path, readOnly) => {
+    const db = connect(path, readOnly);
+    if (path.endsWith("serve-meta.sqlite")) {
+      const close = db.close.bind(db);
+      spyOn(db, "close").mockImplementation(() => {
+        close();
+        throw Error(root);
+      });
+    }
+    return db;
+  });
+}
 if (mode.startsWith("foreground-health")) {
   const send = http.defaultCloudFetch;
   spyOn(http, "defaultCloudFetch").mockImplementation(async (url, init) => {
     const response = await send(url, init);
-    if (url.endsWith("/healthz") && response.ok) controller.abort();
+    if (url.endsWith("/healthz") && response.ok) {
+      if (mode === "foreground-health-failed") throw Error("probe failed");
+      if (mode === "foreground-health-close") controller.abort();
+      else if (mode === "foreground-health-term") process.emit("SIGTERM");
+      else if (!process.emit("SIGINT") || !process.emit("SIGINT"))
+        throw Error("missing listener");
+    }
     return response;
   });
   const write = io.writePrivateTextAtomic;
@@ -88,6 +112,7 @@ if (mode.startsWith("foreground-health")) {
   });
 }
 if (
+  mode === "foreground-health-failed" ||
   mode === "foreground-ready" ||
   mode === "foreground-health-close" ||
   mode === "foreground-close" ||
@@ -112,7 +137,8 @@ if (
       const timer = setInterval(() => {
         if (!existsSync(join(root, "home", "serve.log"))) return;
         clearInterval(timer);
-        controller.abort();
+        if (mode === "foreground-ready") process.emit("SIGINT");
+        else controller.abort();
       }, 10);
       timer.unref();
     }
@@ -324,3 +350,5 @@ try {
     ),
   );
 }
+if (mode.startsWith("foreground-") && before !== listeners())
+  throw Error("signal listener leaked");

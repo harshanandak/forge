@@ -897,19 +897,19 @@ const handler =
         failed = true;
         failure = error;
       }
-      if (failed) {
-        await closeAsWarning(
-          () => meta.close(),
-          [],
-          "Could not close the Serve registry.",
-        );
-        throw failure;
-      }
+      const previous = warnings.length;
       await closeAsWarning(
         () => meta.close(),
         warnings,
         "Could not close the Serve registry.",
       );
+      if (failed) {
+        if (declaredOp === "serve.up" && !child && warnings.length > previous)
+          process.stderr.write(
+            "Warning: Could not close the Serve registry.\n",
+          );
+        throw failure;
+      }
       return { ok: true, op, status: "OK", result: result!, warnings };
     } finally {
       lock.release();
@@ -1138,10 +1138,14 @@ function listener(): { start: Start } {
         failed = true;
         failure = error;
       }
+      const warnOnClose =
+        failed &&
+        ((!child && verify !== undefined) ||
+          (signal?.aborted && failure === signal.reason));
       try {
         await server.close();
       } catch (error) {
-        if (failed && signal?.aborted && failure === signal.reason)
+        if (warnOnClose)
           process.stderr.write(
             "Warning: Could not close the server cleanly.\n",
           );
@@ -1153,7 +1157,7 @@ function listener(): { start: Start } {
       try {
         await host.close();
       } catch (error) {
-        if (failed && signal?.aborted && failure === signal.reason)
+        if (warnOnClose)
           process.stderr.write("Warning: Could not close the host cleanly.\n");
         if (!failed) {
           failed = true;
@@ -1223,7 +1227,25 @@ function exactAddress(host: string) {
 
 type ApprovalDeps = Pick<CloudLoginDeps, "fetch" | "now" | "wait" | "progress">;
 export function serveUp(deps: ApprovalDeps = {}): ForegroundHandler {
-  return (...call) => up(listener().start, deps, ...call);
+  return async (...call) => {
+    const start = listener().start;
+    if (
+      child ||
+      (call[0].input as Record<string, unknown>)?.background === true
+    )
+      return up(start, deps, ...call);
+    const stop = new AbortController();
+    const cancel = () => stop.abort();
+    call[3] = call[3] ? AbortSignal.any([call[3], stop.signal]) : stop.signal;
+    process.on("SIGINT", cancel);
+    process.on("SIGTERM", cancel);
+    try {
+      return await up(start, deps, ...call);
+    } finally {
+      process.off("SIGINT", cancel);
+      process.off("SIGTERM", cancel);
+    }
+  };
 }
 async function up(
   start: Start,
@@ -1269,6 +1291,12 @@ async function up(
     };
 
     if (!child) {
+      const status = await control(serveDataDir(args), false);
+      if ("running" in status && status.running)
+        refuse(
+          "UNAVAILABLE",
+          `Home is already running. Run forge ${words[0]} stop first.`,
+        );
       const probe = createServer((socket) => socket.destroy());
       try {
         const { host, port } = args;
@@ -1295,7 +1323,7 @@ async function up(
     const signal = call[3]
       ? AbortSignal.any([call[3], stop.signal])
       : stop.signal;
-    process.once("SIGINT", cancel);
+    if (child) process.once("SIGINT", cancel);
     try {
       signal.throwIfAborted();
       const machine = await homeMachine(

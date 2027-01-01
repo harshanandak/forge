@@ -15,7 +15,9 @@ setDefaultTimeout(45000);
 for (const mode of [
   "foreground-health",
   "foreground-health-plain",
+  "foreground-health-term",
   "foreground-health-close",
+  "foreground-health-failed",
   "foreground-ready",
   "foreground-close",
   "foreground-bind-error",
@@ -87,7 +89,7 @@ for (const mode of [
     try {
       const file = join(root, "observed");
       if (mode.startsWith("foreground-health") || mode === "foreground-ready") {
-        await proc.exited;
+        expect(await proc.exited).toBe(0);
         const result = JSON.parse(await stdout) as { message: string };
         const lines = await stderr;
         if (mode === "foreground-ready") {
@@ -104,7 +106,21 @@ for (const mode of [
             .once("error", reject)
             .listen(port, "127.0.0.1", () => listener.close(() => resolve())),
         );
-        if (mode === "foreground-health-plain") {
+        if (
+          mode === "foreground-health-close" ||
+          mode === "foreground-health-failed"
+        ) {
+          expect(lines).toContain(
+            "Warning: Could not close the Serve registry.",
+          );
+          expect(lines).toContain(
+            "Warning: Could not close the server cleanly.",
+          );
+          expect(lines).not.toContain(root);
+        }
+        if (mode === "foreground-health-failed") {
+          expect(result.message).toContain("Failed at health");
+        } else if (mode === "foreground-health-plain") {
           expect(result.message).toMatch(/Start cancelled.*Retry: .*serve up/);
           expect(result.message).not.toContain("Could not close");
         } else {

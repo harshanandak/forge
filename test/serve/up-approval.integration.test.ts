@@ -143,6 +143,10 @@ for (const mode of ["local", "approved"])
       ]);
       if (mode === "local") expect(f.requests()).toBe(0);
       else {
+        for (const background of [true, false])
+          await expect(f.run({ background })).rejects.toThrow(
+            "Home is already running. Run forge serve stop first.",
+          );
         expect(f.requests()).toBe(2);
         expect(f.lines.join("\n")).toMatch(
           /First approval:.*example.org\.[\s\S]*\/device\?code=[\s\S]*[a-f0-9]{64}/,
