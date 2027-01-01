@@ -287,6 +287,13 @@ async function run(mode: string) {
       observed.grant ?? grant,
     ])
       assert(secret && !args.join("\n").includes(secret));
+    for (const secret of [
+      observed.device,
+      observed.nonce,
+      grant,
+      observed.grant ?? grant,
+    ])
+      assert(!output.includes(secret));
     for (let i = 0; i < 50 && processes(folder).length; i++) await delay(100);
     assert.equal(processes(folder).length, 0);
     assert.equal(await health(), 0);
