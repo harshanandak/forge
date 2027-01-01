@@ -25,6 +25,11 @@ for (const name of ["fresh", "named"]) {
     50000,
   );
 }
+test(
+  "a valid but wrong code keeps identity without trust",
+  () => exercise(undefined, "wrong"),
+  50000,
+);
 for (const fault of ["loopback", "malformed"]) {
   test(
     "LAN invite refuses " + fault + " without saving identity",
@@ -166,7 +171,7 @@ async function exercise(name?: string, fault?: string) {
       }
       return;
     }
-    if (fault === "malformed") {
+    if (fault === "malformed" || fault === "wrong") {
       const pc = side("pc");
       const invite = await pc.wait(/forge-join\/3\.[\w-]+(?=\r?\n)/);
       const client = side("client", await pickFreePort());
@@ -175,6 +180,18 @@ async function exercise(name?: string, fault?: string) {
       await client.wait(/\[y\/N\]/);
       client.send("yes");
       await pc.wait(/Type the code/);
+      if (fault === "wrong") {
+        const code = (await client.wait(/inviting device: [A-Z2-9]{8}/)).slice(
+          -8,
+        );
+        pc.send((code.startsWith("A") ? "B" : "A") + code.slice(1));
+        expect(await pc.done).not.toBe(0);
+        for (const { root } of [pc, client]) {
+          expect(meshIdentity(root).read()).toBeDefined();
+          expect(readMeshNodeConfig(root).peers).toEqual([]);
+        }
+        return;
+      }
       pc.send("00000000");
       expect(await pc.done).not.toBe(0);
       pristine(pc.root);

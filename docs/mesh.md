@@ -160,8 +160,8 @@ Ctrl-C or close the terminal. It accepts connections on 127.0.0.1 only by defaul
 Changes to trusted devices take effect while it runs.
 
 Use `forge mesh listen --on lan` or `forge mesh listen --on tailscale` to
-also accept connections on that network. Repeat `--on` for both. The default
-is TCP port 4820 with either option. Override it with `--port` and save the
+also accept connections on that network. Repeat `--on` for both. LAN uses the last saved
+port or 4820. Tailscale alone uses 4820. Override with `--port` and save the
 same port on the calling device. If several private interfaces appear, add
 `--address 192.168.1.20` with the LAN address you want. Forge keeps SSH
 available on loopback and checks every 15 seconds for returning addresses.
