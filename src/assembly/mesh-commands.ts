@@ -633,7 +633,6 @@ const listen: Run = async (
   { paths, signal: parent },
 ) => {
   const kinds = on as string[];
-
   const { deviceRoot } = paths;
   if (agentSession(process.env))
     refuse(
@@ -690,7 +689,7 @@ const listen: Run = async (
         throw error;
       refuse(
         "UNAVAILABLE",
-        `Port ${chosen} on ${"address" in error ? String(error.address) : "127.0.0.1"} is already in use. Choose another --port.`,
+        `Port ${chosen} on ${"address" in error ? String(error.address) : "127.0.0.1"} is already in use or blocked. Choose another --port.`,
       );
     });
     try {

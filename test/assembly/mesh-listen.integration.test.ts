@@ -76,7 +76,7 @@ for (const mode of ["saved", "busy", "denied", "warning"]) {
           expect(result.stderr).toContain(
             "Port " +
               port +
-              " on 127.0.0.1 is already in use. Choose another --port.",
+              " on 127.0.0.1 is already in use or blocked. Choose another --port.",
           );
           expect(result.status).not.toBe(0);
         } else {
