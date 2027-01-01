@@ -118,19 +118,19 @@
     "postbuild": "bun tools/bundle-work-primitives.ts && bun tools/build-assets.ts && bun tools/check-shipped-blocks.ts && bun tools/bundle-yaml.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/server": "2.4.0",
-    "koffi": "3.3.3",
-    "ws": "8.23.2",
+    "@modelcontextprotocol/server": "2.6.0",
+    "koffi": "3.5.1",
+    "ws": "8.23.4",
     "yaml": "2.9.1"
   },
   "devDependencies": {
-    "@anomaly/tear": "0.3.0",
-    "@arethetypeswrong/cli": "0.18.5",
-    "@types/bun": "1.4.5",
-    "@types/node": "26.6.10",
+    "@anomaly/tear": "0.4.0",
+    "@arethetypeswrong/cli": "0.18.6",
+    "@types/bun": "1.5.0",
+    "@types/node": "26.6.12",
     "@types/ws": "8.18.2",
-    "@vercel/board": "0.64.0",
+    "@vercel/board": "0.88.0",
     "board-claims": "npm:@vercel/board@0.87.1",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   }
 }
