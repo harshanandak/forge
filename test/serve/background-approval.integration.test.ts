@@ -137,6 +137,8 @@ for (const mode of [
         } else if (mode.endsWith("-plain")) {
           expect(result.message).toMatch(/Start cancelled.*Retry: .*serve up/);
           expect(result.message).not.toContain("Could not close");
+          if (mode !== "foreground-binding-close-plain")
+            expect(lines).not.toContain("Could not close");
         } else {
           expect(result).toMatchObject({
             code: "HOME_START_REFUSED",
@@ -173,6 +175,8 @@ for (const mode of [
         await proc.exited;
         if (mode === "foreground-close" || mode === "foreground-bind-error") {
           const result = JSON.parse(await stdout) as { message: string };
+          if (mode === "foreground-bind-error")
+            expect(await stderr).not.toContain("Could not close");
           expect(result.message).toMatch(
             mode === "foreground-close"
               ? /Failed at stop.*Completed:.*listening.*Could not close/
