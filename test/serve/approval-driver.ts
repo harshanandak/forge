@@ -4,8 +4,9 @@ import * as backup from "../../src/assembly/serve/backup.ts";
 import * as servers from "../../src/serve/server.ts";
 import { homeMachine } from "../../src/assembly/serve/home-machine.ts";
 import { acquireSqliteLock } from "../../src/adapters/store-sqlite/index.ts";
+import * as processes from "../../src/adapters/process/index.ts";
 import { processStartTime } from "../../src/adapters/process/index.ts";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serveUp } from "../../src/assembly/serve/commands.ts";
@@ -30,24 +31,97 @@ const input = JSON.parse(process.argv.at(-1)!) as Record<string, unknown>;
 const controller = new AbortController();
 const mode = process.env.TEST_MODE!;
 const launch = process.env.FORGE_SERVE_LAUNCH;
-if (launch && (mode === "opening" || mode === "binding")) {
+if (!launch && mode.startsWith("record-")) {
+  const read = io.readPrivateText;
+  let tries = 0;
+  spyOn(io, "readPrivateText").mockImplementation((...args) => {
+    if (
+      args[1] === join(root, "home", "serve.log") &&
+      existsSync(join(root, "observed"))
+    ) {
+      const { folder } = JSON.parse(
+        readFileSync(join(root, "observed"), "utf8"),
+      ) as { folder: string };
+      if (existsSync(join(tmpdir(), folder, "confirmed"))) {
+        writeFileSync(join(root, "injected"), String(++tries));
+        if (mode.startsWith("record-missing"))
+          throw Object.assign(Error(), { code: "ENOENT" });
+        if (mode === "record-invalid") return "{";
+        if (tries === 1) throw Object.assign(Error(), { code: "EIO" });
+      }
+    }
+    return read(...args);
+  });
+}
+if (mode === "foreground-close" || mode === "foreground-bind-error") {
+  const create = servers.createServeServer;
+  spyOn(servers, "createServeServer").mockImplementation((...args) => {
+    const server = create(...args);
+    if (mode === "foreground-bind-error")
+      spyOn(server, "listen").mockImplementation(() => {
+        controller.abort();
+        throw Object.assign(Error(), { code: "EADDRINUSE" });
+      });
+    else {
+      const close = server.close.bind(server);
+      spyOn(server, "close").mockImplementation(async () => {
+        await close();
+        throw Error("close failed");
+      });
+      const timer = setInterval(() => {
+        if (!existsSync(join(root, "home", "serve.log"))) return;
+        clearInterval(timer);
+        controller.abort();
+      }, 10);
+      timer.unref();
+    }
+    return server;
+  });
+}
+if (!launch && mode.startsWith("lookup-")) {
+  const start = processes.processStartTime;
+  let misses = 0;
+  spyOn(processes, "processStartTime").mockImplementation((pid) => {
+    const file = join(root, "observed");
+    if (existsSync(file)) {
+      const { folder } = JSON.parse(readFileSync(file, "utf8")) as {
+        folder: string;
+      };
+      if (
+        existsSync(join(tmpdir(), folder, "confirmed")) &&
+        (mode !== "lookup-once" || misses++ === 0)
+      ) {
+        if (mode === "lookup-abort") controller.abort();
+        writeFileSync(join(root, "injected"), "");
+        return undefined;
+      }
+    }
+    return start(pid);
+  });
+}
+if (
+  (launch || mode.startsWith("foreground-")) &&
+  (mode.endsWith("opening") || mode.endsWith("binding"))
+) {
   const cancel = () => {
-    io.replaceDurable(
-      join(tmpdir(), launch, "parent"),
-      join(tmpdir(), launch, "aborted"),
-    );
+    if (!launch) controller.abort();
+    else
+      io.replaceDurable(
+        join(tmpdir(), launch, "parent"),
+        join(tmpdir(), launch, "aborted"),
+      );
     writeFileSync(join(root, "injected"), "");
   };
   const lock = backup.acquireServeUpLock;
   spyOn(backup, "acquireServeUpLock").mockImplementation(async (...args) => {
     const result = await lock(...args);
-    if (mode === "opening") cancel();
+    if (mode.endsWith("opening")) cancel();
     return result;
   });
   const create = servers.createServeServer;
   spyOn(servers, "createServeServer").mockImplementation((...args) => {
     const server = create(...args);
-    if (mode === "binding") cancel();
+    if (mode.endsWith("binding")) cancel();
     spyOn(server, "listen").mockImplementation(() => {
       writeFileSync(join(root, "listened"), "");
       throw Error("unexpected bind");
@@ -55,18 +129,18 @@ if (launch && (mode === "opening" || mode === "binding")) {
     return server;
   });
 }
-if (launch && mode === "confirmed-exit") {
+if (launch && (mode === "confirmed-exit" || mode === "record-missing-gone")) {
   const replace = io.replaceDurable;
   spyOn(io, "replaceDurable").mockImplementation((from, to) => {
     replace(from, to);
     if (to === join(tmpdir(), launch, "confirmed")) process.exit(0);
   });
 }
-if (!launch && mode === "cleanup") {
+if (!launch && mode.startsWith("cleanup")) {
   const remove = io.removePrivateTreeNow;
   spyOn(io, "removePrivateTreeNow").mockImplementation((path) => {
     remove(path);
-    throw Error("cleanup failed");
+    throw Error(path);
   });
 }
 if (launch && mode === "read-error") {

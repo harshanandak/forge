@@ -121,7 +121,7 @@ export async function serveUntilStopped(
   }
 }
 
-function current(dir: string, stop = false, noun = "serve") {
+function runningRecord(dir: string) {
   let raw: string;
   try {
     raw = readHome(dir, log);
@@ -151,6 +151,12 @@ function current(dir: string, stop = false, noun = "serve") {
     typeof info.id !== "string"
   )
     refuse("UNAVAILABLE", "Invalid serve.log. Check the Home record.");
+  return info;
+}
+
+function current(dir: string, stop = false, noun = "serve") {
+  const info = runningRecord(dir);
+  if (!info) return;
   const actual = processStartTime(info.pid);
   if (actual === info.started) return info;
   if (stop && (actual || !processIsGone(info.pid, info.started)))
@@ -357,6 +363,7 @@ export async function background(
   const approval =
     typeof input.approve === "string" ? approvalReader(folder) : undefined;
   let failed = false;
+  let homeConfirmed = false;
   try {
     signal?.throwIfAborted();
     const args = { ...input };
@@ -411,7 +418,25 @@ export async function background(
             }
             await delay(50);
           }
-          if (!isDeepStrictEqual(current(dir), info)) break;
+          homeConfirmed = true;
+          for (let n = 0; ; n++) {
+            const record = attempt(() => runningRecord(dir));
+            const actual = processStartTime(pid);
+            if (actual === info.started && isDeepStrictEqual(record, info))
+              break;
+            if (
+              actual !== undefined
+                ? actual !== info.started
+                : processIsGone(pid, info.started)
+            )
+              refuse("UNAVAILABLE", "Home did not start. " + retry(noun));
+            if (n === 3)
+              refuse(
+                "UNAVAILABLE",
+                `Home start confirmed, but its state could not be checked. Run forge ${noun} status.`,
+              );
+            await delay(50);
+          }
           if (reply === killOnCloseReady)
             warnings.push({
               code: "UNAVAILABLE",
@@ -436,7 +461,7 @@ export async function background(
     return refuse("UNAVAILABLE", "Home did not start. " + retry(noun));
   } catch (error) {
     failed = true;
-    if (signal?.aborted)
+    if (signal?.aborted && !homeConfirmed)
       refuse(
         "HOME_START_REFUSED",
         approval
@@ -446,7 +471,14 @@ export async function background(
     throw error;
   } finally {
     signal?.removeEventListener("abort", cancel);
-    if (failed) attempt(() => removePrivateTreeNow(folder));
-    else removePrivateTreeNow(folder);
+    try {
+      removePrivateTreeNow(folder);
+    } catch {
+      if (!failed)
+        warnings.push({
+          code: "UNAVAILABLE",
+          message: "Could not remove the private startup folder.",
+        });
+    }
   }
 }

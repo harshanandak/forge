@@ -12,8 +12,20 @@ import { control } from "../../src/assembly/serve/background.ts";
 import { freePort } from "./support.ts";
 setDefaultTimeout(45000);
 for (const mode of [
+  "foreground-close",
+  "foreground-bind-error",
+  "record-once",
+  "record-invalid",
+  "record-missing-live",
+  "record-missing-gone",
   "opening",
   "binding",
+  "foreground-opening",
+  "foreground-binding",
+  "lookup-once",
+  "lookup-unknown",
+  "lookup-abort",
+  "cleanup-success",
   "confirmed-exit",
   "cleanup",
   "read-error",
@@ -46,7 +58,7 @@ for (const mode of [
           host: "127.0.0.1",
           port,
           approve: "https://example.org/sample",
-          background: true,
+          background: !mode.startsWith("foreground-"),
         }),
       ],
       {
@@ -88,6 +100,25 @@ for (const mode of [
         background: boolean;
         leak: boolean;
       };
+      if (mode.startsWith("foreground-")) {
+        await proc.exited;
+        if (mode === "foreground-close" || mode === "foreground-bind-error") {
+          const result = JSON.parse(await stdout) as { message: string };
+          expect(result.message).toMatch(
+            mode === "foreground-close"
+              ? /Failed at stop.*Completed:.*listening.*Could not close/
+              : /Failed at start.*Port already in use/,
+          );
+          return;
+        }
+        expect(existsSync(join(root, "injected"))).toBe(true);
+        expect(existsSync(join(root, "listened"))).toBe(false);
+        expect(JSON.parse(await stdout)).toMatchObject({
+          code: "HOME_START_REFUSED",
+          message: "Approval cancelled. Run serve up --approve again.",
+        });
+        return;
+      }
       expect(background).toBe(true);
       expect(leak).toBe(false);
       if (mode.startsWith("abort") || mode === "death") {
@@ -117,12 +148,18 @@ for (const mode of [
       await proc.exited;
       if (mode !== "pending" && mode !== "death") {
         const result = JSON.parse(await stdout) as {
+          warnings: { message: string }[];
           elapsed: number;
           ok: boolean;
           code: string;
           message: string;
         };
         const lines = await stderr;
+        if (mode.startsWith("record-")) {
+          const tries = Number(readFileSync(join(root, "injected"), "utf8"));
+          if (mode === "record-missing-gone") expect(tries).toBeGreaterThan(0);
+          else expect(tries).toBe(mode === "record-once" ? 2 : 4);
+        }
         if (mode.startsWith("abort")) {
           expect(result.code).toBe("HOME_START_REFUSED");
           expect(result.message).toBe(
@@ -135,12 +172,41 @@ for (const mode of [
           if (mode === "opening")
             expect(existsSync(join(dataDir, "admin.token"))).toBe(false);
           expect(result.ok).not.toBe(true);
-        } else if (mode === "confirmed-exit") {
+        } else if (
+          mode === "confirmed-exit" ||
+          mode === "record-missing-gone"
+        ) {
           expect(result.code).toBe("UNAVAILABLE");
+          expect(result.message).toContain("Home did not start");
+        } else if (
+          mode === "record-invalid" ||
+          mode === "record-missing-live" ||
+          mode === "lookup-unknown" ||
+          mode === "lookup-abort"
+        ) {
+          expect(result.code).toBe("UNAVAILABLE");
+          expect(result.message).toMatch(
+            /confirmed.*could not.*forge serve status/i,
+          );
+          await control(dataDir, true);
         } else if (mode === "cleanup") {
           expect(result.message).toContain("denied");
-        } else if (mode === "ok" || mode === "read-error") {
-          if (mode === "read-error")
+        } else if (
+          [
+            "record-once",
+            "ok",
+            "read-error",
+            "cleanup-success",
+            "lookup-once",
+          ].includes(mode)
+        ) {
+          if (mode === "cleanup-success") {
+            expect(JSON.stringify(result.warnings)).toContain(
+              "private startup folder",
+            );
+            expect(JSON.stringify(result.warnings)).not.toContain(folder);
+          }
+          if (mode === "read-error" || mode === "lookup-once")
             expect(existsSync(join(root, "injected"))).toBe(true);
           expect(result.ok).toBe(true);
           expect(lines.match(/Code: BCDF-GHJK/g)).toHaveLength(1);
