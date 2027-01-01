@@ -37,9 +37,21 @@ if (mode === "foreground-health-plain") {
     delete process.env[key];
 }
 const launch = process.env.FORGE_SERVE_LAUNCH;
-if (!launch && mode.startsWith("record-")) {
+const exits = mode === "confirmed-exit" || mode === "record-missing-gone";
+if (!launch && (exits || mode.startsWith("record-"))) {
   const read = io.readPrivateText;
   let tries = 0;
+  let record = "";
+  const waitForExit = () => {
+    const { pid, started } = JSON.parse(record) as {
+      pid: number;
+      started: string;
+    };
+    for (let n = 0; !processes.processIsGone(pid, started); n++) {
+      if (n === 200) process.exit(3);
+      Bun.sleepSync(25);
+    }
+  };
   spyOn(io, "readPrivateText").mockImplementation((...args) => {
     if (
       args[1] === join(root, "home", "serve.log") &&
@@ -50,11 +62,13 @@ if (!launch && mode.startsWith("record-")) {
       ) as { folder: string };
       if (existsSync(join(tmpdir(), folder, "confirmed"))) {
         writeFileSync(join(root, "injected"), String(++tries));
+        if (exits) waitForExit();
         if (mode.startsWith("record-missing"))
           throw Object.assign(Error(), { code: "ENOENT" });
         if (mode === "record-invalid") return "{";
-        if (tries === 1) throw Object.assign(Error(), { code: "EIO" });
-      }
+        if (mode === "record-once" && tries === 1)
+          throw Object.assign(Error(), { code: "EIO" });
+      } else record = read(...args) ?? "";
     }
     return read(...args);
   });
@@ -156,7 +170,7 @@ if (
     return server;
   });
 }
-if (launch && (mode === "confirmed-exit" || mode === "record-missing-gone")) {
+if (launch && exits) {
   const replace = io.replaceDurable;
   spyOn(io, "replaceDurable").mockImplementation((from, to) => {
     replace(from, to);
