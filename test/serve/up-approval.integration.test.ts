@@ -1,14 +1,9 @@
-﻿import { test, expect, setDefaultTimeout, afterEach } from "bun:test";
+import { test, expect, setDefaultTimeout, afterEach } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serveUp } from "../../src/assembly/serve/commands.ts";
-import {
-  canonicalStartGrant,
-  encodeStartGrant,
-  type HomeStart,
-} from "../../src/contract/home-start.ts";
-import type { CloudFetch } from "../../src/ports/cloud-http.ts";
+import { service } from "./approval-service.ts";
 import type { McpCandidate } from "../../src/contract/mcp.ts";
 import type { OperationDeclaration } from "../../src/generated/types.ts";
 import manifest from "../../src/blocks/serve/forge.block.json" with { type: "json" };
@@ -42,70 +37,11 @@ async function fixture(mode = "ok") {
   const origin = "https://example.org",
     project = "sample",
     port = await freePort();
-  const pair = (await crypto.subtle.generateKey("Ed25519", true, [
-    "sign",
-    "verify",
-  ])) as CryptoKeyPair;
-  const signingPublicKey = (
-    await crypto.subtle.exportKey("jwk", pair.publicKey)
-  ).x!;
   const lines: string[] = [];
   const controller = new AbortController();
-  let action: HomeStart;
-  let requests = 0;
-  const fetch: CloudFetch = async (url, init) => {
-    requests++;
-    expect(existsSync(dataDir)).toBe(false);
-    if (url.endsWith("loginstart")) {
-      const body = JSON.parse(init.body!) as {
-        device: string;
-        homeStart: HomeStart;
-      };
-      action = body.homeStart;
-      return Response.json({
-        ok: true,
-        purpose: "forge/home-start/1",
-        device_code: "a".repeat(43),
-        user_code: "BCDF-GHJK",
-        interval: 1,
-        expires_in: 60,
-        verification_uri: "/device",
-        project,
-        device: body.device,
-        scope: { signingPublicKey },
-      });
-    }
-    if (mode === "cancel") controller.abort();
-    if (mode === "offline") throw Error("offline");
-    if (mode === "denied" || mode === "expired")
-      return Response.json({
-        ok: false,
-        error: mode === "denied" ? "access_denied" : "expired_token",
-      });
-    const grant = {
-      ...action,
-      origin,
-      serviceProject: project,
-      ownerPrincipalId: "owner",
-      ...(mode === "wrong" ? { argsHash: "0".repeat(64) } : {}),
-      issuedAt: 1000,
-      expiresAt: 61000,
-    };
-    return Response.json({
-      ok: true,
-      format: "forge/home-start-grant/1",
-      grant: encodeStartGrant(
-        grant,
-        new Uint8Array(
-          await crypto.subtle.sign(
-            "Ed25519",
-            pair.privateKey,
-            canonicalStartGrant(grant),
-          ),
-        ),
-      ),
-    });
-  };
+  const { fetch, requests } = await service(mode, controller, () =>
+    expect(existsSync(dataDir)).toBe(false),
+  );
   const run = (extra: Record<string, unknown> = {}, send = fetch) =>
     serveUp({
       fetch: send,
@@ -132,7 +68,7 @@ async function fixture(mode = "ok") {
       { root, stateRoot: root, manifestRoot: root, deviceRoot },
       controller.signal,
     );
-  return { run, dataDir, lines, controller, port, requests: () => requests };
+  return { run, dataDir, lines, controller, port, requests };
 }
 test("invalid approval flags and an unapproved agent never contact the service or initialize", async () => {
   const f = await fixture();
@@ -140,7 +76,6 @@ test("invalid approval flags and an unapproved agent never contact the service o
     [{ approve: undefined }, "outside an agent"],
     [{ host: "localhost" }, "--host"],
     [{ port: 0 }, "--port"],
-    [{ background: true }, "--background"],
   ] as const)
     await expect(f.run(extra)).rejects.toThrow(reason);
   expect(f.requests()).toBe(0);

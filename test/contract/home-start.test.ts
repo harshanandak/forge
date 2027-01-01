@@ -81,6 +81,7 @@ test("argument commitment binds the absolute folder and random salt", async () =
   for (const change of [
     { address: "127.0.0.1" },
     { port: 8787 },
+    { background: false },
     { project: "another" },
     { deviceKeyId: "c".repeat(64) },
   ])

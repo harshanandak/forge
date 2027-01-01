@@ -1,0 +1,211 @@
+import { spyOn } from "bun:test";
+import * as io from "../../src/adapters/fs/durable-io.ts";
+import * as backup from "../../src/assembly/serve/backup.ts";
+import * as servers from "../../src/serve/server.ts";
+import { homeMachine } from "../../src/assembly/serve/home-machine.ts";
+import { acquireSqliteLock } from "../../src/adapters/store-sqlite/index.ts";
+import { processStartTime } from "../../src/adapters/process/index.ts";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { serveUp } from "../../src/assembly/serve/commands.ts";
+import { service } from "./approval-service.ts";
+import { ForgeFailure } from "../../src/contract/failure.ts";
+import type { McpCandidate } from "../../src/contract/mcp.ts";
+import type { OperationDeclaration } from "../../src/generated/types.ts";
+import manifest from "../../src/blocks/serve/forge.block.json" with { type: "json" };
+import inputSchema from "../../src/blocks/serve/schemas/up-input.json" with { type: "json" };
+const target: McpCandidate = {
+  op: "serve.up",
+  admitted: true,
+  declaration: manifest.operations[
+    "serve.up"
+  ] as unknown as OperationDeclaration,
+  docs: { title: "serve.up", summary: "Start" },
+  inputSchema,
+};
+
+const root = process.env.HOME!;
+const input = JSON.parse(process.argv.at(-1)!) as Record<string, unknown>;
+const controller = new AbortController();
+const mode = process.env.TEST_MODE!;
+const launch = process.env.FORGE_SERVE_LAUNCH;
+if (launch && (mode === "opening" || mode === "binding")) {
+  const cancel = () => {
+    io.replaceDurable(
+      join(tmpdir(), launch, "parent"),
+      join(tmpdir(), launch, "aborted"),
+    );
+    writeFileSync(join(root, "injected"), "");
+  };
+  const lock = backup.acquireServeUpLock;
+  spyOn(backup, "acquireServeUpLock").mockImplementation(async (...args) => {
+    const result = await lock(...args);
+    if (mode === "opening") cancel();
+    return result;
+  });
+  const create = servers.createServeServer;
+  spyOn(servers, "createServeServer").mockImplementation((...args) => {
+    const server = create(...args);
+    if (mode === "binding") cancel();
+    spyOn(server, "listen").mockImplementation(() => {
+      writeFileSync(join(root, "listened"), "");
+      throw Error("unexpected bind");
+    });
+    return server;
+  });
+}
+if (launch && mode === "confirmed-exit") {
+  const replace = io.replaceDurable;
+  spyOn(io, "replaceDurable").mockImplementation((from, to) => {
+    replace(from, to);
+    if (to === join(tmpdir(), launch, "confirmed")) process.exit(0);
+  });
+}
+if (!launch && mode === "cleanup") {
+  const remove = io.removePrivateTreeNow;
+  spyOn(io, "removePrivateTreeNow").mockImplementation((path) => {
+    remove(path);
+    throw Error("cleanup failed");
+  });
+}
+if (launch && mode === "read-error") {
+  const read = io.readPrivateText;
+  let failed = false;
+  spyOn(io, "readPrivateText").mockImplementation((...args) => {
+    if (
+      !failed &&
+      args[1] === join(tmpdir(), launch, "parent") &&
+      existsSync(join(root, "observed"))
+    ) {
+      failed = true;
+      writeFileSync(join(root, "injected"), "");
+      throw Object.assign(Error("temporary"), { code: "EIO" });
+    }
+    return read(...args);
+  });
+}
+let cancelled = 0;
+if (!process.env.FORGE_SERVE_LAUNCH && mode.startsWith("abort")) {
+  const timer = setInterval(() => {
+    if (!existsSync(join(root, "cancel"))) return;
+    clearInterval(timer);
+    cancelled = performance.now();
+    controller.abort();
+  }, 10);
+  timer.unref();
+}
+if (mode === "running" && !process.env.FORGE_SERVE_LAUNCH) {
+  const dir = String(input.dataDir);
+  mkdirSync(dir, { mode: 0o700 });
+  writeFileSync(
+    join(dir, "serve.log"),
+    JSON.stringify({
+      pid: process.pid,
+      started: processStartTime(process.pid),
+      id: "running",
+    }),
+    { mode: 0o600 },
+  );
+}
+const { fetch: request, signingPublicKey } = await service(
+  mode === "cleanup" ? "denied" : mode,
+  controller,
+  () => {},
+  (action) => {
+    writeFileSync(
+      join(root, "observed"),
+      JSON.stringify({
+        pid: process.pid,
+        nonce: action.nonce,
+        folder: process.env.FORGE_SERVE_LAUNCH,
+        background: action.background,
+        leak: [
+          "https://example.org/sample",
+          action.nonce,
+          "BCDF-GHJK",
+          "/device?code=",
+          "a".repeat(43),
+        ].some(
+          (value) =>
+            process.argv.join(" ").includes(value) ||
+            Object.values(process.env).some((v) => v?.includes(value)),
+        ),
+      }),
+    );
+    if (["oversize", "count", "unknown"].includes(mode)) {
+      writeFileSync(
+        join(tmpdir(), process.env.FORGE_SERVE_LAUNCH!, "prompt"),
+        JSON.stringify(
+          mode === "count"
+            ? Array(50).fill("a")
+            : ["a".repeat(mode === "oversize" ? 5000 : 1)],
+        ),
+        { mode: 0o600 },
+      );
+      writeFileSync(
+        join(tmpdir(), process.env.FORGE_SERVE_LAUNCH!, "approval"),
+        JSON.stringify({
+          kind: mode === "unknown" ? "other" : "approval",
+          prompt: "prompt",
+          seconds: 60,
+          approved: false,
+        }),
+        { mode: 0o600 },
+      );
+      process.exit(0);
+    }
+  },
+);
+if ((mode === "owner" || mode === "late") && process.env.FORGE_SERVE_LAUNCH) {
+  const target = { origin: "https://example.org", project: "sample" };
+  const machine = await homeMachine(join(root, "device"), target);
+  await machine.commit({
+    ...target,
+    signingPublicKey,
+    ownerPrincipalId: "another",
+    nonce: "a".repeat(64),
+    expiresAt: Date.now() + 60000,
+  });
+}
+const fetch: typeof request = async (url, init) => {
+  const response = await request(url, init);
+  if (mode === "abort-before") await Bun.sleep(1500);
+  if (mode === "late" && !url.endsWith("loginstart")) {
+    const lock = await acquireSqliteLock(
+      join(root, "device", "device-access", "home.lock.sqlite"),
+      "exclusive",
+    );
+    setTimeout(() => lock.release(), 3000);
+  }
+  return response;
+};
+try {
+  const result = await serveUp({ fetch, now: () => 2000 })(
+    {
+      schemaVersion: "forge.invocation/1",
+      requestId: "start",
+      op: "serve.up",
+      input,
+      caller: "human",
+      context: {},
+    },
+    target,
+    {
+      root,
+      stateRoot: root,
+      manifestRoot: root,
+      deviceRoot: join(root, "device"),
+    },
+    controller.signal,
+  );
+  console.log(JSON.stringify(result));
+} catch (e) {
+  console.log(
+    JSON.stringify(
+      e instanceof ForgeFailure
+        ? { ...e.error, elapsed: performance.now() - cancelled }
+        : { message: String(e) },
+    ),
+  );
+}

@@ -194,7 +194,8 @@ test("a launcher reading the previous message cannot block startup confirmation"
       `
       import fs from "node:fs";
       import { syncBuiltinESMExports } from "node:module";
-      import { background, child, serveUntilStopped } from ${JSON.stringify(source.href)};
+      import { setTimeout as delay } from "node:timers/promises";
+      import { background, child, control, serveUntilStopped } from ${JSON.stringify(source.href)};
       if (child) {
         const rename = fs.renameSync;
         fs.renameSync = (from, to) => {
@@ -208,9 +209,11 @@ test("a launcher reading the previous message cannot block startup confirmation"
           }
         };
         syncBuiltinESMExports();
-        await serveUntilStopped(process.cwd(), "local", [], undefined, async () => {});
+        await serveUntilStopped(process.cwd(), "local", [], undefined, (signal) =>
+          delay(10000, undefined, { signal }).catch(() => {}));
       } else {
         console.log(await background(process.cwd(), {}, ["serve"], []));
+        await control(process.cwd(), true);
       }
     `,
     );

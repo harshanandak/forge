@@ -7,6 +7,8 @@ import { loginProgress, type CloudLoginDeps } from "../cloud-login.ts";
 import { cliOperation } from "../../contract/mcp.ts";
 import { cliWords } from "../../contract/naming.ts";
 import {
+  approvalChannel,
+  approvalRequest,
   background,
   child,
   control,
@@ -1064,7 +1066,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
 
 function listener(): { start: Start } {
   return {
-    async start(meta, args, signal, verify) {
+    async start(meta, args, signal, verify, check) {
       requireInitialized(meta);
       const stores = await projectStores(meta);
       const port = typeof args.port === "number" ? args.port : 0;
@@ -1103,6 +1105,8 @@ function listener(): { start: Start } {
       }
       let address: Awaited<ReturnType<typeof server.listen>>;
       try {
+        await check?.();
+        signal?.throwIfAborted();
         address = await server.listen(port, bind);
       } catch (error) {
         try {
@@ -1174,6 +1178,7 @@ type Start = (
   args: Record<string, unknown>,
   signal?: AbortSignal,
   verify?: (address: Address) => Promise<string>,
+  check?: () => Promise<void>,
 ) => Promise<Address>;
 
 function serverOperations({
@@ -1231,12 +1236,9 @@ async function up(
   if (typeof args.host === "string" && !exactAddress(args.host))
     refuse("INPUT_INVALID", addressHelp(words[0]));
   const project = requireProjectName(stringArg(args, "project"));
+  let check: (() => Promise<void>) | undefined;
+  let release: (() => void) | undefined;
   if (typeof args.approve === "string") {
-    if (args.background === true)
-      refuse(
-        "INPUT_INVALID",
-        "--background with --approve comes later. Start in the foreground.",
-      );
     if (typeof args.host !== "string" || !isIP(args.host))
       refuse("INPUT_INVALID", "Add --host with a literal IP address.");
     if (typeof args.port !== "number" || !args.port)
@@ -1246,16 +1248,22 @@ async function up(
       validateWithSchema(call[1].inputSchema, args, "redacted").length
     )
       refuse("INPUT_INVALID", "Check serve up --help.");
-    const split = args.approve.lastIndexOf("/");
-    const origin = validateOrigin(args.approve.slice(0, split));
+    const request =
+      child && args.background === true ? approvalRequest() : args.approve;
+    const split = request.lastIndexOf("/");
+    const origin = validateOrigin(request.slice(0, split));
     const target = {
       origin,
-      project: validateProject(args.approve.slice(split + 1)),
+      project: validateProject(request.slice(split + 1)),
     };
-    const progress = deps.progress ?? loginProgress;
+
+    if (args.background === true && !child) return launch();
     const folder = serveDataDir(args);
     args.dataDir = folder;
     const stop = new AbortController();
+    const channel =
+      child && args.background === true ? approvalChannel(stop) : undefined;
+    const progress = channel?.progress ?? deps.progress ?? loginProgress;
     const cancel = () => stop.abort();
     const signal = call[3]
       ? AbortSignal.any([call[3], stop.signal])
@@ -1281,13 +1289,24 @@ async function up(
         folder,
         address: args.host,
         port: args.port,
-        background: false,
+        background: args.background === true,
+        ...(channel ? { pending: channel.pending } : {}),
         deviceKeyId: machine.deviceKeyId,
         signingPublicKey: machine.signingPublicKey,
       });
+      await channel?.check();
       const owner = await machine.commit(approved, signal);
       if (owner) progress("Pinned Forge owner SHA-256: " + owner);
+      channel?.finish();
+      call[3] = signal;
+      check = channel?.check;
+      release = () => process.off("SIGINT", cancel);
     } catch (error) {
+      channel?.finish(
+        error instanceof ForgeFailure
+          ? error.error.message
+          : "Approval failed.",
+      );
       if (signal.aborted)
         refuse(
           "HOME_START_REFUSED",
@@ -1295,10 +1314,11 @@ async function up(
         );
       throw error;
     } finally {
-      process.off("SIGINT", cancel);
+      if (!release) process.off("SIGINT", cancel);
     }
   }
-  if (args.background === true && !child && !call[0].dryRun) {
+  if (args.background === true && !child && !call[0].dryRun) return launch();
+  async function launch() {
     if (validateWithSchema(call[1].inputSchema, args, "redacted").length)
       refuse("INPUT_INVALID", `Check ${command} --help.`);
     const warnings: Warning[] = [];
@@ -1306,7 +1326,13 @@ async function up(
       ok: true as const,
       op: call[0].op,
       status: "OK" as const,
-      result: await background(serveDataDir(args), args, words, warnings),
+      result: await background(
+        serveDataDir(args),
+        args,
+        words,
+        warnings,
+        call[3],
+      ),
       warnings,
     };
   }
@@ -1316,6 +1342,8 @@ async function up(
   let reason = homeFailure("disk");
   const run = handler(async (meta, input, signal) => {
     const { registry, dataDir } = meta;
+    await check?.();
+    signal?.throwIfAborted();
     step = "init";
     reason = "Check the private admin.token file and directory permissions.";
     const file = join(dataDir, "admin.token");
@@ -1431,6 +1459,7 @@ async function up(
         reason = "Could not close the server cleanly.";
         return `Forge ready at ${origin} for ${project}. Admin token in admin.token under --data-dir.\n`;
       },
+      check,
     );
   });
   try {
@@ -1472,5 +1501,7 @@ async function up(
       "UNAVAILABLE",
       `Failed at ${step}. Completed: ${done}. ${reason} Retry: ${command} ${flags}`,
     );
+  } finally {
+    release?.();
   }
 }

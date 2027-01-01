@@ -1,0 +1,192 @@
+import { expect, test, setDefaultTimeout } from "bun:test";
+import {
+  writeFileSync,
+  mkdtempSync,
+  existsSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { control } from "../../src/assembly/serve/background.ts";
+import { freePort } from "./support.ts";
+setDefaultTimeout(45000);
+for (const mode of [
+  "opening",
+  "binding",
+  "confirmed-exit",
+  "cleanup",
+  "read-error",
+  "abort-before",
+  "abort-wait",
+  "abort-after",
+  "death",
+  "late",
+  "running",
+  "ok",
+  "denied",
+  "expired",
+  "owner",
+  "pending",
+  "oversize",
+  "count",
+  "unknown",
+]) {
+  test("background approval " + mode, async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-bg-")),
+      dataDir = join(root, "home"),
+      port = await freePort();
+    const proc = Bun.spawn(
+      [
+        process.execPath,
+        join(import.meta.dir, "approval-driver.ts"),
+        JSON.stringify({
+          dataDir,
+          project: "workshop",
+          host: "127.0.0.1",
+          port,
+          approve: "https://example.org/sample",
+          background: true,
+        }),
+      ],
+      {
+        env: {
+          ...process.env,
+          HOME: root,
+          FORGE_HOME: root,
+          TEST_MODE: mode,
+          FORGE_HARNESS: "codex",
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+        windowsHide: true,
+      },
+    );
+    const stdout = new Response(proc.stdout).text(),
+      stderr = new Response(proc.stderr).text();
+    try {
+      const file = join(root, "observed");
+      if (mode === "running") {
+        await proc.exited;
+        expect(existsSync(file)).toBe(false);
+        expect(await stdout).toContain("Home is already running");
+        return;
+      }
+      for (
+        let i = 0;
+        i < 150 && !existsSync(file) && proc.exitCode === null;
+        i++
+      )
+        await Bun.sleep(100);
+      expect(existsSync(file)).toBe(true);
+      const { pid, folder, background, leak, nonce } = JSON.parse(
+        readFileSync(file, "utf8"),
+      ) as {
+        pid: number;
+        nonce: string;
+        folder: string;
+        background: boolean;
+        leak: boolean;
+      };
+      expect(background).toBe(true);
+      expect(leak).toBe(false);
+      if (mode.startsWith("abort") || mode === "death") {
+        const marker = join(
+          tmpdir(),
+          folder,
+          mode === "abort-wait" ? "approval" : "decision",
+        );
+        if (mode !== "abort-before") {
+          for (let i = 0; i < 800 && !existsSync(marker); i++)
+            await Bun.sleep(10);
+          expect(existsSync(marker)).toBe(true);
+        } else
+          expect(existsSync(join(tmpdir(), folder, "approval"))).toBe(false);
+        if (mode === "death") proc.kill();
+        else writeFileSync(join(root, "cancel"), "");
+      }
+      if (mode === "pending") {
+        const status = join(tmpdir(), folder, "approval");
+        for (let i = 0; i < 50 && !existsSync(status); i++)
+          await Bun.sleep(100);
+        expect(readFileSync(status, "utf8")).not.toMatch(
+          /BCDF-GHJK|device\?code/,
+        );
+        proc.kill();
+      }
+      await proc.exited;
+      if (mode !== "pending" && mode !== "death") {
+        const result = JSON.parse(await stdout) as {
+          elapsed: number;
+          ok: boolean;
+          code: string;
+          message: string;
+        };
+        const lines = await stderr;
+        if (mode.startsWith("abort")) {
+          expect(result.code).toBe("HOME_START_REFUSED");
+          expect(result.message).toBe(
+            "Approval cancelled. Run serve up --approve again.",
+          );
+          expect(result.elapsed).toBeLessThan(800);
+        } else if (mode === "opening" || mode === "binding") {
+          expect(existsSync(join(root, "injected"))).toBe(true);
+          expect(existsSync(join(root, "listened"))).toBe(false);
+          if (mode === "opening")
+            expect(existsSync(join(dataDir, "admin.token"))).toBe(false);
+          expect(result.ok).not.toBe(true);
+        } else if (mode === "confirmed-exit") {
+          expect(result.code).toBe("UNAVAILABLE");
+        } else if (mode === "cleanup") {
+          expect(result.message).toContain("denied");
+        } else if (mode === "ok" || mode === "read-error") {
+          if (mode === "read-error")
+            expect(existsSync(join(root, "injected"))).toBe(true);
+          expect(result.ok).toBe(true);
+          expect(lines.match(/Code: BCDF-GHJK/g)).toHaveLength(1);
+          expect(lines).toMatch(
+            /Machine:.*[\s\S]*background.*[\s\S]*device\?code=.*[\s\S]*Code:.*[\s\S]*Pinned Forge/,
+          );
+          expect(
+            (await fetch("http://127.0.0.1:" + port + "/healthz")).ok,
+          ).toBe(true);
+          expect(readFileSync(join(dataDir, "serve.log"), "utf8")).not.toMatch(
+            /BCDF-GHJK|device\?code|nonce|a{43}/,
+          );
+          expect(
+            readFileSync(join(dataDir, "serve.log"), "utf8"),
+          ).not.toContain(nonce);
+          await control(dataDir, true);
+        } else if (
+          mode === "denied" ||
+          mode === "expired" ||
+          mode === "owner" ||
+          mode === "late"
+        ) {
+          expect(result.code).toBe("HOME_START_REFUSED");
+          expect(result.message).toContain(mode === "late" ? "owner" : mode);
+        } else {
+          expect(result.code).toBe("UNAVAILABLE");
+          expect(result.message).toContain("Invalid approval message");
+        }
+      }
+      const alive = () => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      for (let i = 0; i < (mode === "death" ? 15 : 80) && alive(); i++)
+        await Bun.sleep(100);
+      expect(alive()).toBe(false);
+      expect(existsSync(join(tmpdir(), folder))).toBe(false);
+    } finally {
+      if (proc.exitCode === null) proc.kill();
+      await proc.exited;
+      if (existsSync(join(dataDir, "serve.log"))) await control(dataDir, true);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
