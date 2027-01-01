@@ -31,6 +31,53 @@ const input = JSON.parse(process.argv.at(-1)!) as Record<string, unknown>;
 const controller = new AbortController();
 const mode = process.env.TEST_MODE!;
 const launch = process.env.FORGE_SERVE_LAUNCH;
+if (!launch && mode.startsWith("record-")) {
+  const read = io.readPrivateText;
+  let tries = 0;
+  spyOn(io, "readPrivateText").mockImplementation((...args) => {
+    if (
+      args[1] === join(root, "home", "serve.log") &&
+      existsSync(join(root, "observed"))
+    ) {
+      const { folder } = JSON.parse(
+        readFileSync(join(root, "observed"), "utf8"),
+      ) as { folder: string };
+      if (existsSync(join(tmpdir(), folder, "confirmed"))) {
+        writeFileSync(join(root, "injected"), String(++tries));
+        if (mode.startsWith("record-missing"))
+          throw Object.assign(Error(), { code: "ENOENT" });
+        if (mode === "record-invalid") return "{";
+        if (tries === 1) throw Object.assign(Error(), { code: "EIO" });
+      }
+    }
+    return read(...args);
+  });
+}
+if (mode === "foreground-close" || mode === "foreground-bind-error") {
+  const create = servers.createServeServer;
+  spyOn(servers, "createServeServer").mockImplementation((...args) => {
+    const server = create(...args);
+    if (mode === "foreground-bind-error")
+      spyOn(server, "listen").mockImplementation(() => {
+        controller.abort();
+        throw Object.assign(Error(), { code: "EADDRINUSE" });
+      });
+    else {
+      const close = server.close.bind(server);
+      spyOn(server, "close").mockImplementation(async () => {
+        await close();
+        throw Error("close failed");
+      });
+      const timer = setInterval(() => {
+        if (!existsSync(join(root, "home", "serve.log"))) return;
+        clearInterval(timer);
+        controller.abort();
+      }, 10);
+      timer.unref();
+    }
+    return server;
+  });
+}
 if (!launch && mode.startsWith("lookup-")) {
   const start = processes.processStartTime;
   let misses = 0;
@@ -82,7 +129,7 @@ if (
     return server;
   });
 }
-if (launch && mode === "confirmed-exit") {
+if (launch && (mode === "confirmed-exit" || mode === "record-missing-gone")) {
   const replace = io.replaceDurable;
   spyOn(io, "replaceDurable").mockImplementation((from, to) => {
     replace(from, to);

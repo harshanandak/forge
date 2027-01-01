@@ -420,11 +420,15 @@ export async function background(
           }
           homeConfirmed = true;
           for (let n = 0; ; n++) {
-            if (!isDeepStrictEqual(runningRecord(dir), info))
-              refuse("UNAVAILABLE", "Home did not start. " + retry(noun));
+            const record = attempt(() => runningRecord(dir));
             const actual = processStartTime(pid);
-            if (actual === info.started) break;
-            if (actual !== undefined || processIsGone(pid, info.started))
+            if (actual === info.started && isDeepStrictEqual(record, info))
+              break;
+            if (
+              actual !== undefined
+                ? actual !== info.started
+                : processIsGone(pid, info.started)
+            )
               refuse("UNAVAILABLE", "Home did not start. " + retry(noun));
             if (n === 3)
               refuse(

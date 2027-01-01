@@ -12,6 +12,12 @@ import { control } from "../../src/assembly/serve/background.ts";
 import { freePort } from "./support.ts";
 setDefaultTimeout(45000);
 for (const mode of [
+  "foreground-close",
+  "foreground-bind-error",
+  "record-once",
+  "record-invalid",
+  "record-missing-live",
+  "record-missing-gone",
   "opening",
   "binding",
   "foreground-opening",
@@ -96,6 +102,15 @@ for (const mode of [
       };
       if (mode.startsWith("foreground-")) {
         await proc.exited;
+        if (mode === "foreground-close" || mode === "foreground-bind-error") {
+          const result = JSON.parse(await stdout) as { message: string };
+          expect(result.message).toMatch(
+            mode === "foreground-close"
+              ? /Failed at stop.*Completed:.*listening.*Could not close/
+              : /Failed at start.*Port already in use/,
+          );
+          return;
+        }
         expect(existsSync(join(root, "injected"))).toBe(true);
         expect(existsSync(join(root, "listened"))).toBe(false);
         expect(JSON.parse(await stdout)).toMatchObject({
@@ -140,6 +155,11 @@ for (const mode of [
           message: string;
         };
         const lines = await stderr;
+        if (mode.startsWith("record-")) {
+          const tries = Number(readFileSync(join(root, "injected"), "utf8"));
+          if (mode === "record-missing-gone") expect(tries).toBeGreaterThan(0);
+          else expect(tries).toBe(mode === "record-once" ? 2 : 4);
+        }
         if (mode.startsWith("abort")) {
           expect(result.code).toBe("HOME_START_REFUSED");
           expect(result.message).toBe(
@@ -152,10 +172,18 @@ for (const mode of [
           if (mode === "opening")
             expect(existsSync(join(dataDir, "admin.token"))).toBe(false);
           expect(result.ok).not.toBe(true);
-        } else if (mode === "confirmed-exit") {
+        } else if (
+          mode === "confirmed-exit" ||
+          mode === "record-missing-gone"
+        ) {
           expect(result.code).toBe("UNAVAILABLE");
           expect(result.message).toContain("Home did not start");
-        } else if (mode === "lookup-unknown" || mode === "lookup-abort") {
+        } else if (
+          mode === "record-invalid" ||
+          mode === "record-missing-live" ||
+          mode === "lookup-unknown" ||
+          mode === "lookup-abort"
+        ) {
           expect(result.code).toBe("UNAVAILABLE");
           expect(result.message).toMatch(
             /confirmed.*could not.*forge serve status/i,
@@ -164,7 +192,13 @@ for (const mode of [
         } else if (mode === "cleanup") {
           expect(result.message).toContain("denied");
         } else if (
-          ["ok", "read-error", "cleanup-success", "lookup-once"].includes(mode)
+          [
+            "record-once",
+            "ok",
+            "read-error",
+            "cleanup-success",
+            "lookup-once",
+          ].includes(mode)
         ) {
           if (mode === "cleanup-success") {
             expect(JSON.stringify(result.warnings)).toContain(

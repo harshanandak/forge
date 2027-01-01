@@ -1474,7 +1474,7 @@ async function up(
       startingHomes.delete(key);
     }
   } catch (error) {
-    if (release && call[3]?.aborted)
+    if (release && call[3]?.aborted && error === call[3].reason)
       refuse(
         "HOME_START_REFUSED",
         "Approval cancelled. Run serve up --approve again.",
