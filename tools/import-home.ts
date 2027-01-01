@@ -281,9 +281,7 @@ export function importFailure(error: unknown) {
   const known = typeof code === "string" && messages.has(code);
   const reason =
     error instanceof Refusal
-      ? error.message.startsWith("Differences:")
-        ? "Imported content differs from export"
-        : error.message
+      ? error.message
       : known
         ? code + ": " + messages.get(code)!
         : "Import failed";
