@@ -116,17 +116,25 @@ function openForWork(db: SqlDatabase, seal: Seal, project: string) {
   });
 }
 
+function options(args: string[]) {
+  try {
+    return parseArgs({
+      args,
+      options: {
+        from: { type: "string" },
+        project: { type: "string" },
+        "data-dir": { type: "string" },
+        apply: { type: "boolean" },
+        "accept-left-behind": { type: "string" },
+      },
+    });
+  } catch {
+    throw new Refusal("Invalid options");
+  }
+}
+
 export async function importHome(args: string[]) {
-  const { values } = parseArgs({
-    args,
-    options: {
-      from: { type: "string" },
-      project: { type: "string" },
-      "data-dir": { type: "string" },
-      apply: { type: "boolean" },
-      "accept-left-behind": { type: "string" },
-    },
-  });
+  const { values } = options(args);
   const { from, project, apply } = values;
   const dir = values["data-dir"],
     ack = values["accept-left-behind"];
@@ -205,22 +213,26 @@ export async function importHome(args: string[]) {
         const db = savepointTransactions(raw);
         const empty = () =>
           db
-            .all("SELECT name FROM sqlite_schema WHERE type='table'")
+            .all(
+              "SELECT type, name FROM sqlite_schema WHERE NOT (type='index' AND tbl_name='forge_serve_kv' AND name='sqlite_autoindex_forge_serve_kv_1' AND sql IS NULL)",
+            )
             .every(
               (row) =>
+                row.type === "table" &&
                 row.name === "forge_serve_kv" &&
                 !db.get("SELECT 1 FROM forge_serve_kv LIMIT 1"),
             );
         if (!empty()) return refuse("Project is not empty");
 
         const seal = sealFor(registry.sealFor(project));
-        if (!write) {
-          importV3(db, seal, bundle, sha256);
-          return { ...summary, ok: true };
-        }
         const result = db.transaction(() => {
           if (!empty()) return refuse("Project is not empty");
-          const { r2Key, portable: bytes } = importV3(db, seal, bundle, ack);
+          const { r2Key, portable: bytes } = importV3(
+            db,
+            seal,
+            bundle,
+            write ? ack : sha256,
+          );
           const portable = readPortableObject(seal, r2Key, bytes);
           restoreV3Object(
             db,
@@ -240,7 +252,7 @@ export async function importHome(args: string[]) {
           openForWork(db, seal, project);
           return { ...summary, ok: true, parity };
         });
-        committed = result.ok;
+        committed = write && result.ok;
         return result;
       } finally {
         cleanup(() => raw.close());

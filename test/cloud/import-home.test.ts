@@ -1,3 +1,4 @@
+import * as commands from "../../src/assembly/serve/commands.ts";
 import * as locks from "../../src/assembly/serve/backup.ts";
 import { V3_IMPORT_TOTALS } from "../../cloud/src/v3-import.ts";
 import { ForgeFailure } from "../../src/contract/failure.ts";
@@ -6,6 +7,7 @@ import * as comparison from "../../tools/import-v3-compare.ts";
 import { spyOn, expect, test, setDefaultTimeout, afterEach } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+  existsSync,
   mkdtempSync,
   readFileSync,
   writeFileSync,
@@ -132,9 +134,12 @@ test("live claims refuse even with acknowledgement", async () => {
 });
 test("rollback before commit permits retry", async () => {
   const command = await fixture().apply();
-  const spy = spyOn(comparison, "parityReport").mockImplementationOnce(() => {
-    throw Error("interrupted");
-  });
+  const report = comparison.parityReport;
+  const spy = spyOn(comparison, "parityReport")
+    .mockImplementationOnce(report)
+    .mockImplementationOnce(() => {
+      throw Error("interrupted");
+    });
   try {
     await expect(importHome(command)).rejects.toThrow("interrupted");
   } finally {
@@ -161,9 +166,10 @@ test("changed export refuses before writing", async () => {
 });
 
 test("equal counts with different comment content roll back and identify the key", async () => {
-  const command = await fixture().apply();
+  const { args, apply, path } = fixture();
+  const command = await apply();
   const original = comparison.parityTarget;
-  const spy = spyOn(comparison, "parityTarget").mockImplementationOnce(
+  const spy = spyOn(comparison, "parityTarget").mockImplementation(
     (db, seal) => {
       const target = original(db, seal);
       return {
@@ -174,7 +180,10 @@ test("equal counts with different comment content roll back and identify the key
     },
   );
   try {
-    await expect(importHome(command)).rejects.toThrow("c1.1");
+    for (const input of [args, command]) {
+      await expect(importHome(input)).rejects.toThrow("c1.1");
+      expect(existsSync(path)).toBe(false);
+    }
   } finally {
     spy.mockRestore();
   }
@@ -357,3 +366,86 @@ test.skipIf(process.platform !== "win32")(
     expect((await importHome(args)).ok).toBe(true);
   },
 );
+
+test("both modes refuse a project view", async () => {
+  const { args, apply, path } = fixture();
+  const command = await apply();
+  f.database(path).exec("CREATE VIEW cloud_v3_pages AS SELECT 1");
+  f.cleanup();
+  for (const input of [args, command])
+    expect(await importHome(input)).toMatchObject({
+      ok: false,
+      reason: "Project is not empty",
+    });
+});
+
+test("invalid options never echo private values", async () => {
+  for (const option of ["--private", "--apply=private", "--from"])
+    expect(await importHome([option]).catch(importFailure)).toEqual({
+      ok: false,
+      reason: "Invalid options",
+    });
+});
+
+for (const metadata of [true, false])
+  for (const committed of [false, true])
+    test(`${metadata ? "metadata" : "project"} close failure ${committed ? "after" : "before"} commit`, async () => {
+      const { apply, path } = fixture();
+      const command = await apply();
+      const wrap = commands.wrapBinding;
+      const spy = spyOn(commands, "wrapBinding").mockImplementation(
+        (binding) => {
+          const db = wrap(binding);
+          const isMeta = Boolean(
+            db.get("SELECT 1 FROM sqlite_schema WHERE name='serve_projects'"),
+          );
+          const onDisk = Boolean(db.get("PRAGMA database_list")?.file);
+          if (isMeta === metadata && onDisk === committed) {
+            const close = db.close.bind(db);
+            db.close = () => {
+              close();
+              throw Error("private close failure");
+            };
+          }
+          return db;
+        },
+      );
+      try {
+        if (committed)
+          expect(await importHome(command)).toMatchObject({
+            ok: true,
+            warning: "Import committed but cleanup failed",
+          });
+        else
+          await expect(importHome(command)).rejects.toThrow(
+            "private close failure",
+          );
+        expect(existsSync(path)).toBe(committed);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+test("only the empty serve table and its automatic index are allowed", async () => {
+  const { path, args, apply } = fixture();
+  const command = await apply();
+  const change = (sql: string) => {
+    f.database(path).exec(sql);
+    f.cleanup();
+  };
+  change(
+    "CREATE TABLE forge_serve_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+  );
+  expect((await importHome(args)).ok).toBe(true);
+  for (const sql of [
+    "CREATE INDEX extra ON forge_serve_kv(value)",
+    "DROP INDEX extra; CREATE TRIGGER extra AFTER INSERT ON forge_serve_kv BEGIN SELECT 1; END",
+  ]) {
+    change(sql);
+    for (const input of [args, command])
+      expect(await importHome(input)).toMatchObject({
+        ok: false,
+        reason: "Project is not empty",
+      });
+  }
+});

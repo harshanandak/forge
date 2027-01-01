@@ -23,4 +23,6 @@ bun tools/import-home.ts --from <export-folder> --data-dir <home> --project <pro
 
 Review `counts`, `repaired` and `leftBehind`. Issues, comments, links and number floors move over. Memory, local runtime state and request receipts stay behind. Release live claims and export again if needed.
 
+Running with `--apply` creates the Home's lock file even if the import then refuses to proceed. If an interrupted import leaves later runs reporting that the Home was not stopped cleanly, restore the Home backup into an empty folder and import again.
+
 After a successful preview, repeat with `--apply --accept-left-behind <leftBehindSha256>` using the preview hash. Check `ok` and `parity.ok` before starting the Home. To go back, stop the Home, reconcile any new writes and reopen the original local project. Restore the Home backup into an empty directory to recover its prior state.
