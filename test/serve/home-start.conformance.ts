@@ -189,7 +189,12 @@ async function run(mode: string) {
     ],
     {
       ...opts,
-      env: offset ? { ...env, NODE_OPTIONS: '--require="' + clock + '"' } : env,
+      env: offset
+        ? {
+            ...env,
+            NODE_OPTIONS: '--require="' + clock.replaceAll("\\", "/") + '"',
+          }
+        : env,
       detached: true,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
