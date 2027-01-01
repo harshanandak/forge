@@ -14,6 +14,11 @@ setDefaultTimeout(45000);
 for (const mode of [
   "opening",
   "binding",
+  "foreground-opening",
+  "foreground-binding",
+  "lookup-once",
+  "lookup-unknown",
+  "cleanup-success",
   "confirmed-exit",
   "cleanup",
   "read-error",
@@ -46,7 +51,7 @@ for (const mode of [
           host: "127.0.0.1",
           port,
           approve: "https://example.org/sample",
-          background: true,
+          background: !mode.startsWith("foreground-"),
         }),
       ],
       {
@@ -88,6 +93,16 @@ for (const mode of [
         background: boolean;
         leak: boolean;
       };
+      if (mode.startsWith("foreground-")) {
+        await proc.exited;
+        expect(existsSync(join(root, "injected"))).toBe(true);
+        expect(existsSync(join(root, "listened"))).toBe(false);
+        expect(JSON.parse(await stdout)).toMatchObject({
+          code: "HOME_START_REFUSED",
+          message: "Approval cancelled. Run serve up --approve again.",
+        });
+        return;
+      }
       expect(background).toBe(true);
       expect(leak).toBe(false);
       if (mode.startsWith("abort") || mode === "death") {
@@ -117,6 +132,7 @@ for (const mode of [
       await proc.exited;
       if (mode !== "pending" && mode !== "death") {
         const result = JSON.parse(await stdout) as {
+          warnings: { message: string }[];
           elapsed: number;
           ok: boolean;
           code: string;
@@ -137,10 +153,25 @@ for (const mode of [
           expect(result.ok).not.toBe(true);
         } else if (mode === "confirmed-exit") {
           expect(result.code).toBe("UNAVAILABLE");
+          expect(result.message).toContain("Home did not start");
+        } else if (mode === "lookup-unknown") {
+          expect(result.code).toBe("UNAVAILABLE");
+          expect(result.message).toMatch(
+            /confirmed.*could not.*forge serve status/i,
+          );
+          await control(dataDir, true);
         } else if (mode === "cleanup") {
           expect(result.message).toContain("denied");
-        } else if (mode === "ok" || mode === "read-error") {
-          if (mode === "read-error")
+        } else if (
+          ["ok", "read-error", "cleanup-success", "lookup-once"].includes(mode)
+        ) {
+          if (mode === "cleanup-success") {
+            expect(JSON.stringify(result.warnings)).toContain(
+              "private startup folder",
+            );
+            expect(JSON.stringify(result.warnings)).not.toContain(folder);
+          }
+          if (mode === "read-error" || mode === "lookup-once")
             expect(existsSync(join(root, "injected"))).toBe(true);
           expect(result.ok).toBe(true);
           expect(lines.match(/Code: BCDF-GHJK/g)).toHaveLength(1);

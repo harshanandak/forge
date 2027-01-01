@@ -121,7 +121,7 @@ export async function serveUntilStopped(
   }
 }
 
-function current(dir: string, stop = false, noun = "serve") {
+function runningRecord(dir: string) {
   let raw: string;
   try {
     raw = readHome(dir, log);
@@ -151,6 +151,12 @@ function current(dir: string, stop = false, noun = "serve") {
     typeof info.id !== "string"
   )
     refuse("UNAVAILABLE", "Invalid serve.log. Check the Home record.");
+  return info;
+}
+
+function current(dir: string, stop = false, noun = "serve") {
+  const info = runningRecord(dir);
+  if (!info) return;
   const actual = processStartTime(info.pid);
   if (actual === info.started) return info;
   if (stop && (actual || !processIsGone(info.pid, info.started)))
@@ -411,7 +417,20 @@ export async function background(
             }
             await delay(50);
           }
-          if (!isDeepStrictEqual(current(dir), info)) break;
+          for (let n = 0; ; n++) {
+            if (!isDeepStrictEqual(runningRecord(dir), info))
+              refuse("UNAVAILABLE", "Home did not start. " + retry(noun));
+            const actual = processStartTime(pid);
+            if (actual === info.started) break;
+            if (actual !== undefined || processIsGone(pid, info.started))
+              refuse("UNAVAILABLE", "Home did not start. " + retry(noun));
+            if (n === 3)
+              refuse(
+                "UNAVAILABLE",
+                `Home start confirmed, but its state could not be checked. Run forge ${noun} status.`,
+              );
+            await delay(50);
+          }
           if (reply === killOnCloseReady)
             warnings.push({
               code: "UNAVAILABLE",
@@ -446,7 +465,14 @@ export async function background(
     throw error;
   } finally {
     signal?.removeEventListener("abort", cancel);
-    if (failed) attempt(() => removePrivateTreeNow(folder));
-    else removePrivateTreeNow(folder);
+    try {
+      removePrivateTreeNow(folder);
+    } catch {
+      if (!failed)
+        warnings.push({
+          code: "UNAVAILABLE",
+          message: "Could not remove the private startup folder.",
+        });
+    }
   }
 }
