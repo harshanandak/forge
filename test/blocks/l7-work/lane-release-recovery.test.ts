@@ -1,5 +1,12 @@
-import { expect, spyOn, test } from "bun:test";
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { afterAll, expect, spyOn, test } from "bun:test";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { projectFolders } from "../../support/project-temp.ts";
 import { join } from "node:path";
@@ -18,6 +25,41 @@ const namespace = "forge/work",
   moved = "c".repeat(40);
 const actor = { kind: "agent" as const, id: "worker" };
 const session = { id: "release", device: "fixture" };
+
+const workSource = fileURLToPath(firstPartyBlocks["forge/work"]!);
+let stagedWorkDir: string | undefined;
+let stagedWork: Promise<string> | undefined;
+function prepareWorkBlock(): Promise<string> {
+  return (stagedWork ??= (async () => {
+    const dir = mkdtempSync(join(tmpdir(), "forge-release-rec-work-"));
+    stagedWorkDir = dir;
+    try {
+      const target = join(dir, "work");
+      cpSync(workSource, target, {
+        recursive: true,
+        filter: (path) => !path.endsWith(".cts"),
+      });
+      writeFileSync(
+        join(target, "entry.cjs"),
+        await inlineWorkPrimitives(
+          new Bun.Transpiler({ loader: "ts" }).transformSync(
+            readFileSync(join(workSource, "entry.cts"), "utf8"),
+          ),
+          join(workSource, "record-primitives.ts"),
+        ),
+      );
+      return target;
+    } catch (error) {
+      rmSync(dir, { recursive: true, force: true });
+      stagedWorkDir = undefined;
+      stagedWork = undefined;
+      throw error;
+    }
+  })());
+}
+afterAll(() => {
+  if (stagedWorkDir) rmSync(stagedWorkDir, { recursive: true, force: true });
+});
 
 async function fixture(
   options: {
@@ -59,21 +101,8 @@ async function fixture(
       },
     }),
   );
-  const source = fileURLToPath(firstPartyBlocks["forge/work"]!),
-    target = join(folder, "work");
-  cpSync(source, target, {
-    recursive: true,
-    filter: (path) => !path.endsWith(".cts"),
-  });
-  writeFileSync(
-    join(target, "entry.cjs"),
-    await inlineWorkPrimitives(
-      new Bun.Transpiler({ loader: "ts" }).transformSync(
-        readFileSync(join(source, "entry.cts"), "utf8"),
-      ),
-      join(source, "record-primitives.ts"),
-    ),
-  );
+  const source = workSource,
+    target = await prepareWorkBlock();
   const lane = {
     issue: "work-1",
     branch: "feature",
