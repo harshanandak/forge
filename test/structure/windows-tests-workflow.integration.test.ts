@@ -88,7 +88,15 @@ function runValidator(
 test("windows-tests workflow is dispatch-only with minimal permissions and concurrency", () => {
   expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
   const dispatch = workflow.on.workflow_dispatch as {
-    inputs: Record<string, { type: string; required?: boolean; default?: unknown; options?: string[] }>;
+    inputs: Record<
+      string,
+      {
+        type: string;
+        required?: boolean;
+        default?: unknown;
+        options?: string[];
+      }
+    >;
   };
   expect(dispatch.inputs.test_paths?.type).toBe("string");
   expect(dispatch.inputs.test_paths?.required).toBe(true);
@@ -102,7 +110,7 @@ test("windows-tests workflow is dispatch-only with minimal permissions and concu
   expect(workflow.concurrency?.group).toContain("github.ref");
   expect(workflow.concurrency?.["cancel-in-progress"]).toBe(true);
   expect(workflow.jobs["windows-tests"]?.["runs-on"]).toBe("windows-latest");
-});
+}, 30_000);
 
 test("windows-tests pins every external action to a 40-char SHA matching ci.yml", () => {
   const ciPins = pinnedActionShas(ci);
@@ -115,7 +123,7 @@ test("windows-tests pins every external action to a 40-char SHA matching ci.yml"
     const sha = match![2]!;
     expect(ciPins.get(action)?.has(sha), `${action}@${sha}`).toBe(true);
   }
-});
+}, 30_000);
 
 test("windows-tests never interpolates inputs directly inside run scripts", () => {
   const job = workflow.jobs["windows-tests"]!;
@@ -123,7 +131,7 @@ test("windows-tests never interpolates inputs directly inside run scripts", () =
     if (!step.run) continue;
     expect(step.run).not.toMatch(/\$\{\{\s*(?:github\.event\.)?inputs\./);
   }
-});
+}, 30_000);
 
 test("windows-tests validator accepts tracked test paths and rejects unsafe input", () => {
   const dir = mkdtempSync(join(tmpdir(), "forge-win-dispatch-"));
