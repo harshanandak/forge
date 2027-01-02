@@ -380,10 +380,12 @@ test("reconciliation covers a failed first attempt under a green rerun and the n
     "push",
     "schedule",
     "push",
+    "workflow_dispatch",
   ]);
   expect(sources.map((query) => query.get("branch"))).toEqual([
     "main",
     "main",
+    "dev",
     "dev",
   ]);
   for (const query of sources) {
@@ -560,3 +562,94 @@ test("reconciliation files the latest cancelled run", async () => {
   expect(transport.store).toHaveLength(1);
   expect(transport.store[0]?.labels?.at(-1)).toBe(marker);
 });
+
+const full = {
+  ...run,
+  head_branch: "dev",
+  event: "workflow_dispatch",
+  path: ".github/workflows/ci.yml@refs/heads/dev",
+};
+
+function sweepRuns(...runs: (typeof run)[]) {
+  return fake((url) => {
+    if (url.pathname.endsWith("/runs")) return page("workflow_runs", runs);
+    if (url.pathname.endsWith("/jobs")) return page("jobs", []);
+    return runs.find(({ id }) =>
+      url.pathname.endsWith(`/runs/${id}/attempts/1`),
+    );
+  });
+}
+
+test("two sweeps report a failed full dev run once despite a green push at the same commit", async () => {
+  const transport = sweepRuns(full, {
+    ...full,
+    id: 102,
+    event: "push",
+    conclusion: "success",
+  });
+  await report(scheduled, {}, transport.fetch, now);
+  await report(scheduled, {}, transport.fetch, now);
+  expect(transport.store.map(({ title }) => title)).toEqual([
+    "Dev full CI failure: run 101, attempt 1",
+  ]);
+  expect(transport.calls.filter(({ op }) => op === "issue.list")).toHaveLength(
+    2,
+  );
+}, 30_000);
+
+test("only a later run of the same event supersedes a dev cancellation", async () => {
+  for (const [source, other] of [
+    ["workflow_dispatch", "push"],
+    ["push", "workflow_dispatch"],
+  ] as const) {
+    const cancelled = { ...full, event: source, conclusion: "cancelled" };
+    const green = { ...full, id: 102, event: other, conclusion: "success" };
+    const mixed = sweepRuns(cancelled, green);
+    await report(scheduled, {}, mixed.fetch, now);
+    expect(mixed.store.map(({ labels }) => labels?.at(-1))).toEqual([marker]);
+    const recovered = sweepRuns(cancelled, { ...green, event: source });
+    await report(scheduled, {}, recovered.fetch, now);
+    expect(recovered.store).toEqual([]);
+  }
+}, 30_000);
+
+test("the sweep ignores successful full runs and dispatches outside dev CI", async () => {
+  const transport = sweepRuns(
+    { ...full, conclusion: "success" },
+    { ...run, id: 102, event: full.event },
+    {
+      ...full,
+      id: 103,
+      head_branch: "feature",
+      path: ".github/workflows/ci.yml",
+    },
+    { ...full, id: 104, path: ".github/workflows/ci-macos-nightly.yml" },
+  );
+  await report(scheduled, {}, transport.fetch, now);
+  expect(transport.calls).toEqual([]);
+  expect(
+    transport.paths.filter((path) => path.includes("/attempts/")),
+  ).toHaveLength(1);
+  expect(() => preflight(env, { ...event, workflow_run: full })).toThrow(
+    /scope/,
+  );
+}, 30_000);
+
+test("the immediate dev push reporter rejects a dispatch attempt and ignores a newer full run", async () => {
+  const push = { ...full, event: "push", conclusion: "cancelled" };
+  const trigger = { ...event, workflow_run: push };
+  const mismatch = fake(() => full);
+  await expect(report(env, trigger, mismatch.fetch, now)).rejects.toThrow(
+    /Unexpected GitHub run identity/,
+  );
+  expect(mismatch.calls).toEqual([]);
+  const transport = sweepRuns(push, {
+    ...full,
+    id: 102,
+    conclusion: "success",
+  });
+  await report(env, trigger, transport.fetch, now);
+  expect(transport.store.map(({ title }) => title)).toEqual([
+    "Dev CI cancelled: run 101, attempt 1",
+  ]);
+}, 30_000);
