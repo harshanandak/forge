@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { ProcessSpawnError } from "../adapters/process/index.ts";
 import { CREDENTIAL_ENV } from "../core/catalog/index.ts";
 import { readMeshNodeConfig, readMeshTools } from "./mesh-config.ts";
+import { TOOL_FILES, watchMeshFolder } from "./mesh-watch.ts";
 import { open } from "./tool-server.ts";
 
 export const isKillFailure = (error: unknown): boolean =>
@@ -59,17 +60,26 @@ export function launch(
     root,
     startupMs,
   );
+  function check(current: Access | undefined) {
+    if (isDeepStrictEqual(initial, current)) return !signal.aborted;
+    stop.abort();
+    return false;
+  }
   function live() {
     try {
-      if (isDeepStrictEqual(initial, access(root))) return !signal.aborted;
+      return check(access(root));
     } catch {
       stop.abort();
       return false;
     }
-    stop.abort();
-    return false;
   }
-  const timer = setInterval(live, 100);
+  const unwatch = watchMeshFolder(root, TOOL_FILES, access, (result) => {
+    if (!result.ok) {
+      stop.abort();
+      return;
+    }
+    check(result.value);
+  });
   const closed = ready
     .then(
       (s) => s.closed.then(() => s.close()),
@@ -77,6 +87,6 @@ export function launch(
         if (isKillFailure(error)) throw error;
       },
     )
-    .finally(() => clearInterval(timer));
+    .finally(unwatch);
   return { ready, live, closed, stop };
 }

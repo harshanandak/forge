@@ -18,6 +18,7 @@ import {
 import { type LanOptions, meshLan } from "./mesh-lan.ts";
 import { meshSsh, type SshOptions } from "./mesh-ssh.ts";
 import { meshTailscale, type TailscaleOptions } from "./mesh-tailscale.ts";
+import { NODE_FILES, watchMeshFolder } from "./mesh-watch.ts";
 import { type MeshRoute, openMesh, type StopOptions } from "./node-mesh.ts";
 
 const host = "127.0.0.1";
@@ -99,6 +100,7 @@ export async function listenMesh(
     addresses?: () => Promise<string[]>;
     schedule?: (refresh: () => Promise<void>) => () => void;
     current?: () => MeshNodeConfig;
+    root?: string;
     port: number;
     timeoutMs?: number;
     limits?: MeshLimits;
@@ -109,6 +111,7 @@ export async function listenMesh(
   if (!config.enabled || role === "off") throw refused("Mesh is off");
   signal.throwIfAborted();
   const current = deps.current ?? (() => config);
+  const readCurrent = () => current();
   const admit = deviceShare();
   const ended = new AbortController();
   const closed = Promise.withResolvers<void>();
@@ -137,26 +140,39 @@ export async function listenMesh(
     });
     const { timeoutMs = 1500, limits } = deps;
     let pinned: ReturnType<typeof activePeer>;
-    function checkTrust() {
+    let stopWatch: (() => void) | undefined;
+    function verifyPeer(latest: MeshNodeConfig) {
       if (!pinned) throw refused("Unknown device");
-      const peer = activePeer(current(), pinned.nodeId);
+      const peer = activePeer(latest, pinned.nodeId);
       if (
         peer?.role !== pinned.role ||
         peer.publicKeyPem !== pinned.publicKeyPem
       )
         throw refused("Device trust changed");
     }
+    function checkTrust() {
+      verifyPeer(current());
+    }
     function lookup(nodeId: string) {
+      stopWatch?.();
+      stopWatch = undefined;
       pinned = activePeer(current(), nodeId);
       if (pinned && deps.current && !socket.destroyed) {
-        const monitor = setInterval(() => {
-          try {
-            checkTrust();
-          } catch {
-            socket.destroy();
-          }
-        }, 100);
-        socket.once("close", () => clearInterval(monitor));
+        const stop = watchMeshFolder(
+          deps.root,
+          NODE_FILES,
+          readCurrent,
+          (result) => {
+            try {
+              if (!result.ok) throw result.error;
+              verifyPeer(result.value);
+            } catch {
+              socket.destroy();
+            }
+          },
+        );
+        stopWatch = stop;
+        socket.once("close", stop);
       }
       return pinned;
     }
