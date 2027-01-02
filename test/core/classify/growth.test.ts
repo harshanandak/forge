@@ -315,7 +315,7 @@ test("every ordered pair of adjacent tokens is completely redacted", () => {
       }
     }
   }
-  expect(misses).toEqual(["x:jwt+jwt", "x:openai-legacy+jwt"]);
+  expect(misses).toEqual([]);
 }, 15_000);
 
 const fiveInvisibles: ReadonlyArray<readonly [string, string, boolean]> = [

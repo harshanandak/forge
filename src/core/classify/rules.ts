@@ -62,23 +62,26 @@ function piiRule(id: string, source: string): DetectorRuleDefinition {
   };
 }
 
-const JWT_SOURCE =
-  "\\b(eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,})\\b";
+const JWT_PART = "eyJ[A-Za-z0-9_-]{10,}";
+const JWT = `${JWT_PART}\\.${JWT_PART}\\.[A-Za-z0-9_-]{10,}`;
+const JWT_SOURCE = `\\b(${JWT})\\b`;
 
 const URL_PASSWORD_SOURCE =
   "\\b[A-Za-z][A-Za-z0-9+.-]*://[^\\s/@:]+:[^\\s/@]+@";
 
 const EMBEDDED_START = String.raw`(?<=\w)`;
+const JWT_CHAIN =
+  EMBEDDED_START + `(${JWT}(?:\\.${JWT_PART}\\.[A-Za-z0-9_-]{10,})*)\\b`;
 
 const GITHUB_PAT = "github_pat_[a-zA-Z0-9]{22}_[a-zA-Z0-9]{59}";
 const FCT_TOKEN = "fct_[0-9a-f]{16}\\.[A-Za-z0-9_-]{43}";
 const SLACK_ANY = "xox[abcprs]-[0-9A-Za-z-]{10,}";
 const STRIPE_PREFIX = "[sr]k_(?:live|test)_";
 const NEXT_TOKEN = `(?:AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|${FCT_TOKEN}|${GITHUB_PAT}|gh[psour]_[A-Za-z0-9]{36}|sk-proj-[A-Za-z0-9_-]{40}|sk-[A-Za-z0-9]{48}(?![A-Za-z0-9])|xox[abcprs]-[0-9A-Za-z-]{10}|${STRIPE_PREFIX}[0-9A-Za-z]{24})`;
-const GITHUB_TOKEN = `gh[psour]_[A-Za-z0-9]{36}(?:(?!${NEXT_TOKEN})[A-Za-z0-9])*`;
+const GITHUB_TOKEN = `gh[psour]_[A-Za-z0-9]{36,}?(?=${NEXT_TOKEN}|[^A-Za-z0-9]|$)`;
 const PROJECT_KEY = "sk-proj-[A-Za-z0-9_-]{40,}";
 const SLACK_BODY = "[0-9A-Za-z-]{10,48}";
-const STRIPE_BODY = `[0-9A-Za-z]{24}(?:(?!${NEXT_TOKEN})[0-9A-Za-z])*`;
+const STRIPE_BODY = `[0-9A-Za-z]{24,}?(?=${NEXT_TOKEN}|[^0-9A-Za-z]|$)`;
 
 function tokenRule(
   id: string,
@@ -102,18 +105,13 @@ export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
     `(${GITHUB_TOKEN})`,
   ),
   tokenRule("google-api-key", "\\b(AIza[0-9A-Za-z\\-_]{35})\\b", [1]),
-  tokenRule(
-    "jwt",
-    JWT_SOURCE,
-    [1],
-    JWT_SOURCE.replace(String.raw`\b`, EMBEDDED_START),
-  ),
+  tokenRule("jwt", JWT_SOURCE, [1], JWT_CHAIN),
   tokenRule(
     "openai-api-key",
     "\\b(sk-(?:proj-)?[A-Za-z0-9\\-_]{20,})\\b",
     [1],
     EMBEDDED_START +
-      `(${PROJECT_KEY}|sk-[A-Za-z0-9]{48}(?:(?![A-Za-z0-9])|(?=${NEXT_TOKEN})))`,
+      `(${PROJECT_KEY}|sk-[A-Za-z0-9]{48}(?:(?![A-Za-z0-9])|(?=${NEXT_TOKEN}|eyJ[A-Za-z0-9_-]{10})))`,
   ),
   gitleaksRule(
     "private-key",
@@ -352,7 +350,7 @@ const patterns = new Map<
 patterns.set(EMAIL_SOURCE, EmailPattern);
 patterns.set(JWT_SOURCE, candidatePattern(String.raw`\beyJ[\w-]*`));
 patterns.set(
-  JWT_SOURCE.replace(String.raw`\b`, EMBEDDED_START),
+  JWT_CHAIN,
   candidatePattern(EMBEDDED_START + String.raw`eyJ[\w-]*`),
 );
 patterns.set(
