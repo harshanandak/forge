@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   realFileProbe,
   resolveExecutable,
@@ -17,6 +18,88 @@ const HOME_VARS =
   "HOME USERPROFILE XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME".split(" ");
 const DROP =
   "NODE_OPTIONS NODE_PATH BUN_OPTIONS BUN_CONFIG BUN_CONFIG_FILE".split(" ");
+const KEYS = [
+  "tests",
+  "passed",
+  "failed",
+  "cancelled",
+  "skipped",
+  "todo",
+] as const;
+const ISSUES = [
+  ["skipped", "skipped"],
+  ["todo", "todo"],
+  ["cancelled", "cancelled"],
+  ["failed", "fail"],
+] as const;
+const REPORTER =
+  'export default async function*(s){for await(const e of s)if(e.type==="test:summary")yield JSON.stringify(e.data)+"\\n"}';
+type Counts = Record<(typeof KEYS)[number], number>;
+type Summary = { success: boolean; file?: string; counts: Counts };
+type Report = {
+  byFile: Map<string, Summary>;
+  final?: Summary;
+  invalid?: string;
+};
+const zero = (): Counts => ({
+  tests: 0,
+  passed: 0,
+  failed: 0,
+  cancelled: 0,
+  skipped: 0,
+  todo: 0,
+});
+const obj = (v: unknown): Record<string, unknown> | undefined =>
+  typeof v === "object" && v !== null && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : undefined;
+const fileKey = (suite: string, p: string) =>
+  process.platform === "win32"
+    ? resolve(suite, p).toLowerCase()
+    : resolve(suite, p);
+
+function parseReport(raw: string, suite: string): Report {
+  const byFile = new Map<string, Summary>();
+  let final: Summary | undefined;
+  for (const line of raw.split(/\r?\n/).filter(Boolean)) {
+    let data: unknown;
+    try {
+      data = JSON.parse(line);
+    } catch {
+      return { byFile, invalid: "invalid report" };
+    }
+    const r = obj(data),
+      c = obj(r?.counts);
+    if (
+      !r ||
+      !c ||
+      typeof r.success !== "boolean" ||
+      (r.file !== undefined && typeof r.file !== "string")
+    )
+      return { byFile, invalid: "invalid report" };
+    const counts = zero();
+    for (const k of KEYS) {
+      const v = c[k];
+      if (typeof v !== "number" || !Number.isInteger(v) || v < 0)
+        return { byFile, invalid: "invalid report" };
+      counts[k] = v;
+    }
+    const s: Summary = {
+      success: r.success,
+      counts,
+      ...(typeof r.file === "string" ? { file: r.file } : {}),
+    };
+    if (s.file === undefined) {
+      if (final) return { byFile, invalid: "duplicate summary" };
+      final = s;
+    } else {
+      const k = fileKey(suite, s.file);
+      if (byFile.has(k)) return { byFile, invalid: "duplicate file summary" };
+      byFile.set(k, s);
+    }
+  }
+  return { byFile, ...(final ? { final } : {}) };
+}
 export type HoldoutResult = {
   exitCode: number;
   base: string;
@@ -92,16 +175,21 @@ export function runHoldout(opts: {
   }
   const bin = resolve(target, opts.binPath ?? "dist/bin/forge.js");
   if (!fs.existsSync(bin)) return fail(base, `holdout: CLI missing: ${bin}`);
-  const work = fs.mkdtempSync(join(tmpdir(), "forge-holdout-"));
+  const work = fs.realpathSync(
+    fs.mkdtempSync(join(tmpdir(), "forge-holdout-")),
+  );
   try {
     const suite = join(work, "s"),
       home = join(work, "h"),
-      device = join(work, "d");
+      device = join(work, "d"),
+      reporter = join(work, "reporter.mjs"),
+      report = join(work, "report.ndjson");
     for (const d of [suite, home, device]) fs.mkdirSync(d, { recursive: true });
     fs.writeFileSync(
       join(suite, "package.json"),
       '{"type":"module","private":true}',
     );
+    fs.writeFileSync(reporter, REPORTER);
     const files: HoldoutResult["files"] = [];
     const lines = [`base=${base}`];
     const tests: string[] = [];
@@ -134,29 +222,62 @@ export function runHoldout(opts: {
       realFileProbe,
     );
     if (node.kind !== "resolved") throw new Error(node.reason);
-    const run = spawn(node.path, ["--test", "--test-reporter=tap", ...tests], {
-      ...OPTS,
-      cwd: suite,
-      env,
-      encoding: "utf8",
-      timeout: timeoutMs,
-    });
-    const out = `${run.stdout ?? ""}\n${run.stderr ?? ""}`;
-    const tap = (k: string) =>
-      Number(
-        [...out.matchAll(new RegExp(`^# ${k} (\\d+)$`, "gm"))].at(-1)?.[1],
-      );
-    const ran = tap("tests") || 0;
-    const issues = ["skipped", "todo", "cancelled", "fail"].map(
-      (k) => tap(k) > 0 && `${String(tap(k))} ${k}`,
+    const run = spawn(
+      node.path,
+      [
+        "--test",
+        "--test-reporter=tap",
+        "--test-reporter-destination=stdout",
+        `--test-reporter=${pathToFileURL(reporter).href}`,
+        `--test-reporter-destination=${report}`,
+        ...tests,
+      ],
+      {
+        ...OPTS,
+        cwd: suite,
+        env,
+        encoding: "utf8",
+        timeout: timeoutMs,
+      },
     );
+    const out = `${run.stdout ?? ""}\n${run.stderr ?? ""}`;
+    const hasReport = fs.existsSync(report);
+    const parsed = parseReport(
+      hasReport ? fs.readFileSync(report, "utf8") : "",
+      suite,
+    );
+    const totals = zero();
+    const emptyFiles: string[] = [];
+    for (const file of tests) {
+      const s = parsed.byFile.get(fileKey(suite, file));
+      if (!s || s.counts.tests <= 0) emptyFiles.push(file);
+      if (!s) continue;
+      for (const k of KEYS) totals[k] += s.counts[k];
+    }
+    const ran = totals.tests;
+    const fc = parsed.final?.counts;
+    const issues = ISSUES.map(([k, label]) => {
+      const n = Math.max(totals[k], fc?.[k] ?? 0);
+      return n > 0 && `${String(n)} ${label}`;
+    });
     const bad = [
       run.error?.message,
       run.signal && `signal ${run.signal}`,
       run.status !== 0 && `exit ${String(run.status)}`,
-      ran <= 0 && "no test ran",
+      !hasReport && "missing report",
+      parsed.invalid,
+      hasReport && !parsed.invalid && !parsed.final && "missing summary",
+      parsed.final &&
+        !parsed.final.success &&
+        (fc?.failed ?? 0) === 0 &&
+        "run failed",
+      hasReport &&
+        !parsed.invalid &&
+        emptyFiles.length > 0 &&
+        `no test ran: ${emptyFiles.join(", ")}`,
       ...issues,
-      tap("pass") !== ran && "incomplete pass",
+      fc && fc.tests !== ran && "incomplete summary",
+      (totals.passed !== ran || (fc && fc.passed !== ran)) && "incomplete pass",
     ].filter(Boolean) as string[];
     lines.push(`tests=${String(ran)}`);
     const output = bad.length

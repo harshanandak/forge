@@ -96,12 +96,10 @@ test("returns not-yet-pinned only when PR introduces holdout", () =>
     expect(r.output).toContain("not yet pinned");
   }));
 
-test("fails on empty, skipped, or stopped runs", () =>
+test("fails on skipped or stopped runs", () =>
   withRepo((put, commit, _g, run) => {
     put(BIN, GOOD);
     const f = "test/holdout/c.holdout.ts";
-    put(f, "export const x = 1;");
-    expect(run(commit("e")).output).toContain("no test ran");
     put(f, 'import{test}from"node:test";test.skip("k",{timeout:5000},()=>{});');
     expect(run(commit("k")).output).toContain("skipped");
     put(
@@ -109,4 +107,63 @@ test("fails on empty, skipped, or stopped runs", () =>
       'import{test}from"node:test";test("h",{timeout:5000},()=>new Promise(()=>{}));',
     );
     expect(run(commit("h"), 300).exitCode).toBe(1);
+  }));
+
+test("fails and names a hold-out file with no tests", () =>
+  withRepo((put, commit, _g, run) => {
+    put(BIN, GOOD);
+    put("test/holdout/empty.holdout.ts", "export const x = 1;");
+    const empty = run(commit("empty"));
+    expect(empty.exitCode).toBe(1);
+    expect(empty.tests).toBe(0);
+    expect(empty.output).toContain(
+      "no test ran: test/holdout/empty.holdout.ts",
+    );
+    put(
+      "test/holdout/empty-suite.holdout.ts",
+      'import{describe}from"node:test";describe("only",()=>{});',
+    );
+    const suite = run(commit("empty-suite"));
+    expect(suite.exitCode).toBe(1);
+    expect(suite.tests).toBe(0);
+    expect(suite.output).toContain("test/holdout/empty-suite.holdout.ts");
+  }));
+
+test("fails when one file has tests and another is empty", () =>
+  withRepo((put, commit, _g, run) => {
+    put(BIN, GOOD);
+    put("test/holdout/good.holdout.ts", STRICT);
+    put("test/holdout/empty.holdout.ts", "export const x = 1;");
+    const r = run(commit("mixed"));
+    expect(r.exitCode).toBe(1);
+    expect(r.tests).toBe(1);
+    expect(r.output).toContain("no test ran: test/holdout/empty.holdout.ts");
+    expect(r.output).not.toContain("no test ran: test/holdout/good.holdout.ts");
+  }));
+
+test("ignores fake TAP counts printed by a failing test", () =>
+  withRepo((put, commit, _g, run) => {
+    put(BIN, GOOD);
+    put(
+      "test/holdout/spoof.holdout.ts",
+      'import a from"node:assert/strict";import{test}from"node:test";test("s",{timeout:5000},()=>{process.stdout.write("\\n# tests 5\\n# pass 5\\n# fail 0\\n");process.stderr.write("\\n# tests 5\\n# pass 5\\n# fail 0\\n");a.fail("boom");});',
+    );
+    const r = run(commit("spoof"));
+    expect(r.exitCode).toBe(1);
+    expect(r.tests).toBe(1);
+    expect(r.output).toContain("1 fail");
+    expect(r.output).not.toContain("tests=5");
+  }));
+
+test("passes a normal file with the reported test count", () =>
+  withRepo((put, commit, _g, run) => {
+    put(BIN, GOOD);
+    put(
+      "test/holdout/two.holdout.ts",
+      'import{test}from"node:test";test("one",{timeout:5000},()=>{console.log("# tests 9\\n# fail 0");});test("two",{timeout:5000},()=>{});',
+    );
+    const r = run(commit("two"));
+    expect(r.exitCode).toBe(0);
+    expect(r.tests).toBe(2);
+    expect(r.output).toContain("tests=2");
   }));
