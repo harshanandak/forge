@@ -4,6 +4,7 @@ import { join } from "node:path";
 import * as io from "../../adapters/fs/durable-io.ts";
 import { entryKind, nodeConfigFiles } from "../../adapters/fs/index.ts";
 import * as sec from "../../contract/secrets.ts";
+import { onAbort } from "../../contract/abort.ts";
 import { digest } from "../../core/trust/index.ts";
 import { MESSAGE_BYTES } from "../artifact-transfer/format.ts";
 import { readLiveMeshNodeConfig } from "../mesh-config.ts";
@@ -307,22 +308,22 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     job.waiters++;
     return new Promise<Uint8Array>((resolve, reject) => {
       let done = false;
+      let offAbort = () => {};
       const finish = () => {
         if (done) return false;
         done = true;
-        signal.removeEventListener("abort", onAbort);
+        offAbort();
         job.waiters--;
         return true;
       };
-      const onAbort = () => {
+      offAbort = onAbort(signal, () => {
         if (!finish()) return;
         if (job.waiters === 0) {
           if (preparing.get(key) === job) preparing.delete(key);
           job.control.abort();
         }
         reject(toError(signal.reason));
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
+      });
       job.promise.then(
         (value) => {
           if (finish()) resolve(value);

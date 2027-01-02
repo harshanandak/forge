@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BoundProject } from "../registration.ts";
+import { onAbort } from "../contract/abort.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { isObject } from "../core/config/pointer.ts";
 import type { StateOwner } from "../core/state/index.ts";
@@ -503,25 +504,27 @@ export async function combinedSearch(
       const window = AbortSignal.timeout(CLOUD_REPLY_FRESH_MS);
       const read = signal ? AbortSignal.any([signal, window]) : window;
       read.throwIfAborted();
+      let offRead = () => {};
       const expired = new Promise<never>((_, reject) => {
-        read.addEventListener(
-          "abort",
-          () =>
-            reject(
-              new ForgeFailure({
-                code: "UNAVAILABLE",
-                message:
-                  "The server could not answer. Retry memory search when connected.",
-                retry: "safe",
-              }),
-            ),
-          { once: true },
+        offRead = onAbort(read, () =>
+          reject(
+            new ForgeFailure({
+              code: "UNAVAILABLE",
+              message:
+                "The server could not answer. Retry memory search when connected.",
+              retry: "safe",
+            }),
+          ),
         );
       });
-      remote = await Promise.race([
-        expired,
-        shared({ ...filters, level: "project", limit: 50 }, read),
-      ]);
+      try {
+        remote = await Promise.race([
+          expired,
+          shared({ ...filters, level: "project", limit: 50 }, read),
+        ]);
+      } finally {
+        offRead();
+      }
     }
     if (remote?.ok === false) problem = remote.error;
   } catch (error) {

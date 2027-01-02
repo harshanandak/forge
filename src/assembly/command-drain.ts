@@ -1,3 +1,4 @@
+import { onAbort } from "../contract/abort.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { resolveCredential } from "./cloud-credential.ts";
 import { createStoredEditClient } from "./cloud-state-client.ts";
@@ -49,7 +50,9 @@ const windowMs = 86400000;
 export async function drainCommands(options: Options): Promise<Report> {
   const { box, key, credentials, now, validate } = options;
   const entries: Row[] = [];
+  let offExpired = () => {};
   function finish(state: State): Report {
+    offExpired();
     return {
       state,
       sent: entries.filter((e) => e.state === "sent").length,
@@ -63,7 +66,7 @@ export async function drainCommands(options: Options): Promise<Report> {
     : timeout;
   const stop = (): State => (timeout.aborted ? "limit" : "cancelled");
   const expired = new Promise<undefined>((resolve) => {
-    signal.addEventListener("abort", () => resolve(undefined), { once: true });
+    offExpired = onAbort(signal, () => resolve(undefined));
   });
   type Credential = Awaited<ReturnType<typeof resolveCredential>>;
   let refused: Credential | undefined;

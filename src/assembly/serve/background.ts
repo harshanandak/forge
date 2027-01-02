@@ -20,6 +20,7 @@ import {
   processIsGone,
   processStartTime,
 } from "../../adapters/process/index.ts";
+import { onAbort } from "../../contract/abort.ts";
 import { refuse } from "../../core/trust/index.ts";
 import type { Warning } from "../../generated/types.ts";
 import { buildIdentity } from "../../version.ts";
@@ -370,7 +371,7 @@ export async function background(
       replaceDurable(join(folder, "parent"), join(folder, "aborted")),
     );
   };
-  signal?.addEventListener("abort", cancel, { once: true });
+  const offAbort = signal ? onAbort(signal, cancel) : () => {};
   const approval =
     typeof input.approve === "string" ? approvalReader(folder) : undefined;
   let failed = false;
@@ -479,7 +480,7 @@ export async function background(
       );
     throw error;
   } finally {
-    signal?.removeEventListener("abort", cancel);
+    offAbort();
     try {
       removePrivateTreeNow(folder);
     } catch {

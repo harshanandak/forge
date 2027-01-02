@@ -7,6 +7,7 @@ import {
   createProcessPort,
   ProcessSpawnError,
 } from "../adapters/process/index.ts";
+import { onAbort } from "../contract/abort.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import {
   DEFAULT_PARSE_LIMITS,
@@ -152,14 +153,16 @@ export async function open(
           end(failure("input closed"));
         }
       }
+      let offAbort = () => {};
       function finish(value: Fields | ForgeFailure | ProcessSpawnError) {
         pending.delete(key);
-        cancel.removeEventListener("abort", abort);
+        offAbort();
         if (value instanceof Error) reject(value);
         else resolve(value);
       }
       pending.set(key, { name, finish });
-      cancel.addEventListener("abort", abort, { once: true });
+      offAbort = onAbort(cancel, abort);
+      if (!pending.has(key)) return;
       try {
         send({ id: key, method, params });
         onSent?.();

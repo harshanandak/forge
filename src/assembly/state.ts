@@ -1,3 +1,4 @@
+import { onAbort } from "../contract/abort.ts";
 import { requireWorkState } from "../registration.ts";
 import { storeRoot } from "../adapters/store-sqlite/caller.ts";
 import { basename, dirname, join } from "node:path";
@@ -295,15 +296,16 @@ export class LocalState {
         this.#queue.delete(resolve);
       reject(signal?.reason);
     };
+    let offAbort = () => {};
     this.#queue.add(resolve);
     if (this.#queue.size === 1) resolve();
-    else signal?.addEventListener("abort", abort, { once: true });
+    else if (signal) offAbort = onAbort(signal, abort);
     try {
       await promise;
       signal?.throwIfAborted();
       return await work();
     } finally {
-      signal?.removeEventListener("abort", abort);
+      offAbort();
       if (this.#queue.delete(resolve)) this.#queue.values().next().value?.();
     }
   }

@@ -5,6 +5,7 @@ import {
   folderStamp,
 } from "../adapters/fs/index.ts";
 import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
+import { onAbort } from "../contract/abort.ts";
 import { quoteDisplayText } from "../contract/display-text.ts";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
 import { codeFile, type CapturedBlock } from "../core/catalog/index.ts";
@@ -300,8 +301,7 @@ export async function runBlockDev(
   };
   const queueCycle = cycleQueue(runCycle);
   const onStop = (): void => stop();
-  if (hooks.signal?.aborted) stop();
-  hooks.signal?.addEventListener("abort", onStop, { once: true });
+  const offAbort = hooks.signal ? onAbort(hooks.signal, onStop) : () => {};
   process.once("SIGINT", onStop);
   process.once("SIGTERM", onStop);
   function changed() {
@@ -337,7 +337,7 @@ export async function runBlockDev(
   } finally {
     stop();
     await queueCycle();
-    hooks.signal?.removeEventListener("abort", onStop);
+    offAbort();
     process.removeListener("SIGINT", onStop);
     process.removeListener("SIGTERM", onStop);
     await standalone?.close();

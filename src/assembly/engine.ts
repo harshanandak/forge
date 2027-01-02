@@ -1,4 +1,5 @@
 import { shippedOperationDeclarations } from "./capture.ts";
+import { onAbort } from "../contract/abort.ts";
 import { readGlobalFlags } from "../contract/command-line.ts";
 import { Writable } from "node:stream";
 import { checkoutLayout } from "../adapters/vcs-git/index.ts";
@@ -283,16 +284,18 @@ export function createForgeEngine(
     const result = Promise.withResolvers<EngineReply>();
     const wait = deadline();
     const busy: EngineReply = { v: 1, kind: "decline", reason: "busy" };
+    let stopped = false;
+    let offWait = () => {};
+    let offCall = () => {};
+    const detach = () => {
+      offWait();
+      offCall();
+    };
     const expired = () => {
+      stopped = true;
       detach();
       if (slot.pending.delete(task)) slot.users--;
       result.resolve(busy);
-    };
-    wait.addEventListener("abort", expired, { once: true });
-    call.signal?.addEventListener("abort", expired, { once: true });
-    const detach = () => {
-      wait.removeEventListener("abort", expired);
-      call.signal?.removeEventListener("abort", expired);
     };
     const context = { cwd, env: caller, temp, busy: false };
     let started = false;
@@ -349,7 +352,8 @@ export function createForgeEngine(
         .then((reply) => () => result.resolve(reply));
     slot.pending.add(task);
     schedule(slot);
-    if (wait.aborted || call.signal?.aborted) expired();
+    offWait = onAbort(wait, expired);
+    if (!stopped && call.signal) offCall = onAbort(call.signal, expired);
     return result.promise;
   }
 

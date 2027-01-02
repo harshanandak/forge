@@ -1,3 +1,4 @@
+import { onAbort } from "../contract/abort.ts";
 import { remoteAdmin } from "./remote-admin.ts";
 import { privateLocation } from "../adapters/fs/private-location.ts";
 import {
@@ -178,15 +179,15 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
       reject(new Error("aborted"));
       return;
     }
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new Error("aborted"));
-    };
+    let offAbort = () => {};
     const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
+      offAbort();
       resolve();
     }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
+    offAbort = onAbort(signal, () => {
+      clearTimeout(timer);
+      reject(new Error("aborted"));
+    });
   });
 }
 

@@ -4,6 +4,7 @@ import {
   privateLocation,
   privateRoot,
 } from "../adapters/fs/private-location.ts";
+import { onAbort } from "../contract/abort.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { createServer, isIP } from "node:net";
@@ -238,15 +239,15 @@ export function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
       reject(new Error("aborted"));
       return;
     }
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new Error("aborted"));
-    };
+    let offAbort = () => {};
     const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
+      offAbort();
       resolve();
     }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
+    offAbort = onAbort(signal, () => {
+      clearTimeout(timer);
+      reject(new Error("aborted"));
+    });
   });
 }
 
@@ -594,7 +595,7 @@ export async function runTunnelSupervisor(
     let exited = false;
     const attempt = new AbortController();
     const stopAttempt = (): void => attempt.abort();
-    deps.signal.addEventListener("abort", stopAttempt, { once: true });
+    const offAbort = onAbort(deps.signal, stopAttempt);
     write("starting");
     const run = deps.process
       .run(resolved, args, {
@@ -643,7 +644,7 @@ export async function runTunnelSupervisor(
     }
     if (!ready && !exited && !deps.signal.aborted) attempt.abort();
     await run;
-    deps.signal.removeEventListener("abort", stopAttempt);
+    offAbort();
     if (deps.signal.aborted) break;
     write("backoff");
     try {
@@ -882,16 +883,17 @@ async function boundedHostnameResolvable(
   const timeoutMs = deps.tailscaleDnsTimeoutMs ?? TAILSCALE_DNS_TIMEOUT_MS;
   return new Promise<boolean>((resolve, reject) => {
     let settled = false;
+    let offAbort = () => {};
     const settle = (action: () => void): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      deps.signal.removeEventListener("abort", onAbort);
+      offAbort();
       action();
     };
-    const onAbort = (): void => settle(() => reject(cancelled()));
     const timer = setTimeout(() => settle(() => resolve(false)), timeoutMs);
-    deps.signal.addEventListener("abort", onAbort, { once: true });
+    offAbort = onAbort(deps.signal, () => settle(() => reject(cancelled())));
+    if (settled) return;
     let attempt: Promise<boolean>;
     try {
       attempt = resolver(hostname);

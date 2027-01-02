@@ -14,6 +14,7 @@ import {
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
 import { confirmWrite } from "./write-delivery.ts";
 import { pendingWrite } from "./cloud-pending-writes.ts";
+import { onAbort } from "../contract/abort.ts";
 import { isIntentRequest } from "../contract/retry-key.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import {
@@ -764,13 +765,10 @@ export async function selectCloud(
     let refused = false;
     const cursor: { last?: number; matched?: boolean } = {};
     let pending: Awaited<ReturnType<typeof pendingWrite>>;
+    let offDeadline = () => {};
     const expired = new Promise<never>((_resolve, reject) => {
       deadline.throwIfAborted();
-      deadline.addEventListener(
-        "abort",
-        () => reject(deadline.reason as Error),
-        { once: true },
-      );
+      offDeadline = onAbort(deadline, () => reject(deadline.reason as Error));
     });
     try {
       const credential =
@@ -1123,6 +1121,7 @@ export async function selectCloud(
         };
       throw timeout;
     } finally {
+      offDeadline();
       if (edit) {
         try {
           await edit.close();

@@ -2687,3 +2687,44 @@ test("a failed reconnect keeps the login that was already saved", async () => {
     r.sb.close();
   }
 }, 10_000);
+
+test("the tunnel supervisor passes an already-aborted signal when cancelled during resolve", async () => {
+  const controller = new AbortController();
+  let runSignalAborted: boolean | undefined;
+  const states: string[] = [];
+  const port: ProcessPort = {
+    capability: "forge.process/v1",
+    resolve: () => {
+      controller.abort();
+      return { kind: "resolved", path: "/fake/bin/ssh" };
+    },
+    run: (_executable, _args, opts) => {
+      runSignalAborted = opts.signal?.aborted;
+      return Promise.resolve(result("", null));
+    },
+  };
+  await runTunnelSupervisor(
+    {
+      transport: "ssh",
+      destination: "user@serve.example.test",
+      sshPort: 22,
+      localPort: 18787,
+      servePort: 8787,
+      home: "/fake/home",
+      cwd: "/fake/root",
+    },
+    {
+      process: port,
+      env: {},
+      cwd: "/fake/root",
+      healthCheck: () => Promise.resolve(false),
+      wait: () => Promise.resolve(),
+      writeState: (state) => {
+        states.push(state.state);
+      },
+      signal: controller.signal,
+    },
+  );
+  expect(runSignalAborted).toBe(true);
+  expect(states.at(-1)).toBe("stopped");
+}, 10_000);

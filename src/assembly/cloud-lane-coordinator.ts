@@ -12,6 +12,7 @@ import type { LocalState } from "./state.ts";
 import type { AssemblyProviders } from "./providers.ts";
 import { nodeDeviceIdentity } from "../adapters/fs/device-identity.ts";
 import { wireDeviceId } from "./wire-device.ts";
+import { onAbort } from "../contract/abort.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 const progressWrites = new Map<string, Set<() => void>>();
 
@@ -123,9 +124,10 @@ export async function coordinateLane(
         if (queue.values().next().value !== resolve) queue.delete(resolve);
         reject(signal?.reason);
       };
+      let offAbort = () => {};
       queue.add(resolve);
       if (queue.size === 1) resolve();
-      else signal?.addEventListener("abort", abort, { once: true });
+      else if (signal) offAbort = onAbort(signal, abort);
       try {
         await promise;
         signal?.throwIfAborted();
@@ -144,7 +146,7 @@ export async function coordinateLane(
             readBoundLaneHead(flight, options.providers, worktree, signal),
         );
       } finally {
-        signal?.removeEventListener("abort", abort);
+        offAbort();
         if (queue.delete(resolve)) {
           const next = queue.values().next().value;
           if (next) next();

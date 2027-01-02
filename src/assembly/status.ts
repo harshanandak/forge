@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { entryKind } from "../adapters/fs/index.ts";
+import { onAbort } from "../contract/abort.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { redactDiagnosticPaths } from "../contract/rooted-paths.ts";
 import type { ResultEnvelope } from "../generated/types.ts";
@@ -199,13 +200,14 @@ const waitOrAbort = (ms: number, signal: AbortSignal): Promise<void> =>
   signal.aborted
     ? Promise.resolve()
     : new Promise<void>((res) => {
+        let offAbort = () => {};
         const done = () => {
           clearTimeout(t);
-          signal.removeEventListener("abort", done);
+          offAbort();
           res();
         };
         const t = setTimeout(done, ms);
-        signal.addEventListener("abort", done, { once: true });
+        offAbort = onAbort(signal, done);
       });
 
 export async function watchStatus(
@@ -215,8 +217,7 @@ export async function watchStatus(
   const ctrl = new AbortController();
   const stop = () => ctrl.abort();
   const listen = opts.listenSignals !== false;
-  if (opts.signal?.aborted) stop();
-  else opts.signal?.addEventListener("abort", stop, { once: true });
+  const offAbort = opts.signal ? onAbort(opts.signal, stop) : () => {};
   if (listen) {
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
@@ -239,7 +240,7 @@ export async function watchStatus(
       if (ctrl.signal.aborted) return snap;
     }
   } finally {
-    opts.signal?.removeEventListener("abort", stop);
+    offAbort();
     if (listen) {
       process.removeListener("SIGINT", stop);
       process.removeListener("SIGTERM", stop);

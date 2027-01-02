@@ -4,6 +4,7 @@ import { validateOrigin, validateProject } from "../../adapters/http/index.ts";
 import { approveHomeStart } from "./home-approval.ts";
 import { homeMachine } from "./home-machine.ts";
 import { loginProgress, type CloudLoginDeps } from "../cloud-login.ts";
+import { onAbort } from "../../contract/abort.ts";
 import { cliOperation } from "../../contract/mcp.ts";
 import { cliWords } from "../../contract/naming.ts";
 import {
@@ -408,17 +409,18 @@ export async function waitForServeStop(
 ): Promise<void> {
   if (signal?.aborted) return;
   let stop: (() => void) | undefined;
+  let offAbort = () => {};
   try {
     await new Promise<void>((resolveStop) => {
       stop = (): void => resolveStop();
-      signal?.addEventListener("abort", stop, { once: true });
+      offAbort = signal ? onAbort(signal, stop) : () => {};
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);
       if (ready) process.stderr.write(ready);
     });
   } finally {
+    offAbort();
     if (stop !== undefined) {
-      signal?.removeEventListener("abort", stop);
       process.off("SIGINT", stop);
       process.off("SIGTERM", stop);
     }
