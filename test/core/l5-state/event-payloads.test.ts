@@ -1,4 +1,4 @@
-﻿import { expect, test } from "bun:test";
+﻿import { afterAll, beforeAll, expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { createSqliteStore } from "../../../src/adapters/store-sqlite/index.ts";
 import {
@@ -49,51 +49,64 @@ const kinds = [
   "lease.reacquired",
   "lease.released",
 ];
+let sharedSource: Awaited<ReturnType<typeof history>>;
+let sharedTarget: Awaited<ReturnType<typeof open>>;
+beforeAll(async () => {
+  sharedSource = await history();
+  sharedTarget = await open();
+});
+afterAll(async () => {
+  await sharedSource.close();
+  await sharedTarget.close();
+});
 for (const kind of kinds) {
   for (const location of ["envelope", "data"] as const) {
     for (const mutation of ["extra", "missing", "wrong-type"] as const) {
-      test(`restore refuses ${mutation} ${location} key in ${kind}, target untouched`, async () => {
-        const source = await history();
-        const target = await open();
+      test(`restore refuses ${mutation} ${location} key in ${kind}, target untouched`, () => {
+        const source = sharedSource;
+        const target = sharedTarget;
+        const row = source.db
+          .all("SELECT sequence,body FROM state_events")
+          .find(
+            (row) =>
+              (JSON.parse(String(row.body)) as StateEvent).type ===
+              `${ns}:${kind}@1`,
+          )!;
+        const originalBody = String(row.body);
+        const event = JSON.parse(originalBody) as StateEvent;
+        const payload: Record<string, unknown> =
+          location === "envelope"
+            ? { ...event }
+            : { ...(event.data as Record<string, unknown>) };
+        const field =
+          location === "envelope"
+            ? "revision"
+            : kind === "record.updated"
+              ? "value"
+              : kind === "lease.acquired" || kind === "lease.reacquired"
+                ? "previous"
+                : "generation";
+        if (mutation === "extra") payload.injected = true;
+        else if (mutation === "missing") delete payload[field];
+        else payload[field] = [payload[field]];
+        const damaged =
+          location === "envelope" ? payload : { ...event, data: payload };
+        const before = target.owner.export();
+        source.db.run("UPDATE state_events SET body=? WHERE sequence=?", [
+          JSON.stringify(damaged),
+          row.sequence!,
+        ]);
         try {
-          const row = source.db
-            .all("SELECT sequence,body FROM state_events")
-            .find(
-              (row) =>
-                (JSON.parse(String(row.body)) as StateEvent).type ===
-                `${ns}:${kind}@1`,
-            )!;
-          const event = JSON.parse(String(row.body)) as StateEvent;
-          const payload: Record<string, unknown> =
-            location === "envelope"
-              ? { ...event }
-              : { ...(event.data as Record<string, unknown>) };
-          const field =
-            location === "envelope"
-              ? "revision"
-              : kind === "record.updated"
-                ? "value"
-                : kind === "lease.acquired" || kind === "lease.reacquired"
-                  ? "previous"
-                  : "generation";
-          if (mutation === "extra") payload.injected = true;
-          else if (mutation === "missing") delete payload[field];
-          else payload[field] = [payload[field]];
-          const damaged =
-            location === "envelope" ? payload : { ...event, data: payload };
-          source.db.run("UPDATE state_events SET body=? WHERE sequence=?", [
-            JSON.stringify(damaged),
-            row.sequence!,
-          ]);
-          const before = target.owner.export();
           expect(() => target.owner.restore(source.owner.export())).toThrow(
             RestoreConsistencyFailure,
           );
-          expect(target.owner.export()).toEqual(before);
         } finally {
-          await source.close();
-          await target.close();
+          source.db.run("UPDATE state_events SET body=? WHERE sequence=?", [
+            originalBody,
+            row.sequence!,
+          ]);
         }
+        expect(target.owner.export()).toEqual(before);
       }, 30000);
     }
   }

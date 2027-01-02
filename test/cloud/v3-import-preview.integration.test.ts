@@ -328,7 +328,7 @@ test("a preview that cannot read its backup refuses without a path or a raw erro
 
 test("every excluded kind is named with its count and reason, as the conversion reports it", async () => {
   const source = seed({ issues: 3, comments: 2, closed: 1, edit: mixed });
-  const { report } = await preview(source);
+  const report = await previewImport(source);
   const counts = new Map(
     report.leftBehind.map((kind) => [`${kind.namespace} ${kind.shape}`, kind]),
   );
@@ -356,7 +356,7 @@ test("a preview's counts and file size equal what a real conversion and import o
       });
     },
   });
-  const { report } = await preview(source);
+  const report = await previewImport(source);
   const { bundle, result } = await imported(source);
   expect(report.carried).toEqual({ ...bundle.counts });
   expect(report.carried.placeholders).toBe(1);
@@ -412,7 +412,7 @@ test("a live lease and an oversized frame are both named and later sizes stay un
       state.acquire(f.ns, "issue:work-2", f.holder, 60_000, "live-claim");
     },
   });
-  const { report } = await preview(source);
+  const report = await previewImport(source);
   expect(report.liveLeases).toBe(1);
   expect(report.wouldBeRefused).toBe(true);
   expect(report.blockers.map(({ name }) => name).sort()).toEqual([
@@ -454,7 +454,7 @@ test("a synthetic project of 12,507 work records gives its full report", async (
     closed: 2_500,
     body: (record) => "x".repeat(each + (record <= longer ? 1 : 0)),
   });
-  const { report } = await preview(source);
+  const report = await previewImport(source);
   console.log(
     JSON.stringify({ limits: report.limits, laterUse: report.laterUse }),
   );
@@ -578,6 +578,6 @@ test("without --preview the tool still needs --out and still gates on the left-b
 
 test("preview completes for 400 issues with 200 parents and mixed dependencies", async () => {
   const source = seed({ issues: 400, linked: true });
-  const { report } = await preview(source);
+  const report = await previewImport(source);
   expect(report.blockers).toEqual([]);
 });
