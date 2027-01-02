@@ -1074,14 +1074,15 @@ async function* interruptible(
   signal?: AbortSignal,
 ) {
   const iterator = source[Symbol.asyncIterator]();
+  const advance = iterator.next.bind(iterator);
   const cancelled = Symbol();
   async function next() {
-    if (!signal) return iterator.next();
+    if (!signal) return advance();
     const stopped = Promise.withResolvers<typeof cancelled>();
     const abort = () => stopped.resolve(cancelled);
     signal.addEventListener("abort", abort, { once: true });
     try {
-      const started = iterator.next();
+      const started = advance();
       if (signal.aborted) abort();
       return await Promise.race([started, stopped.promise]);
     } finally {

@@ -1,4 +1,5 @@
 import { createInterface } from "node:readline/promises";
+import { answerCopy, copyPrefix } from "./mesh-copy.ts";
 import { meshFiles } from "./mesh-file-access.ts";
 import type { Overview } from "./mesh-overview.ts";
 import { askTools, toolsPrefix, toolBytes } from "./mesh-tool-request.ts";
@@ -543,6 +544,7 @@ export const listenLimits: MeshLimits = {
   ...pieceLimits,
   requestBytes: meshStatusBytes,
   requests: {
+    [copyPrefix]: { bytes: MESSAGE_BYTES, exchangeMs: PIECE_MS },
     [listPrefix]: { bytes: 256 * 1024, exchangeMs: PIECE_MS },
     [toolsPrefix]: { bytes: toolBytes, exchangeMs: 60000 },
   },
@@ -599,6 +601,7 @@ export async function answerDevices(
     [meshStatusRequest]: answerMeshStatus(deviceRoot),
     [FORMAT]: artifacts.handle,
     [toolsPrefix.trimEnd()]: tools.handle,
+    [copyPrefix.trimEnd()]: answerCopy(deviceRoot, copy, files),
     [listPrefix.trimEnd()]: answerList(deviceRoot),
     [settingsPrefix.trimEnd()]: answerSettingsBundle(deviceRoot),
   });
