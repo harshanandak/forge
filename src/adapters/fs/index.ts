@@ -871,8 +871,12 @@ const MAX_STAMP_DEPTH = 16;
 export function folderStamp(root: string): string | undefined {
   const hash = createHash("sha256");
   let count = 0;
+  let overLimit = false;
   function visit(dir: string, rel: string, depth: number): boolean {
-    if (depth > MAX_STAMP_DEPTH) return false;
+    if (depth > MAX_STAMP_DEPTH) {
+      overLimit = true;
+      return false;
+    }
     let names: string[];
     try {
       names = readdirSync(dir).sort();
@@ -881,7 +885,10 @@ export function folderStamp(root: string): string | undefined {
     }
     for (const name of names) {
       count += 1;
-      if (count > MAX_STAMP_ENTRIES) return false;
+      if (count > MAX_STAMP_ENTRIES) {
+        overLimit = true;
+        return false;
+      }
       const full = join(dir, name);
       const childRel = rel === "" ? name : `${rel}/${name}`;
       let info: BigIntStats;
@@ -902,7 +909,8 @@ export function folderStamp(root: string): string | undefined {
   hash.update(
     `\0${rootInfo.mode}\0${rootInfo.mtimeNs}\0${rootInfo.ctimeNs}\0${rootInfo.ino}\0${rootInfo.dev}\n`,
   );
-  return visit(root, "", 0) ? hash.digest("hex") : undefined;
+  if (visit(root, "", 0)) return hash.digest("hex");
+  return overLimit ? "over-limit" : undefined;
 }
 
 export const readFileChunks = (path: string): AsyncIterable<Buffer> =>

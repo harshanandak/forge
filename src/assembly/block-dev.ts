@@ -183,6 +183,7 @@ export async function runBlockDev(
   let parent: typeof watcher;
   let reattach = false;
   let lastStamp: string | undefined;
+  let stamped = false;
   let cycling = false;
   let presence: ReturnType<typeof setInterval> | undefined;
   let debounce: ReturnType<typeof setTimeout> | undefined;
@@ -240,7 +241,10 @@ export async function runBlockDev(
         watcher = watchDirectory(folder, changed).on("error", folderChanged);
         reattach = false;
       }
-      if (watcher) lastStamp = folderStamp(folder);
+      if (watcher) {
+        lastStamp = folderStamp(folder);
+        stamped = true;
+      }
       if (input.op !== undefined) {
         captured = captureOutsideBlock(root, sourceFor(input.path), folder);
         const { docs, operations } = captured.manifest;
@@ -318,7 +322,7 @@ export async function runBlockDev(
       presence = setInterval(() => {
         if (debounce !== undefined || cycling) return;
         if (folderGone(folder)) folderChanged();
-        else if (lastStamp !== undefined) {
+        else if (stamped) {
           const current = folderStamp(folder);
           if (current !== undefined && current !== lastStamp) changed();
         }
