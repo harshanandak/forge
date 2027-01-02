@@ -225,21 +225,41 @@ const secretExpansion = (text) =>
       .replace(/\$\{[A-Za-z_]\w*:?\+|\$\{#[A-Za-z_]\w*\}/g, "")
       .matchAll(/\$\{?([A-Za-z_]\w*)/g),
   ].some((match) => secret(match[1]));
-function normalizePath(word) {
+function trimSuffix(value, chars) {
+  let end = value.length;
+  while (end && chars.includes(value[end - 1])) end--;
+  return value.slice(0, end);
+}
+function normalizePath(word, platform) {
+  const win = platform === "win32";
   const value = word.replaceAll("\\", "/");
   const root =
     value.match(/^(?:\/\/[^/]+\/[^/]+(?:\/|$)|[a-z]:\/|\/)/i)?.[0] ?? "";
   const parts = [];
-  for (const part of value.slice(root.length).split("/")) {
+  for (let part of value.slice(root.length).split("/")) {
+    if (win) part = part.trimEnd();
     if (part === "..") {
       if (parts.length && parts.at(-1) !== "..") parts.pop();
       else if (!root) parts.push(part);
-    } else if (part && part !== ".") parts.push(part);
+      continue;
+    }
+    if (win) part = trimSuffix(part, ". ");
+    if (part && part !== ".") parts.push(part);
+  }
+  if (win && parts.length) {
+    const last = parts.at(-1);
+    const start = !root && parts.length === 1 && /^[a-z]:/i.test(last) ? 2 : 0;
+    const colon = last.indexOf(":", start);
+    if (colon >= 0) {
+      const trimmed = trimSuffix(last.slice(0, colon), ". ");
+      if (trimmed && trimmed !== ".") parts[parts.length - 1] = trimmed;
+      else parts.pop();
+    }
   }
   return root + parts.join("/");
 }
-function secretPath(word) {
-  const path = normalizePath(word),
+function secretPath(word, platform) {
+  const path = normalizePath(word, platform),
     base = basename(path);
   return (
     (/^\.env(?:\.|$)/i.test(base) &&
@@ -419,7 +439,7 @@ function windowsCommand(words, text, device, depth, budget) {
     return "env-dump";
   if (
     (search || /^(type|more|get-content|gc|cat|head)$/.test(cmd)) &&
-    paths.some(secretPath)
+    paths.some((path) => secretPath(path, device.platform))
   )
     return "secret-file";
   if (
@@ -577,7 +597,9 @@ function check(tokens, depth, text, device, budget, heredocRule) {
     /^(cat|bat|tac|nl|less|more|head|tail|strings|xxd|od|hexdump|base64|grep|egrep|fgrep|rg|awk|sed|cut|sort|jq)$/.test(
       cmd,
     ) &&
-    readerFiles(cmd, args, inputs).some(secretPath)
+    readerFiles(cmd, args, inputs).some((path) =>
+      secretPath(path, device.platform),
+    )
   )
     return "secret-file";
   const provider = operands.join(" ");
@@ -646,6 +668,7 @@ export function commandRule(command, location) {
   );
 }
 
-export function pathRule(path) {
-  return secretPath(path) ? "secret-file" : undefined;
+export function pathRule(path, location) {
+  const platform = location ? location.platform : process.platform;
+  return secretPath(path, platform) ? "secret-file" : undefined;
 }
