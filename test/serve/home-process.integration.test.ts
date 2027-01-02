@@ -34,6 +34,28 @@ test("packed observer sees literal and JSON folder arguments and probes the deta
   expect(processes(folder)).toHaveLength(0);
 }, 15000);
 
+test("packed observer sees spaces and non-English letters in folder arguments", async () => {
+  const folder = join(tmpdir(), "Home café 日本語 Ω " + randomUUID());
+  const children = [folder, JSON.stringify({ dataDir: folder })].map((arg) =>
+    spawn("node", ["-e", "setInterval(()=>{},1000)", arg], {
+      detached: true,
+      windowsHide: true,
+      stdio: "ignore",
+    }),
+  );
+  const exits = children.map(
+    (child) =>
+      new Promise<void>((resolve) => child.once("exit", () => resolve())),
+  );
+  try {
+    expect(processes(folder)).toHaveLength(2);
+  } finally {
+    for (const child of children) child.kill();
+    await Promise.all(exits);
+  }
+  expect(processes(folder)).toHaveLength(0);
+}, 15000);
+
 test("packed launcher uses the installed entry and confines profile and temp files", () => {
   const root = mkdtempSync(join(tmpdir(), "forge launch "));
   try {

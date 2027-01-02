@@ -1,8 +1,9 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { localCall } from "../../../src/assembly/index.ts";
+import { memoryProblem } from "../../../src/assembly/memory-secrets.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
 import { runCommand } from "../../../src/surface/command.ts";
@@ -12,6 +13,7 @@ import {
   loadEntry,
   memoryState,
   openHarness,
+  ownerApproval,
   type Harness,
 } from "./lib.ts";
 
@@ -26,6 +28,7 @@ const scope = "tools";
 function fixture(state = memoryState()) {
   const entry = loadEntry("memory");
   const crypto = {
+    randomUUID,
     sha256: (text: string) => createHash("sha256").update(text).digest("hex"),
   };
   const call = async (op: string, input: object) =>
@@ -62,9 +65,10 @@ test("a local fact uses replacement history, even when the text changes back", a
     const note = value as { tags: string[]; status?: string };
     expect(note.status === undefined && note.tags.includes("rule")).toBe(false);
   }
-  const exported = JSON.stringify(await call("memory.export", { level }));
-  expect(exported).not.toContain('"subject"');
-  expect(exported).not.toContain('"predicate"');
+  const exported = (await call("memory.export", { level })) as {
+    notes: object[];
+  };
+  expect(exported.notes.at(-1)).toMatchObject(pair);
   const again = await add(first);
   expect(again.id).not.toBe(old.id);
   expect((await search()).hits.map((hit) => hit.id)).toEqual([again.id]);
@@ -173,7 +177,7 @@ test("fact names are paired, nonblank, short, single-line and reserved for ordin
   await add(first, { subject: "a".repeat(120) });
 });
 
-test("local CLI contracts return the pair and explain its loss on a move", async () => {
+test("local CLI contracts return the pair and preserve it on a move", async () => {
   const h = await openHarness(["memory"]);
   try {
     const token = ["gh", "p_", "A".repeat(36)].join("");
@@ -201,11 +205,10 @@ test("local CLI contracts return the pair and explain its loss on a move", async
     ).toMatchObject({ hits: [pair] });
     const moved = done(
       await h.call("memory.move", { id, to: "project", expectRevision: 1 }),
-    ) as { to: string; notice: string };
-    expect(moved.notice).toContain("subject");
-    expect(
-      done(await h.call("memory.show", { id: moved.to })),
-    ).not.toHaveProperty("note.subject");
+    ) as { to: string };
+    expect(done(await h.call("memory.show", { id: moved.to }))).toMatchObject({
+      note: pair,
+    });
   } finally {
     await h.close();
   }
@@ -708,3 +711,253 @@ for (const route of ["cli", "mcp"] as const) {
     }
   });
 }
+
+test("restored facts replace through the local key and reject rule keys", async () => {
+  const source = fixture();
+  await source.add(first);
+  const bundle = (await source.call("memory.export", { level })) as {
+    notes: object[];
+  };
+  const target = fixture();
+  const restore = (notes: object[]) =>
+    target.call("memory.restore", {
+      ...bundle,
+      notes,
+      approval: ownerApproval,
+    });
+  await expect(
+    restore([{ ...bundle.notes[0], tags: ["rule"] }]),
+  ).rejects.toThrow("ordinary");
+  expect(target.state.count("fact/")).toBe(0);
+  expect(await restore(bundle.notes)).toMatchObject({ added: 1 });
+  const updated = await target.add(second);
+  expect((await target.search()).hits.map((hit) => hit.id)).toEqual([
+    updated.id,
+  ]);
+  expect(await target.call("memory.show", { id: updated.id })).toMatchObject({
+    note: { ...pair, replaces: ["device/note-1"] },
+  });
+});
+
+test("an older imported key cannot displace a newer local fact", async () => {
+  const source = fixture();
+  await source.add(first);
+  const bundle = (await source.call("memory.export", { level })) as {
+    notes: object[];
+  };
+  const target = fixture();
+  const current = await target.add(second);
+  await expect(
+    target.call("memory.restore", {
+      ...bundle,
+      notes: [{ ...bundle.notes[0], id: "device/note-2" }],
+      approval: ownerApproval,
+    }),
+  ).rejects.toThrow("conflicting fact");
+  expect(await target.add(second)).toEqual({
+    status: "exists",
+    id: current.id,
+  });
+});
+
+test("a newer incoming fact records its local predecessor", async () => {
+  const target = fixture();
+  const restore = (number: number, text: string, at: string) =>
+    target.call("memory.restore", {
+      format: "forge.memory.export/2",
+      level,
+      approval: ownerApproval,
+      notes: [
+        {
+          ...pair,
+          scope,
+          id: "device/note-" + number,
+          text: { text },
+          tags: [],
+          links: [],
+          history: {
+            createdAt: at,
+            changedAt: at,
+            textAt: at,
+            versions: [{ revision: 1, at }],
+          },
+        },
+      ],
+    });
+  const now = Date.now();
+  await restore(1, first, new Date(now - 2000).toISOString());
+  await restore(2, second, new Date(now - 1000).toISOString());
+  expect((await target.search()).hits.map((hit) => hit.id)).toEqual([
+    "device/note-2",
+  ]);
+  expect(await target.add(second)).toEqual({
+    status: "exists",
+    id: "device/note-2",
+  });
+  expect(
+    await target.call("memory.show", { id: "device/note-1" }),
+  ).toMatchObject({ note: { replacedBy: ["device/note-2"] } });
+});
+
+test("a retried single move marks the destination fact as replaced", async () => {
+  const project = memoryState();
+  const projectId = "0123456789abcdef";
+  const { add, call } = fixture(
+    memoryState(undefined, {
+      inProject: true,
+      defaultScope: scope,
+      project: () =>
+        Promise.resolve({
+          identity: { id: projectId, name: scope },
+          projectId,
+          state: project,
+        }),
+    }),
+  );
+  const old = await add(first, { level: "project" });
+  await Bun.sleep(5);
+  const source = await add(second);
+  const putMany = project.putMany.bind(project);
+  let attempts = 0;
+  project.putMany = (entries, options) => {
+    if (++attempts === 1)
+      return putMany(entries, {
+        readSet: [{ key: "missing", expectRevision: 1 }],
+      });
+    return putMany(entries, options);
+  };
+  const moved = (await call("memory.move", {
+    id: source.id,
+    to: "project",
+    expectRevision: 1,
+  })) as { to: string };
+  expect(attempts).toBe(2);
+  expect(await call("memory.show", { id: old.id })).toMatchObject({
+    note: { replacedBy: [moved.to] },
+  });
+});
+
+test("memory.move refuses legacy facts with secrets in subject, predicate, or split fields before opening destination", async () => {
+  const token = ["gh", "p_", "A".repeat(36)].join("");
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+  const cases = [
+    { name: "subject", text: "clean text", subject: token, predicate: "pred" },
+    {
+      name: "predicate",
+      text: "clean text",
+      subject: "subj",
+      predicate: token,
+    },
+    {
+      name: "split",
+      text: "clean text",
+      subject: token.slice(0, 18),
+      predicate: token.slice(18),
+    },
+  ];
+  const setup = async (
+    fact: { text: string; subject: string; predicate: string },
+    target?: ReturnType<typeof memoryState>,
+  ) => {
+    const project = target ?? memoryState();
+    const projectId = "0123456789abcdef";
+    let opens = 0;
+    const state = memoryState(undefined, {
+      inProject: true,
+      defaultScope: scope,
+      project: () => {
+        opens += 1;
+        return Promise.resolve({
+          identity: { id: projectId, name: scope },
+          projectId,
+          state: project,
+        });
+      },
+    });
+    Object.assign(state, { memoryProblem });
+    const env = fixture(state);
+    const added = await env.add(fact.text);
+    const number = Number(added.id.split("-")[1]);
+    const padded = String(number).padStart(9, "0");
+    const noteKey = `note/${padded}`;
+    const indexKey = `fact-index/${padded}`;
+    const oldFactKey = state.get(indexKey)?.value as string;
+    const newFactKey = `fact/${sha(JSON.stringify([scope, fact.subject, fact.predicate]))}`;
+    if (newFactKey !== oldFactKey) {
+      state.put(
+        newFactKey,
+        {
+          number,
+          revision: state.get(noteKey)!.revision,
+          subject: fact.subject,
+          predicate: fact.predicate,
+        },
+        { expectRevision: 0 },
+      );
+      state.put(indexKey, newFactKey, {
+        expectRevision: state.get(indexKey)!.revision,
+      });
+    }
+    const beforeNote = state.get(noteKey)!;
+    return {
+      ...env,
+      id: added.id,
+      noteKey,
+      beforeNote,
+      project,
+      opens: () => opens,
+    };
+  };
+
+  for (const item of cases) {
+    const single = await setup(item);
+    const refused = single.call("memory.move", {
+      id: single.id,
+      to: "project",
+      expectRevision: single.beforeNote.revision,
+    });
+    await expect(refused).rejects.toThrow("variable name");
+    await expect(refused).rejects.not.toThrow(token);
+    expect(single.opens()).toBe(0);
+    expect(single.project.count("note/")).toBe(0);
+    expect(single.state.get(single.noteKey)).toEqual(single.beforeNote);
+
+    const batched = await setup(item);
+    const result = (await batched.call("memory.move", {
+      scope,
+      to: "project",
+    })) as { moved: string[]; refused?: string[] };
+    expect(result).toMatchObject({ moved: [], refused: [batched.id] });
+    expect(JSON.stringify(result)).not.toContain(token);
+    expect(batched.opens()).toBe(0);
+    expect(batched.project.count("note/")).toBe(0);
+    expect(batched.state.get(batched.noteKey)).toEqual(batched.beforeNote);
+  }
+
+  const cleanSingle = await setup({ text: first, ...pair });
+  const movedSingle = (await cleanSingle.call("memory.move", {
+    id: cleanSingle.id,
+    to: "project",
+    expectRevision: cleanSingle.beforeNote.revision,
+  })) as { to: string };
+  expect(cleanSingle.opens()).toBe(1);
+  expect(
+    await cleanSingle.call("memory.show", { id: movedSingle.to }),
+  ).toMatchObject({
+    note: pair,
+  });
+
+  const cleanScope = await setup({ text: first, ...pair });
+  const movedScope = (await cleanScope.call("memory.move", {
+    scope,
+    to: "project",
+  })) as { moved: { id: string; to: string }[] };
+  expect(cleanScope.opens()).toBe(2);
+  expect(movedScope.moved).toHaveLength(1);
+  const movedProjectId = movedScope.moved[0]!.to;
+  expect(
+    await cleanScope.call("memory.show", { id: movedProjectId }),
+  ).toMatchObject({
+    note: pair,
+  });
+});

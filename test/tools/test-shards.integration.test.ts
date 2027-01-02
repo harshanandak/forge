@@ -710,17 +710,17 @@ test("diverged histories retain a source patch shared by the base tip and PR hea
   }
 }, 30_000);
 
-test("CI finishes running main and dev verifications and cancels only superseded runs", () => {
+test("CI cancels superseded dev pushes and preserves main pushes", () => {
   const { concurrency } = parse(
     readFileSync(resolve(".github/workflows/ci.yml"), "utf8"),
   ) as {
     concurrency: { group: string; "cancel-in-progress": string };
   };
   expect(concurrency.group).toBe(
-    "${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && format('ci-dev-{0}', github.run_id) || github.event_name == 'push' && format('ci-{0}', github.ref_name) || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}",
+    "${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'ci-dev-push' || github.event_name == 'push' && format('ci-{0}', github.ref_name) || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}",
   );
   expect(concurrency["cancel-in-progress"]).toBe(
-    "${{ github.event_name != 'push' }}",
+    "${{ github.event_name != 'push' || github.ref == 'refs/heads/dev' }}",
   );
 }, 1000);
 
@@ -869,7 +869,7 @@ function coverShards(count: number) {
     rmSync(work, { recursive: true, force: true });
   }
 }
-test.each([2, 3, 4])(
+test.each([2, 3, 4, 8])(
   "%i shards cover every suite file exactly once",
   coverShards,
   120_000,

@@ -13,6 +13,13 @@ export function pendingMarker(
 }
 export const sendable = ({ state }: { state: string }): boolean =>
   state === "waiting" || state === "attempting";
+export const uncertainCreation = ({
+  op,
+  state,
+}: {
+  op: string;
+  state: string;
+}): boolean => op === "issue.create" && state === "attempting";
 export async function restore(root: string): Promise<void> {
   const db = directoryMarker(root, "command-outbox.sqlite");
   const changed = db.stamp();

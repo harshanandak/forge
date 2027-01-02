@@ -1,6 +1,7 @@
 import { expect, mock, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+  CORE_ERROR_CODES,
   recordOccurrence,
   recordOccurrenceWith,
 } from "../../../src/blocks/report/store.ts";
@@ -824,4 +825,14 @@ test("forge-1963 keeps Support UTF-8 and Support UTF-16 as separate report rows"
     summary: "Support UTF-16",
     count: 1,
   });
+});
+
+test("RESULT_UNKNOWN is registered in CORE_ERROR_CODES and preserved by recordOccurrence", () => {
+  expect(CORE_ERROR_CODES.has("RESULT_UNKNOWN")).toBe(true);
+  const { value } = file({
+    message: "Copy result unknown",
+    op: "mesh.copy",
+    code: "RESULT_UNKNOWN",
+  });
+  expect(value).toMatchObject({ op: "mesh.copy", code: "RESULT_UNKNOWN" });
 });

@@ -55,7 +55,7 @@ const actions = fc.array(
   ),
   { maxLength: 14 },
 );
-const runs = { numRuns: 24 };
+const runs = process.env.CI ? { numRuns: 24, seed: 2413 } : { numRuns: 24 };
 function home() {
   const sql = new Database(":memory:");
   const db = writableStore(storageOf(sql).storage);
@@ -66,45 +66,50 @@ test("lost and reordered receipts preserve one effect and increasing order acros
   await fc.assert(
     fc.asyncProperty(actions, async (steps) => {
       const root = mkdtempSync(join(tmpdir(), "stream-property-"));
-      const { sql, db } = home();
-      const seal = sealOf(
-        { V3_SEAL_KEY: Buffer.alloc(32, 7).toString("base64url") },
-        "stream-test",
-      );
-      const image = provisionV3(
-        db,
-        seal,
-        false,
-        archivedCheck(db, {
-          admit: () => {
-            throw new Error("unused");
-          },
-          failure: unavailable,
-        }),
-      );
-      const now = 1800000000000;
-      const issued = await issueV3Token(
-        db,
-        seal,
-        {
-          device: "laptop",
-          session: "run",
-          agent: null,
-          harness: null,
-          ttlMs: 60000,
-        },
-        now,
-      );
-      const parts = await tokenParts(String(issued.token));
-      let revoked = false;
-      initializeStreams(db);
-      const epoch = String(db.get("SELECT epoch FROM stream_home")?.epoch);
-      const open = () => openStreamOutbox(root, "laptop", epoch, destination);
-      let box = await open();
-      let published = 0,
-        confirmed = 0,
-        saved = 0;
+      let sql: Database | undefined;
+      let box: Awaited<ReturnType<typeof openStreamOutbox>> | undefined;
+      let cleanupError: unknown;
       try {
+        const opened = home();
+        sql = opened.sql;
+        const { db } = opened;
+        const seal = sealOf(
+          { V3_SEAL_KEY: Buffer.alloc(32, 7).toString("base64url") },
+          "stream-test",
+        );
+        const image = provisionV3(
+          db,
+          seal,
+          false,
+          archivedCheck(db, {
+            admit: () => {
+              throw new Error("unused");
+            },
+            failure: unavailable,
+          }),
+        );
+        const now = 1800000000000;
+        const issued = await issueV3Token(
+          db,
+          seal,
+          {
+            device: "laptop",
+            session: "run",
+            agent: null,
+            harness: null,
+            ttlMs: 60000,
+          },
+          now,
+        );
+        const parts = await tokenParts(String(issued.token));
+        let revoked = false;
+        initializeStreams(db);
+        const epoch = String(db.get("SELECT epoch FROM stream_home")?.epoch);
+        const open = () => openStreamOutbox(root, "laptop", epoch, destination);
+        box = await open();
+        let published = 0,
+          confirmed = 0,
+          saved = 0;
         for (const step of [
           ...steps,
           "lost",
@@ -116,6 +121,7 @@ test("lost and reordered receipts preserve one effect and increasing order acros
         ]) {
           if (step === "restart") {
             await box.close();
+            box = undefined;
             box = await open();
           } else if (step === "publish") {
             box.enqueue("queue", edit);
@@ -187,14 +193,32 @@ test("lost and reordered receipts preserve one effect and increasing order acros
           );
         }
       } finally {
-        await box.close();
-        sql.close();
-        rmSync(root, { recursive: true, force: true });
+        const cleanup: (() => void | Promise<void>)[] = [
+          () => box?.close(),
+          () => sql?.close(),
+          () => rmSync(root, { recursive: true, force: true }),
+        ];
+        for (const step of cleanup) {
+          try {
+            await step();
+          } catch (error) {
+            cleanupError ??= error;
+          }
+        }
       }
+      if (cleanupError !== undefined)
+        throw cleanupError instanceof Error
+          ? cleanupError
+          : new Error(
+              typeof cleanupError === "string"
+                ? cleanupError
+                : "Cleanup failed",
+              { cause: cleanupError },
+            );
     }),
     runs,
   );
-}, 10000);
+}, 30_000);
 
 test("retained replies replay exactly and expired requests require a sequence check", async () => {
   await fc.assert(

@@ -9551,7 +9551,7 @@ for (const scenario of [
                     code: "UNAVAILABLE",
                     retry: "never",
                     message:
-                      "Another command saved a comment meanwhile. Nothing was sent. Repeat this command.",
+                      "Another command saved an edit meanwhile. Nothing was sent. Repeat this command.",
                   },
                 });
             }
@@ -9571,3 +9571,38 @@ for (const scenario of [
     10000,
   );
 }
+
+for (const input of [
+  { ...DEP, target: "Q1" },
+  { title: "child", kind: "task", parent: "Q1" },
+  { title: "child", kind: "task", dependsOn: ["forge-1", "Q1"] },
+])
+  test(
+    "an edit linked to a local reference is never saved: " +
+      ("target" in input ? "target" : Object.keys(input).at(-1)),
+    () =>
+      using({ steps: [] }, async (r) => {
+        enableComments(r);
+        const request = r.request(
+          "target" in input ? "issue.dep" : "issue.create",
+          input,
+        );
+        const result = await r.assembly.catalog.invoke({
+          ...request,
+          context: {
+            ...request.context,
+            session: LEASE.holder.session,
+            ...("target" in input ? { leaseGeneration: LEASE.generation } : {}),
+          },
+        });
+        expect(result).toMatchObject({
+          ok: false,
+          error: {
+            code: "INPUT_INVALID",
+            message: "Q1 is not at Home yet. Run `forge remote edits`.",
+          },
+        });
+        expect(r.net.calls).toEqual([]);
+      }),
+    10000,
+  );
