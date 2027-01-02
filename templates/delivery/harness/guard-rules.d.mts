@@ -9,5 +9,8 @@ export function commandRule(
   | "unreadable"
   | "rm-root"
   | undefined;
-export function pathRule(path: string): "secret-file" | undefined;
+export function pathRule(
+  path: string,
+  location?: { platform: string; homeDir?: string },
+): "secret-file" | undefined;
 export function segments(text: string): { text: string; expanded: string }[][];

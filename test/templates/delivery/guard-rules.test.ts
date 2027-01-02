@@ -80,6 +80,27 @@ test("normalizes path segments before checking credential files", () => {
   const winFile = "C:\\Users\\owner\\.kube\\.\\config";
   expect(pathRule(winFile)).toBe("secret-file");
   expect(commandRule(`Get-Content "${winFile}"`, win)).toBe("secret-file");
+  const linux = { platform: "linux", homeDir: "/home/owner" };
+  for (const file of [
+    "C:\\Users\\owner\\.kube.\\config",
+    "C:\\Users\\owner\\.kube \\config",
+    "C:\\Users\\owner\\.kube\\config.",
+    "C:\\Users\\owner\\.ssh\\id_rsa.",
+    "C:\\Users\\owner\\.kube\\config::$DATA",
+    "C:\\Users\\owner\\.kube\\config:stream",
+    "C:\\Users\\owner\\.kube\\config:stream:$DATA",
+    "C:\\Users\\owner\\.kube\\config.::$DATA",
+    "C:\\Users\\owner\\.kube\\x\\.. \\config",
+  ]) {
+    expect(pathRule(file, win)).toBe("secret-file");
+    expect(commandRule(`Get-Content '${file}'`, win)).toBe("secret-file");
+    expect(pathRule(file, linux)).toBeUndefined();
+    expect(commandRule(`cat '${file}'`, linux)).toBeUndefined();
+  }
+  for (const file of ["C:\\work\\notes.txt", "C:\\work\\config."]) {
+    expect(pathRule(file, win)).toBeUndefined();
+    expect(commandRule(`Get-Content '${file}'`, win)).toBeUndefined();
+  }
   for (const file of [
     "readme.txt",
     "src/index.ts",
@@ -105,17 +126,20 @@ test("checks 1 MB hostile paths in pathRule within 2 seconds", () => {
   const target = 1_000_000;
   const repeat = (unit: string, suffix = "") =>
     unit.repeat(Math.floor((target - suffix.length) / unit.length)) + suffix;
-  for (const [file, expected] of [
-    [repeat("/id_rsa_b", ".pub"), undefined],
-    [repeat("/id_rsa_b"), "secret-file"],
-    [repeat("id_rsa_"), "secret-file"],
-    [repeat("id_rsa_", ".pub"), undefined],
-    [repeat("/.docker/x/.."), undefined],
-    [repeat("x/../"), undefined],
-    [repeat("/proc/"), undefined],
+  const win = { platform: "win32", homeDir: "C:\\Users\\owner" };
+  for (const [file, expected, location] of [
+    [repeat("/id_rsa_b", ".pub"), undefined, undefined],
+    [repeat("/id_rsa_b"), "secret-file", undefined],
+    [repeat("id_rsa_"), "secret-file", undefined],
+    [repeat("id_rsa_", ".pub"), undefined, undefined],
+    [repeat("/.docker/x/.."), undefined, undefined],
+    [repeat("x/../"), undefined, undefined],
+    [repeat("/proc/"), undefined, undefined],
+    [repeat(". "), undefined, win],
+    [repeat(":"), undefined, win],
   ] as const) {
     const start = performance.now();
-    expect(pathRule(file)).toBe(expected);
+    expect(pathRule(file, location)).toBe(expected);
     expect(performance.now() - start).toBeLessThan(2_000);
   }
 }, 30_000);

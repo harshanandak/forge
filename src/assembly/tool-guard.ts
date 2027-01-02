@@ -43,6 +43,16 @@ function normalize(raw: string, c: ToolCall) {
     if (win) part = trimSuffix(part, ". ");
     if (part && part !== ".") parts.push(part);
   }
+  if (win && parts.length) {
+    const last = parts.at(-1)!;
+    const start = !root && parts.length === 1 && /^[a-z]:/i.test(last) ? 2 : 0;
+    const colon = last.indexOf(":", start);
+    if (colon >= 0) {
+      const trimmed = trimSuffix(last.slice(0, colon), ". ");
+      if (trimmed && trimmed !== ".") parts[parts.length - 1] = trimmed;
+      else parts.pop();
+    }
+  }
   return root + parts.join("/");
 }
 function block(rule: string, message = rule): CallDecision {
@@ -148,7 +158,8 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
       files.push(file);
       const p = norm(file);
       if (within(p, norm(c.forgeDir))) return block("forge-directory");
-      if (guard.pathRule(p) || privatePath.test(p)) return block("secret-file");
+      if (guard.pathRule(p, c) || privatePath.test(p))
+        return block("secret-file");
       if (p === norm("~/.claude-server-commander/config.json"))
         return block("settings");
     }
