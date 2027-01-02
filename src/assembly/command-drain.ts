@@ -1,13 +1,14 @@
 import { ForgeFailure } from "../contract/failure.ts";
 import { resolveCredential } from "./cloud-credential.ts";
 import { createStoredEditClient } from "./cloud-state-client.ts";
+import { sendable } from "./command-wake.ts";
 import type { CommandOutbox } from "./command-outbox.ts";
 
 type Entry = ReturnType<CommandOutbox["list"]>[number];
 type Options = Parameters<typeof createStoredEditClient>[0] & {
   background?: boolean;
   enabled?: () => boolean;
-  saved?: (id: string) => boolean;
+  saved?: (id: string) => boolean | Promise<boolean>;
   box: CommandOutbox;
   validate: (
     op: Entry["op"],
@@ -17,6 +18,7 @@ type Options = Parameters<typeof createStoredEditClient>[0] & {
 };
 type State =
   | "complete"
+  | "waiting_for_sign_in"
   | "busy"
   | "unsupported"
   | "unavailable"
@@ -28,7 +30,13 @@ type State =
   | "cancelled"
   | "limit";
 type Row = { ref: Entry["ref"]; state: Entry["state"]; permanentId?: string };
-type Report = { state: State; sent: number; blocked: number; entries: Row[] };
+type Report = {
+  waiting?: Entry["ref"];
+  state: State;
+  sent: number;
+  blocked: number;
+  entries: Row[];
+};
 const batch = 25;
 const windowMs = 86400000;
 
@@ -51,6 +59,42 @@ export async function drainCommands(options: Options): Promise<Report> {
   const expired = new Promise<undefined>((resolve) => {
     signal.addEventListener("abort", () => resolve(undefined), { once: true });
   });
+  type Credential = Awaited<ReturnType<typeof resolveCredential>>;
+  let refused: Credential | undefined;
+  const refusedCredential = (value: Credential) => {
+    refused = value;
+  };
+  async function ended(): Promise<Report> {
+    if (!refused) return finish("sign_in_ended");
+    const current = await Promise.race([
+      expired,
+      resolveCredential(credentials, key, now()).catch(() => undefined),
+    ]);
+    if (signal.aborted) return finish(stop());
+    if (!current) return finish("unavailable");
+    if (
+      current.id === refused.id &&
+      current.device === refused.device &&
+      current.token === refused.token
+    ) {
+      for (const { ref, state, tokenId } of box.list(key)) {
+        if (tokenId !== refused.id || !sendable({ state })) continue;
+        if (signal.aborted) return finish(stop());
+        if (options.background && options.enabled?.() === false)
+          return finish("cancelled");
+        const row = entries.find((entry) => entry.ref === ref);
+        if (!row && entries.length >= batch) return finish("limit");
+        box.block(
+          ref,
+          "Sign-in ended, check before sending again",
+          state === "attempting",
+        );
+        if (row) row.state = "blocked";
+        else entries.push({ ref, state: "blocked" });
+      }
+    }
+    return finish("sign_in_ended");
+  }
   const lock = await box
     .lock()
     .catch((error: unknown) =>
@@ -63,11 +107,12 @@ export async function drainCommands(options: Options): Promise<Report> {
   try {
     if (signal.aborted) return finish(stop());
     const probe = await Promise.race([
-      createStoredEditClient({ ...options, signal }).probe(),
+      createStoredEditClient({ ...options, signal, refusedCredential }).probe(),
       expired,
     ]);
     if (!probe) return finish("limit");
     if (signal.aborted) return finish(stop());
+    if (probe.kind === "sign_in_ended") return await ended();
     if (probe.kind !== "supported") return finish(probe.kind);
     const home = probe.value;
     for (const entry of box.list(key)) {
@@ -80,7 +125,7 @@ export async function drainCommands(options: Options): Promise<Report> {
         box.block(ref, reason, uncertain);
         row.state = "blocked";
       }
-      let current: Awaited<ReturnType<typeof resolveCredential>> | undefined;
+      let current: Credential | undefined;
       try {
         current = await Promise.race([
           expired,
@@ -94,8 +139,15 @@ export async function drainCommands(options: Options): Promise<Report> {
       }
       if (signal.aborted) return finish(stop());
       if (!current) return finish("sign_in_ended");
-      if (entry.tokenId !== current.id && options.saved?.(entry.tokenId))
-        continue;
+      if (entry.tokenId !== current.id && options.saved) {
+        const waiting = await Promise.race([
+          expired,
+          Promise.resolve(options.saved(entry.tokenId)).catch(() => undefined),
+        ]);
+        if (signal.aborted) return finish(stop());
+        if (waiting === undefined) return finish("unavailable");
+        if (waiting) return { ...finish("waiting_for_sign_in"), waiting: ref };
+      }
       if (entries.length >= batch) return finish("limit");
       if (options.background && options.enabled?.() === false)
         return finish("cancelled");
@@ -123,6 +175,7 @@ export async function drainCommands(options: Options): Promise<Report> {
       const client = createStoredEditClient({
         ...options,
         signal,
+        refusedCredential,
         credentials: { lookup: () => current },
       });
       const field = op === "issue.comment" ? "commentId" : "id";
@@ -145,6 +198,8 @@ export async function drainCommands(options: Options): Promise<Report> {
           row.state = "sent";
           break;
         }
+        case "sign_in_ended":
+          return await ended();
         case "refused":
           block("Home refused the command");
           break;

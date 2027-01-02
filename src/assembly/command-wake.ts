@@ -1,27 +1,45 @@
 import { CLOUD_REPLY_REFRESH_RESPAWN_MS } from "./cloud-refresher-launch.ts";
-import { directoryMarker } from "../adapters/fs/durable-io.ts";
+import { directoryMarker, privateNames } from "../adapters/fs/durable-io.ts";
 import { digestValue } from "../core/config/pointer.ts";
 
 type Destination = { origin: string; project: string };
+const markerName = (key: Destination) =>
+  "command-pending-" + digestValue([key.origin, key.project]).slice(7);
 export function pendingMarker(
   root: string,
   key: Destination,
 ): ReturnType<typeof directoryMarker> {
-  return directoryMarker(
-    root,
-    "command-pending-" + digestValue([key.origin, key.project]).slice(7),
-  );
+  return directoryMarker(root, markerName(key));
 }
 export const sendable = ({ state }: { state: string }): boolean =>
   state === "waiting" || state === "attempting";
 export async function restore(root: string): Promise<void> {
-  const done = directoryMarker(root, "command-markers-v1");
-  if (done.exists() || !directoryMarker(root, "command-outbox.sqlite").exists())
-    return;
+  const db = directoryMarker(root, "command-outbox.sqlite");
+  const changed = db.stamp();
+  if (changed === undefined) return;
+  const names = privateNames(root);
+  const snapshot = (files: string[]) =>
+    "command-markers-v2-" +
+    digestValue([
+      changed,
+      files.filter((name) => name.startsWith("command-pending-")).sort(),
+    ]).slice(7);
+  if (names.includes(snapshot(names))) return;
   const { inspectCommands } = await import("./command-outbox.ts");
-  for (const row of await inspectCommands(root))
-    if (sendable(row)) pendingMarker(root, row).mark();
-  done.mark();
+  const expected = new Set(
+    (await inspectCommands(root)).filter(sendable).map(markerName),
+  );
+  for (const name of expected)
+    if (!names.includes(name)) directoryMarker(root, name).mark();
+  if (db.stamp() === changed) {
+    for (const name of names)
+      if (/^command-markers-v2-[a-f0-9]{64}$/.test(name))
+        directoryMarker(root, name).clear();
+    directoryMarker(
+      root,
+      snapshot([...new Set([...names, ...expected])]),
+    ).mark();
+  }
 }
 export function commandsPending(root: string, key: Destination): boolean {
   return pendingMarker(root, key).exists();

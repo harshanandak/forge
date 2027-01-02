@@ -406,6 +406,16 @@ for (const scenario of [
             ).toBe(true);
             expect((await edits()).entries).toEqual([]);
           } else {
+            if (scenario === "next-command") {
+              a.env.FORGE_CLOUD_REPLY_REFRESH_DISABLE = "0";
+              await a.issue("comment", { id, body: "online" });
+              a.env.FORGE_CLOUD_REPLY_REFRESH_DISABLE = "1";
+              expect(
+                readdirSync(a.deviceRoot).filter((name) =>
+                  name.startsWith("command-wake-"),
+                ),
+              ).toEqual([]);
+            }
             if (!offline) {
               await a.issue("comment", { id, body: "online" });
               const signedOut = profile(dir, "signed-out", ["work", "cloud"]);
@@ -477,6 +487,12 @@ for (const scenario of [
             } else await fault(argv, "drop");
             if (automatic) {
               if (scenario === "next-command") {
+                const { restore } =
+                  await import("../../src/assembly/command-wake.ts");
+                await restore(a.deviceRoot);
+                for (const name of readdirSync(a.deviceRoot))
+                  if (name.startsWith("command-pending-"))
+                    rmSync(join(a.deviceRoot, name), { recursive: true });
                 a.env.FORGE_CLOUD_REPLY_REFRESH_DISABLE = "0";
                 await a.issue("comments", { id });
                 a.env.FORGE_CLOUD_REPLY_REFRESH_DISABLE = "1";
