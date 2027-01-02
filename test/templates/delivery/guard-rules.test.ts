@@ -68,6 +68,9 @@ test("normalizes path segments before checking credential files", () => {
     "../x/../.kube/config",
     "/.docker//./x/../config.json",
     "//server/share/.docker/x/../config.json",
+    "//server/share/.kube/config",
+    "//proc/./self/environ",
+    "//proc/1/../self/environ",
     "/proc/self/./environ",
     "/proc/123//x/../environ",
     "~//./.codex/x/../auth.json",
@@ -90,6 +93,7 @@ test("normalizes path segments before checking credential files", () => {
     "C:\\Users\\owner\\.kube\\config:stream",
     "C:\\Users\\owner\\.kube\\config:stream:$DATA",
     "C:\\Users\\owner\\.kube\\config.::$DATA",
+    "C:\\Users\\owner\\.kube::$INDEX_ALLOCATION\\config",
     "C:\\Users\\owner\\.kube\\x\\.. \\config",
   ]) {
     expect(pathRule(file, win)).toBe("secret-file");
@@ -97,7 +101,15 @@ test("normalizes path segments before checking credential files", () => {
     expect(pathRule(file, linux)).toBeUndefined();
     expect(commandRule(`cat '${file}'`, linux)).toBeUndefined();
   }
-  for (const file of ["C:\\work\\notes.txt", "C:\\work\\config."]) {
+  expect(pathRule("//server/share/.kube/config", win)).toBe("secret-file");
+  expect(commandRule('Get-Content "//server/share/.kube/config"', win)).toBe(
+    "secret-file",
+  );
+  for (const file of [
+    "C:\\work\\notes.txt",
+    "C:\\work\\config.",
+    "C:notes.txt",
+  ]) {
     expect(pathRule(file, win)).toBeUndefined();
     expect(commandRule(`Get-Content '${file}'`, win)).toBeUndefined();
   }
