@@ -267,6 +267,7 @@ function fixture(
         else if (args[0] === "api") {
           if (history.has(args[1]!))
             stdout = JSON.stringify(history.get(args[1]!));
+          else if (args[1] === branchPath) throw new Error("unavailable");
           else if (args[1]?.startsWith(`repos/${repo}/actions/`)) {
             const response = actions.get(
               args[1].slice(`repos/${repo}/actions/`.length),
@@ -1622,18 +1623,188 @@ test("Actions accepts a rerun created when the only PR opened", async () => {
   for (const path of [pullPage, eventPage + "1"])
     expect(f.calls.find((args) => args[1] === path)).toContain("--jq");
 }, 1000);
-test("Actions refuses a non-default base", async () => {
-  const f = fixture();
+const branchPath = "repos/org/repo/branches/release%2Fnext";
+const branchProtectionJq =
+  "{name,protected,protection:{enabled:.protection.enabled,required_status_checks:.protection.required_status_checks}}";
+const enforced = { enforcement_level: "everyone", contexts: ["CI Gate"] };
+function releaseGate(
+  status: unknown,
+  protectedFlag: unknown = true,
+  branchOverrides: Record<string, unknown> = {},
+  protectionOverrides: Record<string, unknown> = {},
+) {
+  const branch = "release/next";
+  const f = fixture("feat/x", { branch });
   f.history.set(pullPage, [
-    {
-      ...currentPull,
-      base: {
-        ref: "main",
-        repo: { full_name: "org/repo", default_branch: "trunk" },
-      },
-    },
+    { ...currentPull, base: { ...currentPull.base, ref: branch } },
   ]);
+  f.history.set(branchPath, {
+    name: branch,
+    protected: protectedFlag,
+    protection: { required_status_checks: status, ...protectionOverrides },
+    ...branchOverrides,
+  });
+  return f;
+}
+test("Actions skips branch lookup for the default base", async () => {
+  const f = fixture();
+  expect(await f.gate(hostedConfig)).toMatchObject({ verdict: "PASS" });
+  expect(f.calls.some((args) => args[1]?.includes("/branches/"))).toBe(false);
+}, 1000);
+for (const status of [
+  enforced,
+  {
+    enforcement_level: "everyone",
+    checks: [{ context: "CI Gate", app_id: 15368 }],
+  },
+]) {
+  test(`Actions verifies encoded protected base with ${Object.keys(status).at(-1)}`, async () => {
+    const f = releaseGate(status);
+    expect(await f.gate(hostedConfig)).toMatchObject({
+      verdict: "PASS",
+      ...hostedResult,
+    });
+    const lookups = f.calls.filter((args) => args[1] === branchPath);
+    expect(lookups).toHaveLength(2);
+    for (const args of lookups) {
+      expect(args).toContain("--jq");
+      expect(args).toContain(branchProtectionJq);
+    }
+  }, 1000);
+}
+for (const [label, status, flag, branchOverrides, protectionOverrides] of [
+  ["unprotected", enforced, false],
+  ["wrong flag type", enforced, "true"],
+  ["off", { ...enforced, enforcement_level: "off" }],
+  ["non_admins", { ...enforced, enforcement_level: "non_admins" }],
+  ["unknown", { ...enforced, enforcement_level: "some" }],
+  ["empty", { ...enforced, contexts: [] }],
+  ["missing level", { contexts: ["CI Gate"] }],
+  ["wrong type", { ...enforced, contexts: "CI Gate" }],
+  ["malformed check", { ...enforced, checks: [null] }],
+  ["unverified context", { ...enforced, contexts: ["other"] }],
+  [
+    "unverified check",
+    {
+      enforcement_level: "everyone",
+      checks: [{ context: "other", app_id: 15368 }],
+    },
+  ],
+  [
+    "contexts vs checks mismatch",
+    {
+      enforcement_level: "everyone",
+      contexts: ["CI Gate"],
+      checks: [{ context: "other", app_id: 15368 }],
+    },
+  ],
+  ["missing status", null],
+  ["mismatched branch name", enforced, true, { name: "other" }],
+  ["protection disabled", enforced, true, {}, { enabled: false }],
+] as const) {
+  test(`Actions refuses branch protection: ${label}`, async () => {
+    await refuses(
+      releaseGate(status, flag, branchOverrides, protectionOverrides),
+      "GITHUB_BASE_CHANGED",
+      hostedConfig,
+    );
+  }, 1000);
+}
+test("Actions refuses mid-gate protection drop on non-default base", async () => {
+  const f = releaseGate(enforced);
+  const run = f.services.process.run.bind(f.services.process);
+  let reads = 0;
+  f.services.process.run = async (executable, args, options) => {
+    if (args[0] === "api" && args[1] === branchPath && ++reads === 2) {
+      return {
+        exitCode: 0,
+        signal: null,
+        stdout: JSON.stringify({
+          name: "release/next",
+          protected: false,
+          protection: { enabled: false, required_status_checks: null },
+        }),
+        stderr: "",
+        timedOut: false,
+        truncated: false,
+        durationMs: 1,
+      };
+    }
+    return run(executable, args, options);
+  };
   await refuses(f, "GITHUB_BASE_CHANGED", hostedConfig);
+  expect(reads).toBe(2);
+}, 1000);
+test("Actions refuses mid-gate addition of unverified required check", async () => {
+  const f = releaseGate(enforced);
+  const run = f.services.process.run.bind(f.services.process);
+  let reads = 0;
+  f.services.process.run = async (executable, args, options) => {
+    if (args[0] === "api" && args[1] === branchPath && ++reads === 2) {
+      return {
+        exitCode: 0,
+        signal: null,
+        stdout: JSON.stringify({
+          name: "release/next",
+          protected: true,
+          protection: {
+            enabled: true,
+            required_status_checks: {
+              enforcement_level: "everyone",
+              checks: [
+                { context: "CI Gate", app_id: 15368 },
+                { context: "extra-check", app_id: 15368 },
+              ],
+            },
+          },
+        }),
+        stderr: "",
+        timedOut: false,
+        truncated: false,
+        durationMs: 1,
+      };
+    }
+    return run(executable, args, options);
+  };
+  await refuses(f, "GITHUB_BASE_CHANGED", hostedConfig);
+  expect(reads).toBe(2);
+}, 1000);
+test("Actions returns INVOCATION_TIMEOUT on branches read timeout", async () => {
+  const f = releaseGate(enforced);
+  const run = f.services.process.run.bind(f.services.process);
+  f.services.process.run = async (executable, args, options) => {
+    if (args[0] === "api" && args[1] === branchPath) {
+      return {
+        exitCode: 124,
+        signal: null,
+        stdout: "",
+        stderr: "timed out",
+        timedOut: true,
+        truncated: false,
+        durationMs: 1,
+      };
+    }
+    return run(executable, args, options);
+  };
+  await refuses(f, "INVOCATION_TIMEOUT", hostedConfig);
+}, 1000);
+test("Actions refuses protected path on non-default base without local PASS", async () => {
+  const f = releaseGate(enforced);
+  f.alter({
+    filePages: [[{ filename: ".github/workflows/ci.yml", status: "modified" }]],
+  });
+  await refuses(f, "RECEIPT_MISSING", hostedConfig);
+}, 1000);
+test("Actions refuses a failed protection read", async () => {
+  const f = releaseGate(enforced);
+  f.history.delete(branchPath);
+  await refuses(f, "GITHUB_BASE_CHANGED", hostedConfig);
+}, 1000);
+test("Actions refuses retargeting even onto a protected base", async () => {
+  const f = releaseGate(enforced);
+  f.history.set(eventPage + "1", [{ id: 1, event: "base_ref_changed" }]);
+  await refuses(f, "GITHUB_BASE_CHANGED", hostedConfig);
+  expect(f.calls.some((args) => args[1] === eventPage + "1")).toBe(true);
 }, 1000);
 for (const rerun of [false, true]) {
   test(`Actions refuses a run predating this PR (rerun ${rerun})`, async () => {
