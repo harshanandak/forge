@@ -71,11 +71,14 @@ const URL_PASSWORD_SOURCE =
 const EMBEDDED_START = String.raw`(?<=\w)`;
 
 const GITHUB_PAT = "github_pat_[a-zA-Z0-9]{22}_[a-zA-Z0-9]{59}";
-const GITHUB_TOKEN =
-  "gh[psour]_[A-Za-z0-9]{36}(?:(?!(?:gh[psour]_[A-Za-z0-9]{36}|xox[abcprs]-[0-9A-Za-z-]{10}))[A-Za-z0-9])*";
+const FCT_TOKEN = "fct_[0-9a-f]{16}\\.[A-Za-z0-9_-]{43}";
+const SLACK_ANY = "xox[abcprs]-[0-9A-Za-z-]{10,}";
+const STRIPE_PREFIX = "[sr]k_(?:live|test)_";
+const NEXT_TOKEN = `(?:AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|${FCT_TOKEN}|${GITHUB_PAT}|gh[psour]_[A-Za-z0-9]{36}|sk-proj-[A-Za-z0-9_-]{40}|sk-[A-Za-z0-9]{48}(?![A-Za-z0-9])|xox[abcprs]-[0-9A-Za-z-]{10}|${STRIPE_PREFIX}[0-9A-Za-z]{24})`;
+const GITHUB_TOKEN = `gh[psour]_[A-Za-z0-9]{36}(?:(?!${NEXT_TOKEN})[A-Za-z0-9])*`;
 const PROJECT_KEY = "sk-proj-[A-Za-z0-9_-]{40,}";
 const SLACK_BODY = "[0-9A-Za-z-]{10,48}";
-const STRIPE_BODY = "[0-9A-Za-z]{24,}";
+const STRIPE_BODY = `[0-9A-Za-z]{24}(?:(?!${NEXT_TOKEN})[0-9A-Za-z])*`;
 
 function tokenRule(
   id: string,
@@ -109,7 +112,8 @@ export const GITLEAKS_RULES: readonly DetectorRuleDefinition[] = [
     "openai-api-key",
     "\\b(sk-(?:proj-)?[A-Za-z0-9\\-_]{20,})\\b",
     [1],
-    EMBEDDED_START + `(${PROJECT_KEY}|sk-[A-Za-z0-9]{48}(?![A-Za-z0-9]))`,
+    EMBEDDED_START +
+      `(${PROJECT_KEY}|sk-[A-Za-z0-9]{48}(?:(?![A-Za-z0-9])|(?=${NEXT_TOKEN})))`,
   ),
   gitleaksRule(
     "private-key",
@@ -148,9 +152,9 @@ export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
       "(?i)\\b(?:fct_|gh[psour]_|github_pat_|sk-|xox[abcprs]-|rk_live_|AKIA|AIza)[A-Za-z0-9_~+=-]{8,}",
     ),
     embeddedSource:
-      "fct_[0-9a-f]{16}\\.[A-Za-z0-9_-]{43}|" +
+      `${FCT_TOKEN}|` +
       EMBEDDED_START +
-      `(?:AIza[0-9A-Za-z_-]{35}|${PROJECT_KEY}|${GITHUB_TOKEN}|${GITHUB_PAT}|xox[abcprs]-[0-9A-Za-z-]{10,}|rk_live_${STRIPE_BODY})`,
+      `(?:AIza[0-9A-Za-z_-]{35}|${PROJECT_KEY}|${GITHUB_TOKEN}|${GITHUB_PAT}|${SLACK_ANY}|rk_live_${STRIPE_BODY})`,
   },
   forgeRule("forge/named-secret", NAMED_SOURCE, [1, 2]),
   forgeRule(
@@ -210,12 +214,15 @@ export const DETECTOR_RULES: readonly DetectorRuleDefinition[] = [
   ...PII_RULES,
 ];
 
-export const SCAN_RULES: readonly DetectorRuleDefinition[] =
-  DETECTOR_RULES.flatMap((rule) =>
+export const SCAN_RULES: readonly DetectorRuleDefinition[] = [
+  ...DETECTOR_RULES.flatMap((rule) =>
     rule.embeddedSource
       ? [rule, { ...rule, source: rule.embeddedSource }]
       : [rule],
-  );
+  ),
+  forgeRule("forge/token-prefix", FCT_TOKEN),
+  forgeRule("forge/token-prefix", EMBEDDED_START + SLACK_ANY),
+];
 
 const POSIX_CLASSES: Readonly<Record<string, string>> = {
   alpha: "A-Za-z",
