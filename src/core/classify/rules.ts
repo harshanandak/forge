@@ -1,3 +1,4 @@
+import { SECRET_SHAPES } from "../../contract/secrets.ts";
 import type { ClassificationLabel } from "./labels.ts";
 
 export type RuleOrigin = "gitleaks" | "forge" | "pii";
@@ -145,6 +146,23 @@ const NAMED_SOURCE =
   NAMED_ASSIGNMENT +
   "\\s*(?:[\"'']([^\"'']{2,})[\"'']|([^\\s\"',;]+(?:,[^\\s\"',;]+)*))";
 
+const COVERED_SHAPE_NAMES = new Set([
+  "GitHub token",
+  "model provider key",
+  "Forge device credential",
+  "bearer token",
+]);
+
+const SHAPE_RULES: readonly DetectorRuleDefinition[] = SECRET_SHAPES.filter(
+  ([name]) => !COVERED_SHAPE_NAMES.has(name),
+).map(([name, shape]) =>
+  forgeRule(
+    `forge/shape/${name.toLowerCase().replaceAll(" ", "-")}`,
+    `${shape.flags.includes("i") ? "(?i)" : ""}${shape.source}`,
+    name === "password in a URL" ? [1] : [],
+  ),
+);
+
 export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
   {
     ...forgeRule(
@@ -173,6 +191,7 @@ export const FORGE_RULES: readonly DetectorRuleDefinition[] = [
     "(?i)\\b(?:proxy-)?authorization\\s*[:=]\\s*([^\\r\\n]{2,})",
     [1],
   ),
+  ...SHAPE_RULES,
 ];
 
 const EMAIL_LOCAL = "[\\p{L}\\p{N}.!#$%&'*+/=?^_`{|}~-]+";

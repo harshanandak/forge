@@ -1,8 +1,22 @@
 import { rootedPaths } from "../../contract/rooted-paths.ts";
+import { SECRET_SHAPES } from "../../contract/secrets.ts";
 
 const MASK = "[redacted]";
 const CREDENTIAL =
   /(?:fct_|gh[psour]_|github_pat_|sk-|xox[abcprs]-|rk_live_|AKIA|AIza)[a-z\d_-]+/gi;
+const SHAPE_PATTERNS: readonly RegExp[] = SECRET_SHAPES.map(
+  ([name, shape]) =>
+    new RegExp(
+      name === "private key"
+        ? `${shape.source}-*`
+        : name === "Forge device credential"
+          ? `${shape.source}(?:\\.[\\w-]+)?`
+          : name === "password in a URL"
+            ? `${shape.source}[^\\s]*`
+            : shape.source,
+      `${shape.flags}g`,
+    ),
+);
 const BASE64URL =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const JWT = /(?<![\w-])(?=([CDIe][\w-]*\.[\w-]+\.[\w-]*)(?![\w-]))/g;
@@ -99,6 +113,7 @@ export function redactReport(
   if (!privateDetail && PASTED.test(text)) return MASK;
   const patterns = [
     CREDENTIAL,
+    ...SHAPE_PATTERNS,
     NAMED_SECRET,
     FLAG_VALUE,
     privateDetail ? new RegExp(AUTHORIZATION.source, "gim") : AUTHORIZATION,
