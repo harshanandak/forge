@@ -2,10 +2,12 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { resolveCredential } from "./cloud-credential.ts";
 import { createStoredEditClient } from "./cloud-state-client.ts";
 import { sendable } from "./command-wake.ts";
+import type { CredentialStore } from "./cloud-profile.ts";
 import type { CommandOutbox } from "./command-outbox.ts";
 
 type Entry = ReturnType<CommandOutbox["list"]>[number];
 type Options = Parameters<typeof createStoredEditClient>[0] & {
+  credentials: Pick<CredentialStore, "renewalMayRecover">;
   background?: boolean;
   enabled?: () => boolean;
   saved?: (id: string) => boolean | Promise<boolean>;
@@ -61,11 +63,23 @@ export async function drainCommands(options: Options): Promise<Report> {
   });
   type Credential = Awaited<ReturnType<typeof resolveCredential>>;
   let refused: Credential | undefined;
-  const refusedCredential = (value: Credential) => {
+  let invalid = false;
+  const refusedCredential = (value: Credential, code: string) => {
+    invalid = code === "AUTH_INVALID";
     refused = value;
   };
   async function ended(): Promise<Report> {
     if (!refused) return finish("sign_in_ended");
+    if (invalid && credentials.renewalMayRecover) {
+      const recoverable = await Promise.race([
+        expired,
+        credentials
+          .renewalMayRecover(key, refused.id, options.http, signal)
+          .catch(() => true),
+      ]);
+      if (signal.aborted) return finish(stop());
+      if (recoverable) return finish("unavailable");
+    }
     const current = await Promise.race([
       expired,
       resolveCredential(credentials, key, now()).catch(() => undefined),

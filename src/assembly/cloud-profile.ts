@@ -1,5 +1,5 @@
 import * as crypto from "node:crypto";
-import type { CloudFetch } from "../ports/cloud-http.ts";
+import type { CloudFetch, CloudHttp } from "../ports/cloud-http.ts";
 import { processStartTime } from "../adapters/process/index.ts";
 import { type PrivateLocation } from "../adapters/fs/private-location.ts";
 import { isValidHostId } from "../contract/scope-binding.ts";
@@ -122,6 +122,12 @@ export interface CredentialStore {
     device: string,
     id: string,
   ): Promise<CredentialSnapshot>;
+  renewalMayRecover?(
+    key: CredentialKey,
+    id: string,
+    http: Pick<CloudHttp, "origin" | "project" | "capabilities">,
+    signal: AbortSignal,
+  ): Promise<boolean>;
   pending?(key: CredentialKey): string | undefined;
   associations(identity: string): readonly CredentialKey[];
   boundForOrigin(origin: string): readonly CredentialKey[];
@@ -1419,6 +1425,27 @@ export function credentialStore(
         });
       }
       return entries;
+    },
+    async renewalMayRecover(key, id, http, signal) {
+      const all = load();
+      const name = keyOf(key);
+      const entry = all[name];
+      if (!entry || entry.id !== id) return true;
+      const pending = renewalOf(all, name)?.pending;
+      if (!pending) return false;
+      if (http.origin !== key.origin || http.project !== key.project)
+        return true;
+      const { resolveStoredCredential } = await import("./cloud-credential.ts");
+      const candidate = await resolveStoredCredential(
+        { ...entry, token: pending },
+        options.handles,
+      );
+      const answer = await http.capabilities(candidate.token, signal);
+      return (
+        answer.kind !== "refused" ||
+        !["AUTH_REVOKED", "AUTH_EXPIRED"].includes(answer.code) ||
+        renewalOf(load(), name)?.pending !== pending
+      );
     },
     pending(key) {
       return options.renewal
