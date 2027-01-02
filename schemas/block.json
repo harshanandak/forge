@@ -68,6 +68,13 @@
       "maxItems": 16,
       "items": { "$ref": "#/$defs/RequiredSlot" }
     },
+    "hostFeatures": {
+      "description": "Named host features requested by this block. The host honours them only for shipped blocks.",
+      "type": "array",
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/HostFeature" }
+    },
     "distribution": {
       "description": "What the block wants to distribute; a declaration only. It grants nothing, enables no sync and changes no runtime behaviour.",
       "$ref": "block-standard.json"
@@ -178,6 +185,10 @@
         "optional": { "type": "boolean" }
       },
       "additionalProperties": false
+    },
+    "HostFeature": {
+      "description": "A fixed host feature name recognised by Forge for shipped blocks.",
+      "enum": ["adapter-defaults", "skills-targets", "memory-rules-command"]
     }
   }
 }

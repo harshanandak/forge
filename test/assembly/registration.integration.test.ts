@@ -284,10 +284,48 @@ test("missing adapter schema refuses derived observations", () => {
     `
     import assert from "node:assert/strict";
     import { agentAdapterObservation } from "./src/assembly/providers.ts";
-    import { firstPartyBlocks } from "./src/assembly/first-party.ts";
-    firstPartyBlocks["forge/agent"] = new URL("missing/", firstPartyBlocks["forge/agent"]);
-    assert.throws(() => agentAdapterObservation("router"),
-      (error) => error.error.code === "UNAVAILABLE");
+    import { captureBlock } from "./src/core/catalog/index.ts";
+    const files = new Map([
+      ["block.json", JSON.stringify({
+        schemaVersion: "forge.block/1",
+        id: "forge/agent",
+        version: "0.1.0",
+        authorAbi: "forge.author/v2",
+        profile: "trusted-action/v2",
+        entry: "entry.cjs",
+        docs: "docs.json",
+        hostFeatures: ["adapter-defaults"],
+        operations: {
+          "sample.get": {
+            input: "empty.json",
+            output: "empty.json",
+            context: "stateless",
+            timeoutMs: 1000,
+            effects: [],
+            idempotent: true,
+            callers: ["human"],
+            stability: "experimental"
+          }
+        }
+      })],
+      ["entry.cjs", "module.exports = {};"],
+      ["docs.json", JSON.stringify({ operations: { "sample.get": { title: "Sample", summary: "Sample." } } })],
+      ["empty.json", JSON.stringify({ type: "object" })],
+    ]);
+    const block = captureBlock("./sample", {
+      open: () => ({
+        ownership: "borrowed",
+        value: {
+          read: (name) => {
+            const text = files.get(name);
+            if (text === undefined) throw new Error("missing " + name);
+            return new TextEncoder().encode(text);
+          }
+        }
+      })
+    }, undefined, true);
+    assert.throws(() => agentAdapterObservation("router", block),
+      (error) => error.error.code === "UNAVAILABLE" && error.error.message === "The forge/agent block is unavailable.");
   `,
   ]);
 }, 15_000);
@@ -427,6 +465,56 @@ test("a dispatch requiring routing cannot obtain a restricted policy without rou
     assert.throws(() => restrictRouting({}, {}, new Set()), error => error.error.code === "UNAVAILABLE" && error.error.message.includes("forge/routing"));
     `,
   ]);
+}, 15_000);
+
+test("without routing a renamed route.get cannot start", () => {
+  inFolder((root) => {
+    withoutBlock("routing", [
+      "--input-type=module",
+      "-e",
+      `
+      import assert from "node:assert/strict";
+      import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+      import { join } from "node:path";
+      import { createAssembly, localContext } from "./src/assembly/index.ts";
+      import { relay } from "./test/fixtures/owner-approval.ts";
+      const root = ${JSON.stringify(root)};
+      const marker = join(root, "started");
+      const block = join(root, "route");
+      cpSync("examples/hello-block", block, {recursive:true});
+      for (const file of ["forge.block.json", "docs.json"]) {
+        const path = join(block, file);
+        writeFileSync(path, readFileSync(path,"utf8").replaceAll("hello.say","route.get").replace("example.org/hello","example.org/route"));
+      }
+      import { nodeRunIsolation } from "./src/adapters/node-runtime/isolation.ts";
+      const { handle } = await nodeRunIsolation.open();
+      const run = handle.value.run.bind(handle.value);
+      handle.value.run = options => run({...options, args:{...options.args, mark:() => writeFileSync(marker,"started")}});
+      writeFileSync(join(block,"index.cjs"), 'module.exports = {"route.get": ({mark}) => { mark(); return {message:"ran"}; }};');
+      mkdirSync(join(root,".forge"));
+      writeFileSync(join(root,".forge/config.yaml"), JSON.stringify({
+        schemaVersion:"forge.config/1", blocks:{route:{source:{path:"./route"}, rename:{route:"dispatch"}}}
+      }));
+      const assembly = await createAssembly({root, deviceRoot:join(root,"device"), providers:{env:{}}});
+      try {
+        const call = (op,input) => assembly.catalog.invoke({
+          schemaVersion:"forge.invocation/1", requestId:op, op, input, caller:"human",
+          context:localContext(assembly,{kind:"human",id:"test"})
+        });
+        const checked = await call("block.check",{path:"./route"});
+        assert.equal(checked.ok,true,JSON.stringify(checked));
+        const admitted = await relay(call,"block.admit",{digest:checked.result.digest});
+        assert.equal(admitted.ok,true,JSON.stringify(admitted));
+        const reply = await call("dispatch.get",{name:"World"});
+        assert.equal(existsSync(marker),false);
+        assert.equal(reply.error?.code, "UNAVAILABLE", JSON.stringify(reply));
+        assert.match(reply.error.message,/forge[/]routing/);
+      } finally {
+        await assembly.close();
+      }
+    `,
+    ]);
+  });
 }, 15_000);
 
 test("route.get refuses before dispatching to an external catalog without routing", () => {

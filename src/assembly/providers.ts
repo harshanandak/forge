@@ -46,7 +46,8 @@ import { requireCheck, type ReceiptSummary } from "../registration.ts";
 import type { StateClient } from "../ports/state.ts";
 import { yamlConfigCodec } from "../adapters/config-yaml/index.ts";
 import { DEFAULT_PARSE_LIMITS } from "../contract/untrusted.ts";
-import { firstPartyBlocks, firstPartyTemplates } from "./first-party.ts";
+import type { CapturedBlock } from "../core/catalog/index.ts";
+import { firstPartyTemplates } from "./first-party.ts";
 import { createDeviceFiles } from "../adapters/fs/device-identity.ts";
 import type { DeviceFiles } from "../ports/device-files.ts";
 import type { CloudLogin } from "../ports/cloud-login.ts";
@@ -668,19 +669,15 @@ export async function idPrefixObservation(
 /** Shipped adapter data is derived, so importing delivery persists only block wiring. */
 export function agentAdapterObservation(
   instance: string,
+  block: CapturedBlock,
 ): readonly DetectionObservation[] {
   const directory = new URL("agents/", firstPartyTemplates.delivery);
   let schema: JsonSchema;
   try {
-    schema = JSON.parse(
-      readFileSync(
-        new URL("schemas/adapter.json", firstPartyBlocks["forge/agent"]),
-        "utf8",
-      ),
-    ) as JsonSchema;
+    schema = JSON.parse(block.text("schemas/adapter.json")) as JsonSchema;
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT")
-      refuse("UNAVAILABLE", "The forge/agent block is unavailable.");
+    if (error instanceof ForgeFailure && error.error.code === "INPUT_INVALID")
+      refuse("UNAVAILABLE", `The ${block.manifest.id} block is unavailable.`);
     throw error;
   }
   const adapters = readdirSync(directory)

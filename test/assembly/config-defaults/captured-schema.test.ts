@@ -10,7 +10,12 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createAssembly, localCall } from "../../../src/assembly/index.ts";
-import { blockCapture } from "../../../src/assembly/capture.ts";
+import { fileURLToPath } from "node:url";
+import {
+  blockCapture,
+  captureShippedBlock,
+} from "../../../src/assembly/capture.ts";
+import { firstPartyBlocks } from "../../../src/assembly/first-party.ts";
 import { agentAdapterObservation } from "../../../src/assembly/providers.ts";
 import type { PatchStep, ShowResult } from "../../../src/core/config/config.ts";
 
@@ -625,7 +630,11 @@ test("config show keeps an explicit empty config over schema defaults", async ()
 });
 
 test("derived agent adapters target the configured instance name", () => {
-  expect(agentAdapterObservation("router")).toMatchObject([
+  const block = captureShippedBlock(
+    fileURLToPath(firstPartyBlocks["forge/agent"]!),
+    blockCapture,
+  );
+  expect(agentAdapterObservation("router", block)).toMatchObject([
     {
       key: "/blocks/router/config/adapters",
       value: [

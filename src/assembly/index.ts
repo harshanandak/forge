@@ -138,6 +138,7 @@ import type {
   BlockManifest,
   BuiltinSource,
   DocsRecords,
+  HostFeature,
   AmbientContext,
   BoundContext,
   McpExposure,
@@ -1550,12 +1551,47 @@ async function assemble(
       retry: failure?.retry ?? "never",
     });
   }
-  function agentObservations(show: ShowResult) {
-    return show.instances.flatMap(({ enabled, source, name }) =>
-      enabled && "builtin" in source && source.builtin === "forge/agent"
-        ? agentAdapterObservation(name)
-        : [],
+  function hasHostFeature(
+    block: CapturedBlock | undefined,
+    feature: HostFeature,
+  ): boolean {
+    return (
+      block?.shipped === true &&
+      block.manifest.hostFeatures?.includes(feature) === true
     );
+  }
+  function adapterSkillsDirectories(
+    blocks: Readonly<Record<string, BlockInstance>>,
+    captured: ReadonlyMap<string, CapturedBlock>,
+  ): string[] {
+    return Object.entries(blocks).flatMap(([name, block]) => {
+      if (
+        block.enabled === false ||
+        !hasHostFeature(captured.get(name), "skills-targets")
+      )
+        return [];
+      const adapters = record(block.config)?.adapters;
+      return Array.isArray(adapters)
+        ? adapters.flatMap((adapter: unknown) => {
+            const path = record(adapter)?.skills;
+            return typeof path === "string" ? [path] : [];
+          })
+        : [];
+    });
+  }
+  function agentObservations(call: CallScope, show: ShowResult) {
+    return show.instances.flatMap(({ enabled, source, name }) => {
+      if (!enabled || !("builtin" in source)) return [];
+      let block: CapturedBlock;
+      try {
+        block = call.captured(source);
+      } catch {
+        return [];
+      }
+      return hasHostFeature(block, "adapter-defaults")
+        ? agentAdapterObservation(name, block)
+        : [];
+    });
   }
   function callScope(derived: readonly DetectionObservation[] = []): CallScope {
     const warnings: Array<ResultEnvelope["warnings"][number]> = [];
@@ -3284,7 +3320,7 @@ async function assemble(
         const workEnabled = loaded.instances.some(
           (i) => i.enabled && i.name === "work",
         );
-        derived.push(...agentObservations(loaded));
+        derived.push(...agentObservations(call, loaded));
         const blockCatalog =
           core || workEnabled
             ? undefined
@@ -3593,8 +3629,10 @@ async function assemble(
               refuse("CONTEXT_MISSING", "Project setup requires a project");
             const { executeUp } = await loadUp();
             const binding = cloudBindingMod ?? (await loadCloudBinding());
-            const setupScope = () =>
-              callScope(agentObservations(callScope().config.show()));
+            const setupScope = () => {
+              const scope = callScope();
+              return callScope(agentObservations(scope, scope.config.show()));
+            };
             const result = await executeUp(
               {
                 manifestRoot,
@@ -3623,14 +3661,11 @@ async function assemble(
                   const show = fresh.config.show();
                   if (!show.configured || !show.valid) return false;
                   const cur = snapshot(fresh, false, false, show);
-                  return Object.entries(composition(show).blocks).some(
-                    ([n, b]) =>
-                      b.enabled !== false &&
-                      cur.blocks.get(n)?.manifest.id === "forge/agent" &&
-                      Array.isArray(record(b.config)?.adapters) &&
-                      (record(b.config)!.adapters as unknown[]).some(
-                        (a) => typeof record(a)?.skills === "string",
-                      ),
+                  return (
+                    adapterSkillsDirectories(
+                      composition(show).blocks,
+                      cur.blocks,
+                    ).length > 0
                   );
                 },
                 checkCancelled: () => checkCancellation(signal),
@@ -3839,28 +3874,19 @@ async function assemble(
             await ensureTrust(false);
             const show = call.config.show();
             const current = snapshot(call);
-            const invalid = current.unavailable.find(
-              (block) =>
-                "builtin" in block.source &&
-                block.source.builtin === "forge/agent",
-            );
+            const invalid = current.unavailable.find((block) => {
+              if (!("builtin" in block.source)) return false;
+              const manifest = readDeclaredManifest(root, block.source);
+              return (
+                manifest === undefined ||
+                manifest.hostFeatures?.includes("skills-targets") === true
+              );
+            });
             if (invalid) refuse("INPUT_INVALID", invalid.reason);
             const document = composition(show);
-            const directories = Object.entries(document.blocks).flatMap(
-              ([name, block]) => {
-                if (
-                  block.enabled === false ||
-                  current.blocks.get(name)?.manifest.id !== "forge/agent"
-                )
-                  return [];
-                const adapters = record(block.config)?.adapters;
-                return Array.isArray(adapters)
-                  ? adapters.flatMap((adapter: unknown) => {
-                      const path = record(adapter)?.skills;
-                      return typeof path === "string" ? [path] : [];
-                    })
-                  : [];
-              },
+            const directories = adapterSkillsDirectories(
+              document.blocks,
+              current.blocks,
             );
             const legacyClaimTtl = show.values.find(
               (value) =>
@@ -4656,11 +4682,7 @@ async function assemble(
                 current.unavailable[0]?.error.code ?? "INPUT_INVALID",
               ),
           );
-        if (
-          request.op === "route.get" ||
-          (target?.blockId === "forge/agent" &&
-            target.declaredOp === "route.get")
-        )
+        if (request.op === "route.get" || target?.declaredOp === "route.get")
           requireRouting();
         if (target?.blockId === "forge/memory")
           checkMemoryInput(target.declaredOp ?? "", request.input);
@@ -5400,12 +5422,17 @@ async function assemble(
           async services(instance, context, scope) {
             const clients: Record<string, unknown> = {};
             let strictFilesVerified = false;
-            if (current.blocks.get(instance)?.shipped)
+            const captured = current.blocks.get(instance);
+            if (captured?.shipped) {
+              const allMemoryRules = hasHostFeature(
+                captured,
+                "memory-rules-command",
+              );
               clients.commandsFor = (declaredOp: string) =>
-                current.blocks.get(instance)?.manifest.id === "forge/agent" &&
-                declaredOp === "memory.rules"
+                allMemoryRules && declaredOp === "memory.rules"
                   ? instanceCommands()(declaredOp)
                   : instanceCommands(instance)(declaredOp);
+            }
             let namespace: string | undefined;
             if (
               workOperation === "lane.start" &&

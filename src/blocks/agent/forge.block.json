@@ -50,5 +50,6 @@
     }
   },
   "docs": "docs.json",
-  "files": ["schemas/adapter.json"]
+  "files": ["schemas/adapter.json"],
+  "hostFeatures": ["adapter-defaults", "skills-targets", "memory-rules-command"]
 }
