@@ -1,0 +1,114 @@
+name: Windows tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      test_paths:
+        description: Space-separated relative test file paths under test/
+        required: true
+        type: string
+      node_version:
+        description: Node.js major version
+        type: choice
+        options: ["24", "26"]
+        default: "24"
+      build:
+        description: Run bun run build before executing tests
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUN_VERSION: "1.4.4"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  windows-tests:
+    name: Windows tests (Node ${{ inputs.node_version }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      TEST_PATHS: ${{ inputs.test_paths }}
+      NODE_VERSION: ${{ inputs.node_version }}
+      RUN_BUILD: ${{ inputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: validate
+        name: Validate dispatch inputs
+        run: |
+          refuse() {
+            printf '::error::%s\n' "$1"
+            exit 1
+          }
+          case "$NODE_VERSION" in
+            24|26) ;;
+            *) refuse "node_version must be 24 or 26." ;;
+          esac
+          case "$RUN_BUILD" in
+            true|false) ;;
+            *) refuse "build must be true or false." ;;
+          esac
+          if [[ -z "$TEST_PATHS" ]]; then
+            refuse "test_paths must not be empty."
+          fi
+          allowed_chars='^[A-Za-z0-9._/ -]+$'
+          if [[ ! "$TEST_PATHS" =~ $allowed_chars ]]; then
+            refuse "test_paths contains disallowed characters."
+          fi
+          read -r -a paths <<< "$TEST_PATHS"
+          if (( ${#paths[@]} == 0 )); then
+            refuse "test_paths must name at least one test file."
+          fi
+          path_pattern='^test/[A-Za-z0-9_./-]+\.test\.ts$'
+          for path in "${paths[@]}"; do
+            if [[ "$path" == /* ]]; then
+              refuse "Leading slash is not allowed: $path"
+            fi
+            if [[ "$path" == *..* ]]; then
+              refuse "Path traversal is not allowed: $path"
+            fi
+            if [[ "$path" == *//* || "$path" == */./* ]]; then
+              refuse "Non-canonical test path is not allowed: $path"
+            fi
+            if [[ ! "$path" =~ $path_pattern ]]; then
+              refuse "Invalid test path: $path"
+            fi
+            entry=$(git ls-files --stage -- "$path")
+            if [[ ( "$entry" != 100644' '* && "$entry" != 100755' '* ) || "$entry" != *$'\t'"$path" || ! -f "$path" || -L "$path" ]]; then
+              refuse "Not a tracked test file: $path"
+            fi
+          done
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: bun.lock
+      - uses: ./.github/actions/journey-setup
+        with:
+          mode: ci
+          node: ${{ env.NODE_VERSION }}
+          shard: windows-tests
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: ./.github/actions/bun-cache
+      - run: bun install --frozen-lockfile
+      - name: Build
+        if: env.RUN_BUILD == 'true'
+        run: bun run build
+      - name: Run selected tests
+        run: |
+          read -r -a paths <<< "$TEST_PATHS"
+          bun test "${paths[@]}"
