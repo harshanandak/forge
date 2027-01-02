@@ -287,35 +287,6 @@ export function adoptPrivateFile(path: string, fs?: DirectorySyncPort): void {
   syncParentDirectory(path, fs);
 }
 
-const COPY_FLAGS =
-  constants.O_RDONLY |
-  (constants.O_NOFOLLOW ?? 0) |
-  (constants.O_NONBLOCK ?? 0);
-
-const regularSingleLink = (stat: BigIntStats): boolean =>
-  stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1n;
-
-function copyBytes(source: number, target: number, exact?: number): boolean {
-  const buffer = Buffer.alloc(65536);
-  let offset = 0;
-  for (; exact === undefined || offset <= exact;) {
-    const take =
-      exact === undefined
-        ? buffer.length
-        : Math.min(buffer.length, exact - offset + 1);
-    const count = readSync(source, buffer, 0, take, offset);
-    if (count === 0) break;
-    if (exact !== undefined && offset + count > exact) return false;
-    for (let written = 0; written < count;) {
-      const step = writeSync(target, buffer, written, count - written);
-      if (step <= 0) throw new Error("Store copy made no progress");
-      written += step;
-    }
-    offset += count;
-  }
-  return exact === undefined || offset === exact;
-}
-
 export function copyPrivateFile(
   from: string,
   to: string,
@@ -325,7 +296,18 @@ export function copyPrivateFile(
   try {
     const target = createPrivateFile(to, "wx", fs);
     try {
-      copyBytes(source, target);
+      const buffer = Buffer.alloc(65536);
+      let offset = 0;
+      let count: number;
+      while ((count = readSync(source, buffer, 0, buffer.length, offset)) > 0) {
+        offset += count;
+        let written = 0;
+        while (written < count) {
+          const progress = writeSync(target, buffer, written, count - written);
+          if (progress <= 0) throw new Error("Store copy made no progress");
+          written += progress;
+        }
+      }
     } finally {
       closeSync(target);
     }
@@ -334,36 +316,47 @@ export function copyPrivateFile(
   }
 }
 
-export function copyRegularFileExact(
-  from: string,
-  to: string,
-  expectedBytes: number,
-): "ok" | "missing" | "hostile" | "size" {
-  const leaf = lstatSync(from, { bigint: true, throwIfNoEntry: false });
+export function readRegularFile(
+  path: string,
+  limit: number,
+  exact = false,
+): Buffer | "missing" | "hostile" | "size" {
+  const check = (stat: BigIntStats): "hostile" | "size" | undefined =>
+    !stat.isFile() || stat.isSymbolicLink() || stat.nlink < 1n
+      ? "hostile"
+      : (exact ? stat.size !== BigInt(limit) : stat.size > BigInt(limit))
+        ? "size"
+        : undefined;
+  const leaf = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   if (!leaf) return "missing";
-  if (!regularSingleLink(leaf)) return "hostile";
-  if (leaf.size !== BigInt(expectedBytes)) return "size";
-  let source: number;
+  const before = check(leaf);
+  if (before) return before;
+  let fd: number;
   try {
-    source = openSync(from, COPY_FLAGS);
+    fd = openSync(
+      path,
+      constants.O_RDONLY |
+        (constants.O_NOFOLLOW ?? 0) |
+        (constants.O_NONBLOCK ?? 0),
+    );
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT"
       ? "missing"
       : "hostile";
   }
   try {
-    const opened = fstatSync(source, { bigint: true });
-    if (!regularSingleLink(opened) || !sameEntry(opened, leaf))
-      return "hostile";
-    if (opened.size !== BigInt(expectedBytes)) return "size";
-    const target = createPrivateFile(to, "wx");
-    try {
-      return copyBytes(source, target, expectedBytes) ? "ok" : "size";
-    } finally {
-      closeSync(target);
-    }
+    const opened = fstatSync(fd, { bigint: true });
+    const after = !sameEntry(opened, leaf) ? "hostile" : check(opened);
+    if (after) return after;
+    const buffer = Buffer.alloc((exact ? limit : Number(opened.size)) + 1);
+    let count = 0;
+    for (let step = 1; count < buffer.length && step > 0; count += step)
+      step = readSync(fd, buffer, count, buffer.length - count, count);
+    return (exact ? count !== limit : count > limit)
+      ? "size"
+      : buffer.subarray(0, count);
   } finally {
-    closeSync(source);
+    closeSync(fd);
   }
 }
 

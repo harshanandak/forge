@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -1217,5 +1218,31 @@ test("restore refuses a linked manifest and a linked data file", async () => {
     });
     expect(dataError.message).not.toContain(root);
     expect(readdirSync(dataDest)).toEqual(["serve.lock.sqlite"]);
+  });
+}, 30_000);
+
+test("restore accepts a hard-linked manifest and data files in another folder", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "source");
+    await seeded(dataDir);
+    const from = join(root, "backup");
+    await invoke("serve.backup", { dataDir, out: from });
+    const snapshot = join(root, "snapshot");
+    mkdirSync(snapshot, { recursive: true });
+    for (const name of ["manifest.json", "proj.sqlite", "serve-meta.sqlite"])
+      linkSync(join(from, name), join(snapshot, name));
+    expect(statSync(join(snapshot, "manifest.json")).nlink).toBeGreaterThan(1);
+    expect(statSync(join(snapshot, "proj.sqlite")).nlink).toBeGreaterThan(1);
+    const dest = join(root, "restored");
+    const restored = await invoke("serve.restore", {
+      from: snapshot,
+      dataDir: dest,
+    });
+    expect(resultOf(restored).projects).toEqual(["proj"]);
+    expect(readdirSync(dest).sort()).toEqual([
+      "proj.sqlite",
+      "serve-meta.sqlite",
+      "serve.lock.sqlite",
+    ]);
   });
 }, 30_000);
