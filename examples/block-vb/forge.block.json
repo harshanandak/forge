@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "forge.block/1",
+  "id": "example.org/vb",
+  "version": "0.1.0",
+  "profile": "external-process/v1",
+  "external": {
+    "protocol": "mcp-stdio",
+    "program": "block.mjs",
+    "args": [],
+    "env": ["VB_CONFIG_FILE"],
+    "tools": {
+      "vb.create": "vb_create",
+      "vb.list": "vb_list",
+      "vb.show": "vb_show",
+      "vb.claim": "vb_claim",
+      "vb.close": "vb_close"
+    }
+  },
+  "docs": "docs.json",
+  "operations": {
+    "vb.create": {
+      "input": "schemas/create.input.json",
+      "output": "schemas/create.output.json",
+      "context": "stateless",
+      "timeoutMs": 10000,
+      "effects": ["external:process", "external:network", "environment:read", "files:read"],
+      "idempotent": false,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    },
+    "vb.list": {
+      "input": "schemas/list.input.json",
+      "output": "schemas/list.output.json",
+      "context": "stateless",
+      "timeoutMs": 10000,
+      "effects": ["external:process", "external:network", "environment:read", "files:read"],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    },
+    "vb.show": {
+      "input": "schemas/show.input.json",
+      "output": "schemas/show.output.json",
+      "context": "stateless",
+      "timeoutMs": 10000,
+      "effects": ["external:process", "external:network", "environment:read", "files:read"],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    },
+    "vb.claim": {
+      "input": "schemas/claim.input.json",
+      "output": "schemas/claim.output.json",
+      "context": "stateless",
+      "timeoutMs": 10000,
+      "effects": ["external:process", "external:network", "environment:read", "files:read"],
+      "idempotent": false,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    },
+    "vb.close": {
+      "input": "schemas/close.input.json",
+      "output": "schemas/close.output.json",
+      "context": "stateless",
+      "timeoutMs": 10000,
+      "effects": ["external:process", "external:network", "environment:read", "files:read"],
+      "idempotent": false,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    }
+  }
+}

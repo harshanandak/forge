@@ -1,0 +1,59 @@
+{
+  "operations": {
+    "vb.create": {
+      "title": "Create board issue",
+      "summary": "Create a task on the loopback board server.",
+      "description": "Posts a new task through POST /api/board/tasks.",
+      "examples": [
+        {
+          "input": { "channel": "work", "text": "Fix bug" },
+          "output": { "id": "1", "channel": "work", "text": "Fix bug", "state": "ready" }
+        }
+      ]
+    },
+    "vb.list": {
+      "title": "List board issues",
+      "summary": "List tasks on the loopback board server.",
+      "description": "Reads tasks through GET /api/board/tasks.",
+      "examples": [
+        {
+          "input": { "channel": "work" },
+          "output": { "items": [{ "id": "1", "channel": "work", "text": "Fix bug", "state": "ready" }] }
+        }
+      ]
+    },
+    "vb.show": {
+      "title": "Show board issue",
+      "summary": "Read one task by id.",
+      "description": "Reads a task through GET /api/board/messages/:id.",
+      "examples": [
+        {
+          "input": { "id": "1" },
+          "output": { "id": "1", "channel": "work", "text": "Fix bug", "state": "ready", "claim": null, "result": null }
+        }
+      ]
+    },
+    "vb.claim": {
+      "title": "Claim board issue",
+      "summary": "Claim a task lease.",
+      "description": "Claims a task through POST /api/board/tasks/:id/claim.",
+      "examples": [
+        {
+          "input": { "id": "1", "lease": 300 },
+          "output": { "id": "1", "state": "claimed", "epoch": 1, "token": "claim-token", "until": "2027-01-01T00:05:00.000Z" }
+        }
+      ]
+    },
+    "vb.close": {
+      "title": "Close board issue",
+      "summary": "Complete a claimed task with a verified Forge receipt.",
+      "description": "Completes a task through POST /api/board/tasks/:id/complete with x-forge-receipt.",
+      "examples": [
+        {
+          "input": { "id": "1", "epoch": 1, "token": "claim-token", "receipt": "00000000-0000-4000-8000-000000000001", "result": "done" },
+          "output": { "id": "1", "state": "completed", "result": "done" }
+        }
+      ]
+    }
+  }
+}

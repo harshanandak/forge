@@ -1,0 +1,1 @@
+{"type":"object","properties":{"id":{"type":"string"},"state":{"type":"string"},"epoch":{"type":"integer"},"token":{"type":"string"},"until":{"type":"string"}},"required":["id","state","epoch","token","until"],"additionalProperties":false}

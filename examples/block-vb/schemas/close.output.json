@@ -1,0 +1,1 @@
+{"type":"object","properties":{"id":{"type":"string"},"state":{"type":"string"},"result":{"type":["string","null"]}},"required":["id","state","result"],"additionalProperties":false}

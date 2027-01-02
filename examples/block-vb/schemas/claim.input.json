@@ -1,0 +1,1 @@
+{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"lease":{"type":"integer","minimum":30,"maximum":3600}},"required":["id"],"additionalProperties":false}

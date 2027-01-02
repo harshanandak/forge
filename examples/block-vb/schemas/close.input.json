@@ -1,0 +1,1 @@
+{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"epoch":{"type":"integer","minimum":1},"token":{"type":"string","minLength":1},"receipt":{"type":"string","minLength":1,"maxLength":128},"result":{"type":"string","minLength":1,"maxLength":2000}},"required":["id","epoch","token"],"additionalProperties":false}
