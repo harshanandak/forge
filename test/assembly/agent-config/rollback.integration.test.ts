@@ -1,4 +1,5 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import * as os from "node:os";
 import {
   existsSync,
   mkdirSync,
@@ -24,26 +25,23 @@ import type {
 } from "../../../src/generated/types.ts";
 import manifest from "../../../src/blocks/agent-config/forge.block.json" with { type: "json" };
 import applyInput from "../../../src/blocks/agent-config/schemas/apply-input.json" with { type: "json" };
+import backupDeleteInput from "../../../src/blocks/agent-config/schemas/backup-delete-input.json" with { type: "json" };
 import initInput from "../../../src/blocks/agent-config/schemas/init-input.json" with { type: "json" };
+import rollbackInput from "../../../src/blocks/agent-config/schemas/rollback-input.json" with { type: "json" };
 import trustInput from "../../../src/blocks/agent-config/schemas/trust-input.json" with { type: "json" };
 
 setDefaultTimeout(60_000);
 
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
 const operationDriver = resolve(import.meta.dirname, "operation-driver.mjs");
-const { foreground } = (await import(
-  new URL(
-    "../../../dist/src/assembly/agent-config/commands.js",
-    import.meta.url,
-  ).href
-)) as typeof import("../../../src/assembly/agent-config/commands.ts");
-const { ForgeFailure } = (await import(
-  new URL("../../../dist/src/contract/failure.js", import.meta.url).href
-)) as typeof import("../../../src/contract/failure.ts");
+import { foreground } from "../../../src/assembly/agent-config/commands.ts";
+import { ForgeFailure } from "../../../src/contract/failure.ts";
 
 const schemas: Readonly<Record<string, SchemaObject>> = {
   "setup.apply": applyInput,
+  "setup.backup-delete": backupDeleteInput,
   "setup.init": initInput,
+  "setup.rollback": rollbackInput,
   "setup.trust": trustInput,
 };
 const approvalToken = Object.freeze({}) as OwnerApproval;
@@ -128,6 +126,7 @@ ${options.mcp ? "  mcp: mcp/servers.json\n" : ""}harnessHygiene:
     input: Record<string, unknown> = {},
     approve = true,
   ): Promise<ResultEnvelope> => {
+    using _home = spyOn(os, "homedir").mockReturnValue(home);
     const request: InvocationRequest = {
       schemaVersion: "forge.invocation/1",
       requestId: `req-${op}`,
@@ -214,6 +213,17 @@ ${options.mcp ? "  mcp: mcp/servers.json\n" : ""}harnessHygiene:
     return JSON.parse(text) as { envelope: ResultEnvelope };
   };
 
+  const runOperation = async (
+    op: "setup.rollback" | "setup.backup-delete",
+    input: Record<string, unknown>,
+    approve = true,
+  ) => ({ envelope: await runHandler(op, input, approve) });
+
+  const applyInProcess = async () => {
+    const envelope = await runHandler("setup.apply", { nonInteractive: true });
+    return { exitCode: envelope.ok ? 0 : 1, envelope };
+  };
+
   return {
     work,
     root,
@@ -223,6 +233,8 @@ ${options.mcp ? "  mcp: mcp/servers.json\n" : ""}harnessHygiene:
     write,
     manifestText,
     runHandler,
+    runOperation,
+    applyInProcess,
     cli,
     operation,
     [Symbol.dispose]: () => rmSync(work, { recursive: true, force: true }),
@@ -231,7 +243,7 @@ ${options.mcp ? "  mcp: mcp/servers.json\n" : ""}harnessHygiene:
 
 async function applyCurrent(f: ReturnType<typeof fixture>) {
   expect((await f.runHandler("setup.trust")).ok).toBe(true);
-  const applied = f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  const applied = await f.applyInProcess();
   expect(applied.exitCode).toBe(0);
   expect(applied.envelope).toMatchObject({
     ok: true,
@@ -267,7 +279,7 @@ test("Pi rollback keeps owner tools added after apply with a whole-key journal",
       defaultTools: ["read", "+codemode", "+tool_search", "+owner"],
     }),
   );
-  expect(f.operation("setup.rollback", {}).envelope).toMatchObject({
+  expect((await f.runOperation("setup.rollback", {})).envelope).toMatchObject({
     ok: true,
   });
   expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
@@ -282,14 +294,14 @@ test("Pi rollback refuses a managed edit and force preserves unmanaged selection
     defaultTools: ["+owner", "-tool_search", "-codemode"],
   });
   writeFileSync(path, edited);
-  expect(f.operation("setup.rollback", {}).envelope).toMatchObject({
+  expect((await f.runOperation("setup.rollback", {})).envelope).toMatchObject({
     ok: false,
     error: { code: "INPUT_CONFLICT" },
   });
   expect(readFileSync(path, "utf8")).toBe(edited);
-  expect(f.operation("setup.rollback", { force: true }).envelope).toMatchObject(
-    { ok: true },
-  );
+  expect(
+    (await f.runOperation("setup.rollback", { force: true })).envelope,
+  ).toMatchObject({ ok: true });
   expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
     defaultTools: ["+owner", "-codemode"],
   });
@@ -302,7 +314,7 @@ test("removing the managed Pi selection refuses rollback before other files chan
   const applied = readFileSync(instructions, "utf8");
   const edited = JSON.stringify({ defaultTools: ["read", "+codemode"] });
   writeFileSync(path, edited);
-  expect(f.operation("setup.rollback", {}).envelope).toMatchObject({
+  expect((await f.runOperation("setup.rollback", {})).envelope).toMatchObject({
     ok: false,
     error: { code: "INPUT_CONFLICT" },
   });
@@ -338,10 +350,13 @@ function oversizeInstructions(f: ReturnType<typeof fixture>) {
 
 async function stopAfterRecoveryWithOversizedApply(
   f: ReturnType<typeof fixture>,
+  useCli = false,
 ) {
   oversizeInstructions(f);
   expect((await f.runHandler("setup.trust")).ok).toBe(true);
-  const stopped = f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  const stopped = useCli
+    ? f.cli(["setup", "apply", "--non-interactive", "--json"])
+    : await f.applyInProcess();
   expect(stopped.exitCode).not.toBe(0);
   expect(stopped.envelope).toMatchObject({
     ok: false,
@@ -411,7 +426,7 @@ test("a user key added after apply survives rollback", async () => {
   settings.userAdded = { nested: true };
   writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
 
-  const rolled = f.operation("setup.rollback", {});
+  const rolled = await f.runOperation("setup.rollback", {});
   expect(rolled.envelope).toMatchObject({ ok: true });
   const restored = JSON.parse(readFileSync(path, "utf8")) as {
     userAdded?: { nested?: boolean };
@@ -431,7 +446,7 @@ test("a Forge-owned key edited after apply is refused without force and restored
   settings.env.ENABLE_TOOL_SEARCH = "owner-edit";
   writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
 
-  const refused = f.operation("setup.rollback", {});
+  const refused = await f.runOperation("setup.rollback", {});
   expect(refused.envelope).toMatchObject({
     ok: false,
     error: { code: "INPUT_CONFLICT" },
@@ -442,7 +457,7 @@ test("a Forge-owned key edited after apply is refused without force and restored
       .env.ENABLE_TOOL_SEARCH,
   ).toBe("owner-edit");
 
-  const forced = f.operation("setup.rollback", { force: true });
+  const forced = await f.runOperation("setup.rollback", { force: true });
   expect(forced.envelope).toMatchObject({ ok: true });
   expect(
     (JSON.parse(readFileSync(path, "utf8")) as { env: Record<string, string> })
@@ -471,7 +486,7 @@ test("a pending apply journal is unwound before the next apply completes", async
     join(f.deviceRoot, "agent-config-journal.json"),
     JSON.stringify({ ...current, status: "pending" }),
   );
-  const applied = f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  const applied = await f.applyInProcess();
   expect(applied.exitCode).toBe(0);
   expect(applied.envelope).toMatchObject({
     ok: true,
@@ -515,7 +530,7 @@ test("crash-after-applied-state restores the previous applied state", async () =
     JSON.stringify({ ...current, status: "pending" }),
   );
 
-  await stopAfterRecoveryWithOversizedApply(f);
+  await stopAfterRecoveryWithOversizedApply(f, true);
 
   expect(JSON.parse(readFileSync(appliedPath, "utf8"))).toEqual(firstApplied);
   expect(readFileSync(agentPath, "utf8")).toBe(firstAgent);
@@ -534,7 +549,7 @@ test("crash-after-applied-state restores the previous applied state", async () =
     mcp: true,
   });
   expect((await f.runHandler("setup.trust")).ok).toBe(true);
-  const reapplied = f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  const reapplied = await f.applyInProcess();
   expect(reapplied.exitCode).toBe(0);
   expect(reapplied.envelope).toMatchObject({
     ok: true,
@@ -569,7 +584,7 @@ test("recovery-retry after the applied-state restore is a no-op", async () => {
   using f = fixture();
   await prepareTwoApplies(f);
   const current = journal(f.deviceRoot);
-  const rolled = f.operation("setup.rollback", {});
+  const rolled = await f.runOperation("setup.rollback", {});
   expect(rolled.envelope).toMatchObject({ ok: true });
   const appliedPath = join(f.deviceRoot, "agent-config-applied.json");
   const agentPath = join(f.home, ".claude/AGENTS.md");
@@ -633,13 +648,13 @@ async function legacyJournal(f: ReturnType<typeof fixture>) {
   return path;
 }
 
-function expectEditRefused(
+async function expectEditRefused(
   f: ReturnType<typeof fixture>,
   path: string,
   edited: string,
 ) {
   writeFileSync(path, edited);
-  expect(f.operation("setup.rollback", {}).envelope).toMatchObject({
+  expect((await f.runOperation("setup.rollback", {})).envelope).toMatchObject({
     ok: false,
     error: { code: "INPUT_CONFLICT" },
   });
@@ -653,7 +668,7 @@ test("legacy-journal-untouched restores the previous shared block", async () => 
     "Be exact.",
     "Be direct.",
   );
-  expect(f.operation("setup.rollback", {}).envelope).toMatchObject({
+  expect((await f.runOperation("setup.rollback", {})).envelope).toMatchObject({
     ok: true,
   });
   expect(readFileSync(path, "utf8")).toBe(expected);
@@ -662,7 +677,7 @@ test("legacy-journal-untouched restores the previous shared block", async () => 
 test("legacy-journal-edited refuses a changed managed block", async () => {
   using f = fixture();
   const path = await legacyJournal(f);
-  expectEditRefused(
+  await expectEditRefused(
     f,
     path,
     readFileSync(path, "utf8").replace("Be exact.", "Owner edit."),
@@ -700,7 +715,7 @@ async function removeCodexBlock(f: ReturnType<typeof fixture>) {
 test("removed-block-untouched restores the block and keeps owner TOML", async () => {
   using f = fixture();
   const path = await removeCodexBlock(f);
-  expect(f.operation("setup.rollback", {}).envelope).toMatchObject({
+  expect((await f.runOperation("setup.rollback", {})).envelope).toMatchObject({
     ok: true,
   });
   expect(readFileSync(path, "utf8")).toContain("[mcp_servers.docs]");
@@ -710,7 +725,11 @@ test("removed-block-untouched restores the block and keeps owner TOML", async ()
 test("removed-block-edited refuses edits to the remaining TOML", async () => {
   using f = fixture();
   const path = await removeCodexBlock(f);
-  expectEditRefused(f, path, readFileSync(path, "utf8") + "# owner edit\n");
+  await expectEditRefused(
+    f,
+    path,
+    readFileSync(path, "utf8") + "# owner edit\n",
+  );
 });
 
 test("an empty-block journal digest accepts only the original remaining TOML", async () => {
@@ -727,9 +746,9 @@ test("an empty-block journal digest accepts only the original remaining TOML", a
     join(f.deviceRoot, "agent-config-journal.json"),
     JSON.stringify(current),
   );
-  expectEditRefused(f, path, remaining + "# owner edit\n");
+  await expectEditRefused(f, path, remaining + "# owner edit\n");
   writeFileSync(path, remaining);
-  expect(f.operation("setup.rollback", {}).envelope).toMatchObject({
+  expect((await f.runOperation("setup.rollback", {})).envelope).toMatchObject({
     ok: true,
   });
   expect(readFileSync(path, "utf8")).toContain("[mcp_servers.docs]");
@@ -762,7 +781,7 @@ test("rollback preserves user keys in a settings file created by apply", async (
 `,
   );
 
-  const rolled = f.operation("setup.rollback", {});
+  const rolled = await f.runOperation("setup.rollback", {});
   expect(rolled.envelope).toMatchObject({ ok: true });
   const restored = JSON.parse(readFileSync(path, "utf8")) as {
     userAdded?: { nested?: boolean };
@@ -791,7 +810,7 @@ test("forced rollback unwinds a pending journal after an owned edit", async () =
 `,
   );
 
-  const forced = f.operation("setup.rollback", { force: true });
+  const forced = await f.runOperation("setup.rollback", { force: true });
   expect(forced.envelope).toMatchObject({ ok: true });
   expect(
     (JSON.parse(readFileSync(path, "utf8")) as { env: Record<string, string> })
@@ -847,14 +866,14 @@ profile:
   expect(existsSync(hookPath)).toBe(false);
   expect(existsSync(workflowPath)).toBe(false);
 
-  const rolled = f.operation("setup.rollback", {});
+  const rolled = await f.runOperation("setup.rollback", {});
   expect(rolled.envelope).toMatchObject({ ok: true });
   expect(readFileSync(extraAgentsPath).equals(extraBytes)).toBe(true);
   expect(readFileSync(extraClaudePath).equals(extraBytes)).toBe(true);
   expect(readFileSync(hookPath).equals(hookBytes)).toBe(true);
   expect(readFileSync(workflowPath).equals(workflowBytes)).toBe(true);
 
-  const reapplied = f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  const reapplied = await f.applyInProcess();
   expect(reapplied.exitCode).toBe(0);
   expect(existsSync(extraAgentsPath)).toBe(false);
   expect(existsSync(extraClaudePath)).toBe(false);
@@ -902,7 +921,7 @@ profile:
     process.platform === "win32" ? "junction" : "dir",
   );
 
-  const rolled = f.operation("setup.rollback", {});
+  const rolled = await f.runOperation("setup.rollback", {});
   expect(rolled.envelope).toMatchObject({ ok: true });
   expect(existsSync(join(agentsExtra, "SKILL.md"))).toBe(false);
   expect(realpathSync.native(claudeExtra)).toBe(
@@ -948,14 +967,14 @@ test("rollback refuses to replace a recreated file it had deleted until forced",
   expect(existsSync(path)).toBe(false);
   f.write(path, "Recreated by the owner.\n");
 
-  const refused = f.operation("setup.rollback", {});
+  const refused = await f.runOperation("setup.rollback", {});
   expect(refused.envelope).toMatchObject({
     ok: false,
     error: { code: "INPUT_CONFLICT" },
   });
   expect(readFileSync(path, "utf8")).toBe("Recreated by the owner.\n");
 
-  const forced = f.operation("setup.rollback", { force: true });
+  const forced = await f.runOperation("setup.rollback", { force: true });
   expect(forced.envelope).toMatchObject({ ok: true });
   expect(readFileSync(path).equals(saved)).toBe(true);
 }, 60_000);
@@ -973,7 +992,7 @@ test("rollback refuses success when a linked Claude skill no longer has its save
   );
   f.write(join(agentsExtra, "SKILL.md"), "Changed by the owner.\n");
 
-  const refused = f.operation("setup.rollback", {});
+  const refused = await f.runOperation("setup.rollback", {});
   expect(refused.envelope).toMatchObject({
     ok: false,
     error: {
@@ -982,7 +1001,7 @@ test("rollback refuses success when a linked Claude skill no longer has its save
     },
   });
 
-  const forced = f.operation("setup.rollback", { force: true });
+  const forced = await f.runOperation("setup.rollback", { force: true });
   expect(forced.envelope).toMatchObject({ ok: true });
   expect(readFileSync(join(agentsExtra, "SKILL.md"), "utf8")).toBe(
     "Changed by the owner.\n",
@@ -1006,12 +1025,12 @@ owner suffix
 `,
   );
 
-  const refused = f.operation("setup.rollback", {});
+  const refused = await f.runOperation("setup.rollback", {});
   expect(refused.envelope).toMatchObject({
     ok: false,
     error: { code: "INPUT_CONFLICT" },
   });
-  const forced = f.operation("setup.rollback", { force: true });
+  const forced = await f.runOperation("setup.rollback", { force: true });
   expect(forced.envelope).toMatchObject({ ok: true });
   const restored = readFileSync(path, "utf8");
   expect(restored).toContain("owner prefix");
@@ -1029,14 +1048,14 @@ test("backup-delete protects pending and redirected backups", async () => {
   const dir = join(backups, current.backupId);
   expect(existsSync(dir)).toBe(true);
 
-  const escaping = f.operation("setup.backup-delete", {
+  const escaping = await f.runOperation("setup.backup-delete", {
     backupId: "../outside",
   });
   expect(escaping.envelope).toMatchObject({
     ok: false,
     error: { code: "INPUT_INVALID" },
   });
-  const missing = f.operation("setup.backup-delete", {
+  const missing = await f.runOperation("setup.backup-delete", {
     backupId: "00000000-0000-4000-8000-000000000000",
   });
   expect(missing.envelope).toMatchObject({
@@ -1047,7 +1066,7 @@ test("backup-delete protects pending and redirected backups", async () => {
 
   const journalPath = join(f.deviceRoot, "agent-config-journal.json");
   writeFileSync(journalPath, JSON.stringify({ ...current, status: "pending" }));
-  const pending = f.operation("setup.backup-delete", {
+  const pending = await f.runOperation("setup.backup-delete", {
     backupId: current.backupId,
   });
   expect(pending.envelope).toMatchObject({
@@ -1064,7 +1083,7 @@ test("backup-delete protects pending and redirected backups", async () => {
     backups,
     process.platform === "win32" ? "junction" : "dir",
   );
-  const redirected = f.operation("setup.backup-delete", {
+  const redirected = await f.runOperation("setup.backup-delete", {
     backupId: current.backupId,
   });
   expect(redirected.envelope).toMatchObject({
@@ -1075,7 +1094,7 @@ test("backup-delete protects pending and redirected backups", async () => {
   unlinkSync(backups);
   renameSync(outside, backups);
 
-  const deleted = f.operation("setup.backup-delete", {
+  const deleted = await f.runOperation("setup.backup-delete", {
     backupId: current.backupId,
   });
   expect(deleted.envelope).toMatchObject({
@@ -1093,7 +1112,7 @@ test("rollback without approval refuses and writes nothing", async () => {
   const agentBefore = readFileSync(agentPath, "utf8");
   const settingsBefore = readFileSync(settingsPath, "utf8");
 
-  const refused = f.operation("setup.rollback", {}, false);
+  const refused = await f.runOperation("setup.rollback", {}, false);
   expect(refused.envelope).toMatchObject({
     ok: false,
     error: { code: "APPROVAL_REQUIRED" },
