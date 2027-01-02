@@ -1427,7 +1427,7 @@
         {
           "blockId": "forge/serve",
           "declaredOp": "serve.device-ticket-cancel",
-          "cli": "forge serve device ticket cancel",
+          "cli": "forge serve device ticket-cancel",
           "mcp": { "exposure": "human-only" }
         },
         {

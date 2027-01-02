@@ -336,7 +336,7 @@ Run the foreground Forge serve commands when the serve block is enabled. Use ser
 - `forge/serve` / `serve.device-mint` · CLI `forge serve device mint` · MCP human-only
 - `forge/serve` / `serve.device-requests` · CLI `forge serve device requests` · MCP human-only
 - `forge/serve` / `serve.device-revoke` · CLI `forge serve device revoke` · MCP human-only
-- `forge/serve` / `serve.device-ticket-cancel` · CLI `forge serve device ticket cancel` · MCP human-only
+- `forge/serve` / `serve.device-ticket-cancel` · CLI `forge serve device ticket-cancel` · MCP human-only
 - `forge/serve` / `serve.device-ticket` · CLI `forge serve device ticket` · MCP human-only
 - `forge/serve` / `serve.init` · CLI `forge serve init` · MCP human-only
 - `forge/serve` / `serve.register` · CLI `forge serve register` · MCP human-only
