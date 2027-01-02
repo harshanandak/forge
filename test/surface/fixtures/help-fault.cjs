@@ -7,9 +7,11 @@ if (root && main.endsWith("/dist/bin/forge.js")) {
   const [noun, verb] = process.argv.slice(2);
   const stall = mode === "stall";
   const overflow = mode === "overflow";
+  const badExit = mode === "bad-exit";
   if (
-    noun === (stall ? "issue" : overflow ? "config" : "memory") &&
-    verb === (stall ? "create" : overflow ? "preview" : "add")
+    (stall && noun === "issue" && verb === "create") ||
+    (overflow && noun === "config" && verb === "preview") ||
+    (badExit && noun === "memory" && verb === "add")
   ) {
     fs.writeFileSync(
       path.join(root, "child.json"),
@@ -27,15 +29,9 @@ if (root && main.endsWith("/dist/bin/forge.js")) {
     } else if (stall) {
       fs.openSync(path.join(process.cwd(), "held-open-by-stalled-node"), "w");
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 35000);
-    } else {
-      if (mode === "invalid") fs.writeSync(1, "INPUT_INVALID\n");
-      else if (mode !== "missing")
-        process.stdout.write(
-          mode === "bad-json"
-            ? "not-json\n"
-            : JSON.stringify({ ok: true, result: {} }) + "\n",
-        );
-      process.exit(mode === "bad-exit" ? 7 : 0);
+    } else if (badExit) {
+      process.stdout.write(JSON.stringify({ ok: true, result: {} }) + "\n");
+      process.exit(7);
     }
   }
 }

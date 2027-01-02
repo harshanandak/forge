@@ -259,7 +259,7 @@ afterAll(async () => {
   }
 });
 
-test.each(["stall", "overflow"])(
+test.each(["stall", "bad-exit", "overflow"])(
   "help regression: %s identifies the example and stops its child",
   async (mode) => {
     const probe = mkdtempSync(join(tmpdir(), "forge-help-fault-"));
@@ -354,7 +354,7 @@ test.each(["stall", "overflow"])(
   30_000,
 );
 
-test.each(["bad-json", "missing", "mismatch", "bad-exit", "invalid"])(
+test.each(["bad-json", "missing", "mismatch", "invalid"])(
   "help regression: %s identifies the example and stops its child",
   async (mode) => {
     const shell = windows ? "PowerShell 5.1" : "POSIX";
@@ -372,18 +372,13 @@ test.each(["bad-json", "missing", "mismatch", "bad-exit", "invalid"])(
             ? "not-json\n"
             : `${JSON.stringify({ ok: true, result: {} })}\n`;
     const previewOut = JSON.stringify({ ok: true, result: {} });
-    const stdout =
-      mode === "bad-exit"
-        ? `${issueOut}\n${marker}\n${memoryOut}`
-        : `${issueOut}\n${marker}\n${memoryOut}${marker}\n${previewOut}\n${marker}\n`;
+    const stdout = `${issueOut}\n${marker}\n${memoryOut}${marker}\n${previewOut}\n${marker}\n`;
     const stderr =
-      mode === "bad-exit"
-        ? "START issue.create\nSTART memory.add\n"
-        : "START issue.create\nSTART memory.add\nSTART config.preview\n";
+      "START issue.create\nSTART memory.add\nSTART config.preview\n";
     const result: HelpResult = {
       stdout,
       stderr,
-      exitCode: mode === "bad-exit" ? 7 : 0,
+      exitCode: 0,
       timedOut: false,
       truncated: false,
     };
@@ -400,6 +395,15 @@ test.each(["bad-json", "missing", "mismatch", "bad-exit", "invalid"])(
     expect(message).toContain("memory.add");
     expect(message).toContain("forge memory add --input");
     expect(message).toMatch(/memory\.add: forge memory add --input/);
+    const reason =
+      mode === "invalid"
+        ? /Expected to not contain: "INPUT_INVALID"/
+        : mode === "missing"
+          ? /JSON Parse error: Unexpected EOF/
+          : mode === "bad-json"
+            ? /JSON Parse error: Unexpected identifier "not"/
+            : /toMatchObject\(expected\)/;
+    expect(message).toMatch(reason);
   },
   30_000,
 );
