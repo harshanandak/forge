@@ -234,3 +234,73 @@ test("uncaptured references are still refused by the shared registry", () => {
     }),
   ).toThrow("does not resolve");
 });
+
+test("composed schemas treat __proto__, constructor and prototype as ordinary property names", () => {
+  const outerProperties = JSON.parse(
+    '{"__proto__":{"type":"string","default":"p"},"constructor":{"type":"string","default":"c"},"prototype":{"type":"number","default":1}}',
+  ) as Record<string, JsonSchema>;
+  const block = capture(
+    {
+      $ref: "base.json",
+      properties: outerProperties,
+    },
+    {
+      "base.json": {
+        type: "object",
+        properties: { plain: { type: "boolean" } },
+      },
+    },
+  );
+  const schema = block.resolvedSchema("config.json");
+  if (!schema || typeof schema !== "object" || !("properties" in schema))
+    throw new Error("expected composed schema with properties");
+  const properties = schema.properties as Record<string, unknown>;
+  expect(Object.getPrototypeOf(properties)).toBe(Object.prototype);
+  expect(Object.hasOwn(properties, "__proto__")).toBe(true);
+  expect(Object.hasOwn(properties, "constructor")).toBe(true);
+  expect(Object.hasOwn(properties, "prototype")).toBe(true);
+  expect(properties.type).toBeUndefined();
+  expect(
+    Object.getOwnPropertyDescriptor(properties, "__proto__")?.value,
+  ).toEqual({ type: "string", default: "p" });
+  expect(
+    Object.getOwnPropertyDescriptor(properties, "constructor")?.value,
+  ).toEqual({ type: "string", default: "c" });
+  expect(
+    Object.getOwnPropertyDescriptor(properties, "prototype")?.value,
+  ).toEqual({ type: "number", default: 1 });
+  expect(schemaDefaults(schema)).toEqual([
+    { key: "__proto__", value: "p" },
+    { key: "constructor", value: "c" },
+    { key: "prototype", value: 1 },
+  ]);
+  const merged = capture(
+    {
+      $ref: "base.json",
+      properties: JSON.parse(
+        '{"__proto__":{"default":"p"},"constructor":{"default":"c"},"prototype":{"default":1}}',
+      ) as Record<string, JsonSchema>,
+    },
+    {
+      "base.json": {
+        type: "object",
+        properties: JSON.parse(
+          '{"__proto__":{"type":"string"},"constructor":{"type":"string"},"prototype":{"type":"number"}}',
+        ) as Record<string, JsonSchema>,
+      },
+    },
+  ).resolvedSchema("config.json");
+  if (!merged || typeof merged !== "object" || !("properties" in merged))
+    throw new Error("expected merged schema with properties");
+  const mergedProperties = merged.properties as Record<string, unknown>;
+  expect(Object.getPrototypeOf(mergedProperties)).toBe(Object.prototype);
+  expect(
+    Object.getOwnPropertyDescriptor(mergedProperties, "__proto__")?.value,
+  ).toEqual({ type: "string", default: "p" });
+  expect(
+    Object.getOwnPropertyDescriptor(mergedProperties, "constructor")?.value,
+  ).toEqual({ type: "string", default: "c" });
+  expect(
+    Object.getOwnPropertyDescriptor(mergedProperties, "prototype")?.value,
+  ).toEqual({ type: "number", default: 1 });
+});

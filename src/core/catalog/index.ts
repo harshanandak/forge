@@ -329,11 +329,18 @@ function composeSchema(
   if (isSchemaObject(inner.properties) && isSchemaObject(outer.properties)) {
     const properties: Record<string, unknown> = { ...inner.properties };
     for (const [key, schema] of Object.entries(outer.properties)) {
-      const below = properties[key];
-      properties[key] =
-        isSchemaObject(below) && isSchemaObject(schema)
-          ? { ...below, ...schema }
-          : schema;
+      const below = Object.hasOwn(properties, key)
+        ? properties[key]
+        : undefined;
+      Object.defineProperty(properties, key, {
+        value:
+          isSchemaObject(below) && isSchemaObject(schema)
+            ? { ...below, ...schema }
+            : schema,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     composed.properties = properties;
   }
