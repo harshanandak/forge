@@ -14,7 +14,14 @@ import { gitExecutable } from "../../tools/git-executable.ts";
 import { prPolicy } from "../../tools/ci/pr-policy.ts";
 
 setDefaultTimeout(30000);
-test("PR policy reads both trees, counts thresholds and fails on missing history", () => {
+function withPolicyRepo(
+  run: (repo: {
+    cwd: string;
+    base: string;
+    write: (path: string, data: string | Buffer) => void;
+    next: () => ReturnType<typeof prPolicy>;
+  }) => void,
+) {
   const cwd = mkdtempSync(join(tmpdir(), "pr-policy-"));
   const git = (...args: string[]) =>
     execFileSync(gitExecutable(), args, { cwd, encoding: "utf8" }).trim();
@@ -48,6 +55,14 @@ test("PR policy reads both trees, counts thresholds and fails on missing history
       previous = head;
       return result;
     };
+    run({ cwd, base, write, next });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+test("PR policy and the pull request classifier agree for each path", () => {
+  withPolicyRepo(({ base, write, next }) => {
     const event = {
       EVENT: "pull_request",
       BASE_SHA: base,
@@ -86,6 +101,11 @@ test("PR policy reads both trees, counts thresholds and fails on missing history
         packed: false,
       });
     }
+  });
+});
+
+test("PR policy reads both trees, counts thresholds and fails on missing history", () => {
+  withPolicyRepo(({ cwd, base, write, next }) => {
     write("tools/a.ts", "a\n".repeat(299));
     write("src/core/b.ts", "b");
     expect(next()).toMatchObject({
@@ -165,9 +185,7 @@ test("PR policy reads both trees, counts thresholds and fails on missing history
       files: { structure: ["test/structure/block-imports.json"] },
     });
     expect(() => prPolicy("0".repeat(40), base, cwd)).toThrow();
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
-  }
+  });
 });
 
 test("PR policy keeps platform and packed as notes without deciding the class", () => {
