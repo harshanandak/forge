@@ -463,8 +463,30 @@ function prepareDeviceDirectories(root: string, readOnly: boolean): void {
 }
 
 class InterruptedPublication extends Error {
-  readonly remedy =
-    "Run a command that writes to this device store with write access, then retry";
+  readonly remedy: string;
+  constructor(message: string, kind: "device" | "project" = "device") {
+    super(message);
+    this.remedy = `Run a command that writes to this ${kind} store with write access, then retry`;
+  }
+}
+
+function projectDirectoryEntry(path: string): boolean {
+  let info: Stats;
+  try {
+    info = lstatSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  if (!info.isDirectory() || info.isSymbolicLink())
+    throw new Error("Project store directory is not a plain folder");
+  if (process.platform === "win32") return true;
+  const uid = process.getuid?.();
+  if (uid !== undefined && info.uid !== uid)
+    throw new Error("Project store directory is not owned by this user");
+  if ((info.mode & 0o022) !== 0)
+    throw new Error("Project store directory is writable by others");
+  return true;
 }
 
 export function recoverDevicePublication(
@@ -472,12 +494,18 @@ export function recoverDevicePublication(
   write: boolean,
   security: PrivateFileGuard | undefined,
   exit: StoreGuardExit,
+  kind: "device" | "project" = "device",
+  protectProjectDirectory?: PrivateFileGuard,
 ): void {
   const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   if (!file?.isFile() || file.nlink !== 2n || !file.ino) return;
   const root = dirname(path);
-  if (!privateEntry(root, true)) return;
-  security?.directory(root);
+  if (kind === "project") {
+    if (!projectDirectoryEntry(root)) return;
+  } else {
+    if (!privateEntry(root, true)) return;
+    security?.directory(root);
+  }
   const prefix = basename(path) + ".reinit-";
   for (const name of readdirSync(root)) {
     if (
@@ -505,7 +533,10 @@ export function recoverDevicePublication(
     )
       continue;
     if (!write)
-      throw new InterruptedPublication("Device store publication interrupted");
+      throw new InterruptedPublication(
+        `${kind === "project" ? "Project" : "Device"} store publication interrupted`,
+        kind,
+      );
     exit.verify?.();
     const current = lstatSync(path, { bigint: true });
     if (
@@ -514,6 +545,7 @@ export function recoverDevicePublication(
       current.nlink !== 2n
     )
       return;
+    if (kind === "project") protectProjectDirectory?.directory(root);
     removeDurable(staged);
     return;
   }

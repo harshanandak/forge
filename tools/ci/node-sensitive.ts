@@ -206,6 +206,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for config fallback coverage.",
   "test/assembly/deleted-store.integration.test.ts":
     "Launches selected Node for deleted store coverage.",
+  "test/assembly/device-creation.integration.test.ts":
+    "Runs the private store fixture under Node to interrupt a publication.",
   "test/assembly/device-project-state.integration.test.ts":
     "Loads the work block that the shared bundling helper builds for Node.",
   "test/assembly/device-store-upgrade.integration.test.ts":

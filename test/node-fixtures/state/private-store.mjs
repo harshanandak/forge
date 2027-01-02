@@ -23,6 +23,7 @@ const pause = {
   openSync: () => 0,
   fsyncSync() {
     if (!existsSync(path) || statSync(path).nlink !== 2) return;
+    if (mode === "kill-linked") process.kill(process.pid, "SIGKILL");
     writeSync(1, "linked\n");
     const deadline = Date.now() + 10000;
     const signal = new Int32Array(new SharedArrayBuffer(4));
@@ -36,7 +37,7 @@ const pause = {
 const state = new LocalState(
   path,
   mode === "kill" ? crash : undefined,
-  mode === "pause" ? pause : undefined,
+  mode === "pause" || mode === "kill-linked" ? pause : undefined,
   undefined,
   root,
   undefined,
@@ -44,14 +45,27 @@ const state = new LocalState(
   () => openAuthorityLock(root),
 );
 try {
-  const owner = await state.open(true);
-  owner.put(
-    "forge/test",
-    mode,
-    true,
-    { kind: "human", id: "test" },
-    { expectRevision: 0 },
-  );
+  if (mode === "kill-linked") {
+    await state.create(async (staged) => {
+      const owner = await staged.open(true);
+      owner.put(
+        "forge/test",
+        "saved",
+        true,
+        { kind: "human", id: "test" },
+        { expectRevision: 0 },
+      );
+    });
+  } else {
+    const owner = await state.open(true);
+    owner.put(
+      "forge/test",
+      mode,
+      true,
+      { kind: "human", id: "test" },
+      { expectRevision: 0 },
+    );
+  }
 } finally {
   await state.close();
 }
