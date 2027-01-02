@@ -117,7 +117,7 @@ export function bundleJobs(root: string) {
       block: "agent",
       entry: "entry.cjs",
       module: "contract/rooted-paths.ts",
-      specifier: "../../contract/rooted-paths",
+      specifier: "@southbrick/forge/author",
     },
     {
       block: "accounts",
@@ -152,14 +152,17 @@ export async function bundleBlocks(root: string): Promise<void> {
   const jobs = bundleJobs(root);
   for (const { block, entry, module, specifier } of jobs) {
     const entryPath = join(root, "dist/src/blocks", block, entry);
-    const marker = `require("${specifier}.ts")`;
+    const relative = specifier.startsWith(".");
+    const marker = relative
+      ? `require("${specifier}.ts")`
+      : `require("${specifier}")`;
+    const source = readFileSync(entryPath, "utf8");
     writeGenerated(
       entryPath,
       await inlineModule(
-        readFileSync(entryPath, "utf8").replaceAll(
-          `require("${specifier}.js")`,
-          marker,
-        ),
+        relative
+          ? source.replaceAll(`require("${specifier}.js")`, marker)
+          : source,
         join(root, "src", module),
         marker,
       ),

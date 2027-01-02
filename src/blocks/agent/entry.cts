@@ -99,7 +99,7 @@ function routeFailure(
   observed: Readonly<Record<string, unknown>>,
 ): never {
   const { redactDiagnosticPaths } =
-    require("../../contract/rooted-paths.ts") as typeof import("../../contract/rooted-paths.ts");
+    require("@southbrick/forge/author") as typeof import("@southbrick/forge/author");
   fail(code, message, {
     observed: Object.fromEntries(
       Object.entries(observed).map(([key, value]) => [
