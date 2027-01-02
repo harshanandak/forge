@@ -232,7 +232,8 @@ function trimSuffix(value, chars) {
 }
 function normalizePath(word, platform) {
   const win = platform === "win32";
-  const value = word.replaceAll("\\", "/");
+  const slashed = word.replaceAll("\\", "/");
+  const value = win ? slashed.replace(/^[a-z]:(?!\/)/i, "") : slashed;
   const root = value.match(win ? /^(?:[a-z]:)?\//i : /^\//)?.[0] ?? "";
   const parts = [];
   for (const part of value.slice(root.length).split("/")) {

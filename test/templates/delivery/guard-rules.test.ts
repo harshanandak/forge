@@ -133,6 +133,28 @@ test("normalizes path segments before checking credential files", () => {
   ).toBeUndefined();
 }, 5000);
 
+test("blocks Windows drive-relative secret paths while keeping allowed names and Linux unchanged", () => {
+  const win = { platform: "win32", homeDir: "C:\\Users\\owner" };
+  const linux = { platform: "linux", homeDir: "/home/owner" };
+  for (const [file, expected] of [
+    ["C:.env", "secret-file"],
+    ["c:.env", "secret-file"],
+    ["C:id_rsa", "secret-file"],
+    ["C:.kube\\config", "secret-file"],
+    ["C:.\\.env", "secret-file"],
+    ["C:..\\.env", "secret-file"],
+    ["C:.env::$DATA", "secret-file"],
+    ["C:.env.example", undefined],
+    ["C:notes.txt", undefined],
+    ["C:id_rsa.pub", undefined],
+  ] as const) {
+    expect(pathRule(file, win)).toBe(expected);
+    expect(commandRule(`Get-Content '${file}'`, win)).toBe(expected);
+  }
+  expect(pathRule("C:.env", linux)).toBeUndefined();
+  expect(commandRule("cat 'C:.env'", linux)).toBeUndefined();
+}, 5000);
+
 test("resolves parent steps on raw segments before Windows segment cleanup", () => {
   const win = { platform: "win32", homeDir: "C:\\Users\\owner" };
   const linux = { platform: "linux", homeDir: "/home/owner" };
