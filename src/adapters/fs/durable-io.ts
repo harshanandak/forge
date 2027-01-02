@@ -1004,6 +1004,75 @@ async function* folderNames(folder: string) {
   }))
     yield Buffer.isBuffer(entry) ? entry : Buffer.from(entry.name);
 }
+function displayName(raw: Buffer, requireUtf8: boolean) {
+  const name = raw.toString();
+  if (Buffer.from(name).equals(raw)) return { name, valid: true };
+  if (requireUtf8) throw creationRefused();
+  const escaped = raw
+    .toString("latin1")
+    .replace(
+      /[^\x20-\x5b\x5d-\x7e]/g,
+      (c) => "\\x" + c.charCodeAt(0).toString(16).padStart(2, "0"),
+    );
+  return { name: escaped + " [invalid UTF-8 / Forge cannot open]" };
+}
+
+type ListedName = Pick<FolderEntry, "name" | "kind"> & { valid?: boolean };
+
+async function* directoryItems(folder: string) {
+  for await (const entry of await opendir(folder, {
+    encoding: "buffer" as BufferEncoding,
+    bufferSize: 256,
+  })) {
+    const raw = Buffer.isBuffer(entry) ? entry : Buffer.from(entry.name);
+    yield {
+      ...displayName(raw, false),
+      kind: Buffer.isBuffer(entry)
+        ? ("other" as const)
+        : folderEntryKind(entry),
+    };
+  }
+}
+
+export async function sortedFolderNames(
+  folder: string,
+  signal: AbortSignal,
+  read: (
+    path: string,
+  ) => AsyncIterable<ListedName> | Iterable<ListedName> = directoryItems,
+): Promise<ListedName[]> {
+  const items: ListedName[] = [];
+  let bytes = 0;
+  for await (const item of read(folder)) {
+    signal.throwIfAborted();
+    bytes += Buffer.byteLength(item.name);
+    if (items.length >= 100_000 || bytes > 32 * 1024 * 1024)
+      throw new Error("Folder listing limit exceeded");
+    items.push(item);
+  }
+  return items.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+export async function checkFolderRead(folder: string): Promise<void> {
+  await (await opendir(folder)).close();
+}
+
+export async function listedEntry(
+  folder: string,
+  { name, kind, valid }: ListedName,
+): Promise<FolderEntry> {
+  if (!valid) return { name, kind: "other" };
+  const info = await lstat(join(folder, name)).catch(() => undefined);
+  return info
+    ? {
+        name,
+        kind: folderEntryKind(info),
+        size: info.size,
+        modifiedMs: info.mtimeMs,
+      }
+    : { name, kind };
+}
+
 export async function folderPage(
   folder: string,
   after: string,
@@ -1025,18 +1094,7 @@ export async function folderPage(
   const found = (
     requireUtf8 ? kept : await readdir(folder, { encoding: "buffer" })
   )
-    .map((raw) => {
-      const name = raw.toString();
-      if (Buffer.from(name).equals(raw)) return { name, valid: true };
-      if (requireUtf8) throw creationRefused();
-      const escaped = raw
-        .toString("latin1")
-        .replace(
-          /[^\x20-\x5b\x5d-\x7e]/g,
-          (c) => "\\x" + c.charCodeAt(0).toString(16).padStart(2, "0"),
-        );
-      return { name: escaped + " [invalid UTF-8 / Forge cannot open]" };
-    })
+    .map((raw) => displayName(raw, requireUtf8))
     .filter(({ name }) => name > after && (!allowed || allowed(name)))
     .sort((a, b) => (a.name < b.name ? -1 : 1));
   const entries = await Promise.all(
