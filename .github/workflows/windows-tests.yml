@@ -72,6 +72,7 @@ jobs:
             refuse "test_paths must name at least one test file."
           fi
           path_pattern='^test/[A-Za-z0-9_./-]+\.test\.ts$'
+          needs_cloud=false
           for path in "${paths[@]}"; do
             if [[ "$path" == /* ]]; then
               refuse "Leading slash is not allowed: $path"
@@ -89,7 +90,16 @@ jobs:
             if [[ ( "$entry" != 100644' '* && "$entry" != 100755' '* ) || "$entry" != *$'\t'"$path" || ! -f "$path" || -L "$path" ]]; then
               refuse "Not a tracked test file: $path"
             fi
+            if [[ "$path" == */packed.integration.test.ts || "$path" == */debug-packed.integration.test.ts ]] || grep -q 'FORGE_PACKED_CONSUMER' -- "$path"; then
+              refuse "Packed journey: $path. This workflow does not build the package; use bun run test:pack."
+            fi
+            if [[ "$path" == test/cloud/* ]]; then
+              needs_cloud=true
+            fi
           done
+          if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+            printf 'needs_cloud=%s\n' "$needs_cloud" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -105,6 +115,10 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
       - uses: ./.github/actions/bun-cache
       - run: bun install --frozen-lockfile
+      - name: Install cloud dependencies
+        if: steps.validate.outputs.needs_cloud == 'true'
+        run: bun install --frozen-lockfile --ignore-scripts
+        working-directory: cloud
       - name: Build
         if: env.RUN_BUILD == 'true'
         run: bun run build

@@ -18,6 +18,7 @@ type Step = {
   if?: string;
   uses?: string;
   run?: string;
+  "working-directory"?: string;
   env?: Record<string, string>;
   with?: Record<string, unknown>;
 };
@@ -63,7 +64,12 @@ function pinnedActionShas(doc: { jobs: Record<string, { steps?: Step[] }> }) {
 
 function runValidator(
   cwd: string,
-  env: { TEST_PATHS: string; NODE_VERSION?: string; RUN_BUILD?: string },
+  env: {
+    TEST_PATHS: string;
+    NODE_VERSION?: string;
+    RUN_BUILD?: string;
+    GITHUB_OUTPUT?: string;
+  },
 ) {
   const job = workflow.jobs["windows-tests"]!;
   const step = job.steps.find((item) => item.id === "validate")!;
@@ -77,6 +83,7 @@ function runValidator(
         TEST_PATHS: env.TEST_PATHS,
         NODE_VERSION: env.NODE_VERSION ?? "24",
         RUN_BUILD: env.RUN_BUILD ?? "true",
+        ...(env.GITHUB_OUTPUT ? { GITHUB_OUTPUT: env.GITHUB_OUTPUT } : {}),
       },
       encoding: "utf8",
       timeout: 10_000,
@@ -140,8 +147,15 @@ test("windows-tests validator accepts tracked test paths and rejects unsafe inpu
   try {
     git("init", "-q");
     mkdirSync(join(dir, "test/unit"), { recursive: true });
+    mkdirSync(join(dir, "test/cloud"), { recursive: true });
     writeFileSync(join(dir, "test/unit/alpha.test.ts"), "");
     writeFileSync(join(dir, "test/unit/beta-1.test.ts"), "");
+    writeFileSync(join(dir, "test/unit/packed.integration.test.ts"), "");
+    writeFileSync(
+      join(dir, "test/unit/consumer-suite.test.ts"),
+      "process.env.FORGE_PACKED_CONSUMER\n",
+    );
+    writeFileSync(join(dir, "test/cloud/worker.test.ts"), "");
     writeFileSync(join(dir, "test/not-a-test.ts"), "");
     git("add", ".");
     git(
@@ -174,11 +188,48 @@ test("windows-tests validator accepts tracked test paths and rejects unsafe inpu
       ["wrong extension", "test/not-a-test.ts"],
       ["untracked file", "test/unit/missing.test.ts"],
       ["double slash", "test//unit/alpha.test.ts"],
+      ["packed journey", "test/unit/packed.integration.test.ts"],
+      ["packed consumer suite", "test/unit/consumer-suite.test.ts"],
+      [
+        "mixed list with packed journey",
+        "test/unit/alpha.test.ts test/unit/packed.integration.test.ts",
+      ],
     ];
     for (const [label, value] of rejected) {
       const result = runValidator(dir, { TEST_PATHS: value });
       expect(result.status, label).not.toBe(0);
     }
+
+    const packedOutput = runValidator(dir, {
+      TEST_PATHS: "test/unit/packed.integration.test.ts",
+    });
+    expect(packedOutput.stdout).toContain("Packed journey");
+
+    const nonCloudOutputFile = join(dir, "non-cloud.out");
+    const nonCloud = runValidator(dir, {
+      TEST_PATHS: "test/unit/alpha.test.ts",
+      GITHUB_OUTPUT: nonCloudOutputFile,
+    });
+    expect(nonCloud.status, nonCloud.stdout + nonCloud.stderr).toBe(0);
+    expect(readFileSync(nonCloudOutputFile, "utf8")).toContain(
+      "needs_cloud=false",
+    );
+
+    const cloudOutputFile = join(dir, "cloud.out");
+    const cloud = runValidator(dir, {
+      TEST_PATHS: "test/unit/alpha.test.ts test/cloud/worker.test.ts",
+      GITHUB_OUTPUT: cloudOutputFile,
+    });
+    expect(cloud.status, cloud.stdout + cloud.stderr).toBe(0);
+    expect(readFileSync(cloudOutputFile, "utf8")).toContain("needs_cloud=true");
+
+    const cloudStep = workflow.jobs["windows-tests"]!.steps.find(
+      (step) => step["working-directory"] === "cloud",
+    );
+    expect(cloudStep?.if).toBe("steps.validate.outputs.needs_cloud == 'true'");
+    expect(cloudStep?.run).toBe(
+      "bun install --frozen-lockfile --ignore-scripts",
+    );
 
     expect(
       runValidator(dir, {
