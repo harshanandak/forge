@@ -42,6 +42,7 @@ const evaluator: RunIsolation = {
       const context = createContext(
         {
           args: options.args,
+          TextDecoder,
           encode: options.encode,
           fail: options.fail,
           operation: options.operation,

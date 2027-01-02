@@ -60,6 +60,12 @@ export function bundleJobs(root: string) {
   const present = new Set(readdirSync(blocks));
   return [
     {
+      block: "capture",
+      entry: "entry.cjs",
+      module: "blocks/capture/extract.ts",
+      specifier: "./extract",
+    },
+    {
       block: "work",
       entry: "entry.cjs",
       module: "blocks/work/record-primitives.ts",

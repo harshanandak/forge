@@ -1,0 +1,9 @@
+{
+  "operations": {
+    "capture.extract": {
+      "title": "Extract memory candidates",
+      "summary": "Find explicit statements for review without saving them.",
+      "examples": [{ "input": { "text": "Goal: reduce startup time." } }]
+    }
+  }
+}

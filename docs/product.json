@@ -954,6 +954,12 @@
       "docs": ["README.md"],
       "operations": [
         {
+          "blockId": "harshanandak/capture",
+          "declaredOp": "capture.extract",
+          "cli": "source-only",
+          "mcp": { "exposure": "not-applicable" }
+        },
+        {
           "blockId": "forge/memory",
           "declaredOp": "memory.scope",
           "cli": "forge memory scope",

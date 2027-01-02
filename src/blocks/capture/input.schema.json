@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "text": { "type": "string", "maxLength": 16000 },
+    "source": { "type": "string", "maxLength": 80 }
+  },
+  "required": ["text"],
+  "additionalProperties": false
+}
