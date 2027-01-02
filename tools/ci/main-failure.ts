@@ -291,7 +291,12 @@ export async function report(
     const { file, event, branch } = target;
     const filters = new URLSearchParams({ branch, event, created });
     const path = `workflows/${file}/runs`;
-    const runs = await pages<Run>(path, "workflow_runs", `&${filters}`);
+    const runs = await pages<Run>(path, "workflow_runs", `&${filters}`).catch(
+      (error) => {
+        failures.push(diagnostic(error));
+        return [];
+      },
+    );
     const admittedRuns = runs.filter((run) => targetFor(run) === target);
     for (const run of admittedRuns)
       if (completion(run) >= cutoff)

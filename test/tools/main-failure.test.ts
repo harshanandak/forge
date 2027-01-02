@@ -597,6 +597,22 @@ test("two sweeps report a failed full dev run once despite a green push at the s
   );
 }, 30_000);
 
+test("an overlong main run list fails the sweep but still files the failed full dev run", async () => {
+  const transport = fake((url) => {
+    if (url.pathname.endsWith("/jobs")) return page("jobs", []);
+    if (!url.pathname.endsWith("/runs")) return full;
+    return url.searchParams.get("branch") === "main"
+      ? page("workflow_runs", Array(100).fill(run), 1_250)
+      : page("workflow_runs", [full]);
+  });
+  await expect(report(scheduled, {}, transport.fetch, now)).rejects.toThrow(
+    /incomplete.*workflow_runs/i,
+  );
+  expect(transport.store.map(({ title }) => title)).toEqual([
+    "Dev full CI failure: run 101, attempt 1",
+  ]);
+}, 30_000);
+
 test("only a later run of the same event supersedes a dev cancellation", async () => {
   for (const [source, other] of [
     ["workflow_dispatch", "push"],
