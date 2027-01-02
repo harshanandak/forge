@@ -625,20 +625,31 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       "src/a.ts",
     ]);
     expect(scopeOf(changedPaths(base, base, work))).toBe("full");
-    for (const event of ["push", "workflow_dispatch"]) {
-      const main = spawnSync(
+    for (const [event, ref, heavy] of [
+      ["push", "refs/heads/main", true],
+      ["workflow_dispatch", "refs/heads/main", true],
+      ["workflow_dispatch", "refs/heads/dev", true],
+      ["push", "refs/heads/dev", false],
+    ] as const) {
+      const result = spawnSync(
         process.execPath,
         [resolve("tools/ci/change-scope.ts")],
         {
           cwd: work,
-          env: { ...process.env, EVENT: event, BASE_SHA: "", HEAD_SHA: "" },
+          env: {
+            ...process.env,
+            EVENT: event,
+            GITHUB_REF: ref,
+            BASE_SHA: "",
+            HEAD_SHA: "",
+          },
           encoding: "utf8",
           timeout: 10_000,
         },
       );
-      expect(main.status, main.stderr).toBe(0);
-      expect(main.stdout.trim()).toBe(
-        "scope=full\nwindows=true\ncomment_guard=true\ncloud=true\nteam=true\nnative=true\nnative_packages=true\npacked=true",
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe(
+        `scope=full\nwindows=${heavy}\ncomment_guard=true\ncloud=true\nteam=true\nnative=${heavy}\nnative_packages=true\npacked=${heavy}`,
       );
     }
     const invalid = spawnSync(
@@ -710,17 +721,17 @@ test("diverged histories retain a source patch shared by the base tip and PR hea
   }
 }, 30_000);
 
-test("CI finishes running main and dev verifications and cancels only superseded runs", () => {
+test("CI cancels superseded dev pushes and preserves main pushes", () => {
   const { concurrency } = parse(
     readFileSync(resolve(".github/workflows/ci.yml"), "utf8"),
   ) as {
     concurrency: { group: string; "cancel-in-progress": string };
   };
   expect(concurrency.group).toBe(
-    "${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && format('ci-dev-{0}', github.run_id) || github.event_name == 'push' && format('ci-{0}', github.ref_name) || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}",
+    "${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'ci-dev-push' || github.event_name == 'push' && format('ci-{0}', github.ref_name) || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}",
   );
   expect(concurrency["cancel-in-progress"]).toBe(
-    "${{ github.event_name != 'push' }}",
+    "${{ github.event_name != 'push' || github.ref == 'refs/heads/dev' }}",
   );
 }, 1000);
 
@@ -869,7 +880,7 @@ function coverShards(count: number) {
     rmSync(work, { recursive: true, force: true });
   }
 }
-test.each([2, 3, 4])(
+test.each([2, 3, 4, 8])(
   "%i shards cover every suite file exactly once",
   coverShards,
   120_000,

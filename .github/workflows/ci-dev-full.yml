@@ -1,0 +1,46 @@
+name: Full CI on dev
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-dev-full
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Check full runs on dev
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          sha=$(gh api "$repo/branches/dev" --jq .commit.sha)
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid dev commit"
+            exit 1
+          fi
+          runs=$(gh api "$repo/actions/workflows/ci.yml/runs?branch=dev&event=workflow_dispatch&head_sha=$sha&per_page=100" \
+            --paginate --jq '.workflow_runs[] | [.head_branch, .event, .head_sha, .status, .conclusion] | @tsv')
+          while read -r branch event head status conclusion; do
+            [[ "$branch" == dev && "$event" == workflow_dispatch && "$head" == "$sha" ]] || continue
+            case "$status:$conclusion" in
+              completed:success) reason="already passed" ;;
+              queued:*|in_progress:*) reason="is $status" ;;
+              *) continue ;;
+            esac
+            echo "Skipping dispatch: full CI $reason on dev at $sha" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          done <<< "$runs"
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref dev
+          echo "Dispatched full CI on dev (observed $sha)" | tee -a "$GITHUB_STEP_SUMMARY"

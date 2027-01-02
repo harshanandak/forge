@@ -1,6 +1,6 @@
 import { answerDevices } from "../../src/assembly/mesh-commands.ts";
 import { once } from "node:events";
-import { createServer } from "node:net";
+import { createServer, type AddressInfo } from "node:net";
 import { meshIdentity } from "../../src/assembly/mesh-identity.ts";
 import { writeMeshNodeConfig } from "../../src/assembly/mesh-config.ts";
 import { pickFreePort } from "../../src/assembly/remote-connect.ts";
@@ -42,7 +42,7 @@ async function exercise(name?: string, fault?: string) {
     .flat()
     .find((e) => e && !e.internal && privateLanIPv4(e.address))?.address;
   if (!ip) throw Error("No private IPv4 for LAN pairing");
-  const service = await pickFreePort();
+  let service = fault === "loopback" ? 0 : await pickFreePort();
   const dir = mkdtempSync(join(tmpdir(), "forge-pair-"));
   const stop = new AbortController();
   function side(name: string, port?: number, drop = false) {
@@ -158,9 +158,10 @@ async function exercise(name?: string, fault?: string) {
       return;
     }
     if (fault === "loopback") {
-      const occupied = createServer().listen(service, "127.0.0.1");
+      const occupied = createServer().listen(0, "127.0.0.1");
       await once(occupied, "listening");
       try {
+        service = (occupied.address() as AddressInfo).port;
         const pc = side("pc");
         await pc.wait(/already in use.*--port|forge-join\/3/);
         expect(pc.output().includes("already in use")).toBe(true);

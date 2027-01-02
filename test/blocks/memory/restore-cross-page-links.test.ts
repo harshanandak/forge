@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { expect, test } from "bun:test";
 import { loadEntry, memoryState, ownerApproval } from "./lib.ts";
 
@@ -54,7 +55,14 @@ function fixture(projectId = targetId) {
     project: () => Promise.resolve({ identity, projectId, state: project }),
   });
   const entry = loadEntry("memory");
-  const services = { state, levels: state };
+  const services = {
+    state,
+    levels: state,
+    crypto: {
+      randomUUID,
+      sha256: (text: string) => createHash("sha256").update(text).digest("hex"),
+    },
+  };
   const call = async (op: string, input: object) =>
     await entry[op]!({ input, services });
   const add = (text: string, fields: object = {}) =>
@@ -547,6 +555,107 @@ test(
       links: [`${targetPrefix}/note-26`],
       proposal: { links: [`${targetPrefix}/note-26`] },
       rejectedProposals: [{ links: [`${targetPrefix}/note-26`] }],
+    });
+  },
+);
+
+test(
+  "relinking a restored fact keeps its key across pages",
+  { timeout },
+  async () => {
+    const { call, add } = fixture();
+    const pair = { subject: "CI", predicate: "duration" };
+    const at = new Date(Date.now() - 1000).toISOString();
+    const first = {
+      ...item(`${sourcePrefix}/note-1`, [`${sourcePrefix}/note-2`]),
+      ...pair,
+      history: {
+        createdAt: at,
+        changedAt: at,
+        textAt: at,
+        versions: [{ revision: 1, at }],
+      },
+    };
+    const { restoreId } = await startPage(call, bundle([first]));
+    await call("memory.restore", {
+      ...bundle([item(`${sourcePrefix}/note-2`)]),
+      restoreId,
+      approval: ownerApproval,
+    });
+    const id = `${targetPrefix}/note-1`;
+    expect(await call("memory.show", { id })).toMatchObject({
+      note: { ...pair, links: [`${targetPrefix}/note-2`] },
+    });
+    expect(await add(first.text.text, pair)).toMatchObject({
+      status: "exists",
+      id,
+    });
+  },
+);
+
+test(
+  "a continuation resolving a waiting fact link and transferring the same fact key succeeds",
+  { timeout },
+  async () => {
+    const { call, add, project } = fixture();
+    const pair = { subject: "CI", predicate: "duration" };
+    const earlier = new Date(Date.now() - 2000).toISOString();
+    const later = new Date(Date.now() - 1000).toISOString();
+    const first = {
+      ...item(
+        `${sourcePrefix}/note-1`,
+        [`${sourcePrefix}/note-2`],
+        "CI takes 5m",
+      ),
+      ...pair,
+      history: {
+        createdAt: earlier,
+        changedAt: earlier,
+        textAt: earlier,
+        versions: [{ revision: 1, at: earlier }],
+      },
+    };
+    const second = {
+      ...item(`${sourcePrefix}/note-2`, [], "CI takes 3m"),
+      ...pair,
+      history: {
+        createdAt: later,
+        changedAt: later,
+        textAt: later,
+        versions: [{ revision: 1, at: later }],
+      },
+    };
+    const { restoreId } = await startPage(call, bundle([first]));
+    const continued = (await call("memory.restore", {
+      ...bundle([second]),
+      restoreId,
+      approval: ownerApproval,
+    })) as RestoreResult;
+    expect(continued).toMatchObject({
+      added: 1,
+      skipped: 0,
+      conflicts: [],
+      restoreId,
+    });
+    const firstId = `${targetPrefix}/note-1`;
+    const secondId = `${targetPrefix}/note-2`;
+    expect(await call("memory.show", { id: firstId })).toMatchObject({
+      status: "found",
+      note: { links: [secondId] },
+    });
+    expect(await call("memory.show", { id: secondId })).toMatchObject({
+      status: "found",
+      note: { ...pair, replaces: [firstId] },
+    });
+    const factKey = project.get("fact-index/000000002")?.value as string;
+    expect(project.get(factKey)?.value).toMatchObject({
+      ...pair,
+      number: 2,
+      revision: 1,
+    });
+    expect(await add(second.text.text, pair)).toMatchObject({
+      status: "exists",
+      id: secondId,
     });
   },
 );

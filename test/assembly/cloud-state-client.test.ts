@@ -1,4 +1,6 @@
-import { saved } from "../../src/assembly/remote-edits.ts";
+import * as profile from "../../src/assembly/cloud-profile.ts";
+import * as capture from "../../src/assembly/capture.ts";
+import { saved, send } from "../../src/assembly/remote-edits.ts";
 import { drainCommands } from "../../src/assembly/command-drain.ts";
 import type { CommandOutbox } from "../../src/assembly/command-outbox.ts";
 import {
@@ -6,7 +8,7 @@ import {
   cloudCommandPolicy,
 } from "../../src/assembly/cloud-state-client.ts";
 import { randomBytes } from "node:crypto";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { spyOn, expect, setDefaultTimeout, test } from "bun:test";
 import { parseStateInput } from "../../cloud/src/state-input.ts";
 import { createCloudHttp } from "../../src/adapters/http/index.ts";
 import type {
@@ -2139,6 +2141,26 @@ test("stored commands classify refusals and discard private diagnostics", async 
   }
 });
 
+test("a stored creation keeps the local reason for capacity refusals", async () => {
+  for (const [code, reason] of [
+    ["STORAGE_LIMIT_EXCEEDED", "Project storage limit exceeded"],
+    [
+      "QUOTA_EXHAUSTED",
+      "Durable Object daily quota exhausted; retry after 00:00 UTC",
+    ],
+  ] as const) {
+    const { client } = edits(() =>
+      Response.json(
+        { ok: false, error: { code, message: "private server text" } },
+        { status: 503 },
+      ),
+    );
+    expect(
+      await client.send({ ...edit, op: "issue.create" }, guard, validEdit),
+    ).toEqual({ kind: "refused", reason });
+  }
+});
+
 test("only cancellation before dispatch proves no send", async () => {
   let sent = 0;
   const lost = () => {
@@ -2346,3 +2368,82 @@ for (const fault of ["forbidden", "damaged"])
     },
     15000,
   );
+
+test("saved access never probes another Home or project", async () => {
+  const credentials = credentialStore(filesWith([entry(NOW)]));
+  let calls = 0;
+  const { options } = edits(() => {
+    calls++;
+    throw new Error("unexpected probe");
+  });
+  for (const target of [{ origin: OTHER_ORIGIN }, { project: "elsewhere" }])
+    expect(
+      await saved(
+        credentials,
+        KEY,
+        entry(NOW).id,
+        NOW,
+        { ...options.http, ...target },
+        options.signal,
+      ),
+    ).toBe(true);
+  expect(calls).toBe(0);
+});
+
+test("send probes a forbidden saved sign-in only when a later comment can proceed", async () => {
+  const other = referencedEntry();
+  const { store } = memoryHandles();
+  await store.set(cloudTokenHandle(other.id), other.token);
+  const files = filesWith([
+    entry(NOW),
+    { ...other.entry, identity: OTHER_PROJECT_ID },
+  ]);
+  const open = spyOn(profile, "openCloudFiles").mockReturnValue(files);
+  const shipped = spyOn(capture, "captureShippedBlock").mockReturnValue({
+    manifest: { operations: { "issue.comment": { input: {} } } },
+    validate: () => false,
+  } as unknown as ReturnType<typeof capture.captureShippedBlock>);
+  try {
+    for (const first of [true, false]) {
+      const box = queue(other.id, 2);
+      const rows = box.list(KEY);
+      box.list = () => rows.slice();
+      const i = first ? 1 : 0;
+      rows[i] = { ...rows[i]!, tokenId: entry(NOW).id };
+      let probes = 0;
+      const report = await send(
+        {
+          root: process.cwd(),
+          deviceRoot: ".",
+          home: ".",
+          env: {},
+          now: () => NOW,
+          handles: store,
+          signal: new AbortController().signal,
+          fetch: (_, init) => {
+            if (init.headers.authorization === "Bearer " + TOKEN)
+              return Promise.resolve(
+                Response.json({ ok: true, value: capabilities }),
+              );
+            probes++;
+            return Promise.resolve(
+              Response.json(
+                { ok: false, error: { code: "AUTH_FORBIDDEN" } },
+                { status: 403 },
+              ),
+            );
+          },
+        },
+        { ...KEY, schema: 1 },
+        box,
+      );
+      expect(probes).toBe(first ? 1 : 0);
+      expect(report.blocked).toBe(1);
+      expect(rows[i]).toMatchObject({ reason: "invalid saved command" });
+      expect(rows[1 - i]?.state).toBe("waiting");
+    }
+  } finally {
+    open.mockRestore();
+    shipped.mockRestore();
+  }
+});

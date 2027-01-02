@@ -283,7 +283,6 @@ test("keeps Node exclusions while admitting a shard with work elsewhere", async 
       "selection.json",
       seal({ ...manifest, linuxMode: "affected", tests: [unit] }),
     );
-    const occupied = process.platform === "win32" ? "1/3" : "2/3";
     for (const shard of ["1/3", "2/3", "3/3"]) {
       const result = run(
         "test:unit",
@@ -293,9 +292,7 @@ test("keeps Node exclusions while admitting a shard with work elsewhere", async 
         "--list",
       );
       expect(result.status, result.stderr).toBe(0);
-      expect(paths(result.stdout, "[")).toEqual(
-        shard === occupied ? [unit] : [],
-      );
+      expect(paths(result.stdout, "[")).toEqual(shard === "1/3" ? [unit] : []);
     }
     const missing = run("test:unit", "20/20", "--list");
     expect(missing.status).toBe(1);

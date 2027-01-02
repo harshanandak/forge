@@ -9,10 +9,13 @@ import {
 import {
   cpSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { projectFolders } from "../../support/project-temp.ts";
@@ -323,6 +326,27 @@ export function done(result: ResultEnvelope): unknown {
   return result.result;
 }
 
+let templateRoot: string | undefined;
+const stagedBlocks = new Map<BlockName, string>();
+
+function sharedTemplateRoot(): string {
+  if (templateRoot !== undefined) return templateRoot;
+  templateRoot = mkdtempSync(join(tmpdir(), "forge-l8-template-"));
+  const root = templateRoot;
+  process.once("exit", () => {
+    rmSync(root, { recursive: true, force: true });
+  });
+  return root;
+}
+
+function cachedStageBlock(name: BlockName): string {
+  const existing = stagedBlocks.get(name);
+  if (existing !== undefined) return existing;
+  const staged = stageBlock(name, join(sharedTemplateRoot(), "builtins"));
+  stagedBlocks.set(name, staged);
+  return staged;
+}
+
 export async function openHarness(
   blocks: readonly BlockName[],
   settings: Readonly<Record<string, unknown>> = {},
@@ -352,10 +376,7 @@ export async function openHarness(
     mkdirSync(root);
     release = serveShipped(
       Object.fromEntries(
-        blocks.map((name) => [
-          `forge/${name}`,
-          stageBlock(name, join(work, "builtins")),
-        ]),
+        blocks.map((name) => [`forge/${name}`, cachedStageBlock(name)]),
       ),
     );
     const trust = new LocalState(join(deviceRoot, "trust.sqlite"));

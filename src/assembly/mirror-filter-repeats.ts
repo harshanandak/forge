@@ -86,7 +86,7 @@ export function extractRepeatValues(rule: string, raw: string): string[] {
     for (const match of raw.matchAll(BASE64_TOKEN)) {
       const password = decodeBasicPassword(match[0]);
       if (!password) continue;
-      for (const value of [password, removeInvisible(password)]) {
+      for (const value of [...views(password), removeInvisible(password)]) {
         if (value) candidates.add(value);
         addRuns(value);
       }

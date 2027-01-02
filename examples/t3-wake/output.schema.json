@@ -1,0 +1,36 @@
+{
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "const": "t3.handover/1" },
+    "issueId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,31}-[1-9][0-9]{0,9}$"
+    },
+    "checkName": { "type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$" },
+    "threadId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9:-]{0,127}$"
+    },
+    "status": { "enum": ["started", "failed", "unknown"] },
+    "reason": {
+      "enum": [
+        "started",
+        "invalid_cli",
+        "cmd_unsupported",
+        "cli_failed",
+        "timeout",
+        "unreadable_reply"
+      ]
+    },
+    "recordedAt": { "type": "string", "format": "date-time" }
+  },
+  "required": [
+    "schemaVersion",
+    "issueId",
+    "checkName",
+    "status",
+    "reason",
+    "recordedAt"
+  ],
+  "additionalProperties": false
+}

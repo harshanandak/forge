@@ -54,6 +54,7 @@ import {
   fetchUpstream,
   syncStatus,
   gitRunner,
+  isAncestor,
   readGit,
   commitSha,
   completedHead,
@@ -1797,9 +1798,21 @@ async function push(
     stepFailure(diffStep, staged);
   const committed = staged.exitCode === 1;
   const head = await probeHead(git);
-  if (!head.known || (head.sha === null && !committed))
-    throw headUnavailable("rev-parse HEAD");
+  if (!head.known) throw headUnavailable("rev-parse HEAD");
+  if (head.sha === null && !committed)
+    refuse(
+      "INPUT_CONFLICT",
+      "Configuration repository has no commit yet. Add or stage configuration files before pushing.",
+    );
   const before = head.sha;
+  if (
+    upstream.previous &&
+    (before === null || !(await isAncestor(git, upstream.previous, before)))
+  )
+    refuse(
+      "INPUT_CONFLICT",
+      `This commit does not build on the accepted commit (${upstream.previous}). The local folder may have been reset or switched to older history, so pushing was refused. Inspect the history with git log, then run forge setup pull or return to a commit that includes ${upstream.previous} before pushing.`,
+    );
   const probe = probeGit(root);
   const expected: Expected = committed
     ? {

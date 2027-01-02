@@ -24,6 +24,10 @@ const badName = refusal(
   "INPUT_INVALID",
   "Use the device and the name as the other device printed them; the name is a path inside the project",
 );
+const badPutPath = refusal(
+  "INPUT_INVALID",
+  "The path must be a path inside the project without control characters or reserved names",
+);
 const instead = (code, refuse) => (error) =>
   codeOf(error) === code ? refuse() : Promise.reject(error);
 const local = (path) => path.replace(/^(?:\.\/)+/, "");
@@ -39,11 +43,11 @@ const typed = (text) => {
     return badName();
   }
 };
+const isBadPath = (path) =>
+  path.length > 4096 || path.split("/").some((p) => BAD_PART.test(p));
 const projectPath = (text) => {
   const path = local(typed(text));
-  const bad =
-    path.length > 4096 || path.split("/").some((p) => BAD_PART.test(p));
-  return bad ? badName() : path;
+  return isBadPath(path) ? badName() : path;
 };
 const unchanged = ({ key, revision }) => ({ key, expectRevision: revision });
 const mediaType = (name = "") =>
@@ -163,6 +167,7 @@ async function keep({ input, services, deadline }, name, key, bring) {
 async function put(call) {
   const { store, crypto } = call.services;
   const name = local(call.input.path);
+  if (isBadPath(name)) return badPutPath();
   const key = crypto.randomUUID();
   await store.stat(key);
   await sweep(call.services);

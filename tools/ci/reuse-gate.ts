@@ -10,7 +10,12 @@ type Run = {
   conclusion: string;
 };
 
-type Job = { name: string; conclusion: string; status: string };
+type Job = {
+  steps?: { name: string; conclusion: string }[];
+  name: string;
+  conclusion: string;
+  status: string;
+};
 
 function page<T>(raw: string, key: string): T[] {
   const data = JSON.parse(raw) as Record<string, unknown>;
@@ -31,6 +36,7 @@ export function reuseGate(
   current: number,
   api: (path: string) => string,
   base = "main",
+  policyKey = "",
 ): boolean {
   if (
     !/^[a-f0-9]{40}$/.test(head) ||
@@ -75,10 +81,23 @@ export function reuseGate(
     if (!base || newest?.pull_requests[0]?.base.ref !== base) return false;
     if (newest?.status !== "completed" || newest.conclusion !== "success")
       return false;
-    const gates = page<Job>(
-      api(`runs/${newest.id}/jobs?per_page=100`),
-      "jobs",
-    ).filter(
+    const jobs = page<Job>(api(`runs/${newest.id}/jobs?per_page=100`), "jobs");
+    if (
+      base === "dev" &&
+      (!/^[a-f0-9]{64}$/.test(policyKey) ||
+        !jobs.some(
+          (job) =>
+            job.name === "Changes" &&
+            job.conclusion === "success" &&
+            job.steps?.some(
+              (step) =>
+                step.name === "Scope " + policyKey &&
+                step.conclusion === "success",
+            ),
+        ))
+    )
+      return false;
+    const gates = jobs.filter(
       (job) => job.name === (base === "dev" ? "CI Gate (dev)" : "CI Gate"),
     );
     return (
@@ -105,6 +124,7 @@ if (import.meta.main) {
         { encoding: "utf8", timeout: 15000, maxBuffer: 8 * 1024 * 1024 },
       ),
     env.GITHUB_BASE_REF ?? "",
+    env.POLICY_KEY,
   );
   console.log(`reuse=${reuse}`);
 }
