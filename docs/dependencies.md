@@ -131,6 +131,16 @@ Each one gets an entry here and an adapter in the same pull request.
 - **Trust:** DefinitelyTyped publish pipeline; exact version and registry integrity pinned in `bun.lock`.
 - **Swap proof:** types only; removing it only affects the type check of `src/adapters/ws-server/`, and the compiled output is identical without it.
 
+### fast-check
+
+- **Saves:** random test input with automatic shrinking to the shortest failing case and replay from a printed seed. We would otherwise write generators and a shrinker for every store we test for ordering and recovery faults.
+- **Maintenance:** actively maintained by Nicolas Dubien; 5.0.1 published 2026-12-17 (verified from npm registry metadata).
+- **Transitive packages:** 1 (`pure-rand`).
+- **Fit:** ES module, `engines` `node >= 22.12.0`, no install scripts. Used only in tests under Bun and Node 24/26; absent from the published package.
+- **Licence:** MIT.
+- **Trust:** exact version and registry integrity pinned in `bun.lock`. About 476 kB unpacked.
+- **Swap proof:** only test files import it; removing it removes property tests and changes nothing in the compiled output.
+
 ### @anomaly/tear
 
 - **Saves:** a model-based test runner: random action sequences across concurrent hosts, shrinking to a minimal failing sequence, replay tokens and known-bug masks. Writing and keeping our own shrinker and scheduler would be a project of its own.
