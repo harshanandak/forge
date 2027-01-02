@@ -1939,3 +1939,24 @@ test("offline read warns once when device access expires soon", async () => {
     r.close();
   }
 }, 15000);
+
+for (const body of ["bad gateway", "{}"])
+  test(
+    "offline edits off preserves gateway failure for " + body,
+    async () => {
+      const r = await rig({
+        refresher: false,
+        steps: [() => new Response(body, { status: 502 })],
+      });
+      try {
+        await expect(
+          r.select("issue.show", { id: "forge-1" }),
+        ).rejects.toMatchObject({
+          error: { message: "The Forge cloud gave no usable answer." },
+        });
+      } finally {
+        r.close();
+      }
+    },
+    15000,
+  );

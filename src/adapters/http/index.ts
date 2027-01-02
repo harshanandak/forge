@@ -40,6 +40,7 @@ export {
 } from "./origin.ts";
 export { carriesToken } from "./command-refusal.ts";
 export interface CloudHttpOptions {
+  readonly offlineEdits?: boolean;
   readonly commandPolicy?: (op: string) => CommandPolicy;
   readonly origin: string;
   readonly project: string;
@@ -468,7 +469,9 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
         return { status: 404, value: {} };
       }
       const gateway =
-        path === "command" && [502, 503, 504].includes(response.status);
+        options.offlineEdits &&
+        path === "command" &&
+        [502, 503, 504].includes(response.status);
       let parsed: unknown;
       try {
         const text = await readBody(response, limit, signal);

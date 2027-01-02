@@ -717,6 +717,7 @@ export async function selectCloud(
       : deadline;
     const http = createCloudHttp({
       commandPolicy: cloudCommandPolicy,
+      offlineEdits: !!views,
       origin,
       project,
       ...(fetch ? { fetch } : {}),
