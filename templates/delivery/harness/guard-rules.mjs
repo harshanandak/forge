@@ -233,28 +233,22 @@ function trimSuffix(value, chars) {
 function normalizePath(word, platform) {
   const win = platform === "win32";
   const value = word.replaceAll("\\", "/");
-  const root =
-    value.match(/^(?:\/\/[^/]+\/[^/]+(?:\/|$)|[a-z]:\/|\/)/i)?.[0] ?? "";
+  const root = value.match(win ? /^(?:[a-z]:)?\//i : /^\//)?.[0] ?? "";
   const parts = [];
-  for (let part of value.slice(root.length).split("/")) {
-    if (win) part = part.trimEnd();
+  for (const [i, segment] of value.slice(root.length).split("/").entries()) {
+    let part = win ? segment.trimEnd() : segment;
     if (part === "..") {
       if (parts.length && parts.at(-1) !== "..") parts.pop();
       else if (!root) parts.push(part);
       continue;
     }
-    if (win) part = trimSuffix(part, ". ");
-    if (part && part !== ".") parts.push(part);
-  }
-  if (win && parts.length) {
-    const last = parts.at(-1);
-    const start = !root && parts.length === 1 && /^[a-z]:/i.test(last) ? 2 : 0;
-    const colon = last.indexOf(":", start);
-    if (colon >= 0) {
-      const trimmed = trimSuffix(last.slice(0, colon), ". ");
-      if (trimmed && trimmed !== ".") parts[parts.length - 1] = trimmed;
-      else parts.pop();
+    if (win) {
+      const start = !root && !i && /^[a-z]:/i.test(part) ? 2 : 0;
+      const colon = part.indexOf(":", start);
+      if (colon >= 0) part = part.slice(0, colon);
+      part = trimSuffix(part, ". ");
     }
+    if (part && part !== ".") parts.push(part);
   }
   return root + parts.join("/");
 }

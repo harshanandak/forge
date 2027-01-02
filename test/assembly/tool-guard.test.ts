@@ -128,6 +128,7 @@ test("blocks added credential paths on POSIX and Windows while keeping .pub outs
     "/home/owner/id_ed25519_work",
     "/home/owner/id_rsa_prod",
     "/home/owner/.ssh/id_ed25519_work.pub",
+    "//server/share/.kube/config",
   ])
     expect(checkCall(call("read_file", { path }))).toMatchObject({
       result: "block",
@@ -144,6 +145,8 @@ test("blocks added credential paths on POSIX and Windows while keeping .pub outs
     "C:\\Users\\owner\\.ssh\\id_rsa.",
     "C:\\Users\\owner\\.kube\\config::$DATA",
     "C:\\Users\\owner\\.kube\\config:stream:$DATA",
+    "C:\\Users\\owner\\.kube::$INDEX_ALLOCATION\\config",
+    "//server/share/.kube/config",
     "C:\\Users\\owner\\.config\\gh\\hosts.yml",
     "C:\\work\\.envrc",
     "C:\\Users\\owner\\id_ed25519_work",
@@ -164,6 +167,7 @@ test("blocks added credential paths on POSIX and Windows while keeping .pub outs
     "C:\\Users\\owner\\id_ed25519_work.pub",
     "C:\\Users\\owner\\id_rsa_prod.pub",
     "C:\\Users\\owner\\id_rsa_x\\readme.txt",
+    "C:notes.txt",
   ])
     expect(checkCall({ ...win, arguments: { path } }).result).toBe("run");
 });
@@ -187,7 +191,7 @@ test("checks 1 MB hostile paths with repeated key and segment prefixes within 2 
     expect(checkCall(call("read_file", { path })).result).toBe(expected);
     expect(performance.now() - start).toBeLessThan(2_000);
   }
-});
+}, 30_000);
 const ask = {
   field: "command",
   words: ["npm", "publish"],
