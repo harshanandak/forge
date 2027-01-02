@@ -37,6 +37,7 @@ const dotPrs = [".", ".."].map((repo) => ({
 }));
 let root: string, f: Awaited<ReturnType<typeof setup>>;
 let template: string | undefined;
+let observerProbed = false;
 function prepared(target: string) {
   template ??= realpathSync(
     mkdtempSync(join(tmpdir(), "forge-evidence-base-")),
@@ -98,15 +99,18 @@ async function setup(target: string) {
   function call(args: string[], who = session, input?: string) {
     return laneCli(target, cli.repo, args, who, env, observer.args, input);
   }
-  const probe = spawnSync("node", [...observer.args, "-e", ""], {
-    cwd: cli.repo,
-    env: { ...process.env, ...env, FORGE_EVIDENCE_OBSERVER_PROBE: "1" },
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 10_000,
-  });
-  expect(probe.status, probe.stderr).toBe(0);
-  expect(observer.effects()).toEqual(["node", "node"]);
+  if (!observerProbed) {
+    const probe = spawnSync("node", [...observer.args, "-e", ""], {
+      cwd: cli.repo,
+      env: { ...process.env, ...env, FORGE_EVIDENCE_OBSERVER_PROBE: "1" },
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 10_000,
+    });
+    expect(probe.status, probe.stderr).toBe(0);
+    expect(observer.effects()).toEqual(["node", "node"]);
+    observerProbed = true;
+  }
   let calls = 0;
   function evidence(changes: Record<string, unknown> = {}, hook = false) {
     calls++;
