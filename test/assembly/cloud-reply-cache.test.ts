@@ -1903,7 +1903,9 @@ test("offline show keeps the latest read after clock rollback", async () => {
     steps: [
       () => answer(),
       () => answer(UPDATED),
-      () => { throw new Error("away"); },
+      () => {
+        throw new Error("away");
+      },
     ],
   });
   try {
@@ -1913,6 +1915,26 @@ test("offline show keeps the latest read after clock rollback", async () => {
     r.time.advance(-3600000);
     await show();
     expect(JSON.stringify(await show())).toContain("Renamed");
+  } finally {
+    r.close();
+  }
+}, 15000);
+
+test("offline read warns once when device access expires soon", async () => {
+  const r = await rig({ creds: false, refresher: false });
+  try {
+    const files = openCloudFiles(r.s.home);
+    files.write("settings.json", '{"offlineEdits":"on"}');
+    await credentialStore(files).save(
+      fx.entry(NOW, {
+        expiresAt: new Date(NOW + 86400000).toISOString(),
+        renewal: { since: NOW - 86400000 },
+      }),
+    );
+    const reply = await r.select("issue.show", { id: "forge-1" });
+    expect(
+      JSON.stringify(reply).match(/Device access expires soon/g),
+    ).toHaveLength(1);
   } finally {
     r.close();
   }

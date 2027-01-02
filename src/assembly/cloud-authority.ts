@@ -586,8 +586,16 @@ export async function selectCloud(
             (isMemory || invalidates) &&
             operation.declaration.effects.some((e) => e.endsWith(":write")),
           ...(fetch ? { fetch } : {}),
-          warn: (message) =>
-            orderWarnings.push({ code: "DEVICE_RENEWAL_FAILED", message }),
+          warn: (message) => {
+            if (
+              !orderWarnings.some(
+                (warning) =>
+                  warning.code === "DEVICE_RENEWAL_FAILED" &&
+                  warning.message === message,
+              )
+            )
+              orderWarnings.push({ code: "DEVICE_RENEWAL_FAILED", message });
+          },
         },
       },
     );
@@ -1143,7 +1151,14 @@ export async function selectCloud(
         invalidations,
       );
       if (copyKey)
-        session.store("offline", copyKey, result, startedAt, clockNow(), invalidations);
+        session.store(
+          "offline",
+          copyKey,
+          result,
+          startedAt,
+          clockNow(),
+          invalidations,
+        );
       if (!waking) void startRefresher();
     }
     return present({
