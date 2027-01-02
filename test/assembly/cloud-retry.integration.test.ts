@@ -284,6 +284,7 @@ for (const scenario of [
         if (scenario === "offline-create") {
           const edits = (c: typeof a, send = false) =>
             c.call(["remote", "edits", ...(send ? ["--send"] : []), "--json"]);
+          const list = args("list", {});
           const createArgs = (title: string, extra = {}) =>
             args("create", { title, kind: "task", ...extra });
           await fault(createArgs("lost creation"), "drop");
@@ -300,6 +301,9 @@ for (const scenario of [
             ).toMatchObject({
               ok: false,
               error: { observed: { ref, state: "waiting" } },
+            });
+            expect(await c.run(list)).toMatchObject({
+              local: [{ message: "not created yet (" + ref + "): " + title }],
             });
             for (const verb of ["show", "comment"])
               expect(
@@ -336,6 +340,9 @@ for (const scenario of [
             const permanent = rows.find((r) => r.ref === ref)!.permanentId;
             expect(permanent).toMatch(/-\d+$/);
             ids.add(permanent);
+            const notice = ref + " created " + permanent + ".";
+            expect(JSON.stringify(await c.run(list))).toContain(notice);
+            expect(JSON.stringify(await c.run(list))).not.toContain(notice);
             if (c === a) {
               expect(rows.at(-1)).toMatchObject({ state: "blocked" });
               expect(rows.at(-1)?.reason).toContain("not found");
@@ -355,6 +362,13 @@ for (const scenario of [
             JSON.stringify({ offlineEdits: "off" }),
           );
           expect(await a.run(invalid)).toEqual(baseline);
+          await stop();
+          const before = (await edits(a)).entries;
+          for (const mode of ["off", "default"]) {
+            if (mode === "default") rmSync(settings);
+            expect((await a.run(createArgs(mode))).ok).toBe(false);
+            expect((await edits(a)).entries).toEqual(before);
+          }
           return;
         }
         const comments = async () =>

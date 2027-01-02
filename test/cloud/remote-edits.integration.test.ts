@@ -255,6 +255,24 @@ test("only matching comments follow Home records and delivery notices appear onc
         },
         () => true,
       );
+    for (const origin of [home.origin, "https://other.example"])
+      box.enqueue(
+        {
+          ...home,
+          origin,
+          epoch: "epoch",
+          tokenId: "token",
+          requestId: "creation",
+          savedAt: 1000,
+          actor: { id: "agent", kind: "agent" },
+          session: { id: "session", device: "device" },
+          op: "issue.create",
+          input: {
+            title: origin === home.origin ? "own title" : "foreign title",
+          },
+        },
+        () => true,
+      );
     box.attempt("Q2", 10, 20);
     box.block("Q3", "expired");
     box.attempt("Q6", 10, 20);
@@ -282,6 +300,14 @@ test("only matching comments follow Home records and delivery notices appear onc
       { id },
       answer,
     );
+    const creations = await present(
+      root,
+      { ...home, ...other },
+      "issue.list",
+      {},
+      { ...answer, result: { items: [] } },
+    );
+    expect(creations.local).toEqual([{ message: "Q7 needs a decision." }]);
     expect(JSON.stringify(foreign)).not.toContain("first");
     expect(JSON.stringify(foreign)).toContain("Q1 needs a decision");
     expect(JSON.stringify(foreign)).not.toContain("Q6 sent");
@@ -309,6 +335,11 @@ test("only matching comments follow Home records and delivery notices appear onc
   };
   const page = await present(root, home, "issue.list", {}, list);
   expect(page.result).toEqual(list.result);
+  expect(respond(page, true).stdout).toContain(
+    "not created yet (Q7): own title",
+  );
+  expect(JSON.stringify(page)).not.toContain("foreign title");
+  expect(await present(root, undefined, "issue.list", {}, list)).toBe(list);
   expect(respond(page, true).stdout).toContain(
     "3 comments wait on this device",
   );

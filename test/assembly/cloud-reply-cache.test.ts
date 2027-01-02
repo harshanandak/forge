@@ -1721,23 +1721,28 @@ test("oversized ready orders warn on fresh and cached replies", async () => {
     r.close();
   }
 }, 30000);
-for (const mode of [
+for (const scenario of [
   "revoked",
   "replacement",
   "age",
   "gateway",
   "gateway-json",
   "settings",
+  "list-revoked",
+  "list-replacement",
+  "list-age",
 ]) {
+  const list = scenario.startsWith("list-");
+  const mode = scenario.replace(/^list-/, "");
   test(
-    "offline copy after " + mode,
+    (list ? "numbered issue list" : "offline copy") + " after " + mode,
     async () => {
       const away = () => {
         throw new Error("away");
       };
       const r = await rig({
         steps: [
-          () => answer(),
+          () => (list ? answer(PAGE, "issue.list") : answer()),
           ...(mode === "revoked"
             ? [() => refusing("AUTH_FORBIDDEN", 403)]
             : mode === "age"
@@ -1756,7 +1761,10 @@ for (const mode of [
           "settings.json",
           mode === "settings" ? "{" : '{"offlineEdits":"on"}',
         );
-        const show = () => r.select("issue.show", { id: "forge-1" });
+        const show = () =>
+          list
+            ? r.select("issue.list", {})
+            : r.select("issue.show", { id: "forge-1" });
         const first = await show();
         expect(first).toMatchObject({ ok: true, warnings: [] });
         if (mode === "settings") return;
@@ -1778,8 +1786,15 @@ for (const mode of [
                 savedAt: NOW,
                 actor: { id: "agent", kind: "agent" },
                 session: { id: "session", device: "dev-1" },
-                op: "issue.comment",
-                input: { id: "forge-1", body: "private text" },
+                ...(list
+                  ? {
+                      op: "issue.create" as const,
+                      input: { title: "private text" },
+                    }
+                  : {
+                      op: "issue.comment" as const,
+                      input: { id: "forge-1", body: "private text" },
+                    }),
               },
               () => true,
             );
@@ -1812,6 +1827,10 @@ for (const mode of [
             (await inspectCommands(r.s.deviceRoot))[0]?.notified,
           ).toBeUndefined();
         }
+        if (list)
+          expect(JSON.stringify(reply).includes("Issue 1")).toBe(
+            !["replacement", "revoked"].includes(mode),
+          );
         expect(JSON.stringify(reply)).toContain(
           mode === "replacement" || mode === "revoked"
             ? "no copy"

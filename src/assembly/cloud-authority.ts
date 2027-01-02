@@ -540,7 +540,10 @@ export async function selectCloud(
         )
       : answer;
   const fallback =
-    views && (declared === "issue.show" || declared === "issue.comments");
+    views &&
+    (declared === "issue.list" ||
+      declared === "issue.show" ||
+      declared === "issue.comments");
   const cacheable =
     !continuation &&
     (fallback || CACHED_READS.has(declared)) &&
