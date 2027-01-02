@@ -5,8 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-const bin = process.env.FORGE_BIN;
-if (!bin) throw new Error("FORGE_BIN is required");
+function requireBin(): string {
+  const value = process.env.FORGE_BIN;
+  if (!value) throw new Error("FORGE_BIN is required");
+  return value;
+}
+const bin = requireBin();
 type Out = { result?: Record<string, unknown>; error?: { code?: string } };
 type Cli = (args: string[], code?: number, session?: string) => Out;
 const j = JSON.stringify;

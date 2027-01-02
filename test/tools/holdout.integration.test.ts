@@ -151,7 +151,7 @@ test("ignores fake TAP counts printed by a failing test", () =>
     const r = run(commit("spoof"));
     expect(r.exitCode).toBe(1);
     expect(r.tests).toBe(1);
-    expect(r.output).toContain("1 fail");
+    expect(r.output).toContain("# fail 1");
     expect(r.output).not.toContain("tests=5");
   }));
 
