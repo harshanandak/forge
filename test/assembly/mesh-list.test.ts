@@ -19,6 +19,8 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   folderEntryKind,
+  sortedFolderNames,
+  listedEntry,
   folderPage,
 } from "../../src/adapters/fs/durable-io.ts";
 import * as meshConfig from "../../src/assembly/mesh-config.ts";
@@ -169,6 +171,13 @@ test.if(process.platform === "linux")(
         "file-\\x80 [invalid UTF-8 / Forge cannot open]",
       );
       const next = await folderPage(folder, first.cursor!, 2);
+      const names = await sortedFolderNames(
+        folder,
+        new AbortController().signal,
+      );
+      expect(
+        await Promise.all(names.map((item) => listedEntry(folder, item))),
+      ).toEqual([...first.entries, ...next.entries]);
       expect([...first.entries, ...next.entries]).toEqual([
         {
           name: "file-\\x80",
