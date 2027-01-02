@@ -122,7 +122,7 @@ export function writeOwnerPolicy(
   deviceRoot,
   unattended = ["block.admit", "config.grant"],
 ) {
-  mkdirSync(deviceRoot, { recursive: true });
+  mkdirSync(deviceRoot, { recursive: true, mode: 0o700 });
   writeFileSync(
     join(deviceRoot, "owner.json"),
     JSON.stringify({ unattended }),

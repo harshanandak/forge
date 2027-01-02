@@ -66,6 +66,7 @@ async function harness(options?: {
   uploadTimeoutMs?: number;
   refusalDiscardMaxBytes?: number;
   refusalDiscardTimeoutMs?: number;
+  deviceRequests?: Parameters<typeof createServeServer>[0]["deviceRequests"];
 }): Promise<Harness> {
   const registryDb = makeDatabase();
   const registry = new Registry(registryDb);
@@ -121,6 +122,9 @@ async function harness(options?: {
     ...(options?.refusalDiscardTimeoutMs === undefined
       ? {}
       : { refusalDiscardTimeoutMs: options.refusalDiscardTimeoutMs }),
+    ...(options?.deviceRequests === undefined
+      ? {}
+      : { deviceRequests: options.deviceRequests }),
     closeRegistry: options?.closeRegistry ?? (() => undefined),
   });
   const { port } = await server.listen(0);
@@ -1927,3 +1931,117 @@ for (const [ending, limits, end] of [
     }
   }, 30_000);
 }
+
+test("device pairing limits each remote address so another address can still pair", async () => {
+  const peers = [
+    "10.0.0.1",
+    "::ffff:10.0.0.1",
+    "10.0.0.1",
+    "10.0.0.2",
+    "10.0.0.1",
+  ];
+  const entered = peers.map(() => deferred());
+  let seen = 0;
+  const inherited = Reflect.get(Server.prototype, "emit") as (
+    ...args: unknown[]
+  ) => boolean;
+  Reflect.set(
+    Server.prototype,
+    "emit",
+    function (this: Server, ...args: unknown[]) {
+      if (args[0] === "request" && seen < peers.length) {
+        const index = seen++;
+        const req = args[1] as IncomingMessage;
+        Object.defineProperty(req.socket, "remoteAddress", {
+          configurable: true,
+          get: () => peers[index],
+        });
+        const result = Reflect.apply(inherited, this, args);
+        entered[index]!.resolve();
+        return result;
+      }
+      return Reflect.apply(inherited, this, args);
+    },
+  );
+  const h = await harness({
+    uploadCap: 4,
+    deviceRequests: {
+      project: "proj",
+      isPrivateOriginHost: () => true,
+      handle: () =>
+        Promise.resolve({ id: "req-1", expiresAt: 1, fingerprint: "fp" }),
+    },
+  });
+  const sendDevice = (payload: string, hold: boolean) => {
+    let finish = () => undefined;
+    const response = new Promise<{ status: number; body: string }>(
+      (resolve, reject) => {
+        const req = httpRequest(
+          {
+            host: "127.0.0.1",
+            port: h.port,
+            path: "/device/request",
+            method: "POST",
+            agent: false,
+            headers: {
+              "content-type": "application/json",
+              "content-length": String(Buffer.byteLength(payload)),
+              connection: "close",
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (chunk: Buffer) => chunks.push(chunk));
+            res.on("end", () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                body: Buffer.concat(chunks).toString("utf8"),
+              }),
+            );
+          },
+        );
+        req.on("error", reject);
+        if (hold) {
+          req.write(payload.slice(0, 1));
+          finish = () => {
+            if (!req.writableEnded) req.end(payload.slice(1));
+          };
+        } else {
+          req.end(payload);
+        }
+      },
+    );
+    return { response, finish };
+  };
+  const first = sendDevice("{}", true);
+  const second = sendDevice("{}", true);
+  try {
+    await entered[0]!.promise;
+    await entered[1]!.promise;
+    const refused = await sendDevice("{}", false).response;
+    expect(refused.status).toBe(404);
+    const other = await sendDevice("{}", false).response;
+    expect(other.status).toBe(200);
+    expect(JSON.parse(other.body)).toEqual({
+      id: "req-1",
+      expiresAt: 1,
+      fingerprint: "fp",
+    });
+    first.finish();
+    second.finish();
+    expect((await first.response).status).toBe(200);
+    expect((await second.response).status).toBe(200);
+    const after = await sendDevice("{}", false).response;
+    expect(after.status).toBe(200);
+    expect(JSON.parse(after.body)).toEqual({
+      id: "req-1",
+      expiresAt: 1,
+      fingerprint: "fp",
+    });
+  } finally {
+    first.finish();
+    second.finish();
+    Reflect.set(Server.prototype, "emit", inherited);
+    await h.close();
+  }
+}, 30_000);
