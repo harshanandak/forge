@@ -2564,3 +2564,126 @@ for (const mode of ["file", "handles"] as const)
       r.sb.close();
     }
   }, 10_000);
+
+test("status names the missing login and reconnect command when no login is saved", async () => {
+  const { rig: r, service } = rig();
+  try {
+    writeFileSync(
+      r.sb.localBinding,
+      JSON.stringify({
+        schema: 1,
+        identity: PROJECT_ID,
+        origin: LAN_ORIGIN,
+        project: PROJECT,
+      }),
+    );
+    const status = await service.remoteStatus({});
+    expect(status).toMatchObject({
+      status: "configured",
+      origin: LAN_ORIGIN,
+      project: PROJECT,
+      device: "dev-1",
+    });
+    expect(status.tokenId).toBeUndefined();
+    expect(status.message).toContain("No usable login is saved");
+    expect(status.message).toContain(
+      `forge remote connect ${LAN_ORIGIN} --project ${PROJECT} --token-file <path>`,
+    );
+    expectNoToken(JSON.stringify(status));
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("status names the missing login and reconnect command when the saved login is expired", async () => {
+  const { rig: r, service } = rig();
+  try {
+    await service.remoteConnect({
+      url: LAN_ORIGIN,
+      project: PROJECT,
+      tokenStdin: true,
+    });
+    const saved = JSON.parse(readFileSync(r.sb.credentials, "utf8")) as {
+      schema: 1;
+      entries: Record<string, { expiresAt?: string }>;
+    };
+    const key = Object.keys(saved.entries)[0]!;
+    saved.entries[key]!.expiresAt = new Date(r.clk.now() - 1000).toISOString();
+    writeFileSync(r.sb.credentials, JSON.stringify(saved));
+    const status = await service.remoteStatus({});
+    expect(status).toMatchObject({
+      status: "configured",
+      origin: LAN_ORIGIN,
+      project: PROJECT,
+      device: "dev-1",
+    });
+    expect(status.tokenId).toBeUndefined();
+    expect(status.message).toContain("No usable login is saved");
+    expect(status.message).toContain(
+      `forge remote connect ${LAN_ORIGIN} --project ${PROJECT} --token-file <path>`,
+    );
+    expect(JSON.stringify(status)).not.toContain(TOKEN);
+    expectNoToken(JSON.stringify(status));
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);
+
+test("a failed reconnect keeps the login that was already saved", async () => {
+  const nextToken = tokenFor("fedcba9876543210");
+  let refuse = false;
+  const { rig: r, service } = rig({
+    readStdin: () => Promise.resolve(`${refuse ? nextToken : TOKEN}\n`),
+    fetch: (url, init) => {
+      if (!refuse) return readEmptyProject(url, init);
+      return Promise.resolve(
+        json(
+          {
+            ok: false,
+            status: "FAIL",
+            error: { code: "AUTH_REVOKED", message: "revoked", retry: "never" },
+            warnings: [],
+          },
+          401,
+        ),
+      );
+    },
+  });
+  try {
+    await service.remoteConnect({
+      url: LAN_ORIGIN,
+      project: PROJECT,
+      tokenStdin: true,
+    });
+    refuse = true;
+    const failed = await failure(() =>
+      service.remoteConnect({
+        url: LAN_ORIGIN,
+        project: PROJECT,
+        tokenStdin: true,
+      }),
+    );
+    expect(failed.error.code).toBe("AUTH_REVOKED");
+    expect(failed.error.repair).toContain("Nothing was saved");
+    const store = credentialStore(openCloudFiles(r.sb.home), {
+      handles: r.handles,
+    });
+    const kept = await resolveCredential(
+      store,
+      { origin: LAN_ORIGIN, identity: PROJECT_ID, project: PROJECT },
+      r.clk.now(),
+    );
+    expect(kept.id).toBe("0123456789abcdef");
+    expect(kept.token).toBe(TOKEN);
+    const status = await service.remoteStatus({});
+    expect(status).toMatchObject({
+      status: "configured",
+      origin: LAN_ORIGIN,
+      project: PROJECT,
+      tokenId: "0123456789abcdef",
+    });
+    expectNoToken(JSON.stringify(status));
+  } finally {
+    r.sb.close();
+  }
+}, 10_000);

@@ -105,6 +105,9 @@ const END_TUNNEL_YOURSELF =
 const TOKEN = /^fct_([0-9a-f]{16})\.[A-Za-z0-9_-]{43}$/;
 const STATUS_NOT_CHECKED =
   "This shows what is saved on this device. Forge did not contact the server. To check the connection, run forge issue list.";
+function missingLoginMessage(origin: string, project: string): string {
+  return `No usable login is saved on this device for this connection. Forge did not contact the server. Run forge remote connect ${origin} --project ${project} --token-file <path> to connect again.`;
+}
 const DEFAULT_SERVE_PORT = 8787;
 const UNOPENED_QUICK_TUNNEL = "https://unopened.trycloudflare.com";
 const QUICK_TUNNEL_URL = /https:\/\/[a-z0-9][a-z0-9-]*\.trycloudflare\.com/;
@@ -1756,7 +1759,10 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         : undefined;
     return {
       status: "configured",
-      message: STATUS_NOT_CHECKED,
+      message:
+        credential === undefined
+          ? missingLoginMessage(binding.origin, binding.project)
+          : STATUS_NOT_CHECKED,
       origin: binding.origin,
       project: binding.project,
       ...(device === undefined ? {} : { device }),

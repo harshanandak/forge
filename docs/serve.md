@@ -275,11 +275,13 @@ refused by the server with `AUTH_DEVICE_MISMATCH`. Before anything is
 stored, connect calls `GET /healthz` and then reads the project once with
 the token. If the server refuses the token (for example `AUTH_EXPIRED`,
 `AUTH_REVOKED`, or `AUTH_INVALID` for another project's token), connect fails
-with that code and saves nothing. Connect stores and shows the expiry supplied with a keyed mint.
+with that code and saves nothing; connect also saves nothing when the check
+gets no usable answer. Connect stores and shows the expiry supplied with a keyed mint.
 A bare token carries no expiry, and the server does not return one.
 
 `forge remote status` says `configured` when a connection is saved on this
-device. It does not contact the server, so it cannot tell whether the server
+device, and names the missing login and reconnect command when no usable login
+is saved. It does not contact the server, so it cannot tell whether the server
 is up or the token still works. Run `forge issue list` to check. A checkout
 connected by an earlier version may still show the 90-day `expiresAt` that
 version made up; connect again to clear it.
