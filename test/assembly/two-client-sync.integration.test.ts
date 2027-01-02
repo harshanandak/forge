@@ -33,7 +33,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Registry } from "../../src/serve/registry.ts";
 import { freePort, makeDatabase } from "../serve/support.ts";
-import { commandReply } from "./command-reply.fixture.ts";
+import { commandReply, scrubOutput } from "./command-reply.fixture.ts";
 import { spawnCapture } from "../spawn-capture.ts";
 import { killOwned, processStartTime } from "../tools/owned-process.ts";
 import {
@@ -126,7 +126,15 @@ function cliSession(cwd: string, env: NodeJS.ProcessEnv) {
     },
   };
 }
-function profile(dir: string, name: string, blocks: string[]) {
+function profile(
+  dir: string,
+  name: string,
+  blocks: string[],
+  track?: {
+    start(label: string): () => void;
+    finish(label: string, failed?: boolean): void;
+  },
+) {
   const cwd = join(dir, name);
   const home = join(dir, name + "-home");
   mkdirSync(home, { mode: 0o700 });
@@ -159,19 +167,32 @@ function profile(dir: string, name: string, blocks: string[]) {
   };
   let session: ReturnType<typeof cliSession> | undefined;
   async function run(args: string[], input?: string) {
-    if (
-      session &&
-      args[0] !== "remote" &&
-      env.FORGE_CLOUD_REPLY_REFRESH_DISABLE === "1"
-    )
-      return session.run(args);
-    const out = await spawnCapture("node", [bin, ...args], {
-      cwd,
-      env,
-      timeout: 10_000,
-      ...(input === undefined ? {} : { input }),
-    });
-    return commandReply(args, out);
+    const label = `${name}:${args.slice(0, 2).join(" ")}`;
+    const stop = track?.start(label);
+    const started = Date.now();
+    try {
+      if (
+        session &&
+        args[0] !== "remote" &&
+        env.FORGE_CLOUD_REPLY_REFRESH_DISABLE === "1"
+      ) {
+        const reply = await session.run(args);
+        stop?.();
+        return reply;
+      }
+      const out = await spawnCapture("node", [bin, ...args], {
+        cwd,
+        env,
+        timeout: 10_000,
+        ...(input === undefined ? {} : { input }),
+      });
+      const reply = commandReply(args, out, Date.now() - started);
+      stop?.();
+      return reply;
+    } catch (error) {
+      track?.finish(label, true);
+      throw error;
+    }
   }
   async function call(args: string[], input?: string) {
     const reply = await run(args, input);
@@ -392,6 +413,28 @@ async function observeDelivery(
 test("two isolated CLI clients share issues and project memory through a restarted loopback serve", async () => {
   const dir = mkdtempSync(join(homedir(), "forge-sync-"));
   let host: ChildProcess | undefined;
+  let hostOutput = "";
+  let failed = false;
+  const active = new Map<string, number>();
+  const trace: string[] = [];
+  const track = {
+    start(label: string) {
+      const started = Date.now();
+      active.set(label, started);
+      return () => {
+        active.delete(label);
+        trace.push(`${label}:${Date.now() - started}ms`);
+      };
+    },
+    finish(label: string, isFailure = false) {
+      const started = active.get(label);
+      active.delete(label);
+      if (started !== undefined)
+        trace.push(
+          `${label}:${Date.now() - started}ms${isFailure ? ":err" : ""}`,
+        );
+    },
+  };
   const clients: ReturnType<typeof profile>[] = [];
   async function stop() {
     if (!host || host.exitCode !== null || host.signalCode !== null) return;
@@ -400,10 +443,10 @@ test("two isolated CLI clients share issues and project memory through a restart
     await exited;
   }
   try {
-    const h = profile(dir, "host", ["serve"]);
+    const h = profile(dir, "host", ["serve"], track);
     const [a, b] = [
-      profile(dir, "alpha", ["work", "cloud", "memory"]),
-      profile(dir, "bravo", ["work", "cloud", "memory"]),
+      profile(dir, "alpha", ["work", "cloud", "memory"], track),
+      profile(dir, "bravo", ["work", "cloud", "memory"], track),
     ] as const;
     clients.push(a, b);
     const port = await freePort();
@@ -467,6 +510,8 @@ test("two isolated CLI clients share issues and project memory through a restart
       db.close();
     }
     async function start() {
+      const stopStart = track.start("host:serve start");
+      hostOutput = "";
       host = spawn(
         "node",
         [
@@ -480,17 +525,38 @@ test("two isolated CLI clients share issues and project memory through a restart
           "--port",
           String(port),
         ],
-        { cwd: h.cwd, env: h.env, stdio: "ignore", windowsHide: true },
+        {
+          cwd: h.cwd,
+          env: h.env,
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+        },
       );
-      await until(
-        "serve health",
-        () =>
-          fetch(origin + "/healthz", { signal: AbortSignal.timeout(500) }).then(
-            (r) => r.ok,
-            () => false,
-          ),
-        4500,
-      );
+      const capture = (chunk: Buffer) => {
+        hostOutput = (hostOutput + String(chunk)).slice(-4000);
+      };
+      host.stdout?.on("data", capture);
+      host.stderr?.on("data", capture);
+      try {
+        await until(
+          "serve health",
+          () =>
+            fetch(origin + "/healthz", {
+              signal: AbortSignal.timeout(500),
+            }).then(
+              (r) => r.ok,
+              () => false,
+            ),
+          4500,
+        );
+        stopStart();
+      } catch (error) {
+        track.finish("host:serve start", true);
+        throw new Error(
+          `${String(error)} (exit ${host.exitCode}, signal ${host.signalCode})\n${scrubOutput(hostOutput, dir)}`,
+          { cause: error },
+        );
+      }
     }
     await start();
     let tokenId = "";
@@ -638,7 +704,19 @@ test("two isolated CLI clients share issues and project memory through a restart
     await a.call(["remote", "disconnect"]);
     expect(snapshot()).toEqual(before);
     expect(readdirSync(dir)).not.toContain("leak");
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
+    if (failed || active.size > 0) {
+      const now = Date.now();
+      const running = [...active.entries()].map(
+        ([label, started]) => `${label}:${now - started}ms`,
+      );
+      process.stderr.write(
+        `two-client-sync diagnostic: active=[${running.join(", ")}] trace=[${trace.join(", ")}] host=(exit ${host?.exitCode}, signal ${host?.signalCode}) output=${scrubOutput(hostOutput, dir)}\n`,
+      );
+    }
     await stop();
     await settleClients(clients.map((client) => client.close()));
     rmSync(dir, { recursive: true, force: true });
