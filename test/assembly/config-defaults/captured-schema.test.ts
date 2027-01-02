@@ -10,13 +10,10 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createAssembly, localCall } from "../../../src/assembly/index.ts";
-import { fileURLToPath } from "node:url";
-import {
-  blockCapture,
-  captureShippedBlock,
-} from "../../../src/assembly/capture.ts";
+import { blockCapture } from "../../../src/assembly/capture.ts";
 import { firstPartyBlocks } from "../../../src/assembly/first-party.ts";
 import { agentAdapterObservation } from "../../../src/assembly/providers.ts";
+import { captureBlock } from "../../../src/core/catalog/index.ts";
 import type { PatchStep, ShowResult } from "../../../src/core/config/config.ts";
 
 setDefaultTimeout(30_000);
@@ -630,9 +627,65 @@ test("config show keeps an explicit empty config over schema defaults", async ()
 });
 
 test("derived agent adapters target the configured instance name", () => {
-  const block = captureShippedBlock(
-    fileURLToPath(firstPartyBlocks["forge/agent"]!),
-    blockCapture,
+  const adapterSchema = readFileSync(
+    new URL("schemas/adapter.json", firstPartyBlocks["forge/agent"]!),
+    "utf8",
+  );
+  const blockFiles = new Map([
+    [
+      "block.json",
+      JSON.stringify({
+        schemaVersion: "forge.block/1",
+        id: "forge/agent",
+        version: "0.1.0",
+        authorAbi: "forge.author/v2",
+        profile: "trusted-action/v2",
+        entry: "entry.cjs",
+        docs: "docs.json",
+        files: ["schemas/adapter.json"],
+        hostFeatures: ["adapter-defaults"],
+        operations: {
+          "sample.get": {
+            input: "empty.json",
+            output: "empty.json",
+            context: "stateless",
+            timeoutMs: 1000,
+            effects: [],
+            idempotent: true,
+            callers: ["human"],
+            stability: "experimental",
+          },
+        },
+      }),
+    ],
+    ["entry.cjs", "module.exports = {};"],
+    [
+      "docs.json",
+      JSON.stringify({
+        operations: {
+          "sample.get": { title: "Sample", summary: "Sample." },
+        },
+      }),
+    ],
+    ["empty.json", JSON.stringify({ type: "object" })],
+    ["schemas/adapter.json", adapterSchema],
+  ]);
+  const block = captureBlock(
+    "./sample",
+    {
+      open: () => ({
+        ownership: "borrowed",
+        value: {
+          read: (name) => {
+            const text = blockFiles.get(name);
+            if (text === undefined) throw new Error("missing " + name);
+            return new TextEncoder().encode(text);
+          },
+        },
+      }),
+    },
+    undefined,
+    true,
   );
   expect(agentAdapterObservation("router", block)).toMatchObject([
     {

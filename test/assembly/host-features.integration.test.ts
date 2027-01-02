@@ -11,17 +11,23 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createAssembly, localContext } from "../../src/assembly/index.ts";
-import {
-  blockCapture,
-  captureShippedBlock,
-} from "../../src/assembly/capture.ts";
-import { firstPartyBlocks } from "../../src/assembly/first-party.ts";
-import { agentAdapterObservation } from "../../src/assembly/providers.ts";
-import { ForgeFailure } from "../../src/contract/failure.ts";
+import { createAssembly, localContext } from "#built-assembly";
 import type { HostFeature, ResultEnvelope } from "../../src/generated/types.ts";
 import { validateBlockManifest } from "../../src/generated/validators.ts";
 import { relay } from "../fixtures/owner-approval.ts";
+
+const { blockCapture, captureShippedBlock } = (await import(
+  new URL("../../dist/src/assembly/capture.js", import.meta.url).href
+)) as typeof import("../../src/assembly/capture.ts");
+const { firstPartyBlocks } = (await import(
+  new URL("../../dist/src/assembly/first-party.js", import.meta.url).href
+)) as typeof import("../../src/assembly/first-party.ts");
+const { agentAdapterObservation } = (await import(
+  new URL("../../dist/src/assembly/providers.js", import.meta.url).href
+)) as typeof import("../../src/assembly/providers.ts");
+const { ForgeFailure } = (await import(
+  new URL("../../dist/src/contract/failure.js", import.meta.url).href
+)) as typeof import("../../src/contract/failure.ts");
 
 setDefaultTimeout(30_000);
 
@@ -34,6 +40,18 @@ const CONFIG_SCHEMA = readFileSync(
   join(AGENT_DIR, "schemas/config.json"),
   "utf8",
 );
+const PLAIN_CONFIG_SCHEMA = JSON.stringify({
+  type: "object",
+  additionalProperties: false,
+  required: ["adapters"],
+  properties: {
+    adapters: {
+      type: "array",
+      default: [],
+      items: { type: "object" },
+    },
+  },
+});
 
 function withTempDir<T>(run: (dir: string) => Promise<T>): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), "forge-host-features-"));
@@ -81,7 +99,10 @@ function writeFeatureBlock(
       },
     }),
   );
-  writeFileSync(join(dir, "schemas/config.json"), CONFIG_SCHEMA);
+  writeFileSync(
+    join(dir, "schemas/config.json"),
+    options.includeAdapterSchema ? CONFIG_SCHEMA : PLAIN_CONFIG_SCHEMA,
+  );
   if (options.includeAdapterSchema)
     writeFileSync(join(dir, "schemas/adapter.json"), ADAPTER_SCHEMA);
   writeFileSync(
@@ -232,10 +253,12 @@ test("a shipped block with another id gets declared host features", async () => 
         caught = error;
       }
       expect(caught).toBeInstanceOf(ForgeFailure);
-      expect((caught as ForgeFailure).error).toMatchObject({
-        code: "UNAVAILABLE",
-        message: "The example/missing-schema block is unavailable.",
-      });
+      expect((caught as InstanceType<typeof ForgeFailure>).error).toMatchObject(
+        {
+          code: "UNAVAILABLE",
+          message: "The example/missing-schema block is unavailable.",
+        },
+      );
 
       writeConfig(root, {
         memory: {
@@ -340,7 +363,7 @@ test("an outside block declaring hostFeatures receives no extra access", async (
   await withTempDir(async (root) => {
     const outsideDir = join(root, "outside-host");
     writeFeatureBlock(outsideDir, {
-      id: "example/outside-host",
+      id: "example/outside",
       noun: "outside",
       hostFeatures: [
         "adapter-defaults",
