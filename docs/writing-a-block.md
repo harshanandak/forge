@@ -58,7 +58,7 @@ into a digest before executing code.
   prints two-space JSON with a trailing newline even with `--json`. Failures still
   print the error envelope; MCP and hooks keep their normal envelopes.
 - `context: stateless` requires no project state or lease.
-- `timeoutMs: 1000` declares a one-second handler budget, adjustable in config.
+- `timeoutMs: 5000` declares a five-second handler budget, adjustable in config.
 - `effects: []` declares no external effects; admission alone grants no effects.
 - `idempotent: true` says repeating the operation has the same effect.
 - `retryKey: true` (optional) lets a caller send `intent_id`, so a retry within 24

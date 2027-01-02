@@ -78,7 +78,7 @@ function buildFiles(
           input: "input.schema.json",
           output: "output.schema.json",
           context: "stateless",
-          timeoutMs: 1000,
+          timeoutMs: 5000,
           effects: [],
           idempotent: true,
           callers: ["human", "agent"],
