@@ -26,6 +26,7 @@ const JOURNEYS = [
   "levels",
   "rules",
   "scopeDefault",
+  "decision",
 ] as const;
 
 function timing(label: string, started: number): void {
