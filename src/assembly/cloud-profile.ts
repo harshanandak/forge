@@ -1467,7 +1467,9 @@ export function credentialStore(
       const answer = await http.capabilities(candidate.token, signal);
       return (
         answer.kind !== "refused" ||
-        !["AUTH_REVOKED", "AUTH_EXPIRED"].includes(answer.code) ||
+        !["AUTH_INVALID", "AUTH_REVOKED", "AUTH_EXPIRED"].includes(
+          answer.code,
+        ) ||
         renewalOf(load(), name)?.pending !== pending
       );
     },

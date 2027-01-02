@@ -86,6 +86,8 @@ export async function drainCommands(options: Options): Promise<Report> {
     ]);
     if (signal.aborted) return finish(stop());
     if (!current) return finish("unavailable");
+    if (current.id === refused.id && current.token !== refused.token)
+      return finish("unavailable");
     if (
       current.id === refused.id &&
       current.device === refused.device &&

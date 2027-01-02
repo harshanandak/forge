@@ -2620,7 +2620,7 @@ for (const operation of ["save", "saveProjects"] as const) {
   );
 }
 
-for (const mode of ["single", "shared", "revoked"])
+for (const mode of ["single", "shared", "revoked", "unknown", "promoted"])
   test("lost renewal leaves saved comments recoverable: " + mode, async () => {
     const f = await fixture();
     const box = await openCommandOutbox(f.deviceRoot);
@@ -2668,7 +2668,10 @@ for (const mode of ["single", "shared", "revoked"])
             ...http,
             capabilities(token) {
               if (token !== other.token) {
-                if (hash(token) !== f.state.live)
+                if (
+                  mode === "unknown" ||
+                  (mode !== "promoted" && hash(token) !== f.state.live)
+                )
                   return Promise.resolve({
                     kind: "refused",
                     code: "AUTH_INVALID",
@@ -2684,21 +2687,23 @@ for (const mode of ["single", "shared", "revoked"])
                 value: { epoch, now: half, expiresAt: half + DAY },
               } as const);
             },
-            command(token, body) {
-              if (token !== other.token && hash(token) !== f.state.live)
-                return Promise.resolve({
-                  kind: "refused",
-                  code: "AUTH_INVALID",
-                } as const);
+            async command(token, body) {
+              if (token !== other.token && hash(token) !== f.state.live) {
+                if (mode === "promoted") {
+                  f.state.fault = "";
+                  await f.resolve();
+                }
+                return { kind: "refused", code: "AUTH_INVALID" } as const;
+              }
               sent.push(body.requestId);
-              return Promise.resolve({
+              return {
                 kind: "ok",
                 result: { commentId: body.requestId },
-              } as const);
+              } as const;
             },
           },
         });
-      if (mode === "revoked") {
+      if (mode === "revoked" || mode === "unknown") {
         expect(await run()).toMatchObject({
           state: "sign_in_ended",
           blocked: 1,
@@ -2708,7 +2713,9 @@ for (const mode of ["single", "shared", "revoked"])
         return;
       }
       expect(await run()).toMatchObject({ state: "unavailable", blocked: 0 });
-      expect(box.get(first)?.state).toBe("waiting");
+      expect(box.get(first)?.state).toBe(
+        mode === "promoted" ? "attempting" : "waiting",
+      );
       if (mode === "shared")
         expect(await run(true)).toMatchObject({
           state: "waiting_for_sign_in",
