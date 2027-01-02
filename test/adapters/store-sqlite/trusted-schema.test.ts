@@ -64,11 +64,13 @@ test("untrusted views and triggers using virtual tables are refused", async () =
   const raw = new Database(dbPath);
   raw.exec("PRAGMA trusted_schema=ON");
   raw.exec("CREATE TABLE items (text TEXT NOT NULL)");
-  raw.exec("CREATE VIRTUAL TABLE notes_fts USING fts5(text)");
+  raw.exec("CREATE TABLE log (name TEXT NOT NULL)");
   raw.exec(
-    "CREATE TRIGGER sync_items AFTER INSERT ON items BEGIN INSERT INTO notes_fts(text) VALUES (NEW.text); END",
+    "CREATE TRIGGER sync_items AFTER INSERT ON items BEGIN INSERT INTO log SELECT name FROM pragma_table_info('items'); END",
   );
-  raw.exec("CREATE VIEW items_view AS SELECT text FROM notes_fts");
+  raw.exec(
+    "CREATE VIEW items_view AS SELECT name FROM pragma_table_info('items')",
+  );
   raw.exec("INSERT INTO items VALUES ('seed')");
   raw.close();
 
