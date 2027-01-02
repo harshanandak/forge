@@ -30,7 +30,7 @@ import {
   watch,
   writeFileSync,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   basename,
   dirname,
@@ -864,6 +864,61 @@ export const watchFolderName = (path: string, change: () => void): FSWatcher =>
 
 export const folderGone = (path: string): boolean =>
   !lstatSync(path, { throwIfNoEntry: false })?.isDirectory();
+
+const MAX_STAMP_ENTRIES = 512;
+const MAX_STAMP_DEPTH = 16;
+
+export function folderStamp(root: string): string | undefined {
+  const hash = createHash("sha256");
+  let count = 0;
+  let overLimit = false;
+  function visit(dir: string, rel: string, depth: number): boolean {
+    if (depth > MAX_STAMP_DEPTH) {
+      overLimit = true;
+      return false;
+    }
+    const names: string[] = [];
+    try {
+      const open = opendirSync(dir);
+      try {
+        for (let item = open.readSync(); item; item = open.readSync()) {
+          count += 1;
+          if (count > MAX_STAMP_ENTRIES) {
+            overLimit = true;
+            return false;
+          }
+          names.push(item.name);
+        }
+      } finally {
+        open.closeSync();
+      }
+    } catch {
+      return false;
+    }
+    for (const name of names.sort()) {
+      const full = join(dir, name);
+      const childRel = rel === "" ? name : `${rel}/${name}`;
+      let info: BigIntStats;
+      try {
+        info = lstatSync(full, { bigint: true });
+      } catch {
+        return false;
+      }
+      hash.update(
+        `${childRel}\0${info.mode}\0${info.size}\0${info.mtimeNs}\0${info.ctimeNs}\0${info.ino}\0${info.dev}\n`,
+      );
+      if (info.isDirectory() && !visit(full, childRel, depth + 1)) return false;
+    }
+    return true;
+  }
+  const rootInfo = lstatSync(root, { bigint: true, throwIfNoEntry: false });
+  if (!rootInfo?.isDirectory()) return undefined;
+  hash.update(
+    `\0${rootInfo.mode}\0${rootInfo.mtimeNs}\0${rootInfo.ctimeNs}\0${rootInfo.ino}\0${rootInfo.dev}\n`,
+  );
+  if (visit(root, "", 0)) return hash.digest("hex");
+  return overLimit ? "over-limit" : undefined;
+}
 
 export const readFileChunks = (path: string): AsyncIterable<Buffer> =>
   createReadStream(path);
