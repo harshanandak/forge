@@ -231,11 +231,14 @@ function secretPath(word) {
   return (
     (/^\.env(?:\.|$)/i.test(base) &&
       !/\.(example|sample|template|dist)$/i.test(base)) ||
-    /^(id_rsa|id_ed25519|id_ecdsa|id_dsa|credentials|credentials\.json|\.credentials\.json|\.git-credentials|\.netrc)$/i.test(
+    /^(id_rsa|id_ed25519|id_ecdsa|id_dsa|credentials|credentials\.json|\.credentials\.json|\.git-credentials|\.netrc|\.npmrc|\.pypirc|\.envrc)$/i.test(
       base,
     ) ||
+    (/^id_(?:rsa|ed25519)_/i.test(base) && !/\.pub$/i.test(base)) ||
     /\.(pem|p12|pfx|key)$/i.test(base) ||
-    /(?:^|\/)\.codex\/auth\.json$/i.test(path) ||
+    /(?:^|\/)(?:\.codex\/auth\.json|\.docker\/config\.json|\.kube\/config|\.config\/gh\/hosts\.yml)$/i.test(
+      path,
+    ) ||
     /\/proc\/[^/]+\/environ$/i.test(path)
   );
 }

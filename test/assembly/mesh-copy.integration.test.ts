@@ -221,7 +221,7 @@ supported(
         writeFileSync(join(a, String(i)), Buffer.alloc(983040));
       await expect(run()).rejects.toThrow("16 MiB");
       for (let i = 0; i < 257; i++) writeFileSync(join(a, String(i)), "");
-      await expect(run()).rejects.toThrow("File access refused.");
+      await expect(run()).rejects.toThrow("Folder exceeds 256 entries.");
       expect(existsSync(b)).toBe(false);
     } finally {
       await server.close();
@@ -237,6 +237,8 @@ supported(
       [{ refused: "unknown_kind" }, /Update Forge/],
       [{ error: "disabled" }, /permission/],
       [{ error: "off" }, /Sharing/],
+      [{ error: "too-many" }, /Folder exceeds 256 entries\./],
+      [{ error: "copy-pending" }, /Copy already in progress in this folder\./],
       [{ hash: "bad", size: 0 }, /SHA-256/],
       ...["..", ".", "x/y", "C:", "x\\y", ""].map(
         (name) => [{ names: [name] }, /entry name/] as const,
@@ -648,6 +650,30 @@ test.skipIf(process.platform !== "win32")(
       expect(reply.error).toBe(name === "a\\b" ? "denied" : "permission");
       expect(readdirSync(a)).toEqual([]);
     }
+  },
+  15000,
+);
+
+supported(
+  "answerCopy refuses get when read byte length mismatches described size",
+  async () => {
+    const { other, signal, a } = await setup();
+    const peer = resolvePinnedPeer(readLiveMeshNodeConfig(other), "me")!;
+    const handle = answerCopy(other, true, () => ({
+      probe: () => Promise.resolve(true),
+      describe: () => Promise.resolve(5),
+      read: () => Promise.resolve(Buffer.from("abc")),
+      create: () => Promise.resolve(),
+    }));
+    const raw = await handle(
+      Buffer.concat([
+        Buffer.from(copyPrefix),
+        Buffer.from(JSON.stringify({ op: "get", path: a }) + "\n"),
+      ]),
+      peer,
+      signal,
+    );
+    expect(JSON.parse(raw.toString().trim())).toEqual({ error: "changed" });
   },
   15000,
 );
