@@ -1507,10 +1507,13 @@ test("title edits with reuse run the conventional title check in the gate", () =
     ["ci: check a title", 0],
     ["bad title", 1],
   ] as const) {
-    const result: { exitCode: number } = Bun.spawnSync(["bash", "-c", script], {
-      env: { PATH: process.env.PATH, TITLE },
-      timeout: 5000,
-    });
+    const result: { exitCode: number | null } = Bun.spawnSync(
+      ["bash", "-c", script],
+      {
+        env: { PATH: process.env.PATH, TITLE },
+        timeout: 5000,
+      },
+    );
     assert.equal(result.exitCode, exit);
   }
   assert.equal(gateStep.env?.PR_TITLE, "${{ needs.changes.outputs.title }}");
