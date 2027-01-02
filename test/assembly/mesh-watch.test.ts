@@ -77,7 +77,7 @@ async function connectPeer(
   port: number,
   nodeId: string,
   role: "hub" | "worker",
-  peerKey: ReturnType<typeof generateKeyPairSync>,
+  peerKey: { readonly privateKey: KeyObject },
   hubPublicKey: KeyObject,
   signal: AbortSignal,
 ) {
