@@ -57,7 +57,29 @@
           "expiresAt"
         ]
       }
+    },
+    "tickets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "device": {
+            "type": "string"
+          },
+          "issuedAt": {
+            "type": "integer"
+          },
+          "expiresAt": {
+            "type": "integer"
+          }
+        },
+        "required": ["id", "device", "issuedAt", "expiresAt"]
+      }
     }
   },
-  "required": ["requests"]
+  "required": ["requests", "tickets"]
 }

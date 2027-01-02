@@ -1057,13 +1057,13 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       const { projectId, path } = registeredProject(meta, args);
       const file =
         path === "" ? join(meta.dataDir, `${projectId}.sqlite`) : path;
-      if (!pathExists(file)) return { requests: [] };
-      const { pendingDevices } = await serveBridge();
+      if (!pathExists(file)) return { requests: [], tickets: [] };
+      const { openDeviceApprovals } = await serveBridge();
       const db = await openDatabaseAt(file);
       try {
         db.exec("PRAGMA query_only=ON");
         const seal = meta.registry.sealFor(projectId);
-        return { requests: pendingDevices(db, seal, Date.now()) };
+        return openDeviceApprovals(db, seal, Date.now());
       } finally {
         db.close();
       }

@@ -304,11 +304,36 @@ function details(r: ApprovalRequest) {
     expiresAt: r.expiresAt,
   };
 }
-export function pending(db: SqlDatabase, seal: string, now: number) {
-  checkTime(now);
-  return Array.from(read(db, seal).values())
+const pendingFrom = (entries: Map<string, Entry>, now: number) =>
+  Array.from(entries.values())
     .filter((entry) => live(entry, now))
     .map(details);
+const TICKET_LIMIT = 16;
+const isOpenTicket = (
+  entry: Entry | undefined,
+  now: number,
+): entry is Extract<Entry, { status: "approved" }> =>
+  redeemable(entry, now) && isTicket(entry);
+const ticketsFrom = (entries: Map<string, Entry>, now: number) =>
+  Array.from(entries.values())
+    .filter((entry) => isOpenTicket(entry, now))
+    .map((entry) => ({
+      id: safe(entry.id),
+      device: safe(entry.device),
+      issuedAt: entry.approvedAt,
+      expiresAt: entry.expiresAt,
+    }));
+export function pending(db: SqlDatabase, seal: string, now: number) {
+  checkTime(now);
+  return pendingFrom(read(db, seal), now);
+}
+export function openApprovals(db: SqlDatabase, seal: string, now: number) {
+  checkTime(now);
+  const entries = read(db, seal);
+  return {
+    requests: pendingFrom(entries, now),
+    tickets: ticketsFrom(entries, now),
+  };
 }
 function decide(
   db: SqlDatabase,
@@ -389,15 +414,21 @@ export function addTicket(
       tokenHash: null,
     };
     if (
-      entries.size >= capacity ||
       !validEntry(c) ||
       !isTicket(c) ||
       !(c.expiresAt > now) ||
-      entries.has(c.id) ||
-      [...entries.values()].filter((e) => redeemable(e, now) && isTicket(e))
-        .length >= 16
+      entries.has(c.id)
     )
       refuse();
+    if (
+      [...entries.values()].filter((e) => isOpenTicket(e, now)).length >=
+      TICKET_LIMIT
+    )
+      throw fail(
+        "INPUT_INVALID",
+        "16 join tickets are already open. List them with forge serve device requests, then cancel one with forge serve device ticket cancel or wait for one to expire.",
+      );
+    if (entries.size >= capacity) refuse();
     db.run(
       `CREATE TABLE IF NOT EXISTS ${table}(data TEXT NOT NULL,signature TEXT NOT NULL)`,
     );

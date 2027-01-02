@@ -169,6 +169,19 @@ export declare function handleDeviceRequest(
     }
 >;
 
+export interface OpenDeviceTicket {
+  readonly id: string;
+  readonly device: string;
+  readonly issuedAt: number;
+  readonly expiresAt: number;
+}
+
+export declare function openDeviceApprovals(
+  db: SqlDatabase,
+  seal: string,
+  now: number,
+): { requests: DeviceRequest[]; tickets: OpenDeviceTicket[] };
+
 export declare function listDevices(
   db: SqlDatabase,
   seal: string,

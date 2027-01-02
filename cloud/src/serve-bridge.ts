@@ -110,6 +110,7 @@ export {
   approve as approveDevice,
   cancelTicket as cancelDeviceTicket,
   deny as denyDevice,
+  openApprovals as openDeviceApprovals,
   pending as pendingDevices,
 } from "./serve-approvals.ts";
 import { signToken, sealOf, type Seal } from "./v3-seal.ts";

@@ -59,8 +59,8 @@
       ]
     },
     "serve.device-requests": {
-      "title": "List waiting serve device requests",
-      "summary": "List the device requests waiting for a decision in a registered project. Read only.",
+      "title": "List waiting device requests and open join tickets",
+      "summary": "List waiting device requests and open join tickets (id, device, issuedAt, expiresAt; never secrets or hashes) in a registered project. Read only.",
       "examples": [
         {
           "input": {
