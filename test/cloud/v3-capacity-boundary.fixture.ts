@@ -15,9 +15,11 @@ import type {
 } from "../../src/generated/types.ts";
 import {
   guardFixture,
+  newKey,
   noWrites,
   probe,
   recovered,
+  type FixtureSnapshot,
 } from "./v3-project.fixture.ts";
 import {
   buffers as pageBuffers,
@@ -96,7 +98,14 @@ const capacityEnv = {
 const capacityFixture = (
   env?: unknown,
   setup?: Parameters<typeof guardFixture>[1],
-) => guardFixture({ ...capacityEnv, ...(env as object | undefined) }, setup);
+  initial?: FixtureSnapshot,
+) =>
+  guardFixture(
+    { ...capacityEnv, ...(env as object | undefined) },
+    setup,
+    undefined,
+    initial,
+  );
 const cap = {
   transcript: store.transcriptAdmissionBytes(TEST_TRANSCRIPT_PAGES),
   snapshot: store.bucketAdmissionBytes(
@@ -962,77 +971,115 @@ export {
   directoryFill,
   viewImage,
 };
+async function fillDirectory(f: Fixture) {
+  const boundaryKey = "r1000000";
+  const baseCandidate = record(0, boundaryKey, 10);
+  const margin = directory(
+    ["record", boundaryKey, "0", 10],
+    store.MINIMUM_SNAPSHOT_BUCKETS,
+  );
+  const frames = directoryFill(
+    cap.directory - ordinary.directory - margin - 65536,
+    undefined,
+    undefined,
+    store.MINIMUM_SNAPSHOT_BUCKETS,
+  );
+  let base = await provision(f);
+  for (let index = 0; index < frames.length;) {
+    const buckets = store.bucketCountOf(base.root);
+    const usage = base.bucketUsage.map(({ directory }) => directory);
+    let size = 0;
+    while (index + size < frames.length) {
+      const delta = directoryDelta(frames[index + size]!, buckets);
+      if (
+        usage.some(
+          (used, ordinal) => used + delta[ordinal]! > ordinaryBucketBytes,
+        )
+      )
+        break;
+      for (const [ordinal, added] of delta.entries()) usage[ordinal]! += added;
+      size++;
+    }
+    if (size === 0) {
+      expect(buckets).toBeLessThan(store.MINIMUM_SNAPSHOT_BUCKETS);
+      base = await drain(f);
+      continue;
+    }
+    write(f, base, frames.slice(index, index + size));
+    base = await drain(f);
+    index += size;
+  }
+  expect(store.bucketCountOf(base.root)).toBe(store.MINIMUM_SNAPSHOT_BUCKETS);
+  let cursor = 200000;
+  const keyInBucket = () => {
+    for (;;) {
+      const key = "r" + cursor++;
+      if (
+        bucketOrdinal("record", key, store.MINIMUM_SNAPSHOT_BUCKETS) ===
+        bucketOrdinal("record", boundaryKey, store.MINIMUM_SNAPSHOT_BUCKETS)
+      )
+        return key;
+    }
+  };
+  const probeState = advance(projection(f, base), baseCandidate);
+  const slack = writeRoom(probeState, baseCandidate, "directory");
+  expect(slack).toBeGreaterThan(0);
+  write(
+    f,
+    base,
+    directoryFill(slack, keyInBucket, 0, store.MINIMUM_SNAPSHOT_BUCKETS),
+  );
+}
+type DirectoryBoundarySeed = {
+  readonly snapshot: FixtureSnapshot;
+  readonly key: string;
+  readonly id: string;
+};
+export type DirectoryBoundarySeedLoader = () => Promise<DirectoryBoundarySeed>;
+export function createDirectoryBoundarySeed(): DirectoryBoundarySeedLoader {
+  let pending: Promise<DirectoryBoundarySeed> | undefined;
+  return () =>
+    (pending ??= (async () => {
+      const key = newKey();
+      const id = crypto.randomUUID().replaceAll("-", "").repeat(2);
+      const f = capacityFixture(
+        { FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "64" },
+        { key, id },
+      );
+      using _db = f.db;
+      await fillDirectory(f);
+      return {
+        snapshot: {
+          sql: f.db.serialize().slice(),
+          kv: structuredClone([...f.values]),
+        },
+        key,
+        id,
+      };
+    })());
+}
 export async function assertCapacityBoundary(
   dimension: "transcript" | "snapshot" | "directory",
   fromCold: boolean,
   boundary: number,
+  directorySeed?: DirectoryBoundarySeedLoader,
 ) {
+  const seed =
+    dimension === "directory" && directorySeed
+      ? await directorySeed()
+      : undefined;
   const f = capacityFixture(
     dimension === "directory"
       ? { FORGE_CLOUD_V3_TRANSCRIPT_PAGES: "64" }
       : undefined,
+    seed ? { key: seed.key, id: seed.id } : undefined,
+    seed?.snapshot,
   );
   using _db = f.db;
   let base: Image;
   const boundaryKey = "r1000000";
   if (dimension === "directory") {
-    const baseCandidate = record(0, boundaryKey, 10);
-    const margin = directory(
-      ["record", boundaryKey, "0", 10],
-      store.MINIMUM_SNAPSHOT_BUCKETS,
-    );
-    const frames = directoryFill(
-      cap.directory - ordinary.directory - margin - 65536,
-      undefined,
-      undefined,
-      store.MINIMUM_SNAPSHOT_BUCKETS,
-    );
-    base = await provision(f);
-    for (let index = 0; index < frames.length;) {
-      const buckets = store.bucketCountOf(base.root);
-      const usage = base.bucketUsage.map(({ directory }) => directory);
-      let size = 0;
-      while (index + size < frames.length) {
-        const delta = directoryDelta(frames[index + size]!, buckets);
-        if (
-          usage.some(
-            (used, ordinal) => used + delta[ordinal]! > ordinaryBucketBytes,
-          )
-        )
-          break;
-        for (const [ordinal, added] of delta.entries())
-          usage[ordinal]! += added;
-        size++;
-      }
-      if (size === 0) {
-        expect(buckets).toBeLessThan(store.MINIMUM_SNAPSHOT_BUCKETS);
-        base = await drain(f);
-        continue;
-      }
-      write(f, base, frames.slice(index, index + size));
-      base = await drain(f);
-      index += size;
-    }
-    expect(store.bucketCountOf(base.root)).toBe(store.MINIMUM_SNAPSHOT_BUCKETS);
-    let cursor = 200000;
-    const keyInBucket = () => {
-      for (;;) {
-        const key = "r" + cursor++;
-        if (
-          bucketOrdinal("record", key, store.MINIMUM_SNAPSHOT_BUCKETS) ===
-          bucketOrdinal("record", boundaryKey, store.MINIMUM_SNAPSHOT_BUCKETS)
-        )
-          return key;
-      }
-    };
-    const probeState = advance(projection(f, base), baseCandidate);
-    const slack = writeRoom(probeState, baseCandidate, "directory");
-    expect(slack).toBeGreaterThan(0);
-    write(
-      f,
-      base,
-      directoryFill(slack, keyInBucket, 0, store.MINIMUM_SNAPSHOT_BUCKETS),
-    );
+    if (!seed) await fillDirectory(f);
     base = cold(f);
   } else {
     base = await provision(f);

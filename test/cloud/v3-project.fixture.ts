@@ -173,11 +173,17 @@ export const newKey = () => randomBytes(32).toString("base64url");
 export const ROOT_OR_STAGE_PROBE =
   "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('cloud_v3_root','cloud_v3_restore','cloud_v3_backing','cloud_v3_dek')";
 
+export interface FixtureSnapshot {
+  readonly sql: Uint8Array;
+  readonly kv: readonly (readonly [string, unknown])[];
+}
+
 export function fixture(
   before?: (sql: string) => void,
   env?: unknown,
   setup: SealSetup = {},
   parts: Partial<DurableState> = {},
+  initial?: FixtureSnapshot,
 ) {
   const {
     key = newKey(),
@@ -202,8 +208,13 @@ export function fixture(
     }),
   };
   const selectedProjects = sealed.FORGE_V3_PROJECTS;
-  const db = new Database(":memory:");
+  const db = initial
+    ? Database.deserialize(initial.sql.slice(), { readonly: false })
+    : new Database(":memory:");
   const { storage, values } = browserStorage(db, before);
+  if (initial)
+    for (const [entryKey, entryValue] of structuredClone(initial.kv))
+      values.set(entryKey, entryValue);
   const reads = { rows: 0, bytes: 0 };
   const exec = storage.sql.exec.bind(storage.sql);
   storage.sql.exec = (statement, ...bindings) => {
@@ -332,6 +343,7 @@ export function guardFixture(
   env?: unknown,
   setup?: SealSetup,
   parts?: Partial<DurableState>,
+  initial?: FixtureSnapshot,
 ) {
   let sqlWriteAttempts = 0;
   const f = fixture(
@@ -341,6 +353,7 @@ export function guardFixture(
     env,
     setup,
     parts,
+    initial,
   );
   return {
     ...f,
