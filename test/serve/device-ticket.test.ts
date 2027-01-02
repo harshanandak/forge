@@ -47,9 +47,9 @@ const refused = {
     retry: "never",
   },
 };
-const cleanup: (() => void)[] = [];
-afterEach(() => {
-  for (const undo of cleanup.splice(0).reverse()) undo();
+const cleanup: (() => unknown)[] = [];
+afterEach(async () => {
+  for (const undo of cleanup.splice(0).reverse()) await undo();
 });
 
 const tempDir = () => {
@@ -113,16 +113,19 @@ const tokenCount = (db: Db) =>
 
 async function startLocalServer(selected = project) {
   const dataDir = tempDir();
-  const metaDb = await openFile(join(dataDir, "serve-meta.sqlite"));
+  const metaPath = join(dataDir, "serve-meta.sqlite");
+  writeFileSync(metaPath, "");
+  const metaDb = await openFile(metaPath);
   const registry = new Registry(metaDb);
   registry.init();
   const projPath = join(dataDir, `${selected}.sqlite`);
-  registry.register(selected, projPath);
+  writeFileSync(projPath, "");
+  registry.register(selected, projPath, Date.now());
   const host = createV3Host();
   const stores = new ProjectStore(
     registry,
     dataDir,
-    async (path) => openFile(path),
+    async (path) => openDatabaseAt(path),
     (db) => {
       (db as Db).close();
     },
@@ -140,9 +143,9 @@ async function startLocalServer(selected = project) {
   });
   const port = await freePort();
   await server.listen(port, "127.0.0.1");
-  cleanup.push(() => {
-    void server.close();
-    void host.close();
+  cleanup.push(async () => {
+    await server.close();
+    await host.close();
   });
   const base = `http://127.0.0.1:${port}`;
   const send = async (
