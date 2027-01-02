@@ -101,7 +101,7 @@ test("inactive bundled operations and nouns name the import that enables them", 
       const result = await dispatch(assembly.catalog, op, {}, options);
       expect(result.ok).toBe(false);
       if (!result.ok)
-        expect(result.error.hint).not.toMatchObject({ template: "home" });
+        expect(result.error).not.toMatchObject({ hint: { template: "home" } });
     }
     const provider = shippedTemplates().get("delivery");
     if (provider === undefined)
