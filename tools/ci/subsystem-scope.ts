@@ -50,7 +50,6 @@ const cloudSpecific = [
   "src/generated/",
   "src/ports/",
   "src/surface/",
-  "src/assembly/board/",
   "src/assembly/oidc.ts",
   "src/adapters/oidc/",
   "tools/import-source.ts",
@@ -65,8 +64,6 @@ const teamSpecific = [
   "src/ports/identity-mint.ts",
   "src/ports/agent-identity.ts",
 ] as const;
-
-const boardPrefixes = ["test/assembly/board/"] as const;
 
 function matchesPrefix(path: string, prefix: string): boolean {
   return prefix.endsWith("/") ? path.startsWith(prefix) : path === prefix;
@@ -84,10 +81,7 @@ export function subsystemScope(paths: readonly string[] | null) {
   const relevant = paths.filter((path) => !isSubsystemIndependentDoc(path));
   if (!relevant.length) return { cloud: false, team: false };
   const recognized = relevant.every(
-    (path) =>
-      matchesAny(path, cloudPrefixes) ||
-      matchesAny(path, teamPrefixes) ||
-      matchesAny(path, boardPrefixes),
+    (path) => matchesAny(path, cloudPrefixes) || matchesAny(path, teamPrefixes),
   );
   if (!recognized) return { cloud: true, team: true };
   return {

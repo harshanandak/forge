@@ -48,7 +48,7 @@ export function localCommandOptions(
     call: localCall(assembly, capture, env),
     coreHelpNouns: ["issue", "check", "pr", "memory"],
     rootHelpDescription:
-      "Local-first work ledger and deep memory layer for coding agents (claims, check receipts, merge gates, and a self-hostable Vercel Board-compatible backend).",
+      "Local-first work ledger and deep memory layer for coding agents (claims, check receipts, and merge gates).",
     mcp: {
       async open(transportOptions) {
         const { assemblyMcp } = await import("./mcp.ts");

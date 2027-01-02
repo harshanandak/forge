@@ -60,19 +60,6 @@ Check one folder of agent instructions, skills and MCP servers, and compare it w
 - `forge/agent-config` / `setup.route` · CLI `forge setup route` · MCP human-only
 - `forge/agent-config` / `setup.trust` · CLI `forge setup trust` · MCP human-only
 
-### Board foreground command
-
-Run the foreground Board command when the Board block is enabled.
-
-- ID `forge.board`
-- Support limitation: Opt-in block. The command requires a human caller and is outside the supported release.
-- Main witness `164fd7b59ec6143a5d203435d56cfcedc0a3f4ef` · source `src/blocks/board/forge.block.json` · tests `test/assembly/command-graph.integration.test.ts`
-- Docs `src/blocks/board/README.md`
-- `forge/board` / `board.serve` · CLI `forge board serve` · MCP human-only
-- `forge/board` / `board.token-create` · CLI `forge board token create` · MCP human-only
-- `forge/board` / `board.token-list` · CLI `forge board token list` · MCP human-only
-- `forge/board` / `board.token-revoke` · CLI `forge board token revoke` · MCP human-only
-
 ### Catalog and MCP
 
 Discover block operations over the CLI, expose them to MCP clients over stdio, and generate agent skills.
@@ -120,12 +107,12 @@ Bind or unbind a local checkout using the cloud sign-in flow.
 - `forge/cloud` / `cloud.remote-connect` · CLI `forge remote connect` · MCP human-only
 - `forge/cloud` / `cloud.remote-disconnect` · CLI `forge remote disconnect` · MCP human-only
 - `forge/cloud` / `cloud.remote-dump` · CLI `forge remote dump` · MCP human-only
+- `forge/cloud` / `cloud.remote-edits` · CLI `forge remote edits` · MCP human-only
 - `forge/cloud` / `cloud.remote-hold` · CLI `forge remote hold` · MCP human-only
 - `forge/cloud` / `cloud.remote-migrate` · CLI `forge remote migrate` · MCP human-only
 - `forge/cloud` / `cloud.remote-provision` · CLI `forge remote provision` · MCP human-only
 - `forge/cloud` / `cloud.remote-restore` · CLI `forge remote restore` · MCP human-only
 - `forge/cloud` / `cloud.remote-revoke` · CLI `forge remote revoke` · MCP human-only
-- `forge/cloud` / `cloud.remote-edits` · CLI `forge remote edits` · MCP human-only
 - `forge/cloud` / `cloud.remote-status` · CLI `forge remote status` · MCP human-only
 
 ### Project configuration

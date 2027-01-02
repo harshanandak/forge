@@ -35,8 +35,6 @@ const config = [
   "",
 ].join("\n");
 
-const boardConfig = `${config}  board:\n    source:\n      builtin: forge/board\n`;
-
 function project(document = config) {
   const root = mkdtempSync(join(tmpdir(), "forge-command-graph-"));
   mkdirSync(join(root, ".forge"));
@@ -183,11 +181,11 @@ test("issue show loads none of the modules it never calls", () => {
 const coreNouns = ["issue", "check", "pr", "memory"];
 
 test("root text help lists the four core nouns before Experimental", () => {
-  const { root, cli } = project(boardConfig);
+  const { root, cli } = project(config);
   try {
     const help = cli(["--help"]);
     const identity =
-      "Local-first work ledger and deep memory layer for coding agents (claims, check receipts, merge gates, and a self-hostable Vercel Board-compatible backend).\n\n";
+      "Local-first work ledger and deep memory layer for coding agents (claims, check receipts, and merge gates).\n\n";
     expect(help).toStartWith(identity);
     const [commands = "", experimental] = help
       .split("\nFlags:")[0]!
@@ -196,7 +194,7 @@ test("root text help lists the four core nouns before Experimental", () => {
       [...section.matchAll(/^ {2}(\w[\w-]*) +\S/gm)].map((match) => match[1]);
     expect(nouns(commands)).toEqual(coreNouns);
     const experimentalNouns = nouns(experimental ?? "");
-    for (const noun of ["board", "catalog", "lane"])
+    for (const noun of ["catalog", "lane"])
       expect(experimentalNouns).toContain(noun);
     const originalLayout = help
       .slice(identity.length)
@@ -279,7 +277,7 @@ function differences(files: Map<string, string>, path: string) {
 }
 
 test("help fingerprints", async () => {
-  const { root, cli, env } = project(boardConfig);
+  const { root, cli, env } = project(config);
   const contracts: Record<string, string> = {};
   try {
     const digest = /"sha256:[0-9a-f]{64}"/g;
@@ -509,7 +507,7 @@ test("lane evidence help explains and illustrates both transitions", () => {
 }, 30_000);
 
 test("the default command list fits in 12 KB and names every command", () => {
-  const { root, cli } = project(boardConfig);
+  const { root, cli } = project(config);
   try {
     const compact = cli(["catalog", "list"]);
     expect(Buffer.byteLength(compact)).toBeLessThan(12 * 1024);
@@ -794,7 +792,7 @@ test("MCP output schemas validate real success and failure envelopes", () => {
 }, 30_000);
 
 test("the MCP tool listing keeps its default contract and respects explicit exposure", async () => {
-  const { root, env } = project(boardConfig);
+  const { root, env } = project(config);
   try {
     const defaultListing = await mcpTools(root, env);
     const listed = (json: string) =>
@@ -813,7 +811,7 @@ test("the MCP tool listing keeps its default contract and respects explicit expo
     ];
     writeFileSync(
       join(root, ".forge/config.yaml"),
-      `${boardConfig}mcp:\n  expose: ${JSON.stringify([...expose, "board.serve"])}\n`,
+      `${config}mcp:\n  expose: ${JSON.stringify(expose)}\n`,
     );
     const explicit = listed(await mcpTools(root, env));
     expect({
@@ -913,56 +911,6 @@ test.each([{}, { id: "work-7" }])(
   },
   30_000,
 );
-
-test("Board is opt-in and its enabled operation is foreground-only", () => {
-  const { root, cli, run } = project();
-  try {
-    const missing = run(["board", "serve"]);
-    expect(missing.status).not.toBe(0);
-    expect(JSON.parse(missing.stdout)).toMatchObject({
-      error: {
-        code: "UNAVAILABLE",
-        message:
-          "Enable the forge/board block in .forge/config.yaml to use board serve.",
-      },
-    });
-    const serveInHelp = /^ {2}board[ \t]+(?:[^,\n]+, )*serve(?:, [^,\n]+)*$/m;
-    expect(cli(["--help"])).not.toMatch(serveInHelp);
-
-    writeFileSync(join(root, ".forge/config.yaml"), boardConfig);
-    expect(cli(["--help"])).toMatch(serveInHelp);
-    expect(cli(["board", "--help"])).toMatch(/^ {2}board serve$/gm);
-    const usage = cli(["board", "serve", "--help"]);
-    expect(usage).toContain("--token-env");
-    expect(usage).toContain("terminate TLS at the proxy");
-    const help = JSON.parse(cli(["board", "serve", "--help", "--json"])) as {
-      result: { operations: unknown[] };
-    };
-    expect(help.result.operations).toMatchObject([
-      {
-        op: "board.serve",
-        declaration: { foregroundOnly: true, timeoutMs: 15_000 },
-        inputSchema: { properties: { tokenEnv: { type: "string" } } },
-      },
-    ]);
-    const nested = run([
-      "catalog",
-      "call",
-      "--input",
-      '{"op":"board.serve","input":{}}',
-    ]);
-    expect(nested.status).not.toBe(0);
-    expect(JSON.parse(nested.stdout)).toMatchObject({
-      error: {
-        code: "UNAVAILABLE",
-        message:
-          "This operation requires a direct foreground Forge CLI invocation.",
-      },
-    });
-  } finally {
-    removeQuietly(root);
-  }
-}, 30_000);
 
 test("forge why finds the issue that links a PR when the commit names none", () => {
   const { root, env, cli } = project();

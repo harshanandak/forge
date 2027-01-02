@@ -31,7 +31,7 @@ import {
 import { openStreamOutbox } from "../../src/assembly/stream-outbox.ts";
 import { bindingFor, entry } from "./cloud-fixture.ts";
 import { runCli } from "../../src/surface/cli.ts";
-import { boardText } from "../../src/assembly/board-text.ts";
+import { boardText } from "../../src/assembly/text-lines.ts";
 import type { McpCandidate } from "../../src/contract/mcp.ts";
 import block from "../../src/blocks/mesh/forge.block.json" with { type: "json" };
 import inputSchema from "../../src/blocks/mesh/schemas/overview-input.json" with { type: "json" };

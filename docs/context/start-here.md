@@ -128,7 +128,7 @@ this commit but not in the last npm release.
 ## Blocks
 
 Forge is assembled from blocks. The built-in blocks under `src/blocks/` are accounts, agent, agent-config,
-board, check, cloud, memory, mesh, policy, project, report, serve and work. A block declares its operations,
+check, cloud, memory, mesh, policy, project, report, serve and work. A block declares its operations,
 input/output schemas and docs; those declarations produce the CLI command, generated skill and MCP tool
 together. Use `forge catalog list` and `forge catalog describe <noun.verb>` to see what is available.
 

@@ -14,10 +14,10 @@ function assemble(version: string, former?: string) {
         : { ...declaration, formerly: [former] },
     ]),
   );
-  if (former === "board.token")
-    operations["board.token-list"] = {
+  if (former === "sample.token")
+    operations["sample.token-list"] = {
       ...operations["issue.claim"]!,
-      cli: "board.token.list",
+      cli: "sample.token.list",
     };
   const block = new CapturedBlock(
     new Map(
@@ -64,10 +64,10 @@ test("catalog refuses current and multiply claimed former names", () => {
   }
 }, 5000);
 
-for (const former of ["project.init", "owner.policy", "board.token"]) {
+for (const former of ["project.init", "owner.policy", "sample.token"]) {
   test(`catalog refuses former name ${former} overlapping a command path`, () => {
     expect(() => assemble("1.0.0", former)).toThrow(
-      former === "board.token" ? "board.token.list" : former,
+      former === "sample.token" ? "sample.token.list" : former,
     );
   }, 5000);
 }

@@ -164,16 +164,6 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node, bash and PowerShell to check routing grant argv.",
   "test/assembly/attended-block.integration.test.ts":
     "Launches selected Node to type a terminal-only block command.",
-  "test/assembly/board/board-claims.integration.test.ts":
-    "Launches separate Node agents to race SQLite claims and verify lease fencing after process death.",
-  "test/assembly/board/board-http.integration.test.ts":
-    "Launches selected Node to verify Board HTTP ingress and pipelined cancellation.",
-  "test/assembly/board/board-serve.integration.test.ts":
-    "Launches selected Node to verify the built Board command and SDK.",
-  "test/assembly/board/store-timing.integration.test.ts":
-    "Launches selected Node with the Board timing preload to trace synthetic device transactions.",
-  "test/assembly/board/token.integration.test.ts":
-    "Launches selected Node for the built Board token CLI.",
   "test/assembly/check-outcomes.integration.test.ts":
     "Launches selected Node for check outcomes coverage.",
   "test/assembly/cloud-authority.integration.test.ts":

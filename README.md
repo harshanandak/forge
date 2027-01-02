@@ -165,9 +165,6 @@ which ship on `main` ahead of the next npm release.
 - **Check a pull request before merging.** `forge check gate --pr <number>`
   checks GitHub requirements and verifies a passing receipt for the current
   head. See the [check block documentation][checks] for the gate's full rules.
-- **Board (optional).** Forge also includes a self-hostable Vercel
-  Board-compatible backend: @vercel/board 0.64.0 core 30/30, paging 2/2,
-  33/94 rows overall; see [docs/reference/board.md](https://github.com/harshanandak/forge/blob/main/docs/reference/board.md).
 
 Use `forge <noun> <verb> --help` for command examples and arguments. Add `--json`
 to help for the machine-readable contract. For the full command list, do not
@@ -308,15 +305,14 @@ first saves a copy of it and names that copy in the result's `warnings`:
 | Trust   | `trust.sqlite` in the device folder   | `trust.sqlite.before-<migration>-<id>` beside it            |
 | Project | `.forge/state.sqlite`                 | `.forge/state-backups/state.sqlite.before-<migration>-<id>` |
 
-A running `forge board serve` writes the notice to its stderr instead. If the
-backup fails, the write is refused and the store stays as it was.
+If the backup fails, the write is refused and the store stays as it was.
 `.forge/state-backups/` holds a `.gitignore` that keeps its contents out of Git.
 Forge never deletes these backups. Remove them yourself once you no longer need
 to go back.
 
 To go back to a backup:
 
-1. Stop every Forge process, including `forge board serve` and the daemon.
+1. Stop every Forge process, including the daemon.
 2. Move the store file and any `-journal`, `-wal` or `-shm` file with the same
    name beside it to another folder, together. A journal left behind could be
    applied to the restored store.

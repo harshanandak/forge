@@ -122,11 +122,11 @@ test("an unregistered word is not returned by MCP catalog.call or catalog.descri
       }
     expect(reported).toHaveLength(2);
     expect(JSON.stringify(reported)).not.toContain(WORD);
-    const board = await handlers.callTool("catalog_call", {
-      op: "board.serve-missing",
+    const serve = await handlers.callTool("catalog_call", {
+      op: "serve.init-missing",
     });
-    expect(refusal(board).hint).toBe(
-      "Enable the forge/board block in .forge/config.yaml to use board.",
+    expect(refusal(serve).hint).toBe(
+      "Enable the forge/serve block in .forge/config.yaml to use serve.",
     );
   });
 });
@@ -154,13 +154,13 @@ test("a command whose built-in block is off names the block and keeps its code a
   f.configure({});
   await f.withAssembly(async ({ cli }) => {
     for (const [args, block] of [
-      [["board"], "board"],
-      [["board", "token", "create"], "board"],
+      [["serve"], "serve"],
+      [["serve", "device", "mint"], "serve"],
       [["auth", "login"], "cloud"],
-      [["catalog", "describe", "board.token-create"], "board"],
+      [["catalog", "describe", "serve.device-mint"], "serve"],
     ] as const) {
       const reply = await cli([...args]);
-      const noun = block === "cloud" ? "auth" : "board";
+      const noun = block === "cloud" ? "auth" : "serve";
       expect(reply.exitCode).toBe(3);
       expect(refusal(reply.envelope)).toEqual({
         code: "UNKNOWN_COMMAND",

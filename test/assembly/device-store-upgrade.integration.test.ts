@@ -2,7 +2,6 @@ import { Database } from "bun:sqlite";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
 import {
   copyFileSync,
   existsSync,
@@ -17,7 +16,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 
@@ -26,9 +24,6 @@ setDefaultTimeout(60_000);
 const bin = resolve("dist/bin/forge.js");
 const refuseBackup = pathToFileURL(
   resolve("test/fixtures/refuse-store-backup.mjs"),
-).href;
-const requestBeforeStartup = pathToFileURL(
-  resolve("test/fixtures/board-request-before-startup.mjs"),
 ).href;
 const previous = "012_state_retired";
 const newest = "013_store_generation";
@@ -84,13 +79,12 @@ function fixture() {
   mkdirSync(join(root, ".forge"), { recursive: true });
   writeFileSync(
     join(root, ".forge/config.yaml"),
-    "blocks:\n  board: {}\n  memory: {}\n  work: {}\n",
+    "blocks:\n  memory: {}\n  work: {}\n",
   );
   writeFileSync(
     join(root, ".forge/project.json"),
     JSON.stringify({ schema: 1, id: randomUUID() }),
   );
-  const token = randomUUID();
   const start = (args: string[], preload?: string) =>
     spawn("node", [...(preload ? ["--import", preload] : []), bin, ...args], {
       cwd: root,
@@ -99,60 +93,11 @@ function fixture() {
         FORGE_DEVICE_ROOT: device,
         FORGE_DAEMON: "0",
         FORGE_SESSION: "device-upgrade-test",
-        FORGE_BOARD_TOKEN: token,
       },
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 30_000,
       windowsHide: true,
     });
-  async function serve(
-    run: (
-      post: (path: string) => Promise<string>,
-      server: ReturnType<typeof start>,
-    ) => Promise<void>,
-    args: string[] = [],
-    preload?: string,
-  ) {
-    const server = start(["board", "serve", ...args], preload);
-    const closed = once(server, "close");
-    let stderr = "";
-    server.stderr.on("data", (chunk) => (stderr += String(chunk)));
-    const lines = createInterface(server.stdout);
-    try {
-      const line = await Promise.race([
-        once(lines, "line").then(([first]) => String(first)),
-        closed.then(() => {
-          throw new Error(`Board did not start: ${stderr}`);
-        }),
-      ]);
-      const result = JSON.parse(line) as ResultEnvelope & {
-        result?: { origin: string };
-      };
-      if (!result.result) throw new Error(`Board did not start: ${line}`);
-      const { origin } = result.result;
-      await run(async (path) => {
-        const response = await fetch(`${origin}/channels`, {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${token}`,
-            "content-type": "application/json",
-            ...(preload ? { host: "board.example.test" } : {}),
-          },
-          body: JSON.stringify({ path }),
-        });
-        const body = await response.text();
-        expect(response.status, body).toBe(201);
-        return JSON.stringify([...response.headers]) + body;
-      }, server);
-      server.kill();
-      await closed;
-      return { result, stderr };
-    } finally {
-      lines.close();
-      server.kill();
-      await closed;
-    }
-  }
   async function call(args: string[], preload?: string) {
     const child = start(args, preload);
     let stdout = "";
@@ -175,11 +120,9 @@ function fixture() {
     root,
     work,
     device,
-    token,
     folder: basename(work),
     records,
     call,
-    serve,
     async old() {
       expect((await call(add("Before the upgrade"))).exit).toBe(0);
       downgrade(records);
@@ -245,18 +188,9 @@ for (const [name, args, error] of [
     ["memory", "forget", "--input", JSON.stringify({ id: "device/note-999" })],
     "HUMAN_REQUIRED",
   ],
-  [
-    "Board token create",
-    [
-      ..."board token create --name worker --kind agent --out".split(" "),
-      "taken.txt",
-    ],
-    process.platform === "darwin" ? "UNAVAILABLE" : "ACCOUNT_INTEGRITY",
-  ],
 ] as const)
   test(`${name} that upgrades the store and then fails still names the backup once`, async () => {
     using f = fixture();
-    writeFileSync(join(f.root, "taken.txt"), "keep");
     await f.old();
     const failed = await f.call([...args]);
     expect(failed.result).toMatchObject({ ok: false, error: { code: error } });
@@ -327,83 +261,6 @@ test("two processes upgrading at once make one upgrade and one backup", async ()
   expect(ledger(f.path(backup!)).at(-1)).toBe(previous);
   expect(counts(f.path(backup!))).toEqual(before);
   expect(ledger(f.records).at(-1)).toBe(newest);
-});
-
-test("an upgrade during a Board request is told once, on the server's stderr only", async () => {
-  using f = fixture();
-  await f.old();
-  const replies: string[] = [];
-  const { result, stderr } = await f.serve(async (post) => {
-    expect(ledger(f.records).at(-1)).toBe(previous);
-    replies.push(await post("first"));
-    expect(ledger(f.records).at(-1)).toBe(newest);
-    replies.push(await post("second"));
-  });
-  const [backup, ...others] = f.extras();
-  expect(others).toEqual([]);
-  expect(upgrades(result)).toEqual([]);
-  expect(stderr.split(backup!)).toHaveLength(2);
-  expect(stderr.split("Forge upgraded the device store")).toHaveLength(2);
-  expect(stderr).not.toContain(f.folder);
-  expect(stderr).not.toContain(f.token);
-  for (const reply of replies) {
-    expect(reply).not.toContain(".before-");
-    expect(reply).not.toContain("upgraded");
-  }
-});
-
-test("a project store upgrade during a Board request is told once, on the server's stderr", async () => {
-  using f = fixture();
-  const store = join(f.root, ".forge/state.sqlite");
-  await f.serve(async (post) => void (await post("first")));
-  downgrade(store);
-  const { result, stderr } = await f.serve(async (post) => {
-    expect(ledger(store).at(-1)).toBe(previous);
-    await post("second");
-    expect(ledger(store).at(-1)).toBe(newest);
-  });
-  const [backup, ...others] = readdirSync(
-    join(f.root, ".forge/state-backups"),
-  ).filter((name) => name !== ".gitignore");
-  expect(others).toEqual([]);
-  expect(upgrades(result)).toEqual([]);
-  expect(stderr.split(`.forge/state-backups/${backup}`)).toHaveLength(2);
-  expect(stderr).not.toContain(f.folder);
-});
-
-test("an upgrade before Board answers its startup is told once, in that answer", async () => {
-  using f = fixture();
-  await f.old();
-  const { result, stderr } = await f.serve(
-    async (post) => {
-      expect(ledger(f.records).at(-1)).toBe(newest);
-      await post("second");
-    },
-    [
-      "--public-url",
-      "http://board.example.test",
-      "--allow-host",
-      '["board.example.test"]',
-    ],
-    requestBeforeStartup,
-  );
-  const [backup, ...others] = f.extras();
-  expect(others).toEqual([]);
-  const [warning, ...repeated] = upgrades(result);
-  expect(repeated).toEqual([]);
-  expect(warning?.message).toContain(backup);
-  expect(stderr).not.toContain(backup);
-});
-
-test("a Board server whose stderr is closed keeps serving after an upgrade", async () => {
-  using f = fixture();
-  await f.old();
-  await f.serve(async (post, server) => {
-    server.stderr.destroy();
-    await post("first");
-    expect(ledger(f.records).at(-1)).toBe(newest);
-    await post("second");
-  });
 });
 
 test("the README rollback steps restore the backup despite a leftover journal", async () => {

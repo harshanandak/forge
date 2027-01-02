@@ -117,10 +117,6 @@ check.run
 check.show
 pr.merge
 pr.state
-board.serve
-board.token.create
-board.token.list
-board.token.revoke
 report.create
 report.preview
 report.promote

@@ -1,4 +1,4 @@
-import { boardText } from "./board-text.ts";
+import { boardText } from "./text-lines.ts";
 import {
   deviceRootOverride,
   privateLocation,
@@ -224,7 +224,7 @@ import {
 } from "./declarations.ts";
 import type * as CloudAuthority from "./cloud-authority.ts";
 import type * as CloudBinding from "./cloud-binding.ts";
-import { LocalState, StateUnavailable, storeSecurity } from "./state.ts";
+import { LocalState, storeSecurity } from "./state.ts";
 import {
   ApprovalRequired,
   ATTENDED_CODE_LIFETIME_MS,
@@ -2986,17 +2986,6 @@ async function assemble(
       const call = diagnostic?.call ?? callScope();
       const current =
         diagnostic?.current ?? (mcp ? mcpSnapshot(call) : snapshot(call));
-      if (
-        !mcp &&
-        op === "board.serve" &&
-        !current.candidates.some((entry) => cliOperation(entry) === op)
-      )
-        return {
-          code: "UNAVAILABLE",
-          message:
-            "Enable the forge/board block in .forge/config.yaml to use board serve.",
-          retry: "never",
-        };
       if (op === REPORT_OP && current.defaultReportError)
         return current.defaultReportError;
       if (
@@ -4540,75 +4529,6 @@ async function assemble(
                 },
                 signal,
               );
-          }
-          if (
-            target.builtin &&
-            target.blockId === "forge/board" &&
-            target.declaredOp === "board.serve"
-          ) {
-            const { serveBoard } = await import("./board/serve.ts");
-            const { boardStore } = await import("./board/store.ts");
-            const { operation } = current.catalog.resolve(request.op);
-            const { timeoutMs } = invocationDeadline(
-              {
-                declared: target.declaration.timeoutMs,
-                configured:
-                  current.document.blocks[operation.instance]
-                    ?.operationTimeouts?.[operation.declaredOp],
-                host: current.document.runtime?.timeoutMs,
-                embedding: undefined,
-              },
-              { now: Date.now },
-            );
-            const note: typeof noteUpgrade = (warning) => {
-              if (outermostCall.getStore()?.open) return noteUpgrade(warning);
-              process.stderr
-                .once("error", () => undefined)
-                .write(`Warning: ${warning.message}\n`);
-            };
-            const device = LocalState.deviceRecords(deviceRoot, false, note);
-            const projectState = createProjectState(device, note);
-            const readDevice = LocalState.deviceRecords(deviceRoot);
-            const readProject = createProjectState(readDevice);
-            const projectPath = join(stateRoot, ".forge", "state.sqlite");
-            const store = boardStore(
-              {
-                root,
-                stateRoot,
-                manifestRoot,
-                deviceState: device,
-                projectState,
-                checking: beforeProjectWrite,
-                beforeRegistration: beforeProjectWrite,
-                verifyOwner: (owner) => {
-                  if (owner !== undefined && !existsSync(projectPath))
-                    throw new StateUnavailable({
-                      kind: "unavailable",
-                      reason: `Project ${basename(stateRoot)}: ${missingStore(".forge/state.sqlite") ?? `Missing Forge store at .forge/state.sqlite. Fix: restore it from a backup, or run forge store reinit to start a new empty store.`}`,
-                      remedy:
-                        "Restore the project store before serving Board requests",
-                    });
-                },
-                requestId: request.requestId,
-              },
-              { projectState: readProject, deviceState: readDevice },
-              note,
-            );
-            const schema = target.inputSchema;
-            return serveBoard(
-              root,
-              request,
-              schema,
-              timeoutMs,
-              store,
-              async () => {
-                await Promise.allSettled([
-                  projectState.close(),
-                  readProject.close(),
-                ]);
-                await Promise.allSettled([device.close(), readDevice.close()]);
-              },
-            );
           }
           if (target.builtin)
             refuse(

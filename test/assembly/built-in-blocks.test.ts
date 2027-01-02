@@ -16,7 +16,6 @@ test("the list of built-in blocks stays as it is", () => {
     "forge/accounts",
     "forge/agent",
     "forge/agent-config",
-    "forge/board",
     "forge/check",
     "forge/cloud",
     "forge/memory",

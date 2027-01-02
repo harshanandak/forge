@@ -13,7 +13,6 @@ import { projectTemp } from "../../support/project-temp.ts";
 import { join } from "node:path";
 import { lockDirectory } from "../../../src/adapters/fs/clone-files.ts";
 import { writePrivateTextIfAbsent } from "../../../src/adapters/fs/durable-io.ts";
-import { boardStore } from "../../../src/assembly/board/store.ts";
 import { memoryUpgrade } from "../../../src/assembly/index.ts";
 import { openLevels } from "../../../src/assembly/levels.ts";
 import { LocalState } from "../../../src/assembly/state.ts";
@@ -41,7 +40,7 @@ for (const path of [
   "stamped",
   "other root",
   "other root with digest",
-  "board",
+  "deferred",
   "interrupted",
   "recovery",
 ]) {
@@ -150,17 +149,33 @@ for (const path of [
         } finally {
           await opened.close();
         }
-      } else if (path === "board" || path === "interrupted") {
-        const board = boardStore(options);
-        const write = board(
-          true,
-          actor,
-          new AbortController().signal,
-          (state) => {
-            state!.put("fixture", { saved: true }, { expectRevision: 0 });
-            if (path === "interrupted") throw new Error("before publish");
+      } else if (path === "deferred" || path === "interrupted") {
+        let publish: (() => void) | undefined;
+        const opened = openLevels({
+          ...options,
+          deferRegistration: (fn) => {
+            publish = fn;
           },
-        );
+          actor,
+          namespace: "fixture/deferred",
+          servesProject: true,
+          caller: "agent",
+          write: true,
+        });
+        const write = (async () => {
+          try {
+            const project = await opened.levels.project();
+            project?.state.put(
+              "fixture",
+              { saved: true },
+              { expectRevision: 0 },
+            );
+            if (path === "interrupted") throw new Error("before publish");
+            publish?.();
+          } finally {
+            await opened.close();
+          }
+        })();
         if (path === "interrupted")
           await expect(write).rejects.toThrow("before publish");
         else await write;

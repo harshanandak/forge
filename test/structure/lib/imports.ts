@@ -41,7 +41,6 @@ const BUILTIN_PROVIDERS: ReadonlyMap<string, string> = new Map([
   ...RESTRICTED_BUILTINS,
   ["fs", "fs"],
   ["crypto", "oidc"],
-  ["http", "board-http"],
   ["https", "http"],
 ]);
 

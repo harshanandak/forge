@@ -18,9 +18,6 @@ blocks:
   agent:
     source: { builtin: forge/agent }
     enabled: true
-  board:
-    source: { builtin: forge/board }
-    enabled: true
   check:
     source: { builtin: forge/check }
     enabled: true

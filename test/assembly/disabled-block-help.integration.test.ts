@@ -39,10 +39,10 @@ const project = (blocks: object) =>
 test("help names the built-in block that is not enabled, by declared noun or CLI alias", async () => {
   await helpIn(project({}), async (help) => {
     for (const [args, block] of [
-      [["board"], "forge/board"],
-      [["board", "token"], "forge/board"],
-      [["board", "serve"], "forge/board"],
-      [["board.serve"], "forge/board"],
+      [["serve"], "forge/serve"],
+      [["serve", "device"], "forge/serve"],
+      [["serve", "init"], "forge/serve"],
+      [["serve.init"], "forge/serve"],
       [["lane"], "forge/work"],
       [["why"], "forge/work"],
       [["auth", "login"], "forge/cloud"],
@@ -59,16 +59,16 @@ test("help names the built-in block that is not enabled, by declared noun or CLI
 
 test("help JSON carries the note as a warning and keeps its result", async () => {
   await helpIn(project({}), async (help) => {
-    const board = await help("board", "--json");
+    const serve = await help("serve", "--json");
     const unknown = await help("missing", "--json");
-    expect(validateResultEnvelope(board.envelope).ok).toBe(true);
-    expect(board.envelope).toEqual({
+    expect(validateResultEnvelope(serve.envelope).ok).toBe(true);
+    expect(serve.envelope).toEqual({
       ...unknown.envelope,
       warnings: [
         {
           code: "UNAVAILABLE",
           message:
-            "Enable the forge/board block in .forge/config.yaml to use board.",
+            "Enable the forge/serve block in .forge/config.yaml to use serve.",
         },
       ],
     });
@@ -85,19 +85,19 @@ test("an unknown word gets no block note", async () => {
 }, 30_000);
 
 test("a switched-off block is named while an enabled or renamed one is not", async () => {
-  const source = { builtin: "forge/board" };
-  await helpIn(project({ board: { source, enabled: false } }), async (help) => {
-    expect((await help("board")).stdout).toContain("Enable the forge/board");
+  const source = { builtin: "forge/serve" };
+  await helpIn(project({ serve: { source, enabled: false } }), async (help) => {
+    expect((await help("serve")).stdout).toContain("Enable the forge/serve");
   });
-  await helpIn(project({ board: { source } }), async (help) => {
-    expect((await help("board", "missing")).stdout).toContain(
+  await helpIn(project({ serve: { source } }), async (help) => {
+    expect((await help("serve", "missing")).stdout).toContain(
       `${NO_MATCH}\nFlags:`,
     );
   });
   await helpIn(
-    project({ mine: { source, rename: { board: "forum" } } }),
+    project({ mine: { source, rename: { serve: "forum" } } }),
     async (help) => {
-      expect((await help("board")).stdout).toContain(`${NO_MATCH}\nFlags:`);
+      expect((await help("serve")).stdout).toContain(`${NO_MATCH}\nFlags:`);
     },
   );
 }, 30_000);
@@ -105,12 +105,12 @@ test("a switched-off block is named while an enabled or renamed one is not", asy
 test("help still answers outside a project and with an unreadable config", async () => {
   for (const config of [undefined, "blocks: [unclosed"])
     await helpIn(config, async (help) => {
-      for (const args of [[], ["board"], ["missing"]]) {
+      for (const args of [[], ["serve"], ["missing"]]) {
         const reply = await help(...args);
         expect(reply.exitCode).toBe(0);
         expect(reply.stdout).toStartWith("Usage: forge");
       }
-      expect((await help("board")).stdout.includes("Enable the")).toBe(
+      expect((await help("serve")).stdout.includes("Enable the")).toBe(
         config === undefined,
       );
     });

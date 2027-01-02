@@ -3,7 +3,6 @@ import { isSharedCiInput } from "./windows-risk.ts";
 const blocks = new Map<string, readonly string[]>([
   ["accounts", ["test/blocks/accounts"]],
   ["agent", ["test/blocks/agent"]],
-  ["board", ["test/blocks/board"]],
   ["check", ["test/blocks/l9-check"]],
   ["cloud", ["test/blocks/cloud", "test/cloud"]],
   ["memory", ["test/blocks/memory"]],
@@ -21,7 +20,6 @@ const assembly = [
 ];
 
 const adapters = new Set([
-  "board-http",
   "config-yaml",
   "fs",
   "http",

@@ -1280,45 +1280,6 @@
       }
     },
     {
-      "id": "forge.board",
-      "title": "Board foreground command",
-      "summary": "Run the foreground Board command when the Board block is enabled.",
-      "status": "beta",
-      "docs": ["src/blocks/board/README.md"],
-      "operations": [
-        {
-          "blockId": "forge/board",
-          "declaredOp": "board.serve",
-          "cli": "forge board serve",
-          "mcp": { "exposure": "human-only" }
-        },
-        {
-          "blockId": "forge/board",
-          "declaredOp": "board.token-create",
-          "cli": "forge board token create",
-          "mcp": { "exposure": "human-only" }
-        },
-        {
-          "blockId": "forge/board",
-          "declaredOp": "board.token-list",
-          "cli": "forge board token list",
-          "mcp": { "exposure": "human-only" }
-        },
-        {
-          "blockId": "forge/board",
-          "declaredOp": "board.token-revoke",
-          "cli": "forge board token revoke",
-          "mcp": { "exposure": "human-only" }
-        }
-      ],
-      "evidence": {
-        "commit": "164fd7b59ec6143a5d203435d56cfcedc0a3f4ef",
-        "sourcePaths": ["src/blocks/board/forge.block.json"],
-        "testPaths": ["test/assembly/command-graph.integration.test.ts"],
-        "supportLimitation": "Opt-in block. The command requires a human caller and is outside the supported release."
-      }
-    },
-    {
       "id": "forge.policy",
       "title": "Policy commands",
       "summary": "Record cooldowns or verify local team policies and audit logs without changing access.",

@@ -381,13 +381,13 @@ test("serve does not list or run a terminal-only command", async () => {
   await useHarness(undefined, async (h) => {
     const device = await mint(h);
     const names = (await toolList(h, device.token)).map((tool) => tool.name);
-    expect(names).not.toContain("board_serve");
+    expect(names).not.toContain("serve_init");
     const direct = await replyOf(
-      await mcp(h, device.token, callTool("board_serve", {})),
+      await mcp(h, device.token, callTool("serve_init", {})),
     );
     expect(direct.error?.message).toBe("Unknown tool or invalid arguments");
     const nested = await replyOf(
-      await catalog(h, device.token, "board.serve", {}),
+      await catalog(h, device.token, "serve.init", {}),
     );
     expect(nested.result?.isError).toBe(true);
     expect(toolText(nested)).toContain("NOT_FOUND");
