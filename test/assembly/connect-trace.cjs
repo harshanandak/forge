@@ -5,12 +5,7 @@ const t0 = performance.now();
 const out = fs.openSync(process.env.FORGE_TRACE_FILE, "a");
 const write = fs.writeSync;
 const say = (text) => {
-  try {
-    write(
-      out,
-      `${process.pid} ${Math.round(performance.now() - t0)} ${text}\n`,
-    );
-  } catch {}
+  write(out, `${process.pid} ${Math.round(performance.now() - t0)} ${text}\n`);
 };
 say(`start uptime=${Math.round(process.uptime() * 1000)}`);
 const count = {};
@@ -56,13 +51,11 @@ http.ClientRequest.prototype.emit = function (event, ...args) {
     );
   return emit.call(this, event, ...args);
 };
-try {
-  const { DatabaseSync } = require("node:sqlite");
-  for (const name of ["exec", "prepare", "close"])
-    wrap(DatabaseSync.prototype, name, 20, (a) =>
-      String(a[0] ?? "").slice(0, 60),
-    );
-} catch {}
+const { DatabaseSync } = require("node:sqlite");
+for (const name of ["exec", "prepare", "close"])
+  wrap(DatabaseSync.prototype, name, 20, (a) =>
+    String(a[0] ?? "").slice(0, 60),
+  );
 require("node:module").syncBuiltinESMExports();
 setInterval(
   () => say(`tick ${process.getActiveResourcesInfo().join(",")}`),
