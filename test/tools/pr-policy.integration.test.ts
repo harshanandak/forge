@@ -77,13 +77,13 @@ test("PR policy reads both trees, counts thresholds and fails on missing history
         path,
       ]);
       const original = classifyChange(event, () => [path]);
-      expect(selected).toEqual(
-        clean
-          ? original
-          : { ...original, scope: "full", windows: true, packed: true },
-      );
-      if (path === "src/version.ts" || path.endsWith("install-native.ts"))
-        expect(selected.native).toBe(true);
+      expect(selected).toEqual({
+        ...original,
+        scope: "full",
+        windows: false,
+        native: false,
+        packed: false,
+      });
     }
     write("tools/a.ts", "a\n".repeat(299));
     write("src/core/b.ts", "b");

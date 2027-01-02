@@ -63,3 +63,42 @@ for (const [label, runs, jobs, expected] of [
     expect(result).toBe(expected);
   }, 1000);
 }
+
+test("dev text edits bind the previous gate to base commit, labels and policy", () => {
+  const key = "a".repeat(64);
+  const run = {
+    ...green,
+    pull_requests: [{ number: 42, base: { ref: "dev" } }],
+  };
+  for (const [prior, name, expected] of [
+    [key, "CI Gate (dev)", true],
+    ["", "CI Gate (dev)", false],
+    ["b".repeat(64), "CI Gate (dev)", false],
+    [key, "CI Gate", false],
+  ] as const) {
+    const jobs = [
+      { ...gate, name },
+      {
+        ...gate,
+        name: "Changes",
+        steps: [{ name: "Scope " + prior, conclusion: "success" }],
+      },
+    ];
+    expect(
+      reuseGate(
+        head,
+        7,
+        42,
+        3,
+        (path) =>
+          JSON.stringify(
+            path.includes("/jobs?")
+              ? { total_count: 2, jobs }
+              : { total_count: 1, workflow_runs: [run] },
+          ),
+        "dev",
+        key,
+      ),
+    ).toBe(expected);
+  }
+}, 30_000);

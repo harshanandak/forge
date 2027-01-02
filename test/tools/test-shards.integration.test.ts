@@ -345,7 +345,7 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
 
     const sizeOfEntry = (path: string) =>
       Buffer.byteLength(JSON.stringify(path)) + 1;
-    const prefix = `test/${"é".repeat(60)}/${"x".repeat(55)}`;
+    const prefix = `test/${"Ã©".repeat(60)}/${"x".repeat(55)}`;
     const paths: string[] = [];
     let remaining =
       CHANGE_MANIFEST_MAX_BYTES - Buffer.byteLength(JSON.stringify(small));
@@ -710,17 +710,17 @@ test("diverged histories retain a source patch shared by the base tip and PR hea
   }
 }, 30_000);
 
-test("CI finishes running main and dev verifications and cancels only superseded runs", () => {
+test("CI cancels superseded dev pushes and preserves main pushes", () => {
   const { concurrency } = parse(
     readFileSync(resolve(".github/workflows/ci.yml"), "utf8"),
   ) as {
     concurrency: { group: string; "cancel-in-progress": string };
   };
   expect(concurrency.group).toBe(
-    "${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && format('ci-dev-{0}', github.run_id) || github.event_name == 'push' && format('ci-{0}', github.ref_name) || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}",
+    "${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'ci-dev-push' || github.event_name == 'push' && format('ci-{0}', github.ref_name) || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}",
   );
   expect(concurrency["cancel-in-progress"]).toBe(
-    "${{ github.event_name != 'push' }}",
+    "${{ github.event_name != 'push' || github.ref == 'refs/heads/dev' }}",
   );
 }, 1000);
 
