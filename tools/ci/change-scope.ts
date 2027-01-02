@@ -617,7 +617,8 @@ export function classifyChange(
   if (env.EVENT !== "pull_request" || !env.DEV_POLICY) return result;
   return {
     ...result,
-    scope: "full",
+    diff_scope: result.scope,
+    scope: env.DEV_POLICY === "clean" && !heavy ? result.scope : "full",
     windows: heavy,
     native: heavy,
     packed: heavy,

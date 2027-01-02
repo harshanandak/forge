@@ -215,6 +215,7 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     title: "${{ steps.title.outcome }}",
     reuse: "${{ steps.previous.outputs.reuse }}",
     scope: "${{ steps.diff.outputs.scope }}",
+    diff_scope: "${{ steps.diff.outputs.diff_scope }}",
     windows: "${{ steps.diff.outputs.windows }}",
     comment_guard: "${{ steps.diff.outputs.comment_guard }}",
     cloud: "${{ steps.diff.outputs.cloud }}",
@@ -1747,6 +1748,67 @@ test("dev policy executes only the base revision and defaults to owner on errors
   }
 }, 15000);
 
+for (const [name, policy, paths, heavy, scope] of [
+  ["docs", "clean", ["docs/a.md"], false, "docs"],
+  ["mixed", "clean", ["docs/a.md", "src/version.ts"], false, "full"],
+  ["ci:windows", "clean", ["docs/a.md"], true, "full"],
+  ["flagged docs", "flagged", ["docs/a.md"], false, "full"],
+  ["owner docs", "owner", ["docs/a.md"], false, "full"],
+  ["unreadable", "clean", null, true, "full"],
+] as const) {
+  test(
+    "dev change scope and gate: " + name,
+    () => {
+      const result = classifyChange(
+        {
+          EVENT: "pull_request",
+          BASE_SHA: "a".repeat(40),
+          HEAD_SHA: "b".repeat(40),
+          COMMENT_GUARD_PATHS: "src/registration.ts",
+          DEV_POLICY: policy,
+          DEV_WINDOWS: String(name === "ci:windows"),
+        },
+        () => paths,
+      );
+      assert.equal(result.scope, scope);
+      assert.deepEqual(
+        [result.windows, result.native, result.packed],
+        [heavy, heavy, heavy],
+      );
+      assert.ok("diff_scope" in result);
+      const env = {
+        BASE_REF: "dev",
+        POLICY:
+          "fallback_policy" in result
+            ? (result.fallback_policy ?? policy)
+            : policy,
+        SCOPE: result.scope,
+        DIFF_SCOPE: result.diff_scope,
+        WINDOWS_CHANGED: String(result.windows),
+        NATIVE_CHANGED: String(result.native),
+        PACKED_CHANGED: String(result.packed),
+        GUARD_CHANGED: String(result.comment_guard),
+        CLOUD_CHANGED: String(result.cloud),
+        TEAM_CHANGED: String(result.team),
+      };
+      const passed = heavy
+        ? ready + " VERIFY_WINDOWS PACK VERIFY_PACKED_PR NATIVE"
+        : scope === "docs"
+          ? docs
+          : docs + " VERIFY_PR";
+      const guard = result.comment_guard ? " COMMENT_GUARD" : "";
+      const gateResult = evaluateGate(passed + guard, env);
+      assert.equal(gateResult.exit, 0, gateResult.log);
+      if (scope === "full") {
+        const invalid = evaluateGate(docs + guard, { ...env, SCOPE: "docs" });
+        assert.equal(invalid.exit, 1);
+        assert.match(invalid.log, /dev scope/);
+      }
+    },
+    30_000,
+  );
+}
+
 test("dev changes override Windows and pack selection without changing main", () => {
   const event = {
     EVENT: "pull_request",
@@ -1766,7 +1828,10 @@ test("dev changes override Windows and pack selection without changing main", ()
     ]) {
       const result = classify(policy, path);
       const heavy = path.startsWith(".github/") || path.startsWith("tools/");
-      assert.equal(result.scope, "full");
+      assert.equal(
+        result.scope,
+        policy === "clean" && path === "docs/guide.md" ? "docs" : "full",
+      );
       assert.deepEqual(
         [result.windows, result.packed, result.native],
         [heavy, heavy, heavy],
@@ -1798,7 +1863,11 @@ test("dev changes override Windows and pack selection without changing main", ()
   );
   assert.deepEqual(
     classifyChange({ ...event, DEV_POLICY: "clean" }, () => null),
-    { ...classifyChange(event, () => null), fallback_policy: "owner" },
+    {
+      ...classifyChange(event, () => null),
+      diff_scope: "full",
+      fallback_policy: "owner",
+    },
   );
   assert.equal(clean.comment_guard, true);
   assert.equal(classify("", "docs/guide.md").scope, "docs");

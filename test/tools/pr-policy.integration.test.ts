@@ -79,7 +79,8 @@ test("PR policy reads both trees, counts thresholds and fails on missing history
       const original = classifyChange(event, () => [path]);
       expect(selected).toEqual({
         ...original,
-        scope: "full",
+        diff_scope: original.scope,
+        scope: clean ? original.scope : "full",
         windows: false,
         native: false,
         packed: false,
