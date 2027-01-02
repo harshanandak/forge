@@ -20,7 +20,7 @@ Forge is a vendor-agnostic authority layer for coding agents and their owners. I
 
 Version `0.0.18`.
 
-v0.0.17 (npm latest) supports local project storage only. Cloud projects and the paused Hub are outside this support boundary; commands marked unreleased on main are not in v0.0.17.
+v0.0.18 (npm latest) supports local project storage only. Cloud projects and the paused Hub are outside this support boundary; commands marked unreleased on main are not in v0.0.18.
 
 ## Beta
 
@@ -120,12 +120,12 @@ Bind or unbind a local checkout using the cloud sign-in flow.
 - `forge/cloud` / `cloud.remote-connect` · CLI `forge remote connect` · MCP human-only
 - `forge/cloud` / `cloud.remote-disconnect` · CLI `forge remote disconnect` · MCP human-only
 - `forge/cloud` / `cloud.remote-dump` · CLI `forge remote dump` · MCP human-only
+- `forge/cloud` / `cloud.remote-edits` · CLI `forge remote edits` · MCP human-only
 - `forge/cloud` / `cloud.remote-hold` · CLI `forge remote hold` · MCP human-only
 - `forge/cloud` / `cloud.remote-migrate` · CLI `forge remote migrate` · MCP human-only
 - `forge/cloud` / `cloud.remote-provision` · CLI `forge remote provision` · MCP human-only
 - `forge/cloud` / `cloud.remote-restore` · CLI `forge remote restore` · MCP human-only
 - `forge/cloud` / `cloud.remote-revoke` · CLI `forge remote revoke` · MCP human-only
-- `forge/cloud` / `cloud.remote-edits` · CLI `forge remote edits` · MCP human-only
 - `forge/cloud` / `cloud.remote-status` · CLI `forge remote status` · MCP human-only
 
 ### Project configuration

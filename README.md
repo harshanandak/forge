@@ -18,10 +18,10 @@ move to.
 
 > **Which version is this page about?** The package was renamed from
 > `forge-workflow` to `@southbrick/forge`; the installed command still stays
-> `forge`. **v0.0.17 (npm latest)** was the last release published under the
-> old name. Anything marked **unreleased on main** below exists only in this
-> repository's `main` branch (current through 18 Dec 2026) and is not in
-> v0.0.17, until the first release under the new name promotes it.
+> `forge`. **v0.0.18 (npm latest)** is the first release published under the
+> new name (`v0.0.17` was the last release under `forge-workflow`). Anything
+> marked **unreleased on main** below exists only in this repository's `main`
+> branch (current through 18 Dec 2026) and is not in v0.0.18.
 
 ## Install
 
@@ -145,8 +145,8 @@ pack: title, status, kind, labels, dependencies, typed links, the live claim
 and linked Context Docs. It is read-only and makes no network calls.
 
 **Unreleased on main:** `forge issue orient` is in this repository's `main`
-branch only. It is not in v0.0.17 (npm latest), so that last command needs a
-Forge built from `main`; `issue ready` and `issue show` work in v0.0.17. The
+branch only. It is not in v0.0.18 (npm latest), so that last command needs a
+Forge built from `main`; `issue ready` and `issue show` work in v0.0.18. The
 same applies to the other Dec 2026 additions below — the on-by-default local
 daemon, `memory list` and `decision show`, and the hosted parity features —
 which ship on `main` ahead of the next npm release.
@@ -252,7 +252,7 @@ there would be ignored too.
 
 - **Undo a claim:** from the claiming session, `forge issue release <id>`
   releases that session's lease without closing the issue.
-- **Undo generated skills:** v0.0.17 has no command that removes every
+- **Undo generated skills:** v0.0.18 has no command that removes every
   generated skill. To remove only the skills a removed template produced,
   remove the template (see the next bullet) and re-run
   `forge skills sync`: sync deletes the marked files it no longer produces
@@ -350,7 +350,7 @@ anywhere. GitHub account setup, pull request checks and merges, and issue closes
 that verify a linked PR use `gh`. Some lane operations fetch from the configured
 Git remote. The project check commands you run can make their own requests.
 
-Outside the v0.0.17 (npm latest) support boundary, [experimental cloud sign-in][cloud] and
+Outside the v0.0.18 (npm latest) support boundary, [experimental cloud sign-in][cloud] and
 cloud-bound issue and lane operations can send requests to the configured Forge
 cloud origin.
 

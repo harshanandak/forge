@@ -72,12 +72,12 @@ test("the README, package and product record carry the same onboarding facts", (
   expect(pkg.description).toBe(tagline);
   expect(pkg.keywords).toContain("local-first");
   expect(pkg.keywords).toContain("verify changes");
-  expect(flattened).toContain("v0.0.17 (npm latest)");
+  expect(flattened).toContain("v0.0.18 (npm latest)");
   expect(flattened).toContain("unreleased on main");
   expect(readme).toContain("examples/first-run");
   expect(flattened).toContain("about 94 generated files");
   expect(readme).toContain("result.id");
   expect(product.release.version).toBe(pkg.version);
-  expect(product.release.support).toContain("v0.0.17 (npm latest)");
+  expect(product.release.support).toContain("v0.0.18 (npm latest)");
   expect(product.release.support).not.toContain("release candidate");
 }, 30_000);
