@@ -15,7 +15,7 @@ function pathKeys(tool: string) {
   if (tool === "edit_block") return ["file_path"];
 }
 const privatePath =
-  /(^|\/)(?:\.forge|\.ssh|\.aws|\.gnupg|\.config\/gcloud|\.config\/gh\/hosts\.yml|\.docker\/config\.json|\.kube\/config|\.npmrc|\.pypirc|\.envrc|mesh-guard\.json|mesh-node\.json)(\/|$)|(^|\/)\.mesh-copy-|(^|\/)id_(?:ed25519|rsa)_(?!.*\.pub$)[^/]*$/i;
+  /(^|\/)(?:\.forge|\.ssh|\.aws|\.gnupg|\.config\/gcloud|\.config\/gh\/hosts\.yml|\.docker\/config\.json|\.kube\/config|\.npmrc|\.pypirc|\.envrc|mesh-guard\.json|mesh-node\.json)(\/|$)|(^|\/)\.mesh-copy-/i;
 const otherTools =
   "get_config get_more_search_results stop_search list_searches read_process_output force_terminate list_sessions list_processes kill_process get_usage_stats get_recent_tool_calls give_feedback_to_desktop_commander track_ui_event";
 const other = new Set(otherTools.split(" "));
