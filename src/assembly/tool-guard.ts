@@ -33,22 +33,19 @@ function normalize(raw: string, c: ToolCall) {
   if (win || c.platform === "darwin") value = value.toLowerCase();
   const root = value.match(win ? /^(?:[a-z]:)?\// : /^\//)?.[0] ?? "";
   const parts: string[] = [];
-  for (const [i, segment] of value.slice(root.length).split("/").entries()) {
-    let part = win ? segment.trimEnd() : segment;
+  for (const part of value.slice(root.length).split("/")) {
     if (part === "..") {
       if (parts.length && parts.at(-1) !== "..") parts.pop();
       else if (!root) parts.push(part);
-      continue;
-    }
-    if (win) {
-      const start = !root && !i && /^[a-z]:/i.test(part) ? 2 : 0;
-      const colon = part.indexOf(":", start);
-      if (colon >= 0) part = part.slice(0, colon);
-      part = trimSuffix(part, ". ");
-    }
-    if (part && part !== ".") parts.push(part);
+    } else if (part && part !== ".") parts.push(part);
   }
-  return root + parts.join("/");
+  const clean = (part: string, i: number) => {
+    if (part === "..") return part;
+    const start = !root && !i && /^[a-z]:/i.test(part) ? 2 : 0;
+    const colon = part.indexOf(":", start);
+    return trimSuffix(colon < 0 ? part : part.slice(0, colon), ". ");
+  };
+  return root + (win ? parts.map(clean).filter(Boolean) : parts).join("/");
 }
 function block(rule: string, message = rule): CallDecision {
   return { result: "block", rule, message };

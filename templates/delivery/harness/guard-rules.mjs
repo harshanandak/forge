@@ -235,22 +235,19 @@ function normalizePath(word, platform) {
   const value = word.replaceAll("\\", "/");
   const root = value.match(win ? /^(?:[a-z]:)?\//i : /^\//)?.[0] ?? "";
   const parts = [];
-  for (const [i, segment] of value.slice(root.length).split("/").entries()) {
-    let part = win ? segment.trimEnd() : segment;
+  for (const part of value.slice(root.length).split("/")) {
     if (part === "..") {
       if (parts.length && parts.at(-1) !== "..") parts.pop();
       else if (!root) parts.push(part);
-      continue;
-    }
-    if (win) {
-      const start = !root && !i && /^[a-z]:/i.test(part) ? 2 : 0;
-      const colon = part.indexOf(":", start);
-      if (colon >= 0) part = part.slice(0, colon);
-      part = trimSuffix(part, ". ");
-    }
-    if (part && part !== ".") parts.push(part);
+    } else if (part && part !== ".") parts.push(part);
   }
-  return root + parts.join("/");
+  const clean = (part, i) => {
+    if (part === "..") return part;
+    const start = !root && !i && /^[a-z]:/i.test(part) ? 2 : 0;
+    const colon = part.indexOf(":", start);
+    return trimSuffix(colon < 0 ? part : part.slice(0, colon), ". ");
+  };
+  return root + (win ? parts.map(clean).filter(Boolean) : parts).join("/");
 }
 function secretPath(word, platform) {
   const path = normalizePath(word, platform),

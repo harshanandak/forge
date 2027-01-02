@@ -172,6 +172,54 @@ test("blocks added credential paths on POSIX and Windows while keeping .pub outs
     expect(checkCall({ ...win, arguments: { path } }).result).toBe("run");
 });
 
+test("resolves parent steps on raw segments before Windows segment cleanup", () => {
+  const win = {
+    server: "desktop-commander",
+    homeDir: "C:\\Users\\owner",
+    forgeDir: "C:\\Users\\owner\\.forge",
+    platform: "win32",
+    tool: "read_file",
+  };
+  const odd = [":s", "::$DATA", "...", ". ", " ", ".. "];
+  for (const seg of odd) {
+    for (const [path, rule] of [
+      [`C:\\Users\\owner\\.kube\\${seg}\\..\\config`, "secret-file"],
+      [`C:\\Users\\owner\\.ssh\\${seg}\\..\\known_hosts`, "secret-file"],
+      [`C:\\Users\\owner\\.forge\\${seg}\\..\\config`, "forge-directory"],
+    ] as const)
+      expect(checkCall({ ...win, arguments: { path } })).toMatchObject({
+        result: "block",
+        rule,
+      });
+    expect(
+      checkCall(
+        call("read_file", {
+          path: `C:\\Users\\owner\\.kube\\${seg}\\..\\config`,
+        }),
+      ),
+    ).toMatchObject({ result: "block", rule: "secret-file" });
+    expect(
+      checkCall(
+        call("read_file", {
+          path: `C:\\Users\\owner\\.kube\\${seg}\\config`,
+        }),
+      ).result,
+    ).toBe("run");
+  }
+  expect(
+    checkCall({
+      ...win,
+      arguments: { path: "C:/Users/owner/.kube/:s/../config" },
+    }),
+  ).toMatchObject({ result: "block", rule: "secret-file" });
+  for (const path of [
+    "C:\\Users\\owner\\.kube\\cache\\..\\..\\project\\config",
+    "C:\\Users\\owner\\.ssh\\..\\project\\readme.md",
+    "C:\\Users\\owner\\.forge\\..\\project\\readme.md",
+  ])
+    expect(checkCall({ ...win, arguments: { path } }).result).toBe("run");
+});
+
 test("checks 1 MB hostile paths with repeated key and segment prefixes within 2 seconds", () => {
   const target = 1_000_000;
   const repeat = (unit: string, suffix = "") =>

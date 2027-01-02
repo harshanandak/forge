@@ -134,6 +134,31 @@ test("normalizes path segments before checking credential files", () => {
   ).toBeUndefined();
 }, 5000);
 
+test("resolves parent steps on raw segments before Windows segment cleanup", () => {
+  const win = { platform: "win32", homeDir: "C:\\Users\\owner" };
+  const linux = { platform: "linux", homeDir: "/home/owner" };
+  for (const seg of [":s", "::$DATA", "...", ". ", " ", ".. "]) {
+    const through = `C:\\Users\\owner\\.kube\\${seg}\\..\\config`;
+    expect(pathRule(through, win)).toBe("secret-file");
+    expect(commandRule(`Get-Content '${through}'`, win)).toBe("secret-file");
+    expect(pathRule(through, linux)).toBe("secret-file");
+    expect(commandRule(`cat '${through}'`, linux)).toBe("secret-file");
+    const literal = `C:\\Users\\owner\\.kube\\${seg}\\config`;
+    expect(pathRule(literal, linux)).toBeUndefined();
+    expect(commandRule(`cat '${literal}'`, linux)).toBeUndefined();
+  }
+  const slash = "C:/Users/owner/.kube/:s/../config";
+  expect(pathRule(slash, win)).toBe("secret-file");
+  expect(commandRule(`Get-Content '${slash}'`, win)).toBe("secret-file");
+  for (const file of [
+    "C:\\Users\\owner\\.kube\\cache\\..\\..\\project\\config",
+    "C:\\Users\\owner\\.ssh\\..\\project\\readme.md",
+  ]) {
+    expect(pathRule(file, win)).toBeUndefined();
+    expect(commandRule(`Get-Content '${file}'`, win)).toBeUndefined();
+  }
+}, 5000);
+
 test("checks 1 MB hostile paths in pathRule within 2 seconds", () => {
   const target = 1_000_000;
   const repeat = (unit: string, suffix = "") =>
