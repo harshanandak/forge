@@ -152,7 +152,7 @@ async function startServe(selected = project) {
   return { origin, issue, openProject };
 }
 
-async function startMock(handler: RequestListener) {
+async function startMock(handler: RequestListener, selected = project) {
   const server = createServer(handler);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   cleanup.push(() => {
@@ -163,7 +163,7 @@ async function startMock(handler: RequestListener) {
   const origin = `http://127.0.0.1:${port}`;
   const id = randomBytes(32).toString("base64url");
   const secret = randomBytes(32).toString("base64url");
-  const ticket = encodeTicket({ v: 1, origin, project, id, secret });
+  const ticket = encodeTicket({ v: 1, origin, project: selected, id, secret });
   return { origin, id, secret, ticket };
 }
 
@@ -452,6 +452,21 @@ test("redirect, slow server, oversized and malformed answers write nothing and l
     );
     expect(err.error.code, item.name).toBe("UNAVAILABLE");
     expect(err.error.message, item.name).toMatch(item.match);
+    if (item.name === "redirect")
+      expect(err.error.message, item.name).not.toContain(
+        "The ticket may already be used.",
+      );
+    else {
+      expect(err.error.message, item.name).toContain(
+        "The ticket may already be used.",
+      );
+      expect(err.error.message, item.name).toContain(
+        "forge serve device list --data-dir <dir> --project 'proj'",
+      );
+      expect(err.error.message, item.name).toContain(
+        "forge serve device revoke --data-dir <dir> --project 'proj' --id <device-id>",
+      );
+    }
     noSecretsIn(JSON.stringify(err.error), [mock.ticket, mock.secret, mock.id]);
     expect(existsSync(join(deviceRoot, "mesh")), item.name).toBe(false);
     expect(existsSync(join(deviceRoot, "mesh-node.json")), item.name).toBe(
@@ -459,6 +474,37 @@ test("redirect, slow server, oversized and malformed answers write nothing and l
     );
     expect(existsSync(join(deviceRoot, "cloud")), item.name).toBe(false);
   }
+  const dropProject = "acme-prod";
+  const dropped = await startMock((_req, res) => {
+    res.writeHead(200, {
+      "content-type": "application/json",
+      "content-length": "500",
+    });
+    res.write('{"token":"partial');
+    res.destroy();
+  }, dropProject);
+  const dropRoot = tempDir("mesh-enroll-drop-");
+  const dropErr = await catchFailure(() =>
+    enroll(
+      { root: dropRoot, deviceRoot: dropRoot },
+      undefined,
+      makeDeps(dropRoot, dropped.ticket),
+    ),
+  );
+  expect(dropErr.error.code).toBe("UNAVAILABLE");
+  expect(dropErr.error.message).toContain("Nothing was written.");
+  expect(dropErr.error.message).toContain("The ticket may already be used.");
+  expect(dropErr.error.message).toContain(
+    "forge serve device list --data-dir <dir> --project 'acme-prod'",
+  );
+  expect(dropErr.error.message).toContain(
+    "forge serve device revoke --data-dir <dir> --project 'acme-prod' --id <device-id>",
+  );
+  noSecretsIn(JSON.stringify(dropErr.error), [
+    dropped.ticket,
+    dropped.secret,
+    dropped.id,
+  ]);
 });
 
 test("write failures after acceptance report exact disk state and repair commands", async () => {
@@ -510,7 +556,14 @@ test("write failures after acceptance report exact disk state and repair command
     );
     expect(err.error.code, item.step).toBe("UNAVAILABLE");
     expect(err.error.message, item.step).toMatch(item.message);
+    expect(err.error.message, item.step).toContain(
+      "Fix the folder's permissions or free disk space before trying again.",
+    );
     expect(err.error.repair ?? "", item.step).toMatch(item.repair);
+    expect(err.error.repair ?? "", item.step).toContain("--project 'proj'");
+    expect(err.error.repair ?? "", item.step).not.toContain(
+      "--project <project>",
+    );
     noSecretsIn(JSON.stringify(err.error), [issued.ticket, issued.secret]);
     expect(
       existsSync(join(deviceRoot, "mesh", "node-key.pem")),

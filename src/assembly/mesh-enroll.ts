@@ -122,12 +122,16 @@ export function parseTicket(raw: string): {
   }
   return { v: 1, origin, project, id, secret };
 }
-const revoke = (id: string) =>
-  `Revoke token ${id} with forge serve device revoke --data-dir <dir> --project <project> --id ${id}`;
+const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+const revoke = (project: string, id: string) =>
+  `Revoke token ${id} with forge serve device revoke --data-dir <dir> --project ${quote(project)} --id ${id}`;
+const ownerCheck = (project: string) =>
+  `The ticket may already be used. Check with forge serve device list --data-dir <dir> --project ${quote(project)} and revoke any new device with forge serve device revoke --data-dir <dir> --project ${quote(project)} --id <device-id>.`;
 function partial(
   step: Step,
   sk: boolean,
   sc: boolean,
+  project: string,
   id: string,
   dev: string,
 ): never {
@@ -147,11 +151,10 @@ function partial(
       : `On disk: ${k}; ${step === "config" ? "" : `${c}; `}cloud/project-credentials.json not updated.`;
   const rep =
     step === "config"
-      ? `${revoke(id)}, run forge mesh key --name ${dev}${sk ? " (or remove mesh/node-key.pem)" : ""}, ${tail}`
-      : `${revoke(id)}, ${tail}${undo}`;
-  refuse("UNAVAILABLE", `Ticket accepted (used); ${step} write failed. ${st}`, {
-    repair: rep,
-  });
+      ? `${revoke(project, id)}, run forge mesh key --name ${dev}${sk ? " (or remove mesh/node-key.pem)" : ""}, ${tail}`
+      : `${revoke(project, id)}, ${tail}${undo}`;
+  const msg = `Ticket accepted (used); ${step} write failed. ${st} Fix the folder's permissions or free disk space before trying again.`;
+  refuse("UNAVAILABLE", msg, { repair: rep });
 }
 export async function enroll(
   paths: { root: string; deviceRoot: string },
@@ -183,10 +186,12 @@ export async function enroll(
   const timeout = AbortSignal.timeout(deps.timeoutMs ?? 10_000);
   const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
   const now = (deps.now ?? Date.now)();
-  function stop(why: string): never {
+  const used = ` ${ownerCheck(t.project)}`;
+  function stop(why: string, sent = true): never {
+    const tail = sent ? `${NONE}${used}` : NONE;
     if (parent?.aborted)
-      refuse("INVOCATION_CANCELLED", `Enrollment was cancelled.${NONE}`);
-    fail("UNAVAILABLE", `${timeout.aborted ? "Timed out." : why}${NONE}`);
+      refuse("INVOCATION_CANCELLED", `Enrollment was cancelled.${tail}`);
+    fail("UNAVAILABLE", `${timeout.aborted ? "Timed out." : why}${tail}`);
   }
   let res: Response;
   try {
@@ -214,6 +219,7 @@ export async function enroll(
       /redirect/i.test(why)
         ? "Server redirected request."
         : "Server unreachable.",
+      !/redirect/i.test(why),
     );
   }
   if (res.status !== 200) {
@@ -227,11 +233,11 @@ export async function enroll(
     text = await readBody(res, 8192, signal);
   } catch (e) {
     if (e instanceof ForgeFailure && /too large/i.test(e.error.message))
-      fail("UNAVAILABLE", `Oversized join answer.${NONE}`);
+      fail("UNAVAILABLE", `Oversized join answer.${NONE}${used}`);
     stop("Unreadable join answer.");
   }
   function bad(): never {
-    fail("UNAVAILABLE", `Malformed join answer.${NONE}`);
+    fail("UNAVAILABLE", `Malformed join answer.${NONE}${used}`);
   }
   const {
     token,
@@ -270,7 +276,7 @@ export async function enroll(
             "INPUT_CONFLICT",
             "Another mesh key appeared; existing key kept.",
             {
-              repair: `${revoke(id)}, then enroll with a new ticket.`,
+              repair: `${revoke(t.project, id)}, then enroll with a new ticket.`,
             },
           );
         }
@@ -307,7 +313,7 @@ export async function enroll(
     );
   } catch (e) {
     if (clash && e instanceof ForgeFailure) throw e;
-    partial(step, sk, sc, id, device);
+    partial(step, sk, sc, t.project, id, device);
   }
   return { origin: t.origin, project: t.project, device, role, expiresAt };
 }
