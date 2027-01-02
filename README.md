@@ -268,6 +268,9 @@ there would be ignored too.
   `git status` before deleting so tracked user files are not swept away.
   Re-running `forge skills sync` regenerates the current set and
   overwrites edits to those marked files.
+- **Upgrade an imported template:** run
+  `forge template upgrade delivery --expect-revision <revision>` (or add
+  `--dry-run`) to take unchanged updates, keep edits, and drop removed keys.
 - **Undo a template import:** read the current revision with `forge config show`,
   then run `forge template remove harsha/delivery --expect-revision <revision>`
   and re-run `forge skills sync`. Removing the template removes its config

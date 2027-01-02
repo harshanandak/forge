@@ -145,6 +145,12 @@
           "declaredOp": "template.remove",
           "cli": "forge template remove",
           "mcp": { "exposure": "conditional", "name": "template_remove" }
+        },
+        {
+          "blockId": "forge/core",
+          "declaredOp": "template.upgrade",
+          "cli": "forge template upgrade",
+          "mcp": { "exposure": "conditional", "name": "template_upgrade" }
         }
       ],
       "evidence": {

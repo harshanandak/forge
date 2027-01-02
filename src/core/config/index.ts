@@ -43,4 +43,5 @@ export {
   type TemplateEnvironment,
   type TemplateSource,
   type TemplateSummary,
+  type UpgradeResult,
 } from "./templates.ts";

@@ -55,6 +55,7 @@ test("every operation is a valid declaration under a core noun, and read-only on
     "template.list",
     "template.remove",
     "template.show",
+    "template.upgrade",
   ]);
   for (const [name, declaration] of Object.entries(fragment.operations)) {
     expect(validateOperationDeclaration(declaration).ok).toBe(true);
@@ -135,6 +136,11 @@ test("each handler's real input and output match its declared schemas", () => {
     expectRevision: revision,
   }).revision as string;
   call("template.show", { template: "forge/starter" });
+  revision = call("template.upgrade", {
+    template: "forge/starter",
+    expectRevision: revision,
+    dryRun: true,
+  }).revision as string;
   call("template.remove", {
     template: "forge/starter",
     expectRevision: revision,

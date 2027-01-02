@@ -120,12 +120,12 @@ Bind or unbind a local checkout using the cloud sign-in flow.
 - `forge/cloud` / `cloud.remote-connect` · CLI `forge remote connect` · MCP human-only
 - `forge/cloud` / `cloud.remote-disconnect` · CLI `forge remote disconnect` · MCP human-only
 - `forge/cloud` / `cloud.remote-dump` · CLI `forge remote dump` · MCP human-only
+- `forge/cloud` / `cloud.remote-edits` · CLI `forge remote edits` · MCP human-only
 - `forge/cloud` / `cloud.remote-hold` · CLI `forge remote hold` · MCP human-only
 - `forge/cloud` / `cloud.remote-migrate` · CLI `forge remote migrate` · MCP human-only
 - `forge/cloud` / `cloud.remote-provision` · CLI `forge remote provision` · MCP human-only
 - `forge/cloud` / `cloud.remote-restore` · CLI `forge remote restore` · MCP human-only
 - `forge/cloud` / `cloud.remote-revoke` · CLI `forge remote revoke` · MCP human-only
-- `forge/cloud` / `cloud.remote-edits` · CLI `forge remote edits` · MCP human-only
 - `forge/cloud` / `cloud.remote-status` · CLI `forge remote status` · MCP human-only
 
 ### Project configuration
@@ -147,6 +147,7 @@ Inspect and edit block settings, check configured laws, and import templates.
 - `forge/core` / `template.list` · CLI `forge template list` · MCP conditional `template_list`
 - `forge/core` / `template.remove` · CLI `forge template remove` · MCP conditional `template_remove`
 - `forge/core` / `template.show` · CLI `forge template show` · MCP conditional `template_show`
+- `forge/core` / `template.upgrade` · CLI `forge template upgrade` · MCP conditional `template_upgrade`
 
 ### Field reports
 

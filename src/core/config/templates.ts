@@ -35,6 +35,7 @@ import { MAX_TEMPLATE_FILE_BYTES, readProjectFile } from "./files.ts";
 import { atomicSource, METADATA_KEYS } from "./layers.ts";
 import {
   clone,
+  digestBytes,
   digestValue,
   formatPointer,
   getIn,
@@ -48,7 +49,7 @@ import {
 } from "./pointer.ts";
 import type { Enforcer } from "./laws.ts";
 import { absoluteUses, expandShortForm } from "./short.ts";
-import { CONFIG_FILE, commit, readProject } from "./store.ts";
+import { CONFIG_FILE, commit, readProject, revisionConflict } from "./store.ts";
 
 /** Templates the installation can see: shipped ones, the user's own and community packages. */
 export interface TemplateSource {
@@ -93,6 +94,18 @@ export interface RemoveResult extends TemplateWriteResult {
   readonly kept: readonly KeptKey[];
 }
 
+export interface UpgradeResult extends TemplateWriteResult {
+  readonly next: readonly string[];
+  readonly template: string;
+  readonly previousTemplate: string;
+  readonly dryRun: boolean;
+  readonly added: readonly string[];
+  readonly updated: readonly string[];
+  readonly removed: readonly string[];
+  readonly shared: readonly string[];
+  readonly kept: readonly KeptKey[];
+}
+
 export interface TemplateApi {
   list(): { readonly templates: readonly TemplateSummary[] };
   show(input: { readonly template: string }): {
@@ -114,6 +127,12 @@ export interface TemplateApi {
     readonly verbose?: boolean;
     readonly expectRevision?: string;
   }): RemoveResult;
+  upgrade(input: {
+    readonly template: string;
+    readonly verbose?: boolean;
+    readonly dryRun?: boolean;
+    readonly expectRevision?: string;
+  }): UpgradeResult;
 }
 
 const TEMPLATE_FILE = /\.(?:json|ya?ml)$/;
@@ -303,10 +322,11 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
     change: (document: JsonObject) => T,
     verbose = false,
     reference = "",
+    dryRun = false,
   ): TemplateWriteResult & { readonly detail: T } => {
     let detail: T | undefined;
     let changes: Change[] = [];
-    const committed = commit(env, op, expectRevision, (current) => {
+    const run = (current: ReturnType<typeof readProject>) => {
       const document = validated(writable(current));
       detail = change(document);
       if (
@@ -360,7 +380,35 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
       );
       changes = planned.changes;
       return { bytes: planned.bytes };
-    });
+    };
+    const committed = dryRun
+      ? (() => {
+          const current = readProject(env);
+          if (expectRevision === undefined && current.bytes !== undefined)
+            throw new ForgeFailure({
+              code: "REVISION_CONFLICT",
+              message: `${CONFIG_FILE} already exists, so this edit needs expectRevision`,
+              retry: "reconcile_first",
+              observed: current.revision,
+              reconcileWith: "config.show",
+              repair:
+                "read the revision with config show and pass it as expectRevision",
+            });
+          if (
+            expectRevision !== undefined &&
+            current.revision !== expectRevision
+          )
+            throw revisionConflict(expectRevision, current.revision);
+          const { bytes } = run(current);
+          const to = digestBytes(bytes ?? new Uint8Array());
+          return {
+            from: current.revision,
+            to,
+            changed: to !== current.revision,
+            fileRemoved: bytes === null && current.bytes !== undefined,
+          };
+        })()
+      : commit(env, op, expectRevision, run);
     return {
       file: CONFIG_FILE,
       previousRevision: committed.from,
@@ -544,6 +592,126 @@ export function createTemplates(env: TemplateEnvironment): TemplateApi {
         input.verbose,
       );
       return { ...written, template: ref, ...detail };
+    },
+
+    upgrade(input) {
+      const template = load(input.template);
+      const ref = refOf(template);
+      const source = isTemplateFile(input.template)
+        ? input.template.replace(/^\.\//, "")
+        : undefined;
+      const dryRun = input.dryRun === true;
+      const { detail, ...written } = editWith(
+        "template.upgrade",
+        input.expectRevision,
+        (document) => {
+          const current = provenance(document).find(
+            (p) => idOf(p.template) === template.id,
+          );
+          if (current === undefined)
+            throw refuse(
+              `${template.id} is not imported into ${CONFIG_FILE}`,
+              "see imported templates with template list",
+            );
+          const owned = new Map(ownedBy(document, template.id));
+          const next = templateLeaves(template);
+          const records = owners(document);
+          const added: string[] = [];
+          const updated: string[] = [];
+          const removed: string[] = [];
+          const shared: string[] = [];
+          const conflicts: string[] = [];
+          const kept: KeptKey[] = [];
+          const sources: string[] = [];
+          const drop = (pointer: string, seg: readonly string[]) => {
+            delete records[pointer];
+            removeIn(document, seg);
+            removed.push(pointer);
+          };
+          const keep = (pointer: string, reason = "edited since import") =>
+            kept.push({ pointer, reason });
+          for (const [pointer, baseline] of owned) {
+            const seg = parsePointer(pointer) ?? [];
+            const present = hasIn(document, seg);
+            const unedited =
+              present && digestValue(getIn(document, seg)) === baseline;
+            if (!next.has(pointer) && !present) delete records[pointer];
+            else if (!unedited) keep(pointer);
+            else if (!next.has(pointer))
+              if (atomicSource(seg)) sources.push(pointer);
+              else drop(pointer, seg);
+            else {
+              const value = next.get(pointer);
+              if (!jsonEqual(getIn(document, seg), value)) {
+                setIn(document, seg, clone(value));
+                updated.push(pointer);
+              }
+              records[pointer] = { from: ref, baseline: digestValue(value) };
+            }
+          }
+          for (const [pointer, value] of next) {
+            if (owned.has(pointer)) continue;
+            const seg = parsePointer(pointer) ?? [];
+            if (!occupied(document, seg)) added.push(pointer);
+            else if (jsonEqual(getIn(document, seg), value))
+              shared.push(pointer);
+            else conflicts.push(pointer);
+          }
+          if (conflicts.length > 0)
+            throw new ForgeFailure({
+              code: "INPUT_CONFLICT",
+              message: `${ref} sets keys ${CONFIG_FILE} already sets to a different value: ${conflicts.sort().join(", ")}`,
+              retry: "never",
+              repair:
+                "remove or change those keys with config apply, then upgrade again",
+            });
+          for (const pointer of added) {
+            const value = next.get(pointer);
+            setIn(document, parsePointer(pointer) ?? [], clone(value));
+            records[pointer] = { from: ref, baseline: digestValue(value) };
+          }
+          for (const pointer of sources) {
+            const seg = parsePointer(pointer) ?? [];
+            const instance = getIn(document, seg.slice(0, 2));
+            if (isObject(instance) && Object.keys(instance).length > 1)
+              keep(
+                pointer,
+                "other keys of this instance stay, so its source stays",
+              );
+            else drop(pointer, seg);
+          }
+          const digest = digestValue(template);
+          if (
+            current.template !== ref ||
+            current.digest !== digest ||
+            current.source !== source ||
+            added.length + updated.length + removed.length > 0
+          ) {
+            const entry: TemplateProvenance = {
+              template: ref,
+              digest,
+              ...(source === undefined ? {} : { source }),
+              importedAt: new Date(env.clock.now()).toISOString(),
+            };
+            document.templates = provenance(document).map((p) =>
+              idOf(p.template) === template.id ? entry : p,
+            );
+          }
+          return {
+            next: ["forge skills sync"],
+            previousTemplate: current.template,
+            added: added.sort(),
+            updated: updated.sort(),
+            removed: removed.sort(),
+            shared: shared.sort(),
+            kept: kept.sort((a, b) => a.pointer.localeCompare(b.pointer)),
+          };
+        },
+        input.verbose,
+        "",
+        dryRun,
+      );
+      return { ...written, dryRun, template: ref, ...detail };
     },
   };
 }

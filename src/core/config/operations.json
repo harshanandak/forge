@@ -118,6 +118,16 @@
       "stability": "experimental",
       "destructive": true
     },
+    "template.upgrade": {
+      "input": "schemas/template-upgrade.input.json",
+      "output": "schemas/template-upgrade.output.json",
+      "args": ["template"],
+      "context": "project",
+      "effects": ["config:write"],
+      "idempotent": false,
+      "callers": ["agent", "human"],
+      "stability": "experimental"
+    },
     "project.up": {
       "cli": "up",
       "input": "schemas/up.input.json",

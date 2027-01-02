@@ -216,6 +216,18 @@
           "command": "PowerShell 5.1: forge template remove harsha/delivery --expect-revision ((forge config show | ConvertFrom-Json).result.revision)"
         }
       ]
+    },
+    "template.upgrade": {
+      "title": "Upgrade a template",
+      "summary": "Upgrade an imported template while keeping project edits.",
+      "examples": [
+        {
+          "command": "POSIX: forge template upgrade delivery --expect-revision \"$(forge config show | node -pe 'JSON.parse(require(\"fs\").readFileSync(0,\"utf8\")).result.revision')\""
+        },
+        {
+          "command": "PowerShell 5.1: forge template upgrade delivery --expect-revision ((forge config show | ConvertFrom-Json).result.revision)"
+        }
+      ]
     }
   }
 }

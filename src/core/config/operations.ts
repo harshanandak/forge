@@ -69,5 +69,13 @@ export function createConfigOperations(
         ...revision(i),
       }),
     ),
+    "template.upgrade": op((i) =>
+      templates.upgrade({
+        template: text(i, "template"),
+        verbose: i.verbose === true,
+        dryRun: i.dryRun === true,
+        ...revision(i),
+      }),
+    ),
   };
 }

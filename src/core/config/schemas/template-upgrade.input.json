@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/harshanandak/forge/main/src/core/config/schemas/template-upgrade.input.json",
+  "type": "object",
+  "required": ["template"],
+  "properties": {
+    "verbose": { "type": "boolean" },
+    "dryRun": { "type": "boolean" },
+    "template": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "An installed template id (optionally <id>@<version>), or a project-relative .json/.yaml template file."
+    },
+    "expectRevision": {
+      "$ref": "../../../../schemas/common.json#/$defs/Digest"
+    }
+  },
+  "additionalProperties": false
+}

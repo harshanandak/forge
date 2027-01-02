@@ -32,6 +32,7 @@ template.list
 template.show
 template.import
 template.remove
+template.upgrade
 up
 project.status
 config.grant

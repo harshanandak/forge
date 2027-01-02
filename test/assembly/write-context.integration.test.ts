@@ -65,6 +65,7 @@ for (const surface of ["catalog", "mcpCatalog"] as const)
           },
           "template.import": { template: "default" },
           "template.remove": { template: "default" },
+          "template.upgrade": { template: "default" },
           "block.add": { path },
           "block.remove": { name: "memory" },
           "block.admit": { digest },

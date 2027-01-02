@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/harshanandak/forge/main/src/core/config/schemas/template-upgrade.output.json",
+  "description": "Unchanged owned keys take the new template's value, edited keys stay, dropped unedited keys are removed and new keys are added; a new key already set to a different value refuses the upgrade.",
+  "allOf": [
+    { "$ref": "defs.json#/$defs/TemplateWriteFields" },
+    {
+      "type": "object",
+      "required": [
+        "template",
+        "previousTemplate",
+        "dryRun",
+        "added",
+        "updated",
+        "removed",
+        "shared",
+        "kept",
+        "next"
+      ],
+      "properties": {
+        "file": {},
+        "previousRevision": {},
+        "revision": {},
+        "changes": {},
+        "fileRemoved": {},
+        "next": { "type": "array", "items": { "type": "string" } },
+        "template": {
+          "$ref": "../../../../schemas/common.json#/$defs/TemplateRef"
+        },
+        "previousTemplate": {
+          "$ref": "../../../../schemas/common.json#/$defs/TemplateRef"
+        },
+        "dryRun": { "type": "boolean" },
+        "added": {
+          "type": "array",
+          "items": {
+            "$ref": "../../../../schemas/common.json#/$defs/JsonPointer"
+          }
+        },
+        "updated": {
+          "type": "array",
+          "items": {
+            "$ref": "../../../../schemas/common.json#/$defs/JsonPointer"
+          }
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "$ref": "../../../../schemas/common.json#/$defs/JsonPointer"
+          }
+        },
+        "shared": {
+          "type": "array",
+          "items": {
+            "$ref": "../../../../schemas/common.json#/$defs/JsonPointer"
+          }
+        },
+        "kept": {
+          "type": "array",
+          "items": { "$ref": "defs.json#/$defs/KeptKey" }
+        }
+      },
+      "additionalProperties": false
+    }
+  ]
+}
