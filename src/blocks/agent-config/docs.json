@@ -22,7 +22,7 @@
     },
     "setup.import-list": {
       "title": "List agent instructions, skills and memory candidates",
-      "summary": "List known coding-agent instruction, skill and memory files in the project and home folder with scope, size and duplicate flags. Never prints file contents, skips credential-named files, refuses links and enforces scan limits."
+      "summary": "List known coding-agent instruction, skill folder and memory files in the project and home folder with scope, file count, size, duplicate flags and per-source scan limits. Never prints file contents, skips credential-named files and refuses links."
     },
     "setup.migrate": {
       "title": "Audit legacy harness memory for migration",

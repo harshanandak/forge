@@ -24,6 +24,8 @@
           "scope": { "enum": ["project", "home"] },
           "path": { "type": "string" },
           "size": { "type": ["integer", "null"], "minimum": 0 },
+          "files": { "type": "integer", "minimum": 0 },
+          "skipped": { "type": "integer", "minimum": 1 },
           "duplicate": { "type": "boolean" },
           "reason": {
             "enum": [
@@ -41,18 +43,47 @@
     "limits": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["maxFiles", "maxDepth", "maxFileBytes", "maxProjects"],
+      "required": [
+        "maxFiles",
+        "maxTotalFiles",
+        "maxSkillFiles",
+        "maxDepth",
+        "maxFileBytes",
+        "maxReadBytes",
+        "maxProjects"
+      ],
       "properties": {
         "maxFiles": { "type": "integer", "minimum": 1 },
+        "maxTotalFiles": { "type": "integer", "minimum": 1 },
+        "maxSkillFiles": { "type": "integer", "minimum": 1 },
         "maxDepth": { "type": "integer", "minimum": 1 },
         "maxFileBytes": { "type": "integer", "minimum": 1 },
+        "maxReadBytes": { "type": "integer", "minimum": 1 },
         "maxProjects": { "type": "integer", "minimum": 1 }
       }
     },
     "limitsReached": {
       "type": "array",
       "items": {
-        "enum": ["max_files", "max_depth", "max_file_bytes", "max_projects"]
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["limit", "tool", "kind", "scope"],
+        "properties": {
+          "limit": {
+            "enum": [
+              "max_files",
+              "max_total_files",
+              "max_skill_files",
+              "max_depth",
+              "max_file_bytes",
+              "max_read_bytes",
+              "max_projects"
+            ]
+          },
+          "tool": { "type": "string", "minLength": 1 },
+          "kind": { "enum": ["instructions", "skill", "memory"] },
+          "scope": { "enum": ["project", "home"] }
+        }
       }
     },
     "truncated": { "type": "boolean" }
