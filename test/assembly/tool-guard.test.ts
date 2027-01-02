@@ -172,6 +172,34 @@ test("blocks added credential paths on POSIX and Windows while keeping .pub outs
     expect(checkCall({ ...win, arguments: { path } }).result).toBe("run");
 });
 
+test("blocks Windows drive-relative secret paths while keeping allowed names and Linux unchanged", () => {
+  const win = {
+    server: "desktop-commander",
+    homeDir: "C:\\Users\\owner",
+    forgeDir: "C:\\Users\\owner\\.forge",
+    platform: "win32",
+    tool: "read_file",
+  };
+  for (const [path, expected] of [
+    ["C:.env", "block"],
+    ["c:.env", "block"],
+    ["C:id_rsa", "block"],
+    ["C:.kube\\config", "block"],
+    ["C:.\\.env", "block"],
+    ["C:..\\.env", "block"],
+    ["C:.env::$DATA", "block"],
+    ["C:.env.example", "run"],
+    ["C:notes.txt", "run"],
+    ["C:id_rsa.pub", "run"],
+  ] as const)
+    expect(checkCall({ ...win, arguments: { path } })).toMatchObject(
+      expected === "block"
+        ? { result: "block", rule: "secret-file" }
+        : { result: "run" },
+    );
+  expect(checkCall(call("read_file", { path: "C:.env" })).result).toBe("run");
+});
+
 test("resolves parent steps on raw segments before Windows segment cleanup", () => {
   const win = {
     server: "desktop-commander",

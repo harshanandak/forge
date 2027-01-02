@@ -150,7 +150,9 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
       files.push(file);
       const p = norm(file);
       if (within(p, norm(c.forgeDir))) return block("forge-directory");
-      if (guard.pathRule(p, c) || privatePath.test(p))
+      const target =
+        c.platform === "win32" ? p.replace(/^[a-z]:(?!\/)/i, "") : p;
+      if (guard.pathRule(target, c) || privatePath.test(target))
         return block("secret-file");
       if (p === norm("~/.claude-server-commander/config.json"))
         return block("settings");
