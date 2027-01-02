@@ -3,6 +3,7 @@ import {
   classify,
   compileRule,
   DETECTOR_RULES,
+  MAX_CLASSIFY_INPUT_LENGTH,
 } from "../../../src/core/classify/index.ts";
 
 import { SCAN_RULES } from "../../../src/core/classify/rules.ts";
@@ -10,9 +11,14 @@ import { SCAN_RULES } from "../../../src/core/classify/rules.ts";
 const cases: Record<string, string[][]> = {
   "aws-access-key-id": [["AKIA0-"]],
   "github-pat": [["github_pat_X_"]],
-  "github-token": [["ghp_-"]],
+  "github-token": [["ghp_-"], ["X", "ghp_"]],
   "google-api-key": [["AIza-"]],
-  jwt: [["xeyJ"], ["eyJ-"], ["eyJ-.", "eyJ" + "x".repeat(12) + "."]],
+  jwt: [
+    ["xeyJ"],
+    ["eyJaeyJ----------."],
+    ["eyJ-"],
+    ["eyJ-.", "eyJ" + "x".repeat(12) + "."],
+  ],
   "openai-api-key": [["-", "sk-"]],
   "private-key": [["-----BEGIN A-"]],
   "slack-token": [["xoxb-"]],
@@ -188,6 +194,8 @@ test("embedded tokens preserve original offsets and overlapping boundary matches
     [token.length + 2, text.length],
     [1, token.length + 1],
     [token.length + 2, text.length],
+    [1, token.length + 1],
+    [token.length + 2, text.length],
   ]);
 }, 5000);
 
@@ -268,3 +276,142 @@ test("embedded rules stay quiet on seeded base64url, hex and base64", () => {
     }
   }
 }, 30000);
+
+test("classify scans repeated a- at the input limit", () => {
+  const input = "a-".repeat(MAX_CLASSIFY_INPUT_LENGTH / 2);
+  expect(classify(input).rendered).toBe(input);
+}, 5000);
+
+test("an invisible separator still starts a split token", () => {
+  const split = "gh\u034fp_" + body.slice(0, 16);
+  expect(classify("key\u034f" + split).rendered).toBe("key\u034f[redacted]");
+}, 5000);
+
+test("an embedded GitHub token does not hide the next token", () => {
+  const slack = "xoxp-" + [slackId, slackId, slackId, "a".repeat(32)].join("-");
+  for (const next of [github, slack])
+    expect(classify("x" + github + next).rendered).toBe("x[redacted]");
+}, 5000);
+
+const adjacentTokens: ReadonlyArray<readonly [string, string]> = [
+  ["aws", "AK" + "IA" + "1234567890ABCDEF"],
+  ["github-pat", "github_pat_" + body.slice(0, 22) + "_" + body.slice(1)],
+  ["github-token", github],
+  ["google", "AI" + "za" + body.slice(0, 35)],
+  ["jwt", [segment, segment, body.slice(0, 16)].join(".")],
+  ["openai-proj", "sk-proj-" + body.slice(0, 42) + "_-"],
+  ["openai-legacy", "sk-" + body.slice(0, 48)],
+  ["slack-b", "xoxb-" + body.slice(0, 24)],
+  ["slack-c", "xoxc-" + body.slice(0, 24)],
+  ["stripe-rk-live", "rk_live_" + body.slice(0, 24)],
+  ["stripe-sk-live", "sk_live_" + body.slice(0, 24)],
+  ["stripe-rk-test", "rk_test_" + body.slice(0, 24)],
+  ["stripe-sk-test", "sk_test_" + body.slice(0, 24)],
+  ["fct", "fct_" + "a".repeat(16) + "." + "Z".repeat(43)],
+];
+
+test("every ordered pair of adjacent tokens is completely redacted", () => {
+  const misses: string[] = [];
+  for (const lead of ["", "x"]) {
+    for (const [firstName, first] of adjacentTokens) {
+      for (const [secondName, second] of adjacentTokens) {
+        const rendered = classify(lead + first + second).rendered;
+        if (rendered !== lead + "[redacted]") {
+          misses.push(`${lead}:${firstName}+${secondName}`);
+        }
+      }
+    }
+  }
+  expect(misses).toEqual([]);
+}, 15_000);
+
+test("a web token after one that ends in a hyphen is completely redacted", () => {
+  const second = [segment, segment, body].join(".");
+  const first = [segment, segment, body.slice(0, 15) + "-"].join(".");
+  for (const lead of ["", "x"])
+    expect(classify(lead + first + second).rendered).toBe(lead + "[redacted]");
+}, 5000);
+
+test("a long token keeps its full run when its body looks like another token", () => {
+  const inner = [
+    "AK" + "IA" + "B".repeat(16),
+    "AI" + "za" + "B".repeat(35),
+    "AK" + "IA" + "B".repeat(16) + "AI" + "za" + "B".repeat(35),
+  ];
+  for (const prefix of ["ghr_", "sk_live_", "rk_test_", "rk_live_"])
+    for (const middle of inner)
+      for (const lead of ["", "x"]) {
+        const token = prefix + "A".repeat(36) + middle + "C".repeat(20);
+        expect(classify(lead + token).rendered).toBe(lead + "[redacted]");
+      }
+}, 5000);
+
+const fiveInvisibles: ReadonlyArray<readonly [string, string, boolean]> = [
+  ["U+200B", "\u200b", true],
+  ["U+00AD", "\u00ad", true],
+  ["U+200D", "\u200d", true],
+  ["U+FEFF", "\ufeff", true],
+  ["U+034F", "\u034f", false],
+];
+
+test.each(fiveInvisibles)(
+  "%s as a separator before a token and inside its prefix redacts the exact span",
+  (_name, sep, removedInShown) => {
+    const ghBody = "p_" + body.slice(0, 16);
+    const ghInput = "key" + sep + "gh" + sep + ghBody;
+    const ghResult = classify(ghInput);
+    const ghLead = removedInShown ? "key" : "key" + sep;
+    const ghStart = ghLead.length;
+    const ghEnd = ghStart + (removedInShown ? 2 : 3) + ghBody.length;
+    expect(ghResult.rendered).toBe(ghLead + "[redacted]");
+    expect(ghResult.findings).toEqual([
+      { rule: "forge/token-prefix", start: ghStart, end: ghEnd },
+    ]);
+
+    const skToken = "sk-" + body.slice(0, 16);
+    const skInput = "key" + sep + skToken;
+    const skResult = classify(skInput);
+    expect(skResult.rendered).toBe(ghLead + "[redacted]");
+    expect(skResult.findings).toEqual([
+      {
+        rule: "forge/token-prefix",
+        start: ghStart,
+        end: ghStart + skToken.length,
+      },
+    ]);
+  },
+  5000,
+);
+
+test("ordinary text with soft hyphens, joined emoji, and non-token prefixes stays clean", () => {
+  for (const input of [
+    "con\u00adfirmation",
+    "hy\u00adphen\u00adated",
+    "\u{1f469}\u200d\u{1f4bb}",
+    "\u{1f468}\u200d\u{1f469}\u200d\u{1f467}",
+    "task-scheduler-service",
+    "my\u200bsk-a",
+    "high\u200bghp_12",
+    "key\u200bghp_short",
+  ]) {
+    expect(classify(input).findings, input).toEqual([]);
+  }
+}, 5000);
+
+test("invisible separator scanning scales linearly on hostile inputs", () => {
+  for (const unit of ["a\u200b", "ghp_1234567\u200b!", "sk-1234567\u00ad!"]) {
+    let previous = 0;
+    for (const size of [25_000, 50_000, 100_000]) {
+      const input = unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+      const samples = Array.from({ length: 3 }, () => {
+        const start = performance.now();
+        classify(input);
+        return performance.now() - start;
+      });
+      const elapsed = Math.min(...samples);
+      expect(elapsed).toBeLessThan(500);
+      if (previous) expect(elapsed).toBeLessThan(previous * 3.5 + 15);
+      previous = elapsed;
+    }
+  }
+}, 30_000);

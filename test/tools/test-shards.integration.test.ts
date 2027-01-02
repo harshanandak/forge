@@ -869,7 +869,7 @@ function coverShards(count: number) {
     rmSync(work, { recursive: true, force: true });
   }
 }
-test.each([2, 3, 4])(
+test.each([2, 3, 4, 8])(
   "%i shards cover every suite file exactly once",
   coverShards,
   120_000,

@@ -813,6 +813,144 @@ async function scopeDefault() {
   console.log("PASS scopeDefault");
 }
 
+async function decision() {
+  setup("memory", root, { decisions: { idPattern: "D-NNN" } });
+  const relay = (args, base, quote) => {
+    const asked = cli(
+      [
+        ...args,
+        "--input",
+        JSON.stringify({ ...base, approval: { by: "owner", quote } }),
+      ],
+      1,
+    );
+    assert.equal(asked.error?.code, "APPROVAL_REQUIRED");
+    return cli([
+      ...args,
+      "--input",
+      JSON.stringify({
+        ...base,
+        approval: approvalReply(asked, undefined, quote),
+      }),
+    ]).result;
+  };
+  const proposed = cli([
+    "decision",
+    "propose",
+    "--input",
+    JSON.stringify({
+      title: "First packed decision",
+      text: "Use explicit records for packed verification.",
+    }),
+  ]).result;
+  assert.equal(proposed.status, "proposed");
+  assert.equal(proposed.id, "D-001");
+  assert.equal(proposed.revision, 1);
+
+  const shownProposed = cli(["decision", "show", proposed.id]).result;
+  assert.equal(shownProposed.id, proposed.id);
+  assert.equal(shownProposed.number, 1);
+  assert.equal(shownProposed.status, "proposed");
+  assert.equal(shownProposed.revision, proposed.revision);
+  assert.equal(shownProposed.title.kind, "untrusted");
+  assert.equal(shownProposed.title.text, "First packed decision");
+  assert.equal(shownProposed.text.kind, "untrusted");
+  assert.equal(
+    shownProposed.text.text,
+    "Use explicit records for packed verification.",
+  );
+
+  const adopted = relay(
+    ["decision", "adopt"],
+    { id: proposed.id, expectRevision: proposed.revision },
+    "Adopt this decision.",
+  );
+  assert.equal(adopted.status, "adopted");
+  assert.equal(adopted.id, "D-001");
+  assert.equal(typeof adopted.revision, "number");
+  assert.ok(adopted.revision > proposed.revision);
+
+  const shownAdopted = cli(["decision", "show", adopted.id]).result;
+  assert.equal(shownAdopted.status, "adopted");
+  assert.equal(shownAdopted.revision, adopted.revision);
+  assert.equal(shownAdopted.approval?.by, "owner");
+  assert.equal(typeof shownAdopted.adoptedAt, "string");
+
+  const superseded = relay(
+    ["decision", "supersede"],
+    {
+      id: adopted.id,
+      expectRevision: adopted.revision,
+      title: "Second packed decision",
+      text: "Replace the first record in the packed package.",
+      docTargets: ["docs/decisions.md"],
+    },
+    "Supersede with D-002.",
+  );
+  assert.equal(superseded.status, "superseded");
+  assert.equal(superseded.id, "D-002");
+  assert.equal(superseded.revision, 1);
+  assert.equal(superseded.predecessorId, "D-001");
+  assert.equal(superseded.predecessorRevision, adopted.revision + 1);
+  assert.deepEqual(superseded.docTargets, ["docs/decisions.md"]);
+  assert.equal(superseded.obligations.length, 1);
+  assert.equal(superseded.obligations[0].decisionId, "D-002");
+  assert.equal(superseded.obligations[0].target, "docs/decisions.md");
+  assert.equal(superseded.obligations[0].status, "pending");
+
+  const oldShown = cli(["decision", "show", "D-001"]).result;
+  assert.equal(oldShown.status, "superseded");
+  assert.equal(oldShown.supersededBy, "D-002");
+  assert.equal(oldShown.revision, superseded.predecessorRevision);
+  assert.equal(
+    oldShown.text.text,
+    "Use explicit records for packed verification.",
+  );
+
+  const nextShown = cli(["decision", "show", "D-002"]).result;
+  assert.equal(nextShown.status, "adopted");
+  assert.equal(nextShown.supersedes, "D-001");
+  assert.deepEqual(nextShown.pendingDocTargets, ["docs/decisions.md"]);
+  assert.equal(nextShown.approval?.by, "owner");
+
+  const allList = cli(["decision", "list", "--input", "{}"]).result;
+  assert.equal(allList.truncated, false);
+  assert.deepEqual(
+    allList.decisions.map((d) => [d.id, d.status]),
+    [
+      ["D-001", "superseded"],
+      ["D-002", "adopted"],
+    ],
+  );
+  assert.equal(allList.decisions[0].supersededBy, "D-002");
+  assert.equal(allList.decisions[1].supersedes, "D-001");
+
+  const adoptedList = cli([
+    "decision",
+    "list",
+    "--input",
+    JSON.stringify({ status: "adopted" }),
+  ]).result;
+  assert.equal(adoptedList.truncated, false);
+  assert.deepEqual(
+    adoptedList.decisions.map((d) => d.id),
+    ["D-002"],
+  );
+
+  const supersededList = cli([
+    "decision",
+    "list",
+    "--input",
+    JSON.stringify({ status: "superseded" }),
+  ]).result;
+  assert.equal(supersededList.truncated, false);
+  assert.deepEqual(
+    supersededList.decisions.map((d) => [d.id, d.supersededBy]),
+    [["D-001", "D-002"]],
+  );
+  console.log("PASS decision");
+}
+
 const journeys = {
   device,
   anywhere,
@@ -822,6 +960,7 @@ const journeys = {
   levels,
   rules,
   scopeDefault,
+  decision,
 };
 
 // Each journey has its own deadline; a journey spawns the CLI a dozen or so times.

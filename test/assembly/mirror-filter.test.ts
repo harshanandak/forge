@@ -522,3 +522,25 @@ test("a password with a space holds adjacent labels", () => {
       .byReason.repeated,
   ).toBe(1);
 }, 5000);
+
+test.each(["\u034f", "%CD%8F"])(
+  "Basic passwords with %s hold clean copies",
+  (separator) => {
+    const parts = ["Demo42", "Sample9"];
+    const basic = Buffer.from("user:" + parts.join(separator)).toString(
+      "base64",
+    );
+    const result = filterMirrorSource(
+      snapshot([
+        [issue, fullIssue("work-1", { body: `Authorization: Basic ${basic}` })],
+        [
+          "forge/work/issue:work-2",
+          fullIssue("work-2", { title: parts.join("") }),
+        ],
+      ]),
+    );
+    expect(result.records.size).toBe(0);
+    expect(result.report.byReason.repeated).toBe(1);
+  },
+  5000,
+);

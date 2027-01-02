@@ -139,7 +139,7 @@ export async function drainCommands(options: Options): Promise<Report> {
     const deferred = new Set<string>();
     let waitingRef: Entry["ref"] | undefined;
     let unavailable = false;
-    for (const entry of rows) {
+    for (const [index, entry] of rows.entries()) {
       if (deferred.has(entry.tokenId)) continue;
       if (entry.state === "sent" || entry.state === "blocked") continue;
       if (signal.aborted) return finish(stop());
@@ -173,9 +173,9 @@ export async function drainCommands(options: Options): Promise<Report> {
             .then(() =>
               options.saved!(
                 entry.tokenId,
-                rows.some(
-                  (item) => item.tokenId === current.id && sendable(item),
-                )
+                rows
+                  .slice(index + 1)
+                  .some((item) => item.tokenId === current.id && sendable(item))
                   ? signal
                   : undefined,
               ),

@@ -121,17 +121,27 @@ attended(
         .replace(line, "") + files(fleet.folder);
     for (const value of [line, secret])
       expect(logs.includes(value)).toBe(false);
-    for (const [local, remote] of [
-      [a, b],
-      [b, a],
+    for (const [local, remote, terminal] of [
+      [a, b, client],
+      [b, a, server],
     ] as const) {
-      const peer = readMeshNodeConfig(local.root).peers[0]!;
+      const config = readMeshNodeConfig(local.root);
+      const peer = config.peers[0]!;
+      expect(peer.lan).toEqual({
+        host: "127.0.0.1",
+        port: Number(/listen --port (\d+)/.exec(terminal.output())![1]),
+      });
       expect((await local.run("mesh", "key")).ok).toBe(true);
-      const listener = await remote.listen("--port", String(peer.lan!.port));
+      const listener = await remote.listen();
       try {
+        writeMeshNodeConfig(local.root, {
+          ...config,
+          peers: [{ ...peer, lan: { ...peer.lan!, port: listener.port } }],
+        });
         expect((await local.run("mesh", "status", peer.nodeId)).ok).toBe(true);
       } finally {
         await listener.stop();
+        writeMeshNodeConfig(local.root, config);
       }
     }
     const saved = readMeshNodeConfig(a.root);

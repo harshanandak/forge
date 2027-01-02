@@ -113,8 +113,8 @@ function explain(
       )
     : failed(
         "AUTH_FORBIDDEN",
-        `${peer} did not accept this device.${also}`,
-        `On ${peer}, trust this device with its exact name, role and key, then start listening again.`,
+        `${peer} did not accept this device. It may be busy, or it may not trust this device.${also}`,
+        `Try again shortly. If this keeps happening, on ${peer}, trust this device with its exact name, role and key, then start listening again.`,
       );
 }
 

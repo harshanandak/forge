@@ -2,7 +2,7 @@
 
 Use `forge memory add --id device/note-3 --expect-revision 1 --verify` to check a local revision without editing or approving it. Verification stays in that store and revision. After 90 days since verification or the last change, a note is marked stale and ranks below equal fresh hits. At 180 days it is archived. Read it by id or search with `includeArchived`. Rules never age.
 
-For a new local fact, send subject and predicate together. The same pair in the same scope replaces the earlier fact. Rules and shared notes cannot use these fields. Editing or moving a fact drops the pair and exports omit it.
+For a new local fact, send subject and predicate together. The same pair in the same scope replaces the earlier fact. Rules and shared notes cannot use these fields. Editing a fact drops the pair. Moves and exports retain it.
 
 Only an explicit project add publishes a note. Device notes and older project notes remain local.
 Use `forge memory show <id> --source shared` for the server copy. Omit `--source shared` to read a local copy with the same id, including offline.

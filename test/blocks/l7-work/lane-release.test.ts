@@ -1,5 +1,13 @@
-import { expect, spyOn, test } from "bun:test";
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { afterAll, expect, spyOn, test } from "bun:test";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { projectFolders } from "../../support/project-temp.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +28,35 @@ const actor = { kind: "agent" as const, id: "worker" };
 const session = { id: "release", device: "fixture" };
 
 /** Real assembly, schemas and state authority; only clone files and external commands are fake. */
+const source = fileURLToPath(firstPartyBlocks["forge/work"]!);
+let cachedWork: { root: string; target: string } | undefined;
+async function workBlock() {
+  if (cachedWork) return cachedWork.target;
+  const root = mkdtempSync(join(tmpdir(), "forge-release-block-"));
+  const target = join(root, "work");
+  cpSync(source, target, {
+    recursive: true,
+    filter: (path) => !path.endsWith(".cts"),
+  });
+  writeFileSync(
+    join(target, "entry.cjs"),
+    await inlineWorkPrimitives(
+      new Bun.Transpiler({ loader: "ts" }).transformSync(
+        readFileSync(join(source, "entry.cts"), "utf8"),
+      ),
+      join(source, "record-primitives.ts"),
+    ),
+  );
+  cachedWork = { root, target };
+  return target;
+}
+afterAll(() => {
+  if (cachedWork) {
+    rmSync(cachedWork.root, { recursive: true, force: true });
+    cachedWork = undefined;
+  }
+});
+
 async function fixture() {
   const {
     work: folder,
@@ -40,21 +77,7 @@ async function fixture() {
       },
     }),
   );
-  const source = fileURLToPath(firstPartyBlocks["forge/work"]!),
-    target = join(folder, "work");
-  cpSync(source, target, {
-    recursive: true,
-    filter: (path) => !path.endsWith(".cts"),
-  });
-  writeFileSync(
-    join(target, "entry.cjs"),
-    await inlineWorkPrimitives(
-      new Bun.Transpiler({ loader: "ts" }).transformSync(
-        readFileSync(join(source, "entry.cts"), "utf8"),
-      ),
-      join(source, "record-primitives.ts"),
-    ),
-  );
+  const target = await workBlock();
   const lane = {
     issue: "work-1",
     branch: "feature",

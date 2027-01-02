@@ -63,8 +63,16 @@ export async function saved(
         credentials.handles,
       );
       if (credential.id !== id) continue;
-      if (http && signal) {
-        const answer = await http.capabilities(credential.token, signal);
+      if (
+        http &&
+        signal &&
+        http.origin === key.origin &&
+        http.project === key.project
+      ) {
+        const answer = await http.capabilities(
+          credential.token,
+          AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+        );
         if (answer.kind === "refused" && answer.code === "AUTH_FORBIDDEN")
           return "defer";
       }

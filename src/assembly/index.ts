@@ -6530,7 +6530,7 @@ async function assemble(
           if (noted.length > 0)
             result = {
               ...result,
-              warnings: boundWarnings([...result.warnings, ...noted]),
+              warnings: boundWarnings([...noted, ...result.warnings]),
             };
         }
         const configured = options.providers;

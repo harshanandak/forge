@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { createServer } from "node:net";
+import { createServer, type AddressInfo } from "node:net";
 import { once } from "node:events";
 import { devices } from "./mesh-devices.ts";
 import { meshIdentity } from "../../src/assembly/mesh-identity.ts";
@@ -18,7 +18,6 @@ for (const mode of ["saved", "busy", "denied", "warning"]) {
     async () => {
       const fleet = devices();
       const { root, env } = fleet.device("desk");
-      const port = await pickFreePort();
       const address = Object.values(networkInterfaces())
         .flat()
         .find((e) => e && !e.internal && privateLanIPv4(e.address))?.address;
@@ -41,10 +40,12 @@ for (const mode of ["saved", "busy", "denied", "warning"]) {
             },
           ],
         });
+        let port: number;
         if (mode === "busy") {
-          server.listen(port, "127.0.0.1");
+          server.listen(0, "127.0.0.1");
           await once(server, "listening");
-        }
+          port = (server.address() as AddressInfo).port;
+        } else port = await pickFreePort();
         if (mode === "warning") mkdirSync(join(root, "mesh", "listener-port"));
         else pairingFiles(root).write("listener-port", String(port));
         const input = {

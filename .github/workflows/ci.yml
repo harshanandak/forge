@@ -747,7 +747,22 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+      - id: completed
+        if: github.job == 'verify-pr' && github.base_ref == 'dev'
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: echo "s${SHARD%/*}=1" >> "$GITHUB_OUTPUT"
+
   verify-pr:
+    outputs:
+      s1: ${{ steps.completed.outputs.s1 }}
+      s2: ${{ steps.completed.outputs.s2 }}
+      s3: ${{ steps.completed.outputs.s3 }}
+      s4: ${{ steps.completed.outputs.s4 }}
+      s5: ${{ steps.completed.outputs.s5 }}
+      s6: ${{ steps.completed.outputs.s6 }}
+      s7: ${{ steps.completed.outputs.s7 }}
+      s8: ${{ steps.completed.outputs.s8 }}
     name: Verify affected (ubuntu-latest, Node 24, shard ${{ matrix.shard }})
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
@@ -759,7 +774,7 @@ jobs:
         os: [ubuntu-latest]
         node: ["24"]
         suite: [tests]
-        shard: ["1/2", "2/2"]
+        shard: ${{ fromJSON(github.base_ref == 'dev' && '["1/8","2/8","3/8","4/8","5/8","6/8","7/8","8/8"]' || '["1/2","2/2"]') }}
     steps: *verify-steps
 
   verify-windows:
@@ -1041,6 +1056,7 @@ jobs:
           SPEED: ${{ needs.speed.result }}
           SPEED_WINDOWS: ${{ needs.speed-windows.result }}
           VERIFY: ${{ needs.verify.result }}
+          DEV_SHARDS: ${{ needs.verify-pr.outputs.s1 }}${{ needs.verify-pr.outputs.s2 }}${{ needs.verify-pr.outputs.s3 }}${{ needs.verify-pr.outputs.s4 }}${{ needs.verify-pr.outputs.s5 }}${{ needs.verify-pr.outputs.s6 }}${{ needs.verify-pr.outputs.s7 }}${{ needs.verify-pr.outputs.s8 }}
           VERIFY_PR: ${{ needs.verify-pr.result }}
           VERIFY_WINDOWS: ${{ needs.verify-windows.result }}
           VERIFY_MAIN: ${{ needs.verify-main.result }}
@@ -1192,6 +1208,9 @@ jobs:
           require "speed-windows" "$SPEED_WINDOWS" "$main_jobs"
           require "verify" "$VERIFY" "$verify"
           require "verify-pr" "$VERIFY_PR" "$verify_pr"
+          if [ "$EVENT:$BASE_REF:$verify_pr" = pull_request:dev:success ]; then
+            require "dev shards" "$DEV_SHARDS" 11111111
+          fi
           require "verify-windows" "$VERIFY_WINDOWS" "$windows"
           require "verify-main" "$VERIFY_MAIN" "$main_jobs"
           require "verify-macos" "$VERIFY_MACOS" "$mac"

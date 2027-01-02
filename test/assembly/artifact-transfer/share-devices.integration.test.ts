@@ -147,7 +147,7 @@ test("an offered file arrives with the same bytes, and every other request is re
   else save(desk, asPeer("phone", "worker", desk.publicKey));
   await refused(
     file.digest,
-    "desk did not accept this device",
+    "desk did not accept this device. It may be busy, or it may not trust this device.",
     "AUTH_FORBIDDEN",
   );
 
@@ -171,7 +171,7 @@ test("a device that was never trusted gets nothing", async () => {
   const listener = await desk.listen("--port", String(port));
   await refused(
     file.digest,
-    "desk did not accept this device",
+    "desk did not accept this device. It may be busy, or it may not trust this device.",
     "AUTH_FORBIDDEN",
   );
   await listener.stop();
