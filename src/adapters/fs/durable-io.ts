@@ -228,6 +228,8 @@ const linuxFilesystem = {
 const localPosixAclFilesystems = new Set(Object.values(linuxFilesystem));
 export const inspect = (path: string): BigIntStats | undefined =>
   lstatSync(path, { bigint: true, throwIfNoEntry: false });
+export const requireEntry = (path: string): BigIntStats =>
+  lstatSync(path, { bigint: true });
 interface NamespaceIo {
   rename: typeof renameSync;
   unlink: typeof unlinkSync;

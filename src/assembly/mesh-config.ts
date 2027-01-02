@@ -7,6 +7,8 @@ import {
   attempt,
   errorCode,
   inspect as pathInfo,
+  privateNames,
+  requireEntry,
   readPrivateText,
   readSameBytes,
   removeDurable,
@@ -34,8 +36,7 @@ const windowsGuard = (verifyOnly: boolean) =>
     requireOwner: "device",
     verifyOnly,
   });
-function inspect(path: string) {
-  const entry = pathInfo(path);
+function inspect(path: string, entry = pathInfo(path)) {
   if (entry && (!entry.isFile() || entry.size > BigInt(limit)))
     invalidMeshConfig();
   return entry;
@@ -63,15 +64,16 @@ export function hasMeshNodeConfig(deviceRoot: string): boolean {
     return invalidMeshConfig();
   }
 }
-class SettingsReplaced extends Error {
-  readonly config: MeshNodeConfig;
-  constructor(config: MeshNodeConfig) {
-    super("Settings were replaced while they were read");
-    this.config = config;
-  }
-}
+class SettingsReplaced extends Error {}
 function wasReplaced(path: string, opened: BigIntStats): boolean {
-  const current = inspect(path);
+  const current =
+    inspect(path) ??
+    (process.platform === "win32"
+      ? inspect(
+          path,
+          attempt(() => requireEntry(path)),
+        )
+      : undefined);
   if (!current) return true;
   if (
     current.nlink > 1n ||
@@ -120,9 +122,26 @@ function readSnapshot(
   const config = validateMeshNodeConfig(parseJsonWithUniqueNames(text));
   if (live) {
     if (!identity) invalidMeshConfig();
-    if (wasReplaced(path, identity)) throw new SettingsReplaced(config);
+    if (wasReplaced(path, identity))
+      throw new SettingsReplaced("Settings changed during read");
   }
   return config;
+}
+function readLiveSnapshot(
+  deviceRoot: string,
+  path: string,
+  look: () => BigIntStats | undefined,
+): MeshNodeConfig | undefined {
+  const held = look();
+  if (!held) return;
+  try {
+    return readSnapshot(deviceRoot, path, held, true);
+  } catch (error) {
+    if (error instanceof SettingsReplaced) pause(5);
+    const replacement = look();
+    if (!replacement || sameFile(held, replacement)) throw error;
+    return readSnapshot(deviceRoot, path, replacement, true);
+  }
 }
 function readConfig(
   deviceRoot: string,
@@ -130,17 +149,9 @@ function readConfig(
 ): MeshNodeConfig | undefined {
   const path = join(deviceRoot, file);
   try {
+    if (live) return readLiveSnapshot(deviceRoot, path, () => inspect(path));
     const held = inspect(path);
-    if (!held) return;
-    try {
-      return readSnapshot(deviceRoot, path, held, live);
-    } catch (error) {
-      if (!live) throw error;
-      if (error instanceof SettingsReplaced) pause(5);
-      const replacement = inspect(path);
-      if (!replacement || sameFile(held, replacement)) throw error;
-      return readSnapshot(deviceRoot, path, replacement, live);
-    }
+    return held && readSnapshot(deviceRoot, path, held, false);
   } catch (error) {
     if (error instanceof SettingsReplaced) throw error;
     if (errorCode(error) === "ENOENT") return;
@@ -150,17 +161,43 @@ function readConfig(
 export function readMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
   return readConfig(deviceRoot, false) ?? defaultMeshNodeConfig();
 }
+function publishedSettings(deviceRoot: string): MeshNodeConfig | undefined {
+  const path = join(deviceRoot, file);
+  try {
+    if (!privateNames(deviceRoot).some((name) => name.toLowerCase() === file))
+      return;
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return;
+    return invalidMeshConfig();
+  }
+  try {
+    const found = readLiveSnapshot(deviceRoot, path, () =>
+      inspect(path, requireEntry(path)),
+    );
+    if (found) return found;
+  } catch (error) {
+    if (error instanceof SettingsReplaced) throw error;
+    if (errorCode(error) === "ENOENT") pause(5);
+  }
+  return invalidMeshConfig();
+}
 export function readLiveMeshNodeConfig(deviceRoot: string): MeshNodeConfig {
   for (let retries = 2; ; retries--)
     try {
       const config = readConfig(deviceRoot, true);
       if (config) return config;
-      if (process.platform !== "win32" || retries === 0)
-        return defaultMeshNodeConfig();
+      if (process.platform !== "win32") return defaultMeshNodeConfig();
+      const published = publishedSettings(deviceRoot);
+      if (published) return published;
+      if (retries === 0) return defaultMeshNodeConfig();
       pause(5);
     } catch (error) {
       if (retries > 0) continue;
-      if (error instanceof SettingsReplaced) return error.config;
+      if (error instanceof SettingsReplaced)
+        refuse(
+          "UNAVAILABLE",
+          "Mesh settings changed during the read. Try again.",
+        );
       throw error;
     }
 }
