@@ -267,7 +267,7 @@ function discoverPackedTests(): string[] {
   const importRe =
     /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g;
   const envRe =
-    /\bprocess\.env(?:\.FORGE_PACKED_CONSUMER\b|\[["']FORGE_PACKED_CONSUMER["']\])/;
+    /(?:^|[^"'`\w])process\.env(?:\.FORGE_PACKED_CONSUMER\b|\[["']FORGE_PACKED_CONSUMER["']\])/m;
 
   const resolveRelative = (from: string, spec: string): string | null => {
     if (!spec.startsWith(".")) return null;
