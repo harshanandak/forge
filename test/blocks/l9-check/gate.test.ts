@@ -281,7 +281,7 @@ function fixture(
             );
           } else if (
             args[1] ===
-            `repos/${repo}/branches/${branch}/protection/required_status_checks`
+            `repos/${repo}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`
           ) {
             if (policy.failRead) throw new Error("unavailable");
             stdout = JSON.stringify({
@@ -290,7 +290,10 @@ function fixture(
                   ? (policy.strict ?? false)
                   : (policy.laterStrict ?? false),
             });
-          } else if (args[1] === `repos/${repo}/rules/branches/${branch}`) {
+          } else if (
+            args[1] ===
+            `repos/${repo}/rules/branches/${encodeURIComponent(branch)}`
+          ) {
             expect(args).toContain("--paginate");
             expect(args).toContain("--slurp");
             stdout = JSON.stringify(policy.rules ?? [[]]);
@@ -951,6 +954,62 @@ test("divergence needs fresh non-strict policy and a stable mergeable base", asy
       ],
     });
     await refuses(f, code);
+  }
+}, 1000);
+
+test("divergence accepts a non-strict base name containing a plus sign", async () => {
+  const f = fixture("feat/x", { branch: "release+hotfix" });
+  await f.receipt();
+  f.alter({
+    comparePages: [
+      {
+        status: "diverged",
+        base_commit: { sha: base },
+        files: [{ filename: "src/main.ts", status: "modified" }],
+      },
+    ],
+  });
+  expect((await f.gate()).verdict).toBe("PASS");
+  const encoded = encodeURIComponent("release+hotfix");
+  expect(
+    f.calls.some(
+      (a) =>
+        a[1] ===
+        `repos/org/repo/branches/${encoded}/protection/required_status_checks`,
+    ),
+  ).toBe(true);
+  expect(
+    f.calls.some((a) => a[1] === `repos/org/repo/rules/branches/${encoded}`),
+  ).toBe(true);
+}, 1000);
+
+test("divergence refuses base names with forbidden characters or traversal", async () => {
+  for (const branch of [
+    "release hotfix",
+    "release?hotfix",
+    "release#hotfix",
+    "release%hotfix",
+    "release..hotfix",
+  ]) {
+    const f = fixture("feat/x", { branch });
+    await f.receipt();
+    f.alter({
+      comparePages: [
+        {
+          status: "diverged",
+          base_commit: { sha: base },
+          files: [{ filename: "src/main.ts", status: "modified" }],
+        },
+      ],
+    });
+    await refuses(f, "BASE_NOT_UPDATED");
+    expect(
+      f.calls.some(
+        (a) =>
+          a[1]?.includes("/protection/required_status_checks") ||
+          a[1]?.includes("/rules/branches/"),
+      ),
+    ).toBe(false);
   }
 }, 1000);
 
