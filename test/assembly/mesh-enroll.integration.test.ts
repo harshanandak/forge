@@ -53,9 +53,9 @@ const noHandles = {
   reason: "test",
   remedy: "test",
 };
-const cleanup: (() => void)[] = [];
-afterEach(() => {
-  for (const undo of cleanup.splice(0).reverse()) undo();
+const cleanup: (() => unknown)[] = [];
+afterEach(async () => {
+  for (const undo of cleanup.splice(0).reverse()) await undo();
 });
 
 const tempDir = (prefix = "mesh-enroll-") => {
@@ -94,20 +94,20 @@ const noSecretsIn = (text: string, values: readonly string[]) => {
 
 async function startServe(selected = project) {
   const dataDir = tempDir("mesh-enroll-serve-");
-  const metaDb = await openDatabaseAt(join(dataDir, "serve-meta.sqlite"));
+  const metaPath = join(dataDir, "serve-meta.sqlite");
+  writeFileSync(metaPath, "");
+  const metaDb = await openDatabaseAt(metaPath);
   cleanup.push(() => metaDb.close());
   const registry = new Registry(metaDb);
   registry.init();
-  registry.register(selected, join(dataDir, `${selected}.sqlite`));
+  const projPath = join(dataDir, `${selected}.sqlite`);
+  writeFileSync(projPath, "");
+  registry.register(selected, projPath, Date.now());
   const host = createV3Host();
   const stores = new ProjectStore(
     registry,
     dataDir,
-    async (path) => {
-      const db = await openDatabaseAt(path);
-      cleanup.push(() => db.close());
-      return db;
-    },
+    async (path) => openDatabaseAt(path),
     (db) => {
       (db as Db).close();
     },
@@ -125,9 +125,9 @@ async function startServe(selected = project) {
   });
   const port = await freePort();
   await server.listen(port, "127.0.0.1");
-  cleanup.push(() => {
-    void server.close();
-    void host.close();
+  cleanup.push(async () => {
+    await server.close();
+    await host.close();
   });
   const origin = `http://127.0.0.1:${port}`;
   const openProject = () => stores.open(selected);
