@@ -25,7 +25,7 @@ import {
   processStartTime,
 } from "../adapters/process/index.ts";
 import { cloudCommandPolicy } from "./cloud-state-client.ts";
-import { createCloudHttp } from "../adapters/http/index.ts";
+import { createCloudHttp, readBody } from "../adapters/http/index.ts";
 import {
   isPrivateOriginHost,
   validateProject,
@@ -250,16 +250,23 @@ export function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+const HEALTH_BODY_MAX_BYTES = 4096;
+
 export async function defaultRemoteHealthCheck(
   origin: string,
   signal: AbortSignal,
 ): Promise<boolean> {
+  const timeout = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
   try {
     const response = await fetch(`${origin}/healthz`, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+      redirect: "manual",
+      signal: timeout,
     });
-    if (!response.ok) return false;
-    const text = await response.text();
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
+      return false;
+    }
+    const text = await readBody(response, HEALTH_BODY_MAX_BYTES, timeout);
     return text.includes('"ok"');
   } catch {
     return false;

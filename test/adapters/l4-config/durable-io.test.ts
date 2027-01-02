@@ -1,16 +1,20 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
+  chmodSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  copyPrivateExclusive,
   entryIdentity,
   readPrivateText,
   removePrivateTextIf,
@@ -114,6 +118,36 @@ test("a private read bound to an observed entry refuses a replacement", () => {
     const current = entryIdentity(target);
     if (current === undefined) throw new Error("entry missing");
     expect(readPrivateText(root, target, 64, current)).toBe("swapped");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("copyPrivateExclusive creates a private target before writing, refuses existing targets, and removes failed copies", () => {
+  const root = dir();
+  try {
+    const from = join(root, "source.txt");
+    const to = join(root, "copy.txt");
+    const failed = join(root, "failed.txt");
+    writeFileSync(from, "secret-data", { mode: 0o644 });
+    if (process.platform !== "win32") chmodSync(from, 0o644);
+    const seenModes: number[] = [];
+    copyPrivateExclusive(from, to, (fd, buffer, offset, length) => {
+      seenModes.push(statSync(to).mode & 0o777);
+      return writeSync(fd, buffer, offset, length);
+    });
+    expect(seenModes.length).toBeGreaterThan(0);
+    if (process.platform !== "win32") expect(seenModes).toEqual([0o600]);
+    expect(readFileSync(to, "utf8")).toBe("secret-data");
+    expect(() => copyPrivateExclusive(from, to)).toThrow();
+    expect(readFileSync(to, "utf8")).toBe("secret-data");
+    expect(() =>
+      copyPrivateExclusive(from, failed, (fd, buffer, offset) => {
+        writeSync(fd, buffer, offset, 1);
+        throw new Error("disk full");
+      }),
+    ).toThrow("disk full");
+    expect(existsSync(failed)).toBe(false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

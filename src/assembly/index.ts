@@ -6883,27 +6883,22 @@ export async function ownerPolicy(
     : undefined,
 ): Promise<ReturnType<typeof unattendedOps>> {
   const path = join(deviceRoot, "owner.json");
-  let reason = untrustedFileReason(path);
-  if (verify) {
-    try {
-      const held = inspectPolicy(path);
-      if (!held) return unattendedOps(undefined);
-      await verify(deviceRoot, path);
-      return unattendedOps(readPrivateText(deviceRoot, path, 65536, held));
-    } catch {
-      reason = "could not verify private file access";
-    }
-  }
-  if (reason !== undefined)
-    return {
-      ops: new Set(),
-      problem: `owner.json was ignored: ${reason}. Write it again with forge owner policy.`,
-    };
+  let reason: string | undefined;
   try {
-    return unattendedOps(readFileSync(path, "utf8"));
+    const held = inspectPolicy(path);
+    if (!held) return unattendedOps(undefined);
+    reason = untrustedFileReason(path);
+    if (reason === undefined) {
+      await verify?.(deviceRoot, path);
+      return unattendedOps(readPrivateText(deviceRoot, path, 65536, held));
+    }
   } catch {
-    return unattendedOps(undefined);
+    reason = "could not verify private file access";
   }
+  return {
+    ops: new Set(),
+    problem: `owner.json was ignored: ${reason}. Write it again with forge owner policy.`,
+  };
 }
 let promptBusy = false;
 const promptQueue: Array<() => void> = [];

@@ -1132,6 +1132,8 @@ export function createServeServer(options: ServeOptions): ServeServer {
   };
 
   let pendingDevices = 0;
+  const pendingDevicesByPeer = new Map<string, number>();
+  const devicePeerCap = Math.max(1, Math.min(4, Math.floor(uploadCap / 2)));
   const deviceReply = async (
     request: IncomingMessage,
     response: ServerResponse,
@@ -1141,6 +1143,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
     const host = request.headers.host;
     const local = request.socket.localAddress;
     const peer = request.socket.remoteAddress;
+    const peerKey = peer?.replace(/^::ffff:/, "");
     if (
       !enabled ||
       pendingDevices >= uploadCap ||
@@ -1153,12 +1156,17 @@ export function createServeServer(options: ServeOptions): ServeServer {
       ) ||
       !host ||
       !local ||
-      !peer ||
+      !peerKey ||
       !enabled.isPrivateOriginHost(local.replace(/^::ffff:/, "")) ||
-      !enabled.isPrivateOriginHost(peer.replace(/^::ffff:/, ""))
+      !enabled.isPrivateOriginHost(peerKey) ||
+      (pendingDevicesByPeer.get(peerKey) ?? 0) >= devicePeerCap
     )
       return unknownCommand();
     pendingDevices++;
+    pendingDevicesByPeer.set(
+      peerKey,
+      (pendingDevicesByPeer.get(peerKey) ?? 0) + 1,
+    );
     try {
       const origin = new URL("http://" + host);
       if (
@@ -1167,7 +1175,7 @@ export function createServeServer(options: ServeOptions): ServeServer {
       )
         return unknownCommand();
       const text = await readUpload(
-        "device",
+        `device:${peerKey}`,
         () =>
           readBounded(
             request,
@@ -1196,6 +1204,9 @@ export function createServeServer(options: ServeOptions): ServeServer {
       return unknownCommand();
     } finally {
       pendingDevices--;
+      const left = (pendingDevicesByPeer.get(peerKey) ?? 1) - 1;
+      if (left <= 0) pendingDevicesByPeer.delete(peerKey);
+      else pendingDevicesByPeer.set(peerKey, left);
     }
   };
 

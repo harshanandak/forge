@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { createServer } from "node:http";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createCloudHttp } from "../../src/adapters/http/index.ts";
@@ -18,6 +19,7 @@ import { cloudBinding } from "../../src/assembly/cloud-binding.ts";
 import {
   checkoutTunnelFiles,
   cloudflaredTunnelArgs,
+  defaultRemoteHealthCheck,
   readTunnelState,
   resolveRemote,
   runRemoteTunnelProcess,
@@ -2685,5 +2687,38 @@ test("a failed reconnect keeps the login that was already saved", async () => {
     expectNoToken(JSON.stringify(status));
   } finally {
     r.sb.close();
+  }
+}, 10_000);
+
+test("defaultRemoteHealthCheck rejects redirects and bodies over 4 KiB", async () => {
+  const server = createServer((req, res) => {
+    if (req.url === "/redirect/healthz") {
+      res.writeHead(302, { location: "/ok/healthz" });
+      res.end();
+      return;
+    }
+    if (req.url === "/large/healthz") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write('{"ok":true}');
+      res.end(" ".repeat(5000));
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end('{"ok":true}');
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    if (address === null || typeof address === "string")
+      throw new Error("Expected TCP address");
+    const base = `http://127.0.0.1:${address.port}`;
+    const signal = new AbortController().signal;
+    expect(await defaultRemoteHealthCheck(`${base}/ok`, signal)).toBe(true);
+    expect(await defaultRemoteHealthCheck(`${base}/redirect`, signal)).toBe(
+      false,
+    );
+    expect(await defaultRemoteHealthCheck(`${base}/large`, signal)).toBe(false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 }, 10_000);

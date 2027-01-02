@@ -5,7 +5,6 @@ import {
   chmodSync,
   closeSync,
   constants,
-  copyFileSync,
   existsSync,
   fchmodSync,
   fsyncSync,
@@ -118,16 +117,24 @@ export function publishExclusiveVisible(from: string, to: string): void {
   publishExclusive(from, to, () => undefined);
 }
 
-export function copyPrivateExclusive(from: string, to: string): void {
-  copyFileSync(from, to, constants.COPYFILE_EXCL);
-  if (process.platform !== "win32") chmodSync(to, 0o600);
-  const fd = openSync(to, "r+");
+export function copyPrivateExclusive(
+  from: string,
+  to: string,
+  write?: DurableWriteFn,
+): void {
+  const bytes = readFileSync(from);
+  const fd = createPrivateFile(to, false);
+  let closed = false;
   try {
+    writeAllSync(fd, bytes, write);
     fsyncSync(fd);
-  } finally {
+    closed = true;
     closeSync(fd);
+  } catch (error) {
+    if (!closed) attempt(() => closeSync(fd));
+    attempt(() => removeDurable(to));
+    throw error;
   }
-  syncParentDirectory(to);
 }
 
 export function removePrivateDirectory(path: string): void {

@@ -15,6 +15,7 @@ import {
   mkdtempSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { readFileSync } from "node:fs";
@@ -62,7 +63,7 @@ async function open(
   const root = join(work, rootName);
   const deviceRoot = join(work, "device");
   mkdirSync(root);
-  mkdirSync(deviceRoot);
+  mkdirSync(deviceRoot, { mode: 0o700 });
   if (process.platform === "win32") {
     privateFileGuard(windowsPrivateFiles(), {
       requireOwner: "device",
@@ -479,6 +480,53 @@ test("a replacement or linked policy cannot grant approval", async () => {
     removeWork(root);
   }
 }, 30000);
+
+test.skipIf(process.platform === "win32")(
+  "ownerPolicy accepts owner.policy output and refuses linked, writable, or open-folder files",
+  async () => {
+    const h = await open(false);
+    const path = join(h.deviceRoot, "owner.json");
+    const link = `${path}.link`;
+    try {
+      const input = { unattended: ["block.admit"] };
+      const first = await h.call("owner.policy", input);
+      const request = String(record(record(first.result)?.request)?.id);
+      expect(
+        await h.call("owner.policy", {
+          ...input,
+          approval: {
+            request,
+            quote: "yes",
+            source: { harness: "codex", thread: "owner-chat" },
+          },
+        }),
+      ).toMatchObject({ ok: true });
+      expect(await ownerPolicy(h.deviceRoot)).toEqual({
+        ops: new Set(["block.admit"]),
+      });
+      linkSync(path, link);
+      const linked = await ownerPolicy(h.deviceRoot);
+      expect(linked.ops.size).toBe(0);
+      expect(linked.problem).toContain("owner.json was ignored");
+      expect(linked.problem).toContain("forge owner policy");
+      unlinkSync(link);
+      chmodSync(path, 0o664);
+      const writable = await ownerPolicy(h.deviceRoot);
+      expect(writable.ops.size).toBe(0);
+      expect(writable.problem).toContain("group- or world-writable");
+      chmodSync(path, 0o600);
+      chmodSync(h.deviceRoot, 0o755);
+      const openDir = await ownerPolicy(h.deviceRoot);
+      expect(openDir.ops.size).toBe(0);
+      expect(openDir.problem).toContain("owner.json was ignored");
+      expect(openDir.problem).toContain("forge owner policy");
+    } finally {
+      chmodSync(h.deviceRoot, 0o700);
+      await h.close();
+    }
+  },
+  30_000,
+);
 
 test.skipIf(process.platform !== "win32")(
   "Windows ignores a writable policy without repairing it and honours a protected one",
