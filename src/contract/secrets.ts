@@ -2,7 +2,10 @@ import type { ConfigProblem } from "./config-schema.ts";
 
 export type { ConfigProblem };
 
-const SHAPES: readonly (readonly [name: string, shape: RegExp])[] = [
+export const SECRET_SHAPES: readonly (readonly [
+  name: string,
+  shape: RegExp,
+])[] = [
   ["private key", /-----BEGIN [A-Z ]{0,40}PRIVATE KEY/],
   ["AWS access key", /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/],
   ["GitHub token", /\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}/],
@@ -34,7 +37,7 @@ const KNOWN_IDENTIFIER =
   /sha(?:256|384|512)-[A-Za-z0-9+/]+=*|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/gi;
 const RANDOM_BITS_PER_CHARACTER = 4.1;
 export const secretShapePolicy: readonly string[] = [
-  ...SHAPES.map(([, pattern]) => pattern),
+  ...SECRET_SHAPES.map(([, pattern]) => pattern),
   IN_QUERY,
   IN_ENVIRONMENT,
   ASSIGNED,
@@ -45,7 +48,7 @@ export const secretShapePolicy: readonly string[] = [
   .concat(String(RANDOM_BITS_PER_CHARACTER));
 const GLOBAL_PATTERNS: readonly (readonly [name: string, shape: RegExp])[] = (
   [
-    ...SHAPES,
+    ...SECRET_SHAPES,
     ["literal credential", ASSIGNED],
     ["environment", IN_ENVIRONMENT],
     ["query", IN_QUERY],
@@ -89,7 +92,7 @@ export function secretShape(
         if (looksRandom(word)) values("random-looking value", word);
     return name;
   }
-  const known = SHAPES.find(([, shape]) => shape.test(line));
+  const known = SECRET_SHAPES.find(([, shape]) => shape.test(line));
   if (known) return known[0];
   if ([ASSIGNED, IN_ENVIRONMENT, IN_QUERY].some((form) => form.test(line)))
     return "literal credential";
