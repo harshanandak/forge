@@ -463,8 +463,11 @@ function prepareDeviceDirectories(root: string, readOnly: boolean): void {
 }
 
 class InterruptedPublication extends Error {
-  readonly remedy =
-    "Run a command that writes to this device store with write access, then retry";
+  readonly remedy: string;
+  constructor(message: string, kind: "device" | "project" = "device") {
+    super(message);
+    this.remedy = `Run a command that writes to this ${kind} store with write access, then retry`;
+  }
 }
 
 export function recoverDevicePublication(
@@ -472,6 +475,7 @@ export function recoverDevicePublication(
   write: boolean,
   security: PrivateFileGuard | undefined,
   exit: StoreGuardExit,
+  kind: "device" | "project" = "device",
 ): void {
   const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   if (!file?.isFile() || file.nlink !== 2n || !file.ino) return;
@@ -505,7 +509,10 @@ export function recoverDevicePublication(
     )
       continue;
     if (!write)
-      throw new InterruptedPublication("Device store publication interrupted");
+      throw new InterruptedPublication(
+        `${kind === "project" ? "Project" : "Device"} store publication interrupted`,
+        kind,
+      );
     exit.verify?.();
     const current = lstatSync(path, { bigint: true });
     if (

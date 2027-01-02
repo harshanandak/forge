@@ -1,8 +1,11 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
   linkSync,
+  lstatSync,
+  readdirSync,
   writeFileSync,
   mkdtempSync,
   rmSync,
@@ -10,6 +13,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { openAuthorityLock } from "../../src/adapters/store-sqlite/authority-lock.ts";
 import * as ops from "../../src/adapters/store-sqlite/file-ops.ts";
 import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
@@ -193,3 +198,179 @@ test("device folder is private before publication completes", async () => {
   }
   expect(failures).toEqual([]);
 }, 30_000);
+
+const projectScript = fileURLToPath(
+  new URL("../node-fixtures/state/private-store.mjs", import.meta.url),
+);
+
+function projectState(root: string) {
+  return new LocalState(
+    join(root, ".forge", "state.sqlite"),
+    undefined,
+    undefined,
+    undefined,
+    root,
+    undefined,
+    undefined,
+    () => openAuthorityLock(root),
+  );
+}
+
+function projectStage(path: string) {
+  const files =
+    process.platform === "win32"
+      ? ops.securedFileOps(privateFileGuard(windowsPrivateFiles()))
+      : undefined;
+  return ops.makePrivateTempDirectory(path + ".reinit-", files);
+}
+
+function snapshotFolder(folder: string): string[] {
+  return readdirSync(folder)
+    .sort()
+    .flatMap((name) => {
+      const full = join(folder, name);
+      const info = lstatSync(full, { bigint: true });
+      const row = `${name}:${info.dev}:${info.ino}:${info.nlink}:${info.size}:${info.mtimeNs}`;
+      if (!info.isDirectory()) return [row];
+      return [
+        row,
+        ...readdirSync(full)
+          .sort()
+          .map((child) => {
+            const sub = lstatSync(join(full, child), { bigint: true });
+            return `${name}/${child}:${sub.dev}:${sub.ino}:${sub.nlink}:${sub.size}:${sub.mtimeNs}`;
+          }),
+      ];
+    });
+}
+
+test("project store recovers killed publication with data intact only on write", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-project-interrupted-"));
+  const folder = join(root, ".forge");
+  const path = join(folder, "state.sqlite");
+  const reader = projectState(root);
+  const writer = projectState(root);
+  try {
+    const child = spawnSync("node", [projectScript, "kill-linked"], {
+      cwd: root,
+      encoding: "utf8",
+    });
+    expect(child.status, child.stderr).not.toBe(0);
+    expect(statSync(path).nlink).toBe(2);
+    const other = join(projectStage(path), "state.sqlite");
+    writeFileSync(other, "pending");
+    const before = snapshotFolder(folder);
+    await expect(reader.open(false)).rejects.toThrow(/write access/);
+    expect(snapshotFolder(folder)).toEqual(before);
+    const owner = await writer.open(true);
+    expect(owner?.get("forge/test", "saved")?.value).toBe(true);
+    owner!.put(
+      "forge/test",
+      "next",
+      true,
+      { kind: "human", id: "test" },
+      { expectRevision: 0 },
+    );
+    await writer.close();
+    expect(statSync(path).nlink).toBe(1);
+    expect(existsSync(other)).toBe(true);
+    const read = await reader.open(false);
+    expect(read?.get("forge/test", "saved")?.value).toBe(true);
+    expect(read?.get("forge/test", "next")?.value).toBe(true);
+  } finally {
+    await writer.close();
+    await reader.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("project store refuses unrelated hard links even beside a staging directory", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-project-alias-"));
+  const folder = join(root, ".forge");
+  const path = join(folder, "state.sqlite");
+  const creator = projectState(root);
+  const reader = projectState(root);
+  const writer = projectState(root);
+  try {
+    await creator.open(true);
+    await creator.close();
+    const other = join(projectStage(path), "state.sqlite");
+    writeFileSync(other, "pending");
+    linkSync(path, join(folder, "alias"));
+    await expect(reader.open(false)).rejects.toThrow(/Hard-linked/);
+    await expect(writer.open(true)).rejects.toThrow(/Hard-linked/);
+    expect(statSync(path).nlink).toBe(2);
+    expect(existsSync(other)).toBe(true);
+  } finally {
+    await creator.close();
+    await reader.close();
+    await writer.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === "win32")(
+  "project store refuses a matching link in a nonprivate staging folder",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-project-unsafe-stage-"));
+    const folder = join(root, ".forge");
+    const path = join(folder, "state.sqlite");
+    const creator = projectState(root);
+    const writer = projectState(root);
+    try {
+      await creator.open(true);
+      await creator.close();
+      const directory = projectStage(path);
+      const staged = join(directory, "state.sqlite");
+      linkSync(path, staged);
+      chmodSync(directory, 0o755);
+      await expect(writer.open(true)).rejects.toThrow();
+      expect(statSync(staged).nlink).toBe(2);
+    } finally {
+      await creator.close();
+      await writer.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test("two project writers recovering at once end with one good store", async () => {
+  const root = mkdtempSync(join(tmpdir(), "forge-project-race-recover-"));
+  const folder = join(root, ".forge");
+  const path = join(folder, "state.sqlite");
+  const reader = projectState(root);
+  try {
+    const child = spawnSync("node", [projectScript, "kill-linked"], {
+      cwd: root,
+      encoding: "utf8",
+    });
+    expect(child.status, child.stderr).not.toBe(0);
+    expect(statSync(path).nlink).toBe(2);
+    await Promise.all(
+      ["one", "two"].map(async (key) => {
+        const writer = projectState(root);
+        try {
+          const owner = await writer.open(true);
+          owner!.put(
+            "forge/test",
+            key,
+            true,
+            { kind: "human", id: "test" },
+            { expectRevision: 0 },
+          );
+        } finally {
+          await writer.close();
+        }
+      }),
+    );
+    expect(statSync(path).nlink).toBe(1);
+    if (process.platform !== "win32")
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+    const owner = await reader.open(false);
+    for (const key of ["saved", "one", "two"])
+      expect(owner?.get("forge/test", key)?.value).toBe(true);
+  } finally {
+    await reader.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

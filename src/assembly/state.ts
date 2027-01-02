@@ -49,12 +49,20 @@ import { ForgeFailure } from "../contract/failure.ts";
 import type { Unavailable, Warning } from "../generated/types.ts";
 
 let security: PrivateFileGuard | undefined;
+let strictSecurity: PrivateFileGuard | undefined;
 let deviceSecurity: PrivateFileGuard | undefined;
 let strictDeviceSecurity: PrivateFileGuard | undefined;
 export function storeSecurity(): PrivateFileGuard | undefined {
   if (process.platform === "win32")
     security ??= privateFileGuard(windowsPrivateFiles());
   return security;
+}
+function verifyStoreSecurity(): PrivateFileGuard | undefined {
+  if (process.platform === "win32")
+    strictSecurity ??= privateFileGuard(windowsPrivateFiles(), {
+      verifyOnly: true,
+    });
+  return strictSecurity;
 }
 export function deviceStoreSecurity(
   verifyOnly: boolean,
@@ -459,7 +467,9 @@ export class LocalState {
       exists = existsSync(this.#path);
       exit?.verify?.();
       if (exists && exit && this.#readAuthority)
-        this.#recoverTrust(false, exit);
+        this.#recoverPublication(false, exit, "device");
+      else if (exists && !write && this.#projectRoot !== undefined)
+        this.#recoverPublication(false, () => {}, "project");
       checkedUnderAuthority = exit?.verify !== undefined;
       if (!exists && requireExisting) return undefined;
     }
@@ -484,7 +494,12 @@ export class LocalState {
         const exit = guard();
         using _publication = { [Symbol.dispose]: exit };
         exit.verify?.();
-        if (write && this.#readAuthority) this.#recoverTrust(true, exit);
+        if (write && (this.#readAuthority || this.#projectRoot !== undefined))
+          this.#recoverPublication(
+            true,
+            exit,
+            this.#readAuthority ? "device" : "project",
+          );
       }
       return await this.#openEntry(
         write,
@@ -498,22 +513,32 @@ export class LocalState {
       if (!this.#entries.has(write)) authority?.close();
     }
   }
-  #recoverTrust(write: boolean, exit: StoreGuardExit) {
+  #recoverPublication(
+    write: boolean,
+    exit: StoreGuardExit,
+    kind: "device" | "project",
+  ) {
     try {
       recoverDevicePublication(
         this.#path,
         write,
-        deviceStoreSecurity(true),
+        kind === "project" ? verifyStoreSecurity() : deviceStoreSecurity(true),
         exit,
+        kind,
       );
     } catch (error) {
       throw new StateUnavailable({
         kind: "unavailable",
-        reason: "Device trust store publication could not be verified",
+        reason:
+          kind === "project"
+            ? "Project store publication could not be verified"
+            : "Device trust store publication could not be verified",
         remedy:
           error instanceof Error && "remedy" in error
             ? String(error.remedy)
-            : "Check private device directory permissions",
+            : kind === "project"
+              ? "Check private .forge directory permissions"
+              : "Check private device directory permissions",
       });
     }
   }
