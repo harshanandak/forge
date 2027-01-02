@@ -115,6 +115,7 @@ check.gate
 check.list
 check.run
 check.show
+check.verify
 pr.merge
 pr.state
 board.serve

@@ -35,7 +35,7 @@ const handlers = entry as unknown as {
 };
 
 const config: CheckConfig = {
-  commands: { test: { argv: ["node", "-v"] } },
+  commands: { test: { argv: ["tool", "-v"] } },
   timeoutMs: 1000,
   maxOutputBytes: 8192,
   outputHeadBytes: 1024,
@@ -60,8 +60,8 @@ function makeRun(name: string, status: CheckStatus): CheckRun {
   };
   return {
     name,
-    argv: ["node", "-v"],
-    executable: "node",
+    argv: ["tool", "-v"],
+    executable: "tool",
     status,
     testCount: status === "PASS" ? 1 : 0,
     exitCode: status === "PASS" ? 0 : status === "FAIL" ? 1 : null,
