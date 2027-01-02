@@ -73,6 +73,25 @@ export function linuxProcessIdentity(stat: string): string | null | undefined {
     : undefined;
 }
 
+export function darwinProcessIdentity(
+  output: string,
+): string | null | undefined {
+  const row = output.trim();
+  if (row.startsWith("Z")) return null;
+  const value = /^\S+[ \t]+(.+)$/.exec(row)?.[1];
+  if (!value) return undefined;
+  if (
+    !/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/.test(
+      value,
+    )
+  )
+    return undefined;
+  const instant = Date.parse(value + " UTC");
+  return Number.isFinite(instant)
+    ? `darwin-lstart-utc-v1:${new Date(instant).toISOString()}`
+    : undefined;
+}
+
 export function processIsGone(pid: unknown, started: unknown): boolean {
   if (typeof pid !== "number" || pid !== (pid | 0) || pid <= 1) return false;
   if (typeof started !== "string") return false;
@@ -104,7 +123,7 @@ function processIdentity(pid: number): string | null | undefined {
     if (process.platform === "darwin") {
       const result = spawnSync(
         "/bin/ps",
-        ["-p", String(pid), "-o", "lstart="],
+        ["-p", String(pid), "-o", "state=", "-o", "lstart="],
         {
           encoding: "utf8",
           windowsHide: true,
@@ -114,17 +133,7 @@ function processIdentity(pid: number): string | null | undefined {
         },
       );
       if (result.status !== 0) return undefined;
-      const value = result.stdout.trim();
-      if (
-        !/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/.test(
-          value,
-        )
-      )
-        return undefined;
-      const instant = Date.parse(value + " UTC");
-      return Number.isFinite(instant)
-        ? `darwin-lstart-utc-v1:${new Date(instant).toISOString()}`
-        : undefined;
+      return darwinProcessIdentity(result.stdout);
     }
   } catch {
     // Permission failures and unavailable platform probes never authorize reclamation.
