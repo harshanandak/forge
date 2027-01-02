@@ -10,7 +10,10 @@ type Options = Parameters<typeof createStoredEditClient>[0] & {
   credentials: Pick<CredentialStore, "renewalMayRecover">;
   background?: boolean;
   enabled?: () => boolean;
-  saved?: (id: string) => boolean | Promise<boolean>;
+  saved?: (
+    id: string,
+    signal?: AbortSignal,
+  ) => boolean | Promise<boolean | "defer">;
   box: CommandOutbox;
   validate: (
     op: Entry["op"],
@@ -131,7 +134,12 @@ export async function drainCommands(options: Options): Promise<Report> {
     if (probe.kind === "sign_in_ended") return await ended();
     if (probe.kind !== "supported") return finish(probe.kind);
     const home = probe.value;
-    for (const entry of box.list(key)) {
+    const rows = box.list(key);
+    const deferred = new Set<string>();
+    let waitingRef: Entry["ref"] | undefined;
+    let unavailable = false;
+    for (const entry of rows) {
+      if (deferred.has(entry.tokenId)) continue;
       if (entry.state === "sent" || entry.state === "blocked") continue;
       if (signal.aborted) return finish(stop());
       const { ref, op, input, requestId, actor, session, epoch } = entry;
@@ -158,10 +166,26 @@ export async function drainCommands(options: Options): Promise<Report> {
       if (entry.tokenId !== current.id && options.saved) {
         const waiting = await Promise.race([
           expired,
-          Promise.resolve(options.saved(entry.tokenId)).catch(() => undefined),
+          Promise.resolve()
+            .then(() =>
+              options.saved!(
+                entry.tokenId,
+                rows.some(
+                  (item) => item.tokenId === current.id && sendable(item),
+                )
+                  ? signal
+                  : undefined,
+              ),
+            )
+            .catch(() => undefined),
         ]);
         if (signal.aborted) return finish(stop());
-        if (waiting === undefined) return finish("unavailable");
+        if (waiting === undefined || waiting === "defer") {
+          deferred.add(entry.tokenId);
+          unavailable ||= waiting === undefined;
+          waitingRef ??= ref;
+          continue;
+        }
         if (waiting) return { ...finish("waiting_for_sign_in"), waiting: ref };
       }
       if (entries.length >= batch) return finish("limit");
@@ -233,6 +257,9 @@ export async function drainCommands(options: Options): Promise<Report> {
           return finish(signal.aborted ? stop() : answer.kind);
       }
     }
+    if (unavailable) return finish("unavailable");
+    if (waitingRef)
+      return { ...finish("waiting_for_sign_in"), waiting: waitingRef };
     return finish("complete");
   } catch {
     return finish("storage_error");

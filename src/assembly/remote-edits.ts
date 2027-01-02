@@ -50,16 +50,25 @@ export async function saved(
   key: profile.CredentialKey,
   id: string,
   now: number,
-): Promise<boolean> {
+  http?: ReturnType<typeof createCloudHttp>,
+  signal?: AbortSignal,
+): Promise<boolean | "defer"> {
   for (const k of credentials.boundForOrigin(key.origin)) {
     if (k.project !== key.project) continue;
     const lookup = () => credentials.lookup(k, now);
     if (lookup()?.id !== id) continue;
     try {
-      if (
-        (await resolveChangingCredential(lookup, credentials.handles)).id === id
-      )
-        return true;
+      const credential = await resolveChangingCredential(
+        lookup,
+        credentials.handles,
+      );
+      if (credential.id !== id) continue;
+      if (http && signal) {
+        const answer = await http.capabilities(credential.token, signal);
+        if (answer.kind === "refused" && answer.code === "AUTH_FORBIDDEN")
+          return "defer";
+      }
+      return true;
     } catch (error) {
       if (!(
         error instanceof ForgeFailure && error.error.code === "AUTH_REQUIRED"
@@ -93,7 +102,8 @@ export async function send(
   const credentials = cloudCredentialStoreFor(files, deps);
   const report = await drainCommands({
     enabled: () => enabled(files),
-    saved: (id) => saved(credentials, key, id, (deps.now ?? Date.now)()),
+    saved: (id, signal) =>
+      saved(credentials, key, id, (deps.now ?? Date.now)(), http, signal),
     background,
     box,
     key,

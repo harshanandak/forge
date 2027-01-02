@@ -1896,3 +1896,67 @@ test("a refused read that is never cached clears the offline copies", async () =
     r.close();
   }
 }, 15000);
+
+test("offline show keeps the latest read after clock rollback", async () => {
+  const r = await rig({
+    refresher: false,
+    steps: [
+      () => answer(),
+      () => answer(UPDATED),
+      () => {
+        throw new Error("away");
+      },
+    ],
+  });
+  try {
+    openCloudFiles(r.s.home).write("settings.json", '{"offlineEdits":"on"}');
+    const show = () => r.select("issue.show", { id: "forge-1" });
+    await show();
+    r.time.advance(-3600000);
+    await show();
+    expect(JSON.stringify(await show())).toContain("Renamed");
+  } finally {
+    r.close();
+  }
+}, 15000);
+
+test("offline read warns once when device access expires soon", async () => {
+  const r = await rig({ creds: false, refresher: false });
+  try {
+    const files = openCloudFiles(r.s.home);
+    files.write("settings.json", '{"offlineEdits":"on"}');
+    await credentialStore(files).save(
+      fx.entry(NOW, {
+        expiresAt: new Date(NOW + 86400000).toISOString(),
+        renewal: { since: NOW - 86400000 },
+      }),
+    );
+    const reply = await r.select("issue.show", { id: "forge-1" });
+    expect(
+      JSON.stringify(reply).match(/Device access expires soon/g),
+    ).toHaveLength(1);
+  } finally {
+    r.close();
+  }
+}, 15000);
+
+for (const body of ["bad gateway", "{}"])
+  test(
+    "offline edits off preserves gateway failure for " + body,
+    async () => {
+      const r = await rig({
+        refresher: false,
+        steps: [() => new Response(body, { status: 502 })],
+      });
+      try {
+        await expect(
+          r.select("issue.show", { id: "forge-1" }),
+        ).rejects.toMatchObject({
+          error: { message: "The Forge cloud gave no usable answer." },
+        });
+      } finally {
+        r.close();
+      }
+    },
+    15000,
+  );
