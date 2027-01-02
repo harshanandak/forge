@@ -1034,23 +1034,32 @@ async function* directoryItems(folder: string) {
   }
 }
 
+export class FolderListingLimit extends Error {}
+
+const compareNames = (a: { name: string }, b: { name: string }) =>
+  a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+
 export async function sortedFolderNames(
   folder: string,
   signal: AbortSignal,
   read: (
     path: string,
   ) => AsyncIterable<ListedName> | Iterable<ListedName> = directoryItems,
+  limits: { entries: number; bytes: number } = {
+    entries: 100_000,
+    bytes: 32 * 1024 * 1024,
+  },
 ): Promise<ListedName[]> {
   const items: ListedName[] = [];
   let bytes = 0;
   for await (const item of read(folder)) {
     signal.throwIfAborted();
     bytes += Buffer.byteLength(item.name);
-    if (items.length >= 100_000 || bytes > 32 * 1024 * 1024)
-      throw new Error("Folder listing limit exceeded");
+    if (items.length >= limits.entries || bytes > limits.bytes)
+      throw new FolderListingLimit("Folder listing limit exceeded");
     items.push(item);
   }
-  return items.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return items.sort(compareNames);
 }
 
 export async function checkFolderRead(folder: string): Promise<void> {
@@ -1096,7 +1105,7 @@ export async function folderPage(
   )
     .map((raw) => displayName(raw, requireUtf8))
     .filter(({ name }) => name > after && (!allowed || allowed(name)))
-    .sort((a, b) => (a.name < b.name ? -1 : 1));
+    .sort(compareNames);
   const entries = await Promise.all(
     found.slice(0, limit).map(async (item): Promise<FolderEntry> => {
       const { name } = item;

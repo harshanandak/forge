@@ -3,7 +3,8 @@ import { homedir } from "node:os";
 import { filePolicy, withFolder } from "./mesh-file-access.ts";
 import { join, resolve, sep } from "node:path";
 import {
-  type folderPage,
+  folderPage,
+  FolderListingLimit,
   sortedFolderNames,
   checkFolderRead,
   listedEntry,
@@ -38,6 +39,7 @@ export function answerList(
   read?: typeof folderPage,
   names?: Parameters<typeof sortedFolderNames>[2],
   now: () => number = Date.now,
+  limits?: Parameters<typeof sortedFolderNames>[3],
 ): MeshAnswer["handle"] {
   type Listing = {
     peer: Parameters<MeshAnswer["handle"]>[1];
@@ -120,12 +122,18 @@ export function answerList(
               return false;
             }
           };
-          if (read) {
-            const result = await read(at, cursor, limit, allowed);
+          const readPage = async () => {
+            signal.throwIfAborted();
+            const result = await (read ?? folderPage)(
+              at,
+              cursor,
+              limit,
+              allowed,
+            );
             verify();
             return result;
-          }
-          if (active.size >= 4) return { error: "failed" };
+          };
+          if (read || active.size >= 4) return readPage();
           const resume =
             previous &&
             cursor &&
@@ -141,7 +149,19 @@ export function answerList(
             listing.items = previous.items;
             listing.index = previous.index;
           } else {
-            listing.items = await sortedFolderNames(at, signal, names);
+            try {
+              listing.items = await sortedFolderNames(
+                at,
+                signal,
+                names,
+                limits,
+              );
+            } catch (error) {
+              if (!(error instanceof FolderListingLimit)) throw error;
+              listing.release();
+              current = undefined;
+              return readPage();
+            }
           }
           const selected: Listing["items"] = [];
           while (listing.index < listing.items.length) {

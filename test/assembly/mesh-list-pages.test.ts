@@ -1,22 +1,23 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as io from "../../src/adapters/fs/durable-io.ts";
 import { generateKeyPairSync } from "node:crypto";
 import {
   answerList,
   gatherList,
   listPrefix,
 } from "../../src/assembly/mesh-list.ts";
-import { homedir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   writeGuard,
   writeMeshNodeConfig,
 } from "../../src/assembly/mesh-config.ts";
 import { sortedFolderNames } from "../../src/adapters/fs/durable-io.ts";
-import { devices } from "./mesh-devices.ts";
 
-function fixture(count = 513) {
-  const fleet = devices();
-  const { root } = fleet.device("desk");
+function fixture(count = 513, limits?: { entries: number; bytes: number }) {
+  const base = mkdtempSync(join(tmpdir(), "mesh-pages-"));
+  const root = join(base, "desk");
   writeMeshNodeConfig(root, { v: 1, files: true });
   const peer = {
     nodeId: "laptop",
@@ -32,25 +33,34 @@ function fixture(count = 513) {
       kind: "other" as const,
     })),
   };
+  const folder = join(base, "files");
+  mkdirSync(folder);
   const handle = answerList(
     root,
     undefined,
-    () => {
-      state.reads++;
-      return state.items.slice().reverse();
-    },
+    limits
+      ? undefined
+      : () => {
+          state.reads++;
+          return state.items.slice().reverse();
+        },
     () => state.time,
+    limits,
   );
-  async function page(cursor = "", link = connection, caller = peer) {
-    const request = Buffer.from(
-      listPrefix + JSON.stringify({ path: "~", cursor }),
-    );
+  async function page(
+    cursor = "",
+    link = connection,
+    caller = peer,
+    path = "~",
+  ) {
+    const request = Buffer.from(listPrefix + JSON.stringify({ path, cursor }));
     return JSON.parse(
       Buffer.from(await handle(request, caller, link.signal)).toString(),
     ) as { cursor?: string; entries?: { name: string }[]; error?: string };
   }
   return {
     root,
+    folder,
     state,
     peer,
     page,
@@ -58,7 +68,7 @@ function fixture(count = 513) {
     handle,
     remove() {
       connection.abort();
-      fleet.remove();
+      rmSync(base, { recursive: true, force: true });
     },
   };
 }
@@ -129,7 +139,13 @@ test("closing a connection and completing a listing each free a slot", async () 
   try {
     for (const link of links.slice(0, 4))
       expect((await f.page("", link)).cursor).toBe("item000511");
-    expect(await f.page("", links[4])).toEqual({ error: "failed" });
+    writeFileSync(join(f.folder, "small"), "");
+    expect(
+      (await f.page("", links[4], f.peer, f.folder)).entries?.map(
+        (item) => item.name,
+      ),
+    ).toEqual(["small"]);
+    expect(f.state.reads).toBe(4);
     links[0]!.abort();
     expect((await f.page("", links[4])).cursor).toBe("item000511");
     expect((await f.page("item000511", links[4])).entries).toEqual([
@@ -175,3 +191,89 @@ test("a changed guard filters retained names on the next page", async () => {
     f.remove();
   }
 }, 15000);
+
+test("entry and byte overflow use live pages and respect sharing", async () => {
+  for (const limits of [
+    { entries: 3, bytes: 100000 },
+    { entries: 2000, bytes: 2 },
+  ]) {
+    const f = fixture(1025, limits);
+    const original = io.folderPage;
+    const fallback = spyOn(io, "folderPage");
+    try {
+      for (const { name } of f.state.items)
+        writeFileSync(join(f.folder, name), "");
+      const page = (cursor = "") =>
+        f.page(cursor, f.connection, f.peer, f.folder);
+      const first = await page();
+      const second = await page(first.cursor);
+      const last = await page(second.cursor);
+      expect(
+        [first, second, last].flatMap((p) =>
+          p.entries!.map((item) => item.name),
+        ),
+      ).toEqual(f.state.items.map((item) => item.name));
+      expect(last.cursor).toBeUndefined();
+      expect(fallback).toHaveBeenCalledTimes(3);
+      fallback.mockImplementationOnce(async (...args) => {
+        const result = await original(...args);
+        writeMeshNodeConfig(f.root, { v: 1, files: false });
+        return result;
+      });
+      expect(await page(first.cursor)).toEqual({ error: "off" });
+      expect(await page(first.cursor)).toEqual({ error: "off" });
+      expect(fallback).toHaveBeenCalledTimes(4);
+    } finally {
+      fallback.mockRestore();
+      f.remove();
+    }
+  }
+}, 15000);
+
+test("an expired listing continues in the same order after overflow", async () => {
+  const limits = { entries: 514, bytes: 100000 };
+  const f = fixture(510, limits);
+  try {
+    const expected = [
+      ...f.state.items.map((item) => item.name),
+      "z",
+      "界",
+      "😀",
+      "Ａ",
+    ].sort();
+    for (const name of expected.toReversed())
+      writeFileSync(join(f.folder, name), "");
+    const first = await f.page("", f.connection, f.peer, f.folder);
+    f.state.time += 15001;
+    limits.entries = 1;
+    const last = await f.page(first.cursor, f.connection, f.peer, f.folder);
+    expect(
+      [...first.entries!, ...last.entries!].map((item) => item.name),
+    ).toEqual(expected);
+  } finally {
+    f.remove();
+  }
+}, 15000);
+
+test("overflow closes the reader at the first excess name", async () => {
+  let reads = 0;
+  let closed = false;
+  function* names() {
+    try {
+      for (const name of ["界", "x", "y"]) {
+        reads++;
+        yield { name, kind: "other" as const };
+      }
+    } finally {
+      closed = true;
+    }
+  }
+  await expect(
+    sortedFolderNames("~", new AbortController().signal, names, {
+      entries: 3,
+      bytes: 3,
+    }),
+  ).rejects.toThrow("Folder listing limit exceeded");
+  expect(reads).toBe(2);
+  expect(closed).toBe(true);
+}, 5000);
