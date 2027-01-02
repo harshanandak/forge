@@ -45,7 +45,10 @@ function git(args: string[], cwd = repo) {
   expect(r.status, r.stderr).toBe(0);
   return r.stdout.trim();
 }
-function call(
+function call(op: string, input: object = {}, session = "coordinator") {
+  return commands.call(op, input, session);
+}
+function spawnedCall(
   op: string,
   input: object = {},
   session = "coordinator",
@@ -69,8 +72,13 @@ function call(
     exit: number;
   };
 }
-function good(op: string, input: object = {}, session = "coordinator") {
-  const r = call(op, input, session);
+function spawnedGood(op: string, input: object = {}, session = "coordinator") {
+  const r = spawnedCall(op, input, session);
+  expect(r.ok, JSON.stringify(r)).toBe(true);
+  return r.result;
+}
+async function good(op: string, input: object = {}, session = "coordinator") {
+  const r = await call(op, input, session);
   expect(r.ok, JSON.stringify(r)).toBe(true);
   return r.result;
 }
@@ -108,9 +116,9 @@ function snapshot() {
     trees: git(["worktree", "list", "--porcelain"]),
   };
 }
-function refused(code: string, input: object, session = "B") {
+async function refused(code: string, input: object, session = "B") {
   const before = snapshot();
-  expect(call("lane.attempt", input, session).error?.code).toBe(code);
+  expect((await call("lane.attempt", input, session)).error?.code).toBe(code);
   expect(snapshot()).toEqual(before);
 }
 beforeAll(() => {
@@ -166,8 +174,8 @@ afterEach(() => {
   return Promise.resolve(commands?.dispose()).finally(clean);
 }, 30000);
 
-test("a prefix alias cannot adopt an attempt checkout as a legacy lane", () => {
-  good("lane.attempt", args(id, 1), "B");
+test("a prefix alias cannot adopt an attempt checkout as a legacy lane", async () => {
+  await good("lane.attempt", args(id, 1), "B");
   const config = join(repo, ".forge/config.yaml"),
     previous = readFileSync(config, "utf8");
   try {
@@ -177,11 +185,13 @@ test("a prefix alias cannot adopt an attempt checkout as a legacy lane", () => {
     );
     const before = snapshot();
     expect(
-      call("lane.start", {
-        id: `${id}-attempt-1`,
-        branch: args(id, 1).branch,
-        brief,
-      }).error?.code,
+      (
+        await call("lane.start", {
+          id: `${id}-attempt-1`,
+          branch: args(id, 1).branch,
+          brief,
+        })
+      ).error?.code,
     ).toBe("INPUT_CONFLICT");
     expect(snapshot()).toEqual(before);
   } finally {
@@ -195,7 +205,7 @@ test("attempt holders create separate lanes and retry once", () => {
     : 0;
   for (const [index, session] of ["B", "C"].entries()) {
     const n = index + 1;
-    const lane = good("lane.attempt", args(id, n), session);
+    const lane = spawnedGood("lane.attempt", args(id, n), session);
     expect(lane).toMatchObject({
       issue: id,
       attempt: `attempt-${n}`,
@@ -203,7 +213,7 @@ test("attempt holders create separate lanes and retry once", () => {
     });
     expect(realpathSync(String(lane.worktree))).toBe(realpathSync(path(id, n)));
     expect(branchAt(path(id, n))).toBe(args(id, n).branch);
-    expect(good("lane.attempt", args(id, n), session)).toEqual(lane);
+    expect(spawnedGood("lane.attempt", args(id, n), session)).toEqual(lane);
   }
   expect(registry()).toHaveLength(before + 2);
   expect(lanesFor(id).map((lane) => lane.attempt)).toEqual([
@@ -218,11 +228,12 @@ test("attempt lanes count against the shared cap and refuse conflicting reruns",
   await cap(registry().length);
   const next = String((await local("issue.create", { title: "Capped" })).id);
   expect(
-    call("lane.start", { id: next, branch: "feat/capped", brief }).error?.code,
+    (await call("lane.start", { id: next, branch: "feat/capped", brief })).error
+      ?.code,
   ).toBe("LIMIT_REACHED");
   expect(git(["branch", "--list", "feat/capped"])).toBe("");
-  refused("INPUT_CONFLICT", args(id, 1, { branch: "feat/different" }));
-  refused(
+  await refused("INPUT_CONFLICT", args(id, 1, { branch: "feat/different" }));
+  await refused(
     "INPUT_CONFLICT",
     args(id, 1, { brief: ".worktrees/briefs/other.md" }),
   );
@@ -230,13 +241,13 @@ test("attempt lanes count against the shared cap and refuse conflicting reruns",
 
 test("attempt authority refusals create no branch, worktree or registry row", async () => {
   const { good: setup } = commands;
-  refused("LEASE_NOT_HELD", args(id, 2));
-  refused("NOT_FOUND", args(id, 99));
+  await refused("LEASE_NOT_HELD", args(id, 2));
+  await refused("NOT_FOUND", args(id, 99));
   await setup("attempt.release", { id, attempt: "attempt-1" }, "B");
-  refused("LEASE_NOT_HELD", args(id, 1));
+  await refused("LEASE_NOT_HELD", args(id, 1));
   const reserved = await setup("attempt.reserve", { id, ttlSeconds: 1 }, "B");
   await Bun.sleep(1100);
-  refused("LEASE_EXPIRED", { ...args(id, 3), attempt: reserved.id });
+  await refused("LEASE_EXPIRED", { ...args(id, 3), attempt: reserved.id });
   for (const n of [1, 2, 3, 99]) expect(existsSync(path(id, n))).toBe(false);
   await setup(
     "attempt.evidence",
@@ -249,7 +260,7 @@ test("attempt authority refusals create no branch, worktree or registry row", as
     reason: "Fixture selection",
   });
   await setup("issue.close", { id, withoutReceipt: "Fixture closed" });
-  refused("INPUT_CONFLICT", args(id, 2), "C");
+  await refused("INPUT_CONFLICT", args(id, 2), "C");
 }, 30000);
 
 test("selection preserves competing branches, worktrees and lane rows", async () => {
@@ -262,7 +273,11 @@ test("selection preserves competing branches, worktrees and lane rows", async ()
     );
   }
   const before = snapshot();
-  good("attempt.select", { id, attempt: "attempt-1", reason: "Keep all work" });
+  await good("attempt.select", {
+    id,
+    attempt: "attempt-1",
+    reason: "Keep all work",
+  });
   expect(snapshot()).toEqual(before);
   expect(existsSync(path(id, 2))).toBe(true);
 }, 30000);
@@ -273,7 +288,7 @@ test("a failed registry write preserves work and retries adopt only their own ch
   const lock = join(repo, ".git/forge-lanes.json.lock");
   writeFileSync(lock, "held", { flag: "wx" });
   try {
-    const failed = call("lane.attempt", args(id, 1), "B");
+    const failed = await call("lane.attempt", args(id, 1), "B");
     expect(failed.error?.code).toBe("INPUT_CONFLICT");
     expect(failed.error?.message).toContain("same arguments");
     expect(existsSync(path(id, 1))).toBe(true);
@@ -282,17 +297,17 @@ test("a failed registry write preserves work and retries adopt only their own ch
   } finally {
     rmSync(lock);
   }
-  const adopted = good("lane.attempt", args(id, 1), "B");
+  const adopted = await good("lane.attempt", args(id, 1), "B");
   expect(readFileSync(join(path(id, 1), "kept"), "utf8")).toBe("user work");
-  expect(good("lane.attempt", args(id, 1), "B")).toEqual(adopted);
+  expect(await good("lane.attempt", args(id, 1), "B")).toEqual(adopted);
   const { lease: _lease, ...record } = adopted;
   expect([...before, record]).toEqual(registry());
   expect(branchAt(String(other.worktree))).toBe(other.branch as string);
 }, 30000);
 
-test("adoption refuses a checkout owned by a different branch", () => {
+test("adoption refuses a checkout owned by a different branch", async () => {
   git(["worktree", "add", "-b", "feat/foreign", path(id, 1), "HEAD"]);
-  refused("INPUT_CONFLICT", args(id, 1));
+  await refused("INPUT_CONFLICT", args(id, 1));
   expect(branchAt(path(id, 1))).toBe("feat/foreign");
 }, 30000);
 
@@ -301,7 +316,7 @@ test("legacy show, start, close and release preserve both attempt lanes and stat
   const missing = await commands.call("lane.show", { id });
   expect(missing.error?.code).toBe("NOT_FOUND");
   const input = { id, branch: `feat/${id}-legacy`, brief };
-  const legacy = good("lane.start", input);
+  const legacy = await good("lane.start", input);
   expect(realpathSync(String(legacy.worktree))).toBe(
     realpathSync(join(repo, ".worktrees", id)),
   );
@@ -325,8 +340,10 @@ test("legacy show, start, close and release preserve both attempt lanes and stat
   expect(legacyRow).toBeDefined();
   expect(legacyRow).toEqual(previous);
   const attempts = lanesFor(id).filter((lane) => lane.attempt);
-  expect(call("lane.release", { id }).error?.code).toBe("INPUT_CONFLICT");
-  good("lane.close", { id, noPr: true, dropped: "Fixture finished" });
+  expect((await call("lane.release", { id })).error?.code).toBe(
+    "INPUT_CONFLICT",
+  );
+  await good("lane.close", { id, noPr: true, dropped: "Fixture finished" });
   expect(lanesFor(id)).toEqual(attempts);
   for (const lane of attempts)
     expect(branchAt(lane.worktree)).toBe(lane.branch);
@@ -359,13 +376,13 @@ test("legacy release preserves both attempt lanes after a hand close", async () 
   });
   await local("issue.release", { id: next });
   const kept = lanesFor(next).filter((lane) => lane.attempt);
-  good("lane.release", { id: next });
+  await good("lane.release", { id: next });
   expect(lanesFor(next)).toEqual(kept);
   expect(existsSync(String(release.worktree))).toBe(false);
   for (const lane of kept) expect(branchAt(lane.worktree)).toBe(lane.branch);
 }, 30000);
 
-test("attempt lane rejects a no-table brief without creating anything", () => {
+test("attempt lane rejects a no-table brief without creating anything", async () => {
   const file = ".worktrees/briefs/no-table.md";
   writeFileSync(
     join(repo, file),
@@ -375,7 +392,7 @@ test("attempt lane rejects a no-table brief without creating anything", () => {
     ),
   );
   const before = snapshot();
-  const run = call("lane.attempt", args(id, 1, { brief: file }), "B");
+  const run = await call("lane.attempt", args(id, 1, { brief: file }), "B");
   expect(run).toMatchObject({
     ok: false,
     error: { code: "INPUT_INVALID", message: noTableProblem },
