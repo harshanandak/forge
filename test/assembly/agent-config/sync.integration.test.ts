@@ -11,7 +11,7 @@ import {
   writeApplyJournal,
   withAgentConfigLock,
 } from "../../../src/assembly/agent-config/trust-store.ts";
-import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   cpSync,
   existsSync,
@@ -39,6 +39,7 @@ import type {
 } from "../../../src/generated/types.ts";
 import manifest from "../../../src/blocks/agent-config/forge.block.json" with { type: "json" };
 import { relay } from "../../fixtures/owner-approval.ts";
+import { copySeededRoot } from "../../seed-copy.ts";
 import initInput from "../../../src/blocks/agent-config/schemas/init-input.json" with { type: "json" };
 import pullInput from "../../../src/blocks/agent-config/schemas/pull-input.json" with { type: "json" };
 import pushInput from "../../../src/blocks/agent-config/schemas/push-input.json" with { type: "json" };
@@ -103,15 +104,38 @@ function abortWhenHeadMoves(head: () => string, from: string): AbortSignal {
   return signal;
 }
 
-function world(subdirectory = "", source = false, endings = "") {
+type WorldTemplate = {
+  work: string;
+  bare: string;
+  checkout: string;
+  remoteUrl: string;
+  seedSha: string;
+};
+
+const worldTemplates = new Map<string, WorldTemplate>();
+
+afterAll(() => {
+  for (const template of worldTemplates.values())
+    rmSync(template.work, { recursive: true, force: true });
+  worldTemplates.clear();
+});
+
+function getWorldTemplate(
+  subdirectory: string,
+  endings: string,
+): WorldTemplate {
+  const key = `${subdirectory}\0${endings}`;
+  const cached = worldTemplates.get(key);
+  if (cached) return cached;
   const work = realpathSync.native(
-    mkdtempSync(join(tmpdir(), "forge-agent-config-sync-")),
+    mkdtempSync(join(tmpdir(), "forge-agent-config-sync-tpl-")),
   );
   const gitHome = join(work, "git-home");
   const bare = join(work, "remote.git");
+  const seed = join(work, "seed");
+  const checkout = join(work, "template-checkout");
   mkdirSync(gitHome);
   git(work, gitHome, ["init", "--bare", "-b", "main", bare]);
-  const seed = join(work, "seed");
   mkdirSync(seed);
   const config = join(seed, subdirectory);
   writeText(
@@ -137,6 +161,39 @@ function world(subdirectory = "", source = false, endings = "") {
   git(seed, gitHome, ["remote", "add", "origin", bare]);
   git(seed, gitHome, ["push", "-u", "origin", "main"]);
   const seedSha = git(seed, gitHome, ["rev-parse", "HEAD"]).trim();
+  git(work, gitHome, [
+    "clone",
+    "--no-hardlinks",
+    ...(endings === "auto" ? ["-c", "core.autocrlf=true"] : []),
+    bare,
+    checkout,
+  ]);
+  git(checkout, gitHome, ["config", "user.name", "__FORGE_USER__"]);
+  git(checkout, gitHome, ["config", "user.email", "__FORGE_EMAIL__"]);
+  git(checkout, gitHome, ["config", "commit.gpgsign", "false"]);
+  if (existsSync(join(checkout, ".git/objects/info/alternates")))
+    throw new Error("Template checkout must not reference alternates");
+  const remoteUrl = git(checkout, gitHome, [
+    "config",
+    "--get",
+    "remote.origin.url",
+  ]).trim();
+  const template: WorldTemplate = { work, bare, checkout, remoteUrl, seedSha };
+  worldTemplates.set(key, template);
+  return template;
+}
+
+function world(subdirectory = "", source = false, endings = "") {
+  const template = getWorldTemplate(subdirectory, endings);
+  const work = realpathSync.native(
+    mkdtempSync(join(tmpdir(), "forge-agent-config-sync-")),
+  );
+  const gitHome = join(work, "git-home");
+  const bare = join(work, "remote.git");
+  mkdirSync(gitHome);
+  mkdirSync(bare);
+  copySeededRoot(template.bare, bare);
+  const seedSha = template.seedSha;
 
   const laptop = (name: string, device = name) => {
     const checkout = join(work, name, "config");
@@ -144,15 +201,34 @@ function world(subdirectory = "", source = false, endings = "") {
     const home = join(work, name, "home");
     const deviceRoot = join(work, device, "device");
     mkdirSync(home, { recursive: true });
-    git(work, gitHome, [
-      "clone",
-      ...(endings === "auto" ? ["-c", "core.autocrlf=true"] : []),
-      bare,
-      checkout,
-    ]);
-    git(root, gitHome, ["config", "user.name", name]);
-    git(root, gitHome, ["config", "user.email", `${name}@example.test`]);
-    git(root, gitHome, ["config", "commit.gpgsign", "false"]);
+    if (existsSync(join(bare, "refs/heads/main"))) {
+      mkdirSync(checkout, { recursive: true });
+      copySeededRoot(template.checkout, checkout);
+      const configPath = join(checkout, ".git/config");
+      const rewritten = readFileSync(configPath, "utf8")
+        .replace(
+          `url = ${template.remoteUrl}`,
+          `url = ${bare.replaceAll("\\", "/")}`,
+        )
+        .replace("__FORGE_USER__", name)
+        .replace("__FORGE_EMAIL__", `${name}@example.test`);
+      if (
+        rewritten.includes(template.work) ||
+        rewritten.includes(template.work.replaceAll("\\", "/"))
+      )
+        throw new Error("Copied git config still references template");
+      writeFileSync(configPath, rewritten);
+    } else {
+      git(work, gitHome, [
+        "clone",
+        ...(endings === "auto" ? ["-c", "core.autocrlf=true"] : []),
+        bare,
+        checkout,
+      ]);
+      git(root, gitHome, ["config", "user.name", name]);
+      git(root, gitHome, ["config", "user.email", `${name}@example.test`]);
+      git(root, gitHome, ["config", "commit.gpgsign", "false"]);
+    }
 
     const run = async (
       op: string,
