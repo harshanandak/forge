@@ -19,7 +19,7 @@ test("a typed confirmation needs two terminals and no agent session", () => {
 }, 30_000);
 
 test("each agent marker alone is an agent session, for the prompt and for the policy", () => {
-  for (const marker of markers) {
+  for (const marker of [...markers, "ANTIGRAVITY_AGENT", "GEMINI_CLI"]) {
     expect(agentSession({ [marker]: "x" })).toBe(true);
     expect(attendedTerminal({ [marker]: "x" }, true, true)).toBe(false);
   }
