@@ -15,7 +15,7 @@ const READS_HEADERS = "[claude, codex, opencode, pi, hermes]";
 const DOPPLER = "{ provider: doppler, project: agents, config: dev_personal }";
 const DEADBOLT = "{ provider: deadbolt, experimental: true }";
 const DOCS_REF = "secret://personal/docs";
-const VARIABLES = { DOCS_VALUE: DOCS_REF };
+const VARIABLES: Record<string, string> = { DOCS_VALUE: DOCS_REF };
 
 function render(
   mcpServers: Record<string, unknown>,
