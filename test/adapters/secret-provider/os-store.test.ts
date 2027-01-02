@@ -31,7 +31,9 @@ const result = (exitCode: number, stdout = "", stderr = ""): ProcessResult => ({
   durationMs: 1,
 });
 
-function keychain(behaviour: { dropWrites?: boolean; locked?: boolean } = {}) {
+function keychain(
+  behaviour: { dropWrites?: boolean; locked?: boolean; none?: boolean } = {},
+) {
   const items = new Map<string, string>();
   const runs: Run[] = [];
   const at = (args: readonly string[], flag: string) =>
@@ -46,6 +48,8 @@ function keychain(behaviour: { dropWrites?: boolean; locked?: boolean } = {}) {
       runs.push({ path: executable.path, args, options });
       if (behaviour.locked) return Promise.resolve(result(1, "", "locked"));
       if (executable.path.endsWith("security")) {
+        if (args[0] === "default-keychain")
+          return Promise.resolve(result(behaviour.none ? 1 : 0));
         if (args[0] === "-i") {
           const words = options.stdin!.trim().split(" ");
           if (!behaviour.dropWrites)
@@ -127,6 +131,17 @@ test.each(["darwin", "linux"] as const)(
     expect(isUnavailable(await locked.get("cloud/token"))).toBe(true);
     expect(isUnavailable(await locked.set("cloud/token", CANARY))).toBe(true);
     expect(isUnavailable(await locked.delete("cloud/token"))).toBe(true);
+  },
+  timeout,
+);
+
+test(
+  "a Mac without a default keychain refuses a write before the command that would wait for a person",
+  async () => {
+    const { port, runs } = keychain({ none: true });
+    const store = storeFor("darwin", port);
+    expect(isUnavailable(await store.set("cloud/token", CANARY))).toBe(true);
+    expect(runs.map(({ args }) => args[0])).toEqual(["default-keychain"]);
   },
   timeout,
 );
