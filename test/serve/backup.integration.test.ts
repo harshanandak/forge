@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -1073,3 +1074,148 @@ for (const kind of ["fresh", "old", "removed", "link"]) {
     });
   }, 30_000);
 }
+
+const failureOf = async (
+  run: () => Promise<unknown>,
+): Promise<{ code: string; message: string }> => {
+  try {
+    await run();
+  } catch (error) {
+    if (error instanceof ForgeFailure) return error.error;
+    throw error;
+  }
+  throw new Error("expected a refusal");
+};
+
+const linkFileOrSkip = (target: string, link: string): boolean => {
+  try {
+    symlinkSync(
+      target,
+      link,
+      process.platform === "win32" ? "file" : undefined,
+    );
+    return true;
+  } catch (error) {
+    if (
+      process.platform === "win32" &&
+      ["EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")
+    )
+      return false;
+    throw error;
+  }
+};
+
+test("restore refuses an oversized manifest and keeps valid restore working", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "source");
+    await seeded(dataDir);
+    const from = join(root, "backup");
+    await invoke("serve.backup", { dataDir, out: from });
+    const manifestPath = join(from, "manifest.json");
+    const originalManifest = readFileSync(manifestPath, "utf8");
+    const padded = `${originalManifest.trimEnd()}${" ".repeat(1024 * 1024 + 1 - Buffer.byteLength(originalManifest.trimEnd()))}`;
+    const oversized = join(root, "oversized-manifest");
+    await invoke("serve.backup", { dataDir, out: oversized });
+    writeFileSync(join(oversized, "manifest.json"), padded);
+    const dest = join(root, "oversized-dest");
+    const error = await failureOf(() =>
+      invoke("serve.restore", { from: oversized, dataDir: dest }),
+    );
+    expect(error).toMatchObject({
+      code: "INPUT_INVALID",
+      message: "Backup manifest exceeds 1 MiB",
+    });
+    expect(error.message).not.toContain(root);
+    expect(existsSync(dest)).toBeFalse();
+    const valid = join(root, "valid-dest");
+    const restored = await invoke("serve.restore", { from, dataDir: valid });
+    expect(resultOf(restored).projects).toEqual(["proj"]);
+    expect(readdirSync(valid).sort()).toEqual([
+      "proj.sqlite",
+      "serve-meta.sqlite",
+      "serve.lock.sqlite",
+    ]);
+  });
+}, 30_000);
+
+test("restore refuses an oversized data file before opening it for copy", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "source");
+    await seeded(dataDir);
+    const from = join(root, "backup");
+    await invoke("serve.backup", { dataDir, out: from });
+    const projPath = join(from, "proj.sqlite");
+    writeFileSync(
+      projPath,
+      Buffer.concat([readFileSync(projPath), Buffer.alloc(4096)]),
+    );
+    const dest = join(root, "oversized-data-dest");
+    const result = await restoreCli(
+      root,
+      ["--from", from, "--data-dir", dest, "--json"],
+      `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+for (const name of ["openSync", "readFileSync"]) {
+  const original = fs[name];
+  fs[name] = (path, ...args) => {
+    if (String(path).endsWith("proj.sqlite")) {
+      fs.writeSync(2, "unexpected-" + name);
+      throw new Error("unexpected-" + name);
+    }
+    return original(path, ...args);
+  };
+}
+syncBuiltinESMExports();
+`,
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).not.toContain("unexpected-openSync");
+    expect(result.stderr).not.toContain("unexpected-readFileSync");
+    const output = result.stdout + result.stderr;
+    expect(output).toContain("INPUT_INVALID");
+    expect(output).toContain(
+      "Backup file size does not match manifest: proj.sqlite",
+    );
+    expect(output).not.toContain(root);
+    expect(readdirSync(dest)).toEqual(["serve.lock.sqlite"]);
+  });
+}, 30_000);
+
+test("restore refuses a linked manifest and a linked data file", async () => {
+  await withTempDir(async (root) => {
+    const dataDir = join(root, "source");
+    await seeded(dataDir);
+    const linkedManifest = join(root, "linked-manifest");
+    await invoke("serve.backup", { dataDir, out: linkedManifest });
+    const outsideManifest = join(root, "outside-manifest.json");
+    renameSync(join(linkedManifest, "manifest.json"), outsideManifest);
+    if (!linkFileOrSkip(outsideManifest, join(linkedManifest, "manifest.json")))
+      return;
+    const manifestDest = join(root, "manifest-dest");
+    const manifestError = await failureOf(() =>
+      invoke("serve.restore", { from: linkedManifest, dataDir: manifestDest }),
+    );
+    expect(manifestError).toMatchObject({
+      code: "INPUT_INVALID",
+      message: "Backup manifest is not a regular file",
+    });
+    expect(manifestError.message).not.toContain(root);
+    expect(existsSync(manifestDest)).toBeFalse();
+    const linkedData = join(root, "linked-data");
+    await invoke("serve.backup", { dataDir, out: linkedData });
+    const outsideData = join(root, "outside-proj.sqlite");
+    renameSync(join(linkedData, "proj.sqlite"), outsideData);
+    if (!linkFileOrSkip(outsideData, join(linkedData, "proj.sqlite"))) return;
+    const dataDest = join(root, "data-dest");
+    const dataError = await failureOf(() =>
+      invoke("serve.restore", { from: linkedData, dataDir: dataDest }),
+    );
+    expect(dataError).toMatchObject({
+      code: "INPUT_INVALID",
+      message: "Backup file is not a regular file: proj.sqlite",
+    });
+    expect(dataError.message).not.toContain(root);
+    expect(readdirSync(dataDest)).toEqual(["serve.lock.sqlite"]);
+  });
+}, 30_000);

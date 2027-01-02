@@ -8,10 +8,11 @@ import {
   resolve,
   sep,
 } from "node:path";
+import { nodeFallbackFiles } from "../../adapters/fs/durable-io.ts";
 import {
   adoptPrivateFile,
   canonicalPath,
-  copyPrivateFile,
+  copyRegularFileExact,
   directoryEntries,
   ensurePrivateDirectory,
   makePrivateTempDirectory,
@@ -54,6 +55,17 @@ interface ManifestEntry {
 
 const REGISTRY_FILE = "serve-meta.sqlite";
 const RESTORE_PREFIX = ".serve-restore-";
+const MANIFEST_MAX_BYTES = 1024 * 1024;
+const MANIFEST_ERRORS = {
+  oversize: "Backup manifest exceeds 1 MiB",
+  hostile: "Backup manifest is not a regular file",
+  missing: "Backup manifest is invalid",
+} as const;
+const COPY_ERRORS = {
+  missing: "Backup file is missing",
+  hostile: "Backup file is not a regular file",
+  size: "Backup file size does not match manifest",
+} as const;
 
 export function requireCompleteRestore(entries: readonly string[]): void {
   if (entries.some((name) => name.startsWith(RESTORE_PREFIX)))
@@ -335,13 +347,15 @@ export async function restoreServeData(input: {
       "INPUT_INVALID",
       "Restore destination must be outside the backup directory",
     );
+  const manifestRead = nodeFallbackFiles.read(
+    join(fromDir, "manifest.json"),
+    MANIFEST_MAX_BYTES,
+  );
+  if (manifestRead.kind !== "ok")
+    throw fail("INPUT_INVALID", MANIFEST_ERRORS[manifestRead.kind]);
   let manifest: ReturnType<typeof parseManifest>;
   try {
-    manifest = parseManifest(
-      JSON.parse(
-        readFileBytes(join(fromDir, "manifest.json")).toString("utf8"),
-      ) as unknown,
-    );
+    manifest = parseManifest(JSON.parse(manifestRead.text) as unknown);
   } catch (error) {
     if ((error as { code?: unknown }).code === "INPUT_INVALID") throw error;
     throw fail("INPUT_INVALID", "Backup manifest is invalid");
@@ -365,11 +379,13 @@ export async function restoreServeData(input: {
       throw fail("INPUT_CONFLICT", "Restore data directory must be empty");
     staging = makePrivateTempDirectory(join(dataDir, RESTORE_PREFIX));
     for (const entry of files) {
-      try {
-        copyPrivateFile(join(fromDir, entry.name), join(staging, entry.name));
-      } catch {
-        throw fail("INPUT_INVALID", `Backup file is missing: ${entry.name}`);
-      }
+      const copied = copyRegularFileExact(
+        join(fromDir, entry.name),
+        join(staging, entry.name),
+        entry.bytes,
+      );
+      if (copied !== "ok")
+        throw fail("INPUT_INVALID", `${COPY_ERRORS[copied]}: ${entry.name}`);
       const bytes = readFileBytes(join(staging, entry.name));
       if (bytes.length !== entry.bytes || sha256Of(bytes) !== entry.sha256)
         throw fail(
