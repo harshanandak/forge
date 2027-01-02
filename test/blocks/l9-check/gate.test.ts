@@ -267,6 +267,7 @@ function fixture(
         else if (args[0] === "api") {
           if (history.has(args[1]!))
             stdout = JSON.stringify(history.get(args[1]!));
+          else if (args[1] === branchPath) throw new Error("unavailable");
           else if (args[1]?.startsWith(`repos/${repo}/actions/`)) {
             const response = actions.get(
               args[1].slice(`repos/${repo}/actions/`.length),
@@ -1622,18 +1623,72 @@ test("Actions accepts a rerun created when the only PR opened", async () => {
   for (const path of [pullPage, eventPage + "1"])
     expect(f.calls.find((args) => args[1] === path)).toContain("--jq");
 }, 1000);
-test("Actions refuses a non-default base", async () => {
-  const f = fixture();
+const branchPath = "repos/org/repo/branches/release%2Fnext";
+const enforced = { enforcement_level: "everyone", contexts: ["CI Gate"] };
+function releaseGate(status: unknown, protectedFlag: unknown = true) {
+  const branch = "release/next";
+  const f = fixture("feat/x", { branch });
   f.history.set(pullPage, [
-    {
-      ...currentPull,
-      base: {
-        ref: "main",
-        repo: { full_name: "org/repo", default_branch: "trunk" },
-      },
-    },
+    { ...currentPull, base: { ...currentPull.base, ref: branch } },
   ]);
+  f.history.set(branchPath, {
+    protected: protectedFlag,
+    protection: { required_status_checks: status },
+  });
+  return f;
+}
+test("Actions skips branch lookup for the default base", async () => {
+  const f = fixture();
+  expect(await f.gate(hostedConfig)).toMatchObject({ verdict: "PASS" });
+  expect(f.calls.some((args) => args[1]?.includes("/branches/"))).toBe(false);
+}, 1000);
+for (const status of [
+  enforced,
+  {
+    enforcement_level: "everyone",
+    checks: [{ context: "CI Gate", app_id: 15368 }],
+  },
+]) {
+  test(`Actions verifies encoded protected base with ${Object.keys(status).at(-1)}`, async () => {
+    const f = releaseGate(status);
+    expect(await f.gate(hostedConfig)).toMatchObject({
+      verdict: "PASS",
+      ...hostedResult,
+    });
+    expect(f.calls.filter((args) => args[1] === branchPath)).toHaveLength(1);
+  }, 1000);
+}
+for (const [label, status, flag] of [
+  ["unprotected", enforced, false],
+  ["wrong flag type", enforced, "true"],
+  ["off", { ...enforced, enforcement_level: "off" }],
+  ["non_admins", { ...enforced, enforcement_level: "non_admins" }],
+  ["unknown", { ...enforced, enforcement_level: "some" }],
+  ["empty", { ...enforced, contexts: [] }],
+  ["missing level", { contexts: ["CI Gate"] }],
+  ["wrong type", { ...enforced, contexts: "CI Gate" }],
+  ["malformed check", { ...enforced, checks: [null] }],
+  ["unverified context", { ...enforced, contexts: ["other"] }],
+  ["missing status", null],
+] as const) {
+  test(`Actions refuses branch protection: ${label}`, async () => {
+    await refuses(
+      releaseGate(status, flag),
+      "GITHUB_BASE_CHANGED",
+      hostedConfig,
+    );
+  }, 1000);
+}
+test("Actions refuses a failed protection read", async () => {
+  const f = releaseGate(enforced);
+  f.history.delete(branchPath);
   await refuses(f, "GITHUB_BASE_CHANGED", hostedConfig);
+}, 1000);
+test("Actions refuses retargeting even onto a protected base", async () => {
+  const f = releaseGate(enforced);
+  f.history.set(eventPage + "1", [{ id: 1, event: "base_ref_changed" }]);
+  await refuses(f, "GITHUB_BASE_CHANGED", hostedConfig);
+  expect(f.calls.some((args) => args[1] === eventPage + "1")).toBe(true);
 }, 1000);
 for (const rerun of [false, true]) {
   test(`Actions refuses a run predating this PR (rerun ${rerun})`, async () => {

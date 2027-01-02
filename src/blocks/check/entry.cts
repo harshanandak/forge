@@ -1637,11 +1637,42 @@ async function gate(
               pull.base.repo.full_name !== fullName
             )
               invalid();
-            if (pull.base.ref !== pull.base.repo.default_branch)
-              refuse(
-                "GITHUB_BASE_CHANGED",
-                "Only the default branch can accept GitHub receipts. A local PASS works for other bases.",
-              );
+            const defaultBranch = pull.base.repo.default_branch;
+            if (pull.base.ref !== defaultBranch) {
+              const branch = await read(
+                `branches/${encodeURIComponent(pr.baseRefName)}`,
+              ).catch(() => null);
+              active();
+              const protection = isRecord(branch) && branch.protection;
+              const status =
+                isRecord(protection) && protection.required_status_checks;
+              const verified = (value: unknown) =>
+                typeof value === "string" &&
+                !!value.trim() &&
+                checks.some((check) => check.name === value);
+              if (
+                typeof defaultBranch !== "string" ||
+                !defaultBranch.trim() ||
+                !isRecord(branch) ||
+                branch.protected !== true ||
+                !isRecord(status) ||
+                status.enforcement_level !== "everyone" ||
+                (status.contexts !== undefined &&
+                  (!Array.isArray(status.contexts) ||
+                    !status.contexts.every(verified))) ||
+                (status.checks !== undefined &&
+                  (!Array.isArray(status.checks) ||
+                    !status.checks.every(
+                      (item: unknown) =>
+                        isRecord(item) && verified(item.context),
+                    ))) ||
+                !(status.contexts?.length || status.checks?.length)
+              )
+                refuse(
+                  "GITHUB_BASE_CHANGED",
+                  "Cannot verify required checks enforced for everyone on this base. Run locally for a PASS.",
+                );
+            }
             headRepo = pull.head.repo.full_name;
             created = timestamp(pull.created_at);
             const seen = new Set<number>();
