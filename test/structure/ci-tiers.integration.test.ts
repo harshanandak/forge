@@ -924,6 +924,23 @@ test("additive PR verification transfers one manifest to all Linux shards withou
     shard: `\${{ fromJSON(github.base_ref == 'dev' && '["1/8","2/8","3/8","4/8","5/8","6/8","7/8","8/8"]' || '["1/2","2/2"]') }}`,
   });
   assert.deepEqual(preview.steps, jobs.verify!.steps);
+  const shards = Array.from({ length: 8 }, (_, index) => `s${index + 1}`);
+  assert.deepEqual(
+    preview.outputs,
+    Object.fromEntries(
+      shards.map((name) => [name, `\${{ steps.completed.outputs.${name} }}`]),
+    ),
+  );
+  assert.deepEqual(preview.steps.at(-1), {
+    id: "completed",
+    if: "github.job == 'verify-pr' && github.base_ref == 'dev'",
+    env: { SHARD: "${{ matrix.shard }}" },
+    run: 'echo "s${SHARD%/*}=1" >> "$GITHUB_OUTPUT"',
+  });
+  assert.equal(
+    gateStep.env?.DEV_SHARDS,
+    shards.map((name) => `\${{ needs.verify-pr.outputs.${name} }}`).join(""),
+  );
   assert.deepEqual(preview.steps[0]?.with, {
     "fetch-depth": "${{ github.job == 'verify-pr' && '0' || '1' }}",
   });
