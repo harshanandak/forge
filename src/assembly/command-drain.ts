@@ -1,7 +1,7 @@
 import { ForgeFailure } from "../contract/failure.ts";
 import { resolveCredential } from "./cloud-credential.ts";
 import { createStoredEditClient } from "./cloud-state-client.ts";
-import { sendable } from "./command-wake.ts";
+import { sendable, uncertainCreation } from "./command-wake.ts";
 import type { CommandOutbox } from "./command-outbox.ts";
 
 type Entry = ReturnType<CommandOutbox["list"]>[number];
@@ -31,6 +31,7 @@ type State =
   | "limit";
 type Row = { ref: Entry["ref"]; state: Entry["state"]; permanentId?: string };
 type Report = {
+  paused?: boolean;
   waiting?: Entry["ref"];
   state: State;
   sent: number;
@@ -122,8 +123,8 @@ export async function drainCommands(options: Options): Promise<Report> {
       const uncertain = entry.state === "attempting";
       if (!["issue.create", "issue.comment", "memory.add"].includes(op))
         return finish("unsupported");
-      if (options.background && uncertain && op === "issue.create")
-        return finish("unknown");
+      if (options.background && uncertainCreation(entry))
+        return { ...finish("unknown"), paused: true };
       const row: Row = { ref, state: entry.state };
       function block(reason: string) {
         box.block(ref, reason, uncertain);
@@ -218,7 +219,12 @@ export async function drainCommands(options: Options): Promise<Report> {
           block("Home was restored, check it before sending again");
           return finish(answer.kind);
         default:
-          return finish(signal.aborted ? stop() : answer.kind);
+          return {
+            ...finish(signal.aborted ? stop() : answer.kind),
+            ...(answer.kind === "unknown" && op === "issue.create"
+              ? { paused: true }
+              : {}),
+          };
       }
     }
     return finish("complete");

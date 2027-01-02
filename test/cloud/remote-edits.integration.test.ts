@@ -427,3 +427,21 @@ test("views leave a missing outbox untouched and report orphaned journals", asyn
   }
   expect(() => statSync(join(root, "command-outbox.sqlite"))).toThrow();
 }, 30000);
+
+test("an offline issue list hides saved claims on every item", () => {
+  const claims = { lease: {}, attempts: [{}], participants: [{}] };
+  const copy = {
+    fetchedAt: 1,
+    result: {
+      items: [
+        { id: "demo-1", title: "kept", ...claims },
+        { id: "demo-2", ...claims },
+      ],
+      next: "cursor",
+    },
+  };
+  expect(unavailableCopy("issue.list", copy, 2).result).toEqual({
+    items: [{ id: "demo-1", title: "kept" }, { id: "demo-2" }],
+    next: "cursor",
+  });
+}, 10000);

@@ -341,10 +341,13 @@ test("create recovers its permanent id after a lost answer", async () => {
   const start = head();
   const ref = enqueue();
   control.drop = true;
-  await run();
+  expect(await run()).toMatchObject({ state: "unknown", paused: true });
   control.drop = false;
   const posts = control.posts;
-  await run(undefined, true);
+  expect(await run(undefined, true)).toMatchObject({
+    state: "unknown",
+    paused: true,
+  });
   expect(control.posts).toBe(posts);
   expect(box.get(ref)?.state).toBe("attempting");
   const result = await run();
@@ -664,7 +667,7 @@ test("send shows Home receipts when local recording fails", async () => {
       entries: [],
     });
     expect((await edits(root, { send: true })).lines[0]).toBe(
-      `Comment ${second} is waiting for another sign-in. Run forge remote edits.`,
+      `Edit ${second} is waiting for another sign-in. Run forge remote edits.`,
     );
     expect(result.entries.map((e) => [e.ref, e.permanentId])).toEqual([
       [first, "proj-1"],

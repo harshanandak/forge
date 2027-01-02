@@ -610,7 +610,8 @@ export function createStoredEditClient(
               ? requireWorkCloud().reasonMessages[reasonId]
               : Object.hasOwn(refusalMessages, code)
                 ? refusalMessages[code as keyof typeof refusalMessages]
-                : "Home refused the command";
+                : (storageRefusal(code, answer.storage)?.message ??
+                  "Home refused the command");
             return { kind: "refused" as const, reason };
           };
           if (

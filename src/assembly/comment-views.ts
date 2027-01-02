@@ -9,6 +9,16 @@ type Home = {
   device?: string;
 };
 
+function withoutClaims(value: unknown): Record<string, unknown> {
+  const {
+    lease: _lease,
+    attempts: _attempts,
+    participants: _participants,
+    ...rest
+  } = (value ?? {}) as Record<string, unknown>;
+  return rest;
+}
+
 export function unavailableCopy(
   op: string,
   copy: { result: unknown; fetchedAt: number } | undefined,
@@ -22,12 +32,9 @@ export function unavailableCopy(
       : minutes === 1
         ? "1 minute"
         : minutes + " minutes";
-  const {
-    lease: _lease,
-    attempts: _attempts,
-    participants: _participants,
-    ...result
-  } = (copy?.result ?? {}) as Record<string, unknown>;
+  const result = withoutClaims(copy?.result);
+  if (op === "issue.list" && Array.isArray(result.items))
+    result.items = result.items.map(withoutClaims);
   return {
     ok: false,
     op,

@@ -6,7 +6,11 @@ import {
   reserveWake,
 } from "../../src/assembly/command-wake.ts";
 import { present } from "../../src/assembly/comment-views.ts";
-import { admitEdit, unresolved } from "../../src/assembly/comment-admission.ts";
+import {
+  admitEdit,
+  SavedEdit,
+  unresolved,
+} from "../../src/assembly/comment-admission.ts";
 import { Database } from "bun:sqlite";
 import {
   afterEach,
@@ -572,3 +576,67 @@ for (const createFirst of [true, false]) {
     10000,
   );
 }
+
+for (const [label, earlier] of [
+  ["another sign-in", { tokenId: "other" }],
+  ["another device", { session: { id: "session", device: "other" } }],
+  [
+    "another operation",
+    {
+      op: "memory.add",
+      input: { kind: "note", text: "note", tags: [], links: [] },
+    },
+  ],
+] as const)
+  for (const state of ["waiting", "attempting"])
+    test(
+      "a connected edit stays behind a " + state + " edit of " + label,
+      async () => {
+        const ref = box.enqueue({ ...command, ...earlier }, valid);
+        if (state === "attempting") box.attempt(ref, 1, 100);
+        await expect(
+          repeatComment(undefined, {
+            op: "issue.comment",
+            input: { id: "demo-2", body: "later" },
+          }),
+        ).rejects.toThrow("Saved on this device as Q2");
+        expect(box.get("Q2")?.state).toBe("waiting");
+      },
+      10000,
+    );
+
+test("an uncertain creation and edits behind it never promise automatic delivery", async () => {
+  const automatic = async (run: () => unknown) => {
+    try {
+      await run();
+    } catch (error) {
+      if (error instanceof SavedEdit) return error.automatic().message;
+      throw error;
+    }
+    throw new Error("edit was not saved");
+  };
+  const edit = await repeatComment(undefined, {
+    op: "issue.create",
+    input: { title: "lost" },
+  });
+  try {
+    expect(await automatic(() => edit.finish(true))).toBe(
+      "Saved on this device as Q1. It may have arrived. Run `forge remote edits --send` when Home is reachable.",
+    );
+  } finally {
+    await edit.close();
+  }
+  expect(await automatic(() => repeatComment())).toBe(
+    "Saved on this device as Q2. Run `forge remote edits --send` when Home is reachable.",
+  );
+  box.discard("Q1");
+  box.enqueue({ ...command, input: { id: "demo-3", body: "last" } }, valid);
+  expect(
+    await automatic(() =>
+      repeatComment(undefined, {
+        op: "issue.comment",
+        input: { id: "demo-3", body: "last" },
+      }),
+    ),
+  ).toContain("Forge will send it");
+}, 10000);

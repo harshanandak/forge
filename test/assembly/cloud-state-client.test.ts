@@ -2128,6 +2128,26 @@ test("stored commands classify refusals and discard private diagnostics", async 
   }
 });
 
+test("a stored creation keeps the local reason for capacity refusals", async () => {
+  for (const [code, reason] of [
+    ["STORAGE_LIMIT_EXCEEDED", "Project storage limit exceeded"],
+    [
+      "QUOTA_EXHAUSTED",
+      "Durable Object daily quota exhausted; retry after 00:00 UTC",
+    ],
+  ] as const) {
+    const { client } = edits(() =>
+      Response.json(
+        { ok: false, error: { code, message: "private server text" } },
+        { status: 503 },
+      ),
+    );
+    expect(
+      await client.send({ ...edit, op: "issue.create" }, guard, validEdit),
+    ).toEqual({ kind: "refused", reason });
+  }
+});
+
 test("only cancellation before dispatch proves no send", async () => {
   let sent = 0;
   const lost = () => {

@@ -7,6 +7,7 @@ import type { CloudHttp, HomeCapabilities } from "../ports/cloud-http.ts";
 import type { DeviceFiles } from "../ports/device-files.ts";
 import type { DeviceCredential } from "./cloud-profile.ts";
 import type { CommandOutbox } from "./command-outbox.ts";
+import { sendable, uncertainCreation } from "./command-wake.ts";
 
 export { offlineViews as enabled } from "./cloud-profile.ts";
 
@@ -132,14 +133,20 @@ export async function unresolved(
       code: "UNAVAILABLE",
       retry: "never",
       message:
-        "Another command saved a comment meanwhile. Nothing was sent. Repeat this command.",
+        "Another command saved an edit meanwhile. Nothing was sent. Repeat this command.",
     });
   }
   return old;
 }
 
 export class SavedEdit extends ForgeFailure {
+  readonly paused: boolean;
+  constructor(error: ForgeFailure["error"], paused: boolean) {
+    super(error);
+    this.paused = paused;
+  }
   automatic(): ForgeFailure["error"] {
+    if (this.paused) return this.error;
     return {
       ...this.error,
       message: this.error.message.replace(
@@ -288,25 +295,26 @@ export async function reserveEdit(
     if (!reserve && !queued) enqueue();
     if (!queued) throw unavailable;
     const ref = queued;
+    const queue = box.list(http).filter(sendable);
+    const pausedAhead = queue
+      .slice(
+        0,
+        queue.findIndex((entry) => entry.ref === ref),
+      )
+      .some(uncertainCreation);
     function saved(state: "waiting" | "attempting") {
-      return new SavedEdit({
-        code: "UNAVAILABLE",
-        retry: "reconcile_first",
-        observed: { ref, state },
-        message: `Saved on this device as ${ref}. ${state === "attempting" ? "It may have arrived. " : ""}Run \`forge remote edits --send\` when Home is reachable.`,
-      });
+      return new SavedEdit(
+        {
+          code: "UNAVAILABLE",
+          retry: "reconcile_first",
+          observed: { ref, state },
+          message: `Saved on this device as ${ref}. ${state === "attempting" ? "It may have arrived. " : ""}Run \`forge remote edits --send\` when Home is reachable.`,
+        },
+        pausedAhead || uncertainCreation({ op, state }),
+      );
     }
     const attempting = old?.state === "attempting";
-    const first = box
-      .list(http)
-      .find(
-        (entry) =>
-          entry.tokenId === credential.id &&
-          entry.session.device === credential.device &&
-          (entry.op === "issue.create" || entry.op === "issue.comment") &&
-          (entry.state === "waiting" || entry.state === "attempting"),
-      );
-    if (!home || first?.ref !== ref)
+    if (!home || queue[0]?.ref !== ref)
       throw saved(attempting ? "attempting" : "waiting");
     const deadline = attempting
       ? old.replayDeadline

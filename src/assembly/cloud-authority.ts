@@ -426,11 +426,17 @@ export async function selectCloud(
   if (request.dryRun === true && declared !== "lane.stop") refuseDryRun();
   const refusal = unserved(declared, request.input);
   if (refusal) throw refusal;
-  const localId = (request.input as { id?: unknown })?.id;
+  const references = request.input as
+    { id?: unknown; parent?: unknown; dependsOn?: unknown } | undefined;
+  const localId = [references?.id, references?.parent, references?.dependsOn]
+    .flat()
+    .find(
+      (value): value is string =>
+        typeof value === "string" && /^Q[1-9]\d*$/.test(value),
+    );
   if (
     declared.startsWith("issue.") &&
-    typeof localId === "string" &&
-    /^Q[1-9]\d*$/.test(localId) &&
+    localId !== undefined &&
     offlineViews(openCloudFiles(location, deps.cloud?.security, {}))
   )
     throw fail(
@@ -1204,7 +1210,10 @@ export async function selectCloud(
         ok: false,
         status: "INCOMPLETE",
         op: request.op,
-        error: (await wakeSaved?.()) ? error.automatic() : error.error,
+        error:
+          !error.paused && (await wakeSaved?.())
+            ? error.automatic()
+            : error.error,
         warnings: cacheWarnings,
       };
     if (memory && cacheWarnings.length)
