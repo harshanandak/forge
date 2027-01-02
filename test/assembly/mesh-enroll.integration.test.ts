@@ -627,6 +627,66 @@ test("write failure repair omits kept key and kept mesh config", async () => {
   expect(leaseErr.error.repair ?? "").not.toContain("added name/role");
 });
 
+test("lease ForgeFailure keeps its own message and repair while scrubbing secrets", async () => {
+  const srv = await startServe();
+  const issued = await srv.issue("vm-keychain");
+  const deviceRoot = tempDir("mesh-enroll-keychain-");
+  let issuedToken = "";
+  const err = await catchFailure(() =>
+    enroll(
+      { root: deviceRoot, deviceRoot },
+      undefined,
+      makeDeps(deviceRoot, issued.ticket, {
+        fetch: async (input, init) => {
+          const response = await fetch(input, init);
+          const body = (await response.clone().json()) as { token?: string };
+          issuedToken = body.token ?? "";
+          return response;
+        },
+        beforeWrite: (step) => {
+          if (step !== "lease") return;
+          const savedKey = meshIdentity(deviceRoot).read()!;
+          const privPem = savedKey.privateKey
+            .export({ format: "pem", type: "pkcs8" })
+            .toString()
+            .trim();
+          throw new ForgeFailure({
+            code: "UNAVAILABLE",
+            message: `Keychain is locked while saving ${issuedToken} and ${issued.ticket}`,
+            repair: `Unlock the keychain before retrying ${privPem} ${savedKey.publicKeyPem()}`,
+            retry: "never",
+          });
+        },
+      }),
+    ),
+  );
+  const savedKey = meshIdentity(deviceRoot).read()!;
+  const privPem = savedKey.privateKey
+    .export({ format: "pem", type: "pkcs8" })
+    .toString()
+    .trim();
+  const pubPem = savedKey.publicKeyPem();
+  expect(issuedToken).not.toBe("");
+  expect(err.error.code).toBe("UNAVAILABLE");
+  expect(err.error.message).toContain("Keychain is locked while saving");
+  expect(err.error.message).not.toContain(
+    "Fix the folder's permissions or free disk space",
+  );
+  expect(err.error.repair ?? "").toContain(
+    "Unlock the keychain before retrying",
+  );
+  expect(err.error.repair ?? "").toContain("forge serve device revoke");
+  expect(err.error.repair ?? "").toContain("Undo: remove mesh/node-key.pem.");
+  noSecretsIn(JSON.stringify(err.error), [
+    issued.ticket,
+    issued.secret,
+    issued.id,
+    issuedToken,
+    pubPem,
+    privPem,
+  ]);
+});
+
 test("rejects tty stdin, oversized tickets and malformed tickets before contacting server", async () => {
   const deviceRoot = tempDir("mesh-enroll-input-");
   const ttyErr = await catchFailure(() =>

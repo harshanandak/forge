@@ -747,7 +747,7 @@ export async function handleDeviceRequest(
     typeof input === "object" &&
     input !== null &&
     !Array.isArray(input) &&
-    Object.keys(input).length === 4;
+    Object.keys(input).includes("secret");
   const issued = await redeemDevice(db, seal, project, input, now, () =>
     prepareServeToken(db, seal),
   );

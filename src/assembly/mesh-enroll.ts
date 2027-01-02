@@ -127,6 +127,8 @@ const revoke = (project: string, id: string) =>
   `Revoke token ${id} with forge serve device revoke --data-dir <dir> --project ${quote(project)} --id ${id}`;
 const ownerCheck = (project: string) =>
   `The ticket may already be used. Check with forge serve device list --data-dir <dir> --project ${quote(project)} and revoke any new device with forge serve device revoke --data-dir <dir> --project ${quote(project)} --id <device-id>.`;
+const scrub = (text: string, secrets: readonly string[]) =>
+  secrets.reduce((s, v) => (v ? s.replaceAll(v, "[redacted]") : s), text);
 function partial(
   step: Step,
   sk: boolean,
@@ -134,6 +136,8 @@ function partial(
   project: string,
   id: string,
   dev: string,
+  cause?: ForgeFailure,
+  secrets: readonly string[] = [],
 ): never {
   const k = sk ? "mesh/node-key.pem created" : "mesh/node-key.pem kept";
   const c = sc ? "mesh-node.json updated" : "mesh-node.json kept";
@@ -153,8 +157,15 @@ function partial(
     step === "config"
       ? `${revoke(project, id)}, run forge mesh key --name ${dev}${sk ? " (or remove mesh/node-key.pem)" : ""}, ${tail}`
       : `${revoke(project, id)}, ${tail}${undo}`;
-  const msg = `Ticket accepted (used); ${step} write failed. ${st} Fix the folder's permissions or free disk space before trying again.`;
-  refuse("UNAVAILABLE", msg, { repair: rep });
+  const fix = cause?.error.repair
+    ? scrub(cause.error.repair, secrets).trim()
+    : "";
+  const prefix = fix ? `${fix}${/[.!?]$/.test(fix) ? "" : "."} ` : "";
+  const why = cause
+    ? scrub(cause.error.message, secrets)
+    : "Fix the folder's permissions or free disk space before trying again.";
+  const msg = `Ticket accepted (used); ${step} write failed. ${st} ${why}`;
+  refuse("UNAVAILABLE", msg, { repair: `${prefix}${rep}` });
 }
 export async function enroll(
   paths: { root: string; deviceRoot: string },
@@ -167,7 +178,8 @@ export async function enroll(
   role: string;
   expiresAt: string;
 }> {
-  const t = parseTicket(await readTicket(deps.stdin ?? process.stdin));
+  const raw = await readTicket(deps.stdin ?? process.stdin);
+  const t = parseTicket(raw);
   const { deviceRoot } = paths;
   const ids = meshIdentity(deviceRoot);
   const oldKey = ids.read();
@@ -313,7 +325,22 @@ export async function enroll(
     );
   } catch (e) {
     if (clash && e instanceof ForgeFailure) throw e;
-    partial(step, sk, sc, t.project, id, device);
+    const cause = e instanceof ForgeFailure ? e : undefined;
+    const secrets = cause
+      ? [
+          raw,
+          t.id,
+          t.secret,
+          token,
+          pub,
+          key.publicKeyPem(),
+          key.privateKey
+            .export({ format: "pem", type: "pkcs8" })
+            .toString()
+            .trim(),
+        ]
+      : [];
+    partial(step, sk, sc, t.project, id, device, cause, secrets);
   }
   return { origin: t.origin, project: t.project, device, role, expiresAt };
 }

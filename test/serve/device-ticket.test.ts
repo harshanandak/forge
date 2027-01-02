@@ -21,6 +21,7 @@ import {
   prepareServeToken,
 } from "../../cloud/src/serve-bridge.ts";
 import {
+  deviceLoginMessage,
   deviceTicketMessage,
   redeemDevice,
   requestDevice,
@@ -453,3 +454,89 @@ test("local HTTP join works without a terminal, refuses reuse, revokes immediate
     audit.mockRestore();
   }
 }, 15_000);
+
+test("handleDeviceRequest identifies ticket redemptions by own enumerable secret field", async () => {
+  const db = makeDatabase();
+  cleanup.push(() => db.close());
+  const seal = randomBytes(32).toString("hex");
+  const now = Date.now() - day;
+  const vm = newKey();
+  const login = requestDevice(
+    db,
+    seal,
+    project,
+    {
+      publicKey: vm.publicKey,
+      device: "phone",
+      name: "Phone",
+      requester: "owner",
+      session: "s1",
+      ttlMs: minute,
+    },
+    now,
+  );
+  approve(db, seal, login.id, login.fingerprint, now + 1);
+  const loginProof = Object.create({
+    secret: randomBytes(32).toString("base64url"),
+  }) as Record<string, unknown>;
+  loginProof.id = login.id;
+  loginProof.publicKey = vm.publicKey;
+  loginProof.signature = sign(
+    null,
+    deviceLoginMessage(project, login.id, vm.publicKey),
+    vm.privateKey,
+  ).toString("base64url");
+  Object.defineProperty(loginProof, "secret", {
+    value: randomBytes(32).toString("base64url"),
+    enumerable: false,
+  });
+  const loginResult = await handleDeviceRequest(
+    db,
+    seal,
+    project,
+    "redeem",
+    loginProof,
+    now + 2,
+  );
+  expect(Object.keys(loginResult)).toEqual(["token"]);
+
+  const ticket = issueDeviceTicket(
+    db,
+    seal,
+    project,
+    { device: "vm-key" },
+    now,
+  );
+  const ticketResult = await handleDeviceRequest(
+    db,
+    seal,
+    project,
+    "redeem",
+    ticketProof(ticket, vm),
+    now + 3,
+  );
+  expect(Object.keys(ticketResult).sort()).toEqual([
+    "device",
+    "expiresAt",
+    "id",
+    "session",
+    "token",
+  ]);
+  expect(
+    await failure(() =>
+      handleDeviceRequest(
+        db,
+        seal,
+        project,
+        "redeem",
+        {
+          id: login.id,
+          publicKey: vm.publicKey,
+          signature: loginProof.signature,
+          extra: "not-a-secret",
+        },
+        now + 4,
+      ),
+    ),
+  ).toEqual(refused);
+}, 10_000);
