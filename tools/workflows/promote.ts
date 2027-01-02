@@ -14,8 +14,8 @@ export const requiredJobs = [
 export const skippedMacJobs = [
   ...macJobNames,
   "Verify main (macos-latest, Node 24, tests, shard ${{ matrix.shard }})",
-  "Verify packed (${{ matrix.os }}, Node ${{ matrix.node }})",
-  "Native packages (${{ matrix.key }})",
+  "Verify packed on macOS (Node ${{ matrix.node }})",
+  "Native packages on macOS (${{ matrix.key }})",
 ] as const;
 export const devMacSkipNote =
   "dev full run skips macOS tests and darwin packages (darwin-arm64, darwin-x64)";

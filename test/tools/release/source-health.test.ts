@@ -31,8 +31,8 @@ const names = [
   "Verify Node 26 (windows-latest, tests) 3/3",
   "Verify packed (ubuntu-latest, Node 24)",
   "Verify packed (ubuntu-latest, Node 26)",
-  "Verify packed (macos-latest, Node 24)",
-  "Verify packed (macos-latest, Node 26)",
+  "Verify packed on macOS (Node 24)",
+  "Verify packed on macOS (Node 26)",
   "Verify packed (windows-latest, Node 24)",
   "Verify packed (windows-latest, Node 26)",
   "Pack artifact",
@@ -48,8 +48,8 @@ const names = [
   "Native client on macOS",
   "Native packages (linux-x64)",
   "Native packages (linux-arm64)",
-  "Native packages (darwin-arm64)",
-  "Native packages (darwin-x64)",
+  "Native packages on macOS (darwin-arm64)",
+  "Native packages on macOS (darwin-x64)",
   "Native packages (win32-x64)",
 ];
 
@@ -75,7 +75,7 @@ const jobs = names.map((name) => ({
   conclusion: "success",
 }));
 const leaf = jobs.find(
-  (job) => job.name === "Verify packed (macos-latest, Node 26)",
+  (job) => job.name === "Verify packed on macOS (Node 26)",
 )!;
 const sourcePath = "/actions/runs/12345";
 const attemptJobs = (id: number, attempt: number) =>

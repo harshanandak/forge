@@ -851,7 +851,7 @@ jobs:
     steps: *verify-steps
 
   verify-packed-macos:
-    name: Verify packed (${{ matrix.os }}, Node ${{ matrix.node }})
+    name: Verify packed on macOS (Node ${{ matrix.node }})
     needs: [changes, pack, native-macos, native-packages-macos]
     if: "!cancelled() && needs.changes.result == 'success' && needs.pack.result == 'success' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'packages' || !cancelled() && needs.changes.result == 'success' && needs.pack.result == 'success' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'full'"
     runs-on: ${{ matrix.os }}
@@ -1027,7 +1027,7 @@ jobs:
           if-no-files-found: error
 
   native-packages-macos:
-    name: Native packages (${{ matrix.key }})
+    name: Native packages on macOS (${{ matrix.key }})
     needs: [changes, verify-macos]
     if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'packages' || !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'full'"
     runs-on: ${{ matrix.runner }}

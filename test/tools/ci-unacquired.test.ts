@@ -265,6 +265,9 @@ const nativeMacosName = "Native client on macOS";
 const speedMainName = "Speed main (${{ matrix.os }}, Node 24)";
 const nativeName = "Native client (${{ matrix.os }})";
 const nativePackagesName = "Native packages (${{ matrix.key }})";
+const verifyPackedMacosName =
+  "Verify packed on macOS (Node ${{ matrix.node }})";
+const nativePackagesMacosName = "Native packages on macOS (${{ matrix.key }})";
 const mainOnlyNames = [
   speedMainName,
   "Verify main (ubuntu-latest, Node 26, tests, shard ${{ matrix.shard }})",
@@ -272,8 +275,10 @@ const mainOnlyNames = [
 const scheduledOnlyNames = [
   verifyMacosName,
   verifyPackedName,
+  verifyPackedMacosName,
   nativeMacosName,
   nativePackagesName,
+  nativePackagesMacosName,
 ];
 const needed = [
   "Changes",
@@ -484,11 +489,13 @@ test("reads the needed jobs from the CI Gate in ci.yml", () => {
     "Verify main (ubuntu-latest",
     "Verify main (macos-latest",
     "Verify packed (",
+    "Verify packed on macOS (",
     "Verify packed affected (",
     "Verify Node 26 (",
     "Native client (",
     "Native client on macOS",
     "Native packages (",
+    "Native packages on macOS (",
   ]) {
     const withoutJob = jobs.filter((job) => !job.name.startsWith(prefix));
     const decision = decideRerun(
@@ -510,7 +517,10 @@ test("a failed ready PR with optional and main-only jobs skipped has no missing 
     verifyMainNames.length,
   );
   expect(detected.filter((name) => name === verifyMacosName)).toHaveLength(3);
-  expect(detected.filter((name) => name === verifyPackedName)).toHaveLength(6);
+  expect(detected.filter((name) => name === verifyPackedName)).toHaveLength(4);
+  expect(
+    detected.filter((name) => name === verifyPackedMacosName),
+  ).toHaveLength(2);
   const skippedJobs = [
     ciJobs["verify-windows"].name,
     mainOnlyNames[1]!,
