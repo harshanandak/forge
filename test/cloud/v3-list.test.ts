@@ -290,8 +290,8 @@ test(
   "a project shows its issues under its own listed prefix",
   async () => {
     for (const [prefixes, id] of [
-      ["a=sidenote", "sidenote-1"],
-      ["other=sidenote", "forge-1"],
+      ["a=my-project", "my-project-1"],
+      ["other=my-project", "forge-1"],
     ] as const) {
       const { f, run, restart } = await open("v3");
       using _db = f.db;

@@ -1,6 +1,6 @@
 # ADR-001: Exclusive hub effect worker ownership
 
-**Status:** Accepted, 2026-11-27 (forge-1957, forge-2007)
+**Status:** Accepted, 2026-11-27
 
 ## Context
 

@@ -88,7 +88,7 @@ export function report(attempts: Run[]): string {
   }
   const slow = (rows: [string, number][]) =>
     JSON.stringify(rows.toSorted((a, b) => b[1] - a[1]).slice(0, 10));
-  return `Sources: GitHub job metadata for wall/runner minutes; ci-record artifacts for file wall durations; runner cost, cancellations and slowest lists have no numeric target in forge-832. Wall: first runner start to completed CI Gate per attempt, grouped by event/head; cancelled/incomplete gates excluded.
+  return `Sources: GitHub job metadata for wall/runner minutes; ci-record artifacts for file wall durations; runner cost, cancellations and slowest lists have no numeric target. Wall: first runner start to completed CI Gate per attempt, grouped by event/head; cancelled/incomplete gates excluded.
 ${[false, true].flatMap((final) => [target(final ? "final" : "first", samples(final), 0.5, 8), target(final ? "final" : "first", samples(final), 0.9, 10)]).join("\n")}
 ${runs.map((g) => `Run ${g[0]!.id}: ${g.reduce((sum, a) => sum + cost(a), 0).toFixed(2)} runner min (${g.length} attempts, ${g.flatMap((a) => a.records).length} artifacts)`).join("\n")}
 Flaky runs per 100: ${rate?.toFixed(2) ?? "unknown"}, target <= 2: ${verdict(rate, 2)} (same run/head fail then pass; symptoms, not root cause)

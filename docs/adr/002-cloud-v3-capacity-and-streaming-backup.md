@@ -1,6 +1,6 @@
 # ADR-002: Cloud v3 capacity target and streaming backup
 
-**Status:** Proposed, 2026-12-26 (forge-2702)
+**Status:** Proposed, 2026-12-26
 
 ## Context
 

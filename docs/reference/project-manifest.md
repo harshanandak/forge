@@ -29,7 +29,7 @@ The file lives at the nearest checkout root (the first folder at or above the wo
 
 `levels.project()` returns `projectId`, in this order: the id the local store recorded from the manifest, else the manifest's id, else the store's own id (no manifest, as before). The store keeps its own random id, which still keys note ids and the device registry, so existing project memory is untouched. The first write that sees a manifest records its id beside the store id.
 
-If a store recorded one project id and the manifest says another, writes that depend on project identity fail with `PROJECT_ID_CONFLICT` and name both ids. Reads keep the recorded id. Nothing switches silently. An owner-approved adopt or migrate step, and an explicit fork operation, are tracked separately (forge-987).
+If a store recorded one project id and the manifest says another, writes that depend on project identity fail with `PROJECT_ID_CONFLICT` and name both ids. Reads keep the recorded id. Nothing switches silently. An owner-approved adopt or migrate step, and an explicit fork operation, are tracked separately.
 
 ## Forks
 

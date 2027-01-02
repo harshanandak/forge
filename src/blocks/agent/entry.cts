@@ -74,7 +74,6 @@ const ROUTE_ENV = [
   "LOCALAPPDATA",
   "FORGE_MODELS_MJS",
 ];
-const DEFAULT_MODELS_MJS = "E:/Personal-Projects/tools/automation/models.mjs";
 const ROUTE_TIMEOUT_MS = 4000;
 const ROUTE_OUTPUT_BYTES = 65536;
 
@@ -118,9 +117,17 @@ async function routeGet({ input, services, signal }: RouteCall) {
   const env = services.environment.select(ROUTE_ENV);
   const { envValue } =
     require("../../contract/env-value.ts") as typeof import("../../contract/env-value.ts");
-  const models =
-    envValue(env, "FORGE_MODELS_MJS", services.environment.platform) ||
-    DEFAULT_MODELS_MJS;
+  const models = envValue(
+    env,
+    "FORGE_MODELS_MJS",
+    services.environment.platform,
+  );
+  if (models === undefined)
+    routeFailure(
+      "ROUTE_UNAVAILABLE",
+      "Set FORGE_MODELS_MJS to the absolute path of a routing script",
+      {},
+    );
   if (!services.environment.isAbsolute(models))
     routeFailure(
       "ROUTE_UNAVAILABLE",

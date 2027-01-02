@@ -89,7 +89,7 @@ For device-only records, declare `context: device` on the operation and obtain
 0.0.1, a project connected to Forge cloud refuses unsupported local project-state writes,
 including `forge.project-state@1` project selection from a device operation.
 Project and leased operations need a cloud version of the block. Keep shared
-records in project state. Broader cloud support is tracked in forge-1345.
+records in project state. Broader cloud support is not yet available.
 
 For records that belong to a project but must stay on this device, require
 `forge.device-project-state@1` and keep `context: project`. It has the methods and
