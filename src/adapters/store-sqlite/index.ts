@@ -1130,6 +1130,7 @@ function inspectExisting(
     changes: 0,
   },
   copyFile: (from: string, to: string) => void = copyPrivateFile,
+  busyTimeoutMs?: number,
 ): string {
   const before = inspectionStamp(path, inspection);
   const assertStable = () => {
@@ -1142,7 +1143,7 @@ function inspectExisting(
   const inspect = (name: string, readOnly: boolean): void => {
     const db = connect(name, readOnly);
     try {
-      db.exec(`PRAGMA busy_timeout=${storeTimeout()}`);
+      db.exec(`PRAGMA busy_timeout=${storeTimeout(busyTimeoutMs)}`);
       verify(wrap(db));
     } finally {
       db.close();
@@ -1375,6 +1376,12 @@ export function createSqliteStore(
             directory,
           );
         const verify = options.verifyExisting;
+        if (
+          options.busyTimeoutMs !== undefined &&
+          (!Number.isSafeInteger(options.busyTimeoutMs) ||
+            options.busyTimeoutMs < 0)
+        )
+          throw new Error("Busy timeout must be a non-negative safe integer");
         const needsInspection =
           !options.readOnly &&
           expectedIdentity &&
@@ -1418,6 +1425,8 @@ export function createSqliteStore(
                 pinned,
                 false,
                 inspection,
+                copyPrivateFile,
+                options.busyTimeoutMs,
               );
               revalidated = true;
             } catch (error) {
@@ -1462,6 +1471,8 @@ export function createSqliteStore(
               target,
               true,
               inspection,
+              copyPrivateFile,
+              options.busyTimeoutMs,
             );
           exit?.verify?.();
           assertInspectionTarget();
@@ -1506,12 +1517,6 @@ export function createSqliteStore(
           pinned = undefined;
         }
         inspecting = false;
-        if (
-          options.busyTimeoutMs !== undefined &&
-          (!Number.isSafeInteger(options.busyTimeoutMs) ||
-            options.busyTimeoutMs < 0)
-        )
-          throw new Error("Busy timeout must be a non-negative safe integer");
         binding.exec(
           `PRAGMA busy_timeout=${storeTimeout(options.busyTimeoutMs)}; PRAGMA foreign_keys=ON;`,
         );
