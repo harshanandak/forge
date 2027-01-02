@@ -180,12 +180,28 @@ function profile(
         stop?.();
         return reply;
       }
-      const out = await spawnCapture("node", [bin, ...args], {
-        cwd,
-        env,
-        timeout: 10_000,
-        ...(input === undefined ? {} : { input }),
-      });
+      const traceFile = join(dir, name + "-trace.txt");
+      const traced = args[0] === "remote";
+      const out = await spawnCapture(
+        "node",
+        [
+          ...(traced
+            ? ["--require", resolve(import.meta.dirname, "connect-trace.cjs")]
+            : []),
+          bin,
+          ...args,
+        ],
+        {
+          cwd,
+          env: traced ? { ...env, FORGE_TRACE_FILE: traceFile } : env,
+          timeout: 10_000,
+          ...(input === undefined ? {} : { input }),
+        },
+      );
+      if (traced)
+        console.log(
+          `TRACE ${name} ${Date.now() - started}ms\n${readFileSync(traceFile, "utf8").slice(0, 30000)}`,
+        );
       const reply = commandReply(args, out, Date.now() - started);
       stop?.();
       return reply;
