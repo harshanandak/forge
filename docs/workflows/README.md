@@ -55,6 +55,12 @@ bun tools/workflows/ci-failures.ts <failed-logs> [main-logs]
 
 Point it at a folder with one saved log per failed job. It prints each failing test, type error, lint problem or unformatted file once, with the jobs that hit it. Give it a second folder of logs from `main` to mark each failure `new` or `also on main`. It reads files only and never contacts GitHub.
 
+## Compare failures across PRs
+
+Run `bun tools/workflows/ci-failure-clusters.ts 42:linux.log 43:windows.log` or pass `--input logs.json` with an array like `[{"pr":42,"log":"(fail) saves state"}]`. Use `-` as a file name for stdin. For live failed Actions jobs on open PRs use `--repo owner/name` with authenticated `gh`.
+
+Each signature counts distinct PR numbers. A shared failure (two or more PRs) suggests checking trunk or fleet flakes before rerunning. An isolated failure appears on one PR. Add `--json` for the full signatures. Exit 0 means the report ran, even with matches. Exit 2 means invalid input or an incomplete read.
+
 ## Concurrency
 
 | Runs                    | A newer run                                                      |

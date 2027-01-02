@@ -1,6 +1,6 @@
 # Forge
 
-Forge (`@southbrick/forge`, command `forge`) builds CLI and MCP tools from block operations. Core knows no workflow; stages, TDD and pull requests belong in blocks/templates. Consumers need npm and Node 24.15+ in 24.x or Node 26+ (not 25).
+Forge (`@southbrick/forge`) builds CLI and MCP tools from blocks. Workflows belong in blocks/templates. Requires npm and Node 24.15+ in 24.x or Node 26+ (not 25).
 
 Commands: `package.json`. Guards: `test/structure`.
 Agents: use `forge <noun> <verb> --help --json` or `forge catalog describe <noun.verb>` for the full JSON contract.
@@ -30,6 +30,7 @@ Runbook: [docs/workflows/README.md](docs/workflows/README.md).
 | List findings   | `bun tools/workflows/review-findings.ts`         |
 | Cancel stale CI | `bun tools/workflows/ci-drain.ts --cancel-stale` |
 | Group failures  | `bun tools/workflows/ci-failures.ts <logs>`      |
+| Compare PRs     | `bun tools/workflows/ci-failure-clusters.ts`     |
 
 Script repeat work or >2x speedups in `tools/workflows/`. List in the same PR.
 
