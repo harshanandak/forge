@@ -81,11 +81,16 @@ test("AGENTS.md cap stays within the hard ceiling and all skills are capped", ()
 test("uncapped skill files are rejected with an actionable message", () => {
   const caps = new Map([["AGENTS.md", 2700]]);
   const violations = findUncappedSkills(
-    ["templates/delivery/skills/new-skill/SKILL.md", ".agents/skills/x/SKILL.md"],
+    [
+      "templates/delivery/skills/new-skill/SKILL.md",
+      ".agents/skills/x/SKILL.md",
+    ],
     caps,
   );
   expect(violations).toHaveLength(2);
-  expect(violations[0]?.message).toContain(`missing byte cap in ${BUDGET_PATH}`);
+  expect(violations[0]?.message).toContain(
+    `missing byte cap in ${BUDGET_PATH}`,
+  );
 }, 30_000);
 
 test("combined SKILL.md byte ceiling rejects aggregate bloat", () => {
@@ -96,5 +101,7 @@ test("combined SKILL.md byte ceiling rejects aggregate bloat", () => {
   expect(findSkillTotalOverBudget(files, 110)).toEqual([]);
   const violations = findSkillTotalOverBudget(files, 109);
   expect(violations).toHaveLength(1);
-  expect(violations[0]?.message).toContain("combined SKILL.md size is 110 bytes");
+  expect(violations[0]?.message).toContain(
+    "combined SKILL.md size is 110 bytes",
+  );
 }, 30_000);
