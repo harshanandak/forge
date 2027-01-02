@@ -191,7 +191,7 @@ test("R3 installed CLI and exposed MCP replace the same private debug bundle", a
   );
 });
 
-test("packed report access, exact namespace and private CLI and MCP outputs", async () => {
+test("packed report refuses missing entry, respects read-only MCP and rejects broken config", async () => {
   using f = packedReportFixture();
   missingEntry(f);
   config(f, {});
@@ -213,6 +213,10 @@ test("packed report access, exact namespace and private CLI and MCP outputs", as
   await expect(f.mcp([list])).rejects.toThrow(
     "Packed MCP exited 1 during initialize",
   );
+});
+
+test("packed report uses its exact namespace with lazy providers and isolates block copies", async () => {
+  using f = packedReportFixture();
   const original = config(f, exposed);
   const before = start();
   const trace = join(f.home, "providers.log");
@@ -266,7 +270,10 @@ registerHooks({load(url, context, next) {
       run([...op.split("."), "--input", JSON.stringify(input)], exit),
     row,
   );
+});
 
+test("packed report keeps literal flags and redacts private CLI and MCP outputs", async () => {
+  using f = packedReportFixture();
   const literal = f.cli(["report", "create", "--", "--help"]);
   expect(envelope(literal.stdout)).toMatchObject({
     ok: true,
