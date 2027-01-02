@@ -41,13 +41,17 @@ export function changedPaths(
     .filter((path) => path !== "");
 }
 
+const GIT_MAX_BUFFER = 16 * 1024 * 1024;
+const DEPENDENCY_BATCH_MAX_BYTES = 12 * 1024 * 1024;
+const DEPENDENCY_TREE_MAX_BYTES = 128 * 1024 * 1024;
+
 function git(args: string[], cwd: string, input?: string): Buffer {
   return execFileSync(gitExecutable(), args, {
     shell: false,
     windowsHide: true,
     cwd,
     timeout: 30_000,
-    maxBuffer: 16 * 1024 * 1024,
+    maxBuffer: GIT_MAX_BUFFER,
     input,
   });
 }
@@ -188,23 +192,65 @@ function dependencyTree(ref: string, cwd: string): DependencyTree {
 
   const blobs = new Map<string, string>();
   if (requested.size) {
-    const data = git(
-      ["cat-file", "--batch"],
+    const oids = [...requested];
+    const check = git(
+      ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"],
       cwd,
-      [...requested].join("\n") + "\n",
-    );
-    const decoder = new TextDecoder("utf-8", { fatal: true });
-    let offset = 0;
-    for (const oid of requested) {
-      const end = data.indexOf(10, offset);
-      const header = data.toString("ascii", offset, end);
-      const match = /^([a-f0-9]{40}) blob (\d+)$/.exec(header);
+      oids.join("\n") + "\n",
+    )
+      .toString("ascii")
+      .trimEnd()
+      .split("\n");
+    if (check.length !== oids.length)
+      throw new Error("Invalid dependency blob metadata response");
+    const batches: string[][] = [];
+    let batch: string[] = [];
+    let batchBytes = 0;
+    let totalBytes = 0;
+    for (let index = 0; index < oids.length; index++) {
+      const oid = oids[index]!;
+      const match = /^([a-f0-9]{40}) blob (\d+)$/.exec(check[index] ?? "");
       const size = Number(match?.[2]);
-      offset = end + 1;
-      if (end < 0 || match?.[1] !== oid || data[offset + size] !== 10)
-        throw new Error("Invalid dependency blob response");
-      blobs.set(oid, decoder.decode(data.subarray(offset, offset + size)));
-      offset += size + 1;
+      const entryBytes = size + 64;
+      if (match?.[1] !== oid || !Number.isSafeInteger(size) || size < 0)
+        throw new Error("Invalid dependency blob metadata entry");
+      if (entryBytes > DEPENDENCY_BATCH_MAX_BYTES)
+        throw new Error(
+          `Dependency blob exceeds batch limit (${size} bytes): ${oid}`,
+        );
+      totalBytes += entryBytes;
+      if (totalBytes > DEPENDENCY_TREE_MAX_BYTES)
+        throw new Error(
+          `Dependency tree exceeds size limit (${totalBytes} bytes)`,
+        );
+      if (
+        batch.length > 0 &&
+        batchBytes + entryBytes > DEPENDENCY_BATCH_MAX_BYTES
+      ) {
+        batches.push(batch);
+        batch = [];
+        batchBytes = 0;
+      }
+      batch.push(oid);
+      batchBytes += entryBytes;
+    }
+    if (batch.length > 0) batches.push(batch);
+
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    for (const current of batches) {
+      const data = git(["cat-file", "--batch"], cwd, current.join("\n") + "\n");
+      let offset = 0;
+      for (const oid of current) {
+        const end = data.indexOf(10, offset);
+        const header = data.toString("ascii", offset, end);
+        const match = /^([a-f0-9]{40}) blob (\d+)$/.exec(header);
+        const size = Number(match?.[2]);
+        offset = end + 1;
+        if (end < 0 || match?.[1] !== oid || data[offset + size] !== 10)
+          throw new Error("Invalid dependency blob response");
+        blobs.set(oid, decoder.decode(data.subarray(offset, offset + size)));
+        offset += size + 1;
+      }
     }
   }
   return {
@@ -517,13 +563,30 @@ async function affectedManifest(
   const reasons = data.reasons.filter(
     (reason) => reason !== "affected-selection-inactive",
   );
-  const fallback = (reason: string) =>
-    finalizeManifest({ ...data, reasons: [...reasons, reason] });
+  const fallback = (reason: string, detail?: string) => {
+    const clean = detail?.replace(/[\r\n]+/g, " ").slice(0, 200);
+    console.warn(
+      `::warning::Affected test selection fell back to all tests (${clean ? `${reason}: ${clean}` : reason})`,
+    );
+    return finalizeManifest({
+      ...data,
+      reasons: [
+        ...reasons,
+        reason,
+        ...(clean ? [`fallback-detail:${clean}`] : []),
+      ],
+    });
+  };
   try {
     const { selectAffectedTests } = await import("./affected-domains.ts");
     const isDocumentation = (path: string) => scopeOf([path]) === "docs";
-    if (!selectAffectedTests(paths, data.tests, isDocumentation))
-      return fallback("unowned-or-shared-change");
+    if (!selectAffectedTests(paths, data.tests, isDocumentation)) {
+      const example =
+        paths.find(
+          (path) => !selectAffectedTests([path], data.tests, isDocumentation),
+        ) ?? paths[0];
+      return fallback("unowned-or-shared-change", example);
+    }
 
     const { inventoryDependencies } =
       await import("./affected-dependencies.ts");
@@ -534,15 +597,22 @@ async function affectedManifest(
       inventories.push(
         await inventoryDependencies(dependencyTree(testedBase, cwd), tested),
       );
-    if (inventories.some(({ uncertainties }) => uncertainties.length))
-      return fallback("dependency-inventory-uncertain");
+    const firstUncertainty = inventories.flatMap(
+      ({ uncertainties }) => uncertainties,
+    )[0];
+    if (firstUncertainty)
+      return fallback(
+        "dependency-inventory-uncertain",
+        `${firstUncertainty.tree}:${firstUncertainty.reason}@${firstUncertainty.file}`,
+      );
     const unknownPaths = inventories.map(
       (inventory) => new Set(inventory.consumersOf(paths).unknownPaths),
     );
-    if (
-      paths.some((path) => unknownPaths.every((unknown) => unknown.has(path)))
-    )
-      return fallback("unknown-dependency-path");
+    const unknownExample = paths.find((path) =>
+      unknownPaths.every((unknown) => unknown.has(path)),
+    );
+    if (unknownExample)
+      return fallback("unknown-dependency-path", unknownExample);
 
     const selected = new Set<string>();
     let linuxPacked: "all" | "none" = "none";
@@ -558,11 +628,11 @@ async function affectedManifest(
         isDocumentation,
       );
       if (!result || (!result.tests.length && !isDocumentation(changed)))
-        return fallback("unexplained-consumers");
+        return fallback("unexplained-consumers", changed);
       for (const test of result.tests) selected.add(test);
       if (result.linuxPacked === "all") linuxPacked = "all";
     }
-    if (!selected.size) return fallback("unexplained-consumers");
+    if (!selected.size) return fallback("unexplained-consumers", paths[0]);
     const regression = expandRegressions(
       groups,
       [...selected, ...paths],
@@ -577,8 +647,11 @@ async function affectedManifest(
       linuxMode: "affected",
       reasons: [...reasons, "affected-consumers"],
     });
-  } catch {
-    return fallback("dependency-inventory-unavailable");
+  } catch (error) {
+    return fallback(
+      "dependency-inventory-unavailable",
+      error instanceof Error ? error.message : String(error),
+    );
   }
 }
 
