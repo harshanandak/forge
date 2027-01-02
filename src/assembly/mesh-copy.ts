@@ -80,6 +80,8 @@ export function answerCopy(
       }
     } catch (error) {
       const code = errorCode(error);
+      if (code === "autorun")
+        return pack({ error: "policy", reason: "autorun" });
       if (code && errors.has(code)) return pack({ error: code });
     }
     return pack({ error: "denied" });
@@ -153,10 +155,15 @@ export async function copyFiles(
         if (reply.refused) fail("Update Forge on " + id + ".");
         if (typeof reply.error === "string" && errors.has(reply.error)) {
           pending = false;
+          const autorun =
+            reply.error === "policy" && reply.reason === "autorun";
           const message =
             reply.error === "missing" && op !== "stat" && op !== "get"
               ? "Target parent folder does not exist."
-              : errors.get(reply.error);
+              : autorun
+                ? "Cannot create a file or folder the system or shell runs automatically." +
+                  (entry ? "" : " Path: " + JSON.stringify(path))
+                : errors.get(reply.error);
           fail((id || "here") + ": " + message);
         }
         if (

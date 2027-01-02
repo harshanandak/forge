@@ -677,3 +677,33 @@ supported(
   },
   15000,
 );
+
+supported(
+  "copying a folder with a git repository refuses the autorun entry with path and reason",
+  async () => {
+    const { other, configure, copy, signal, a, b, dir } = await setup();
+    const server = await answerDevices(other, 0, signal, undefined, true);
+    try {
+      configure(server.port);
+      mkdirSync(join(a, ".git", "hooks"), { recursive: true, mode: 0o700 });
+      writeFileSync(join(a, "README.md"), "hi");
+      writeFileSync(join(a, ".git", "HEAD"), "ref: refs/heads/main\n");
+      writeFileSync(join(a, ".git", "config"), "[core]\n");
+      writeFileSync(join(a, ".git", "hooks", "pre-commit"), "#!/bin/sh\n");
+      await expect(copy(a, "pc:" + b)).rejects.toThrow(
+        /pc: Cannot create a file or folder the system or shell runs automatically\. Entry: "\.git\/(?:config|hooks)/,
+      );
+      expect(existsSync(join(b, ".git", "config"))).toBe(false);
+      expect(existsSync(join(b, ".git", "hooks", "pre-commit"))).toBe(false);
+      await expect(
+        copy(join(a, "README.md"), "pc:" + join(dir, ".bashrc")),
+      ).rejects.toThrow(
+        /pc: Cannot create a file or folder the system or shell runs automatically\. Path: ".*\.bashrc"/,
+      );
+      expect(existsSync(join(dir, ".bashrc"))).toBe(false);
+    } finally {
+      await server.close();
+    }
+  },
+  30000,
+);

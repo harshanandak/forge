@@ -14,6 +14,71 @@ function pathKeys(tool: string) {
   if (tool === "move_file") return ["source", "destination"];
   if (tool === "edit_block") return ["file_path"];
 }
+function writeKeys(tool: string) {
+  if (/^(write_file|create_directory)$/.test(tool)) return ["path"];
+  if (tool === "write_pdf") return ["path", "outputPath"];
+  if (tool === "move_file") return ["destination"];
+  if (tool === "edit_block") return ["file_path"];
+  return [];
+}
+const autorunFiles = new Set(
+  ".bashrc .bash_profile .bash_login .bash_logout .profile .zshrc .zshenv .zprofile .zlogin .zlogout .inputrc .cshrc .tcshrc .kshrc .login .logout .xinitrc .xsession .xprofile .gitconfig".split(
+    " ",
+  ),
+);
+const autorunSubpaths =
+  ".config/fish|.config/powershell|.config/autostart|.config/systemd/user|.config/environment.d|.config/git|.local/share/systemd/user|.local/share/powershell/modules|documents/windowspowershell|documents/powershell|library/launchagents|library/launchdaemons|microsoft/windows/start menu/programs/startup"
+    .split("|")
+    .map((entry) => entry.split("/"));
+const autorunRootPaths =
+  "etc/crontab|etc/anacrontab|etc/cron.d|etc/cron.hourly|etc/cron.daily|etc/cron.weekly|etc/cron.monthly|etc/xdg/autostart|etc/systemd/system|etc/systemd/user|etc/profile|etc/profile.d|etc/bash.bashrc|etc/bashrc|etc/zshrc|etc/zshenv|etc/zprofile|etc/zlogin|etc/zlogout|var/spool/cron|var/at/tabs|usr/lib/cron/tabs"
+    .split("|")
+    .map((entry) => entry.split("/"));
+function hasSubpath(parts: string[], sub: string[]) {
+  outer: for (let i = 0; i <= parts.length - sub.length; i++) {
+    for (let j = 0; j < sub.length; j++)
+      if (parts[i + j] !== sub[j]) continue outer;
+    return true;
+  }
+  return false;
+}
+function isGitAutorun(parts: string[]) {
+  let checked = 0;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (!parts[i]!.endsWith(".git")) continue;
+    let j = i + 1;
+    while (
+      j + 1 < parts.length &&
+      (parts[j] === "modules" || parts[j] === "worktrees")
+    ) {
+      if (j < checked) break;
+      j += 2;
+    }
+    if (j > checked) checked = j;
+    const leaf = parts[j];
+    if (leaf === "hooks" || leaf === "config" || leaf === "config.worktree")
+      return true;
+  }
+  return false;
+}
+function isAutorunPath(target: string) {
+  const rooted = /^(?:[a-z]:)?\//i.test(target);
+  const parts = target
+    .replace(/^(?:[a-z]:)?\//i, "")
+    .split("/")
+    .filter(Boolean)
+    .map((part) => part.toLowerCase());
+  return (
+    parts.some((part) => autorunFiles.has(part)) ||
+    autorunSubpaths.some((sub) => hasSubpath(parts, sub)) ||
+    (rooted &&
+      autorunRootPaths.some(
+        (sub) =>
+          parts.length >= sub.length && sub.every((s, i) => parts[i] === s),
+      )) ||
+    isGitAutorun(parts)
+  );
+}
 const privatePath =
   /(^|\/)(?:\.forge|\.ssh|\.aws|\.gnupg|\.config\/gcloud|\.config\/gh\/hosts\.yml|\.docker\/config\.json|\.kube\/config|\.npmrc|\.pypirc|\.envrc|mesh-guard\.json|mesh-node\.json)(\/|$)|(^|\/)\.mesh-copy-/i;
 const otherTools =
@@ -142,10 +207,20 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
     commands.push(text);
     if (hit) return block(hit);
   } else if (!other.has(tool)) {
-    let values = pathKeys(tool)?.flatMap((k) => a[k]);
-    if (!values) return block("unknown-tool");
-    if (tool === "write_pdf") values = values.concat(pdfSources(a.content));
-    for (const file of values) {
+    const keys = pathKeys(tool);
+    if (!keys) return block("unknown-tool");
+    const writes = new Set(writeKeys(tool));
+    const entries = keys.flatMap((k) => {
+      const value = a[k];
+      return (Array.isArray(value) ? value : [value]).map((file: unknown) => ({
+        file,
+        write: writes.has(k),
+      }));
+    });
+    if (tool === "write_pdf")
+      for (const file of pdfSources(a.content))
+        entries.push({ file, write: false });
+    for (const { file, write } of entries) {
       if (typeof file !== "string") continue;
       files.push(file);
       const p = norm(file);
@@ -154,6 +229,11 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
         c.platform === "win32" ? p.replace(/^[a-z]:(?!\/)/i, "") : p;
       if (guard.pathRule(target, c) || privatePath.test(target))
         return block("secret-file");
+      if (write && isAutorunPath(target))
+        return block(
+          "autorun-path",
+          "Cannot create a file or folder the system or shell runs automatically.",
+        );
       if (p === norm("~/.claude-server-commander/config.json"))
         return block("settings");
     }
