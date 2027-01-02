@@ -47,20 +47,25 @@ async function start({ issueId, checkName, projectId }) {
   let file;
   try {
     file = realpathSync(cli);
-    if (/\.cmd$/i.test(cli) || /\.cmd$/i.test(file))
+    if (/\.(?:cmd|bat)$/i.test(cli) || /\.(?:cmd|bat)$/i.test(file))
       return result("failed", "cmd_unsupported");
     if (!statSync(file).isFile()) return result("failed", "invalid_cli");
   } catch {
     return result("failed", "invalid_cli");
   }
   const message = `Forge issue ${issueId} is ready for work. Run check "${checkName}" after reading it in your tracker.`;
+  const script = /\.m?js$/i.test(file);
+  const args = ["thread", "start", "--json", projectId, message];
   let reply;
+  let started = false;
   try {
-    const { stdout } = await run(
-      file,
-      ["thread", "start", "--json", projectId, message],
-      { timeout: 5000, killSignal: "SIGKILL", maxBuffer: 65536, shell: false },
+    const request = run(
+      script ? process.execPath : file,
+      script ? [file, ...args] : args,
+      { timeout: 12000, killSignal: "SIGKILL", maxBuffer: 65536, shell: false },
     );
+    started = request.child.pid !== undefined;
+    const { stdout } = await request;
     reply = JSON.parse(stdout);
   } catch (error) {
     if (error.killed) return result("unknown", "timeout");
@@ -70,7 +75,7 @@ async function start({ issueId, checkName, projectId }) {
       error.signal
     )
       return result("unknown", "unreadable_reply");
-    return result("failed", "cli_failed");
+    return result(started ? "unknown" : "failed", "cli_failed");
   }
   return matches(threadId, reply?.threadId)
     ? result("started", "started", reply.threadId)

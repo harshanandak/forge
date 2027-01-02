@@ -94,10 +94,17 @@ ${body}`,
           status: "failed",
           reason: "invalid_cli",
         });
-      writeFileSync(cli + ".CMD", "");
-      expect(call(input, cli + ".CMD")).toMatchObject({
+      for (const suffix of [".CMD", ".bat"]) {
+        writeFileSync(cli + suffix, "");
+        expect(call(input, cli + suffix)).toMatchObject({
+          status: "failed",
+          reason: "cmd_unsupported",
+        });
+      }
+      writeFileSync(cli + ".blocked", "", { mode: 0o600 });
+      expect(call(input, cli + ".blocked")).toMatchObject({
         status: "failed",
-        reason: "cmd_unsupported",
+        reason: "cli_failed",
       });
       expect(existsSync(log)).toBe(false);
       expect(call(input)).toEqual({
@@ -109,16 +116,24 @@ ${body}`,
         threadId: "mcp:abc-123",
         recordedAt: expect.any(String) as unknown,
       });
-      expect(JSON.parse(readFileSync(log, "utf8"))).toEqual([
+      const expected = [
         "thread",
         "start",
         "--json",
         input.projectId,
         'Forge issue forge-3413 is ready for work. Run check "lint.core-1" after reading it in your tracker.',
-      ]);
+      ];
+      expect(JSON.parse(readFileSync(log, "utf8"))).toEqual(expected);
+      for (const suffix of [".mjs", ".js"]) {
+        writeFileSync(cli + suffix, readFileSync(cli), { mode: 0o600 });
+        expect(call(input, cli + suffix)).toMatchObject({ status: "started" });
+      }
+      expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(
+        Array<string>(3).fill(JSON.stringify(expected)),
+      );
       fake('console.log("private");process.exit(1)');
       expect(call(input)).toMatchObject({
-        status: "failed",
+        status: "unknown",
         reason: "cli_failed",
       });
       for (const body of [
@@ -139,7 +154,7 @@ ${body}`,
         status: "unknown",
         reason: "timeout",
       });
-      expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(6);
+      expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(8);
     } finally {
       removeQuietly(root);
     }
