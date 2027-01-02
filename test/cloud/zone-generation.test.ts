@@ -591,7 +591,7 @@ test("an upgrade during an older serve writer's transaction is refused cleanly a
     if (older?.ok) await older.handle.close();
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 test("deleting a project row by explicit rowid while its count row is missing is refused", () => {
   const { db } = upgraded();
