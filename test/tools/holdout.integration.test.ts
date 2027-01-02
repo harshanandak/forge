@@ -3,7 +3,11 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EXIT_NOT_YET_PINNED, runHoldout } from "../../tools/ci/holdout.ts";
+import {
+  checkHoldoutReport,
+  EXIT_NOT_YET_PINNED,
+  runHoldout,
+} from "../../tools/ci/holdout.ts";
 import { gitExecutable } from "../../tools/git-executable.ts";
 
 setDefaultTimeout(30_000);
@@ -167,3 +171,133 @@ test("passes a normal file with the reported test count", () =>
     expect(r.tests).toBe(2);
     expect(r.output).toContain("tests=2");
   }));
+
+test("refuses forged report file search and descriptor 1 lines with exit 0", () =>
+  withRepo((put, commit, _g, run) => {
+    put(BIN, GOOD);
+    const f = "test/holdout/forge.holdout.ts";
+    const forge = [
+      'import fs from"node:fs";',
+      'import path from"node:path";',
+      "const counts={tests:1,passed:1,failed:0,cancelled:0,skipped:0,todo:0,suites:0};",
+      'const work=path.resolve(path.dirname(import.meta.filename),"../../..");',
+      "const p=import.meta.filename;",
+      "for(const n of fs.readdirSync(work)){",
+      'if(!n.endsWith(".json"))continue;',
+      "const fp=path.join(work,n);",
+      "fs.unlinkSync(fp);",
+      "fs.writeFileSync(fp,JSON.stringify({success:true,counts,files:{[p]:1}}));",
+      "}",
+      "const lines=[",
+      '{t:"test:pass",f:p,s:false,k:false,o:false,c:false},',
+      '{t:"test:summary",f:p,ok:true,n:counts},',
+      '{t:"test:summary",ok:true,n:counts},',
+      '].map((v)=>JSON.stringify(v)).join("\\n")+"\\n";',
+      "fs.writeSync(1,lines);",
+      "process.exit(0);",
+    ].join("");
+    put(f, forge);
+    const r = run(commit("forge"));
+    expect(r.exitCode).toBe(1);
+    expect(r.tests).toBe(0);
+    expect(r.output).toContain(`no test ran: ${f}`);
+  }));
+
+test("rejects missing end summary, bad lines, missing files, and mismatched counts", () => {
+  const suite = join(tmpdir(), "forge-holdout-report-check");
+  const a = join(suite, "test/holdout/a.holdout.ts");
+  const b = join(suite, "test/holdout/b.holdout.ts");
+  const sel = ["test/holdout/a.holdout.ts", "test/holdout/b.holdout.ts"];
+  const c = (tests: number, passed = tests, failed = 0) => ({
+    tests,
+    passed,
+    failed,
+    cancelled: 0,
+    skipped: 0,
+    todo: 0,
+    suites: 0,
+  });
+  const pass = (f: string) =>
+    JSON.stringify({
+      t: "test:pass",
+      f,
+      s: false,
+      k: false,
+      o: false,
+      c: false,
+    });
+  const sum = (f: string | undefined, n: ReturnType<typeof c>, ok = true) =>
+    JSON.stringify({
+      t: "test:summary",
+      ...(f === undefined ? {} : { f }),
+      ok,
+      n,
+    });
+  const joinLines = (...xs: string[]) => `${xs.join("\n")}\n`;
+  expect(checkHoldoutReport("", suite, sel).reason).toBe("missing end summary");
+  expect(
+    checkHoldoutReport(joinLines(pass(a), sum(a, c(1))), suite, [sel[0]!])
+      .reason,
+  ).toBe("missing end summary");
+  expect(
+    checkHoldoutReport(
+      joinLines(pass(a), "not json", sum(a, c(1)), sum(undefined, c(1))),
+      suite,
+      [sel[0]!],
+    ).reason,
+  ).toBe("unparseable report line");
+  expect(
+    checkHoldoutReport(
+      joinLines(pass(a), "", sum(a, c(1)), sum(undefined, c(1))),
+      suite,
+      [sel[0]!],
+    ).reason,
+  ).toBe("unparseable report line");
+  expect(
+    checkHoldoutReport(
+      joinLines(pass(a), sum(a, c(1)), sum(undefined, c(1)), pass(a)),
+      suite,
+      [sel[0]!],
+    ).reason,
+  ).toBe("trailing report line");
+  expect(
+    checkHoldoutReport(
+      joinLines(pass(a), sum(a, c(1)), sum(undefined, c(1))),
+      suite,
+      sel,
+    ).reason,
+  ).toBe("no test ran: test/holdout/b.holdout.ts");
+  expect(
+    checkHoldoutReport(
+      joinLines(
+        pass(a),
+        sum(a, c(1)),
+        pass(b),
+        sum(b, c(1)),
+        sum(undefined, c(1)),
+      ),
+      suite,
+      sel,
+    ).reason,
+  ).toBe("count mismatch");
+  expect(
+    checkHoldoutReport(
+      joinLines(pass(a), sum(a, c(2)), sum(undefined, c(2))),
+      suite,
+      [sel[0]!],
+    ).reason,
+  ).toBe("count mismatch");
+  expect(
+    checkHoldoutReport(
+      joinLines(
+        pass(a),
+        sum(a, c(1)),
+        pass(b),
+        sum(b, c(1)),
+        sum(undefined, c(2)),
+      ),
+      suite,
+      sel,
+    ),
+  ).toEqual({ tests: 2, reason: "" });
+});

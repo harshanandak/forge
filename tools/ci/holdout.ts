@@ -1,5 +1,5 @@
 import { spawnSync as spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -15,7 +15,37 @@ const DIR = "test/holdout";
 const TEST_FILE = /\.(?:holdout|test)\.(?:ts|mjs)$/;
 const OPTS = { shell: false, windowsHide: true, timeout: 30_000 };
 const REPORTER =
-  'export default async function*(s){const files=Object.create(null);let last=null,dup=false;for await(const e of s){if(e.type!=="test:summary")continue;const{file,success,counts}=e.data;if(file!==undefined){dup||=Object.hasOwn(files,file);files[file]=counts.tests}else{dup||=!!last;last={success,counts}}}if(last&&!dup)yield JSON.stringify({...last,files})}';
+  'const C=["cancelledByParent","testAborted","testTimeoutFailure"];export default async function*(s){for await(const e of s){const d=e.data;if(e.type==="test:pass"||e.type==="test:fail")yield JSON.stringify({t:e.type,f:d.file,s:d.details?.type==="suite",k:d.skip!==undefined,o:d.todo!==undefined,c:e.type==="test:fail"&&C.includes(d.details?.error?.failureType)})+"\\n";else if(e.type==="test:summary")yield JSON.stringify({t:e.type,f:d.file,ok:d.success,n:d.counts})+"\\n"}}';
+const COUNT_KEYS = [
+  "tests",
+  "passed",
+  "failed",
+  "cancelled",
+  "skipped",
+  "todo",
+  "suites",
+] as const;
+type CountKey = (typeof COUNT_KEYS)[number];
+type Counts = Record<CountKey, number>;
+const zeroCounts = (): Counts => ({
+  tests: 0,
+  passed: 0,
+  failed: 0,
+  cancelled: 0,
+  skipped: 0,
+  todo: 0,
+  suites: 0,
+});
+const sameCounts = (a: Counts, b: Counts): boolean =>
+  COUNT_KEYS.every((k) => a[k] === b[k]);
+const addCounts = (dst: Counts, src: Counts): boolean => {
+  for (const k of COUNT_KEYS) {
+    const next = dst[k] + src[k];
+    if (!Number.isSafeInteger(next)) return false;
+    dst[k] = next;
+  }
+  return true;
+};
 export type HoldoutResult = {
   exitCode: number;
   base: string;
@@ -42,23 +72,117 @@ const git = (args: string[], cwd: string): Buffer => {
   return r.stdout;
 };
 
-function readReport(path: string, suite: string) {
-  try {
-    const r: unknown = JSON.parse(fs.readFileSync(path, "utf8"));
-    if (!isRec(r) || typeof r.success !== "boolean") return;
-    if (!isRec(r.counts) || !isRec(r.files)) return;
-    const { tests, passed } = r.counts;
-    if (!isInt(tests) || !isInt(passed)) return;
-    const files = new Map<string, number>();
-    for (const [p, n] of Object.entries(r.files)) {
-      const k = key(suite, p);
-      if (!isInt(n) || files.has(k)) return;
-      files.set(k, n);
-    }
-    return { ok: r.success, tests, passed, files };
-  } catch {
-    return;
+function readCounts(v: unknown): Counts | undefined {
+  if (!isRec(v)) return;
+  const out = zeroCounts();
+  for (const k of COUNT_KEYS) {
+    const n = v[k];
+    if (!isInt(n)) return;
+    out[k] = n;
   }
+  return out;
+}
+
+export function checkHoldoutReport(
+  stdout: string,
+  suite: string,
+  tests: readonly string[],
+): { tests: number; reason: string; malformed?: boolean } {
+  const body = stdout.replace(/\r?\n$/, "");
+  if (!body)
+    return { tests: 0, reason: "missing end summary", malformed: true };
+  const files = new Map<string, Counts>();
+  const events = new Map<string, Counts>();
+  let end: { success: boolean; counts: Counts } | undefined;
+  for (const line of body.split(/\r?\n/)) {
+    if (end)
+      return { tests: 0, reason: "trailing report line", malformed: true };
+    let raw: unknown;
+    try {
+      raw = JSON.parse(line);
+    } catch {
+      return { tests: 0, reason: "unparseable report line", malformed: true };
+    }
+    if (!isRec(raw) || typeof raw.t !== "string")
+      return { tests: 0, reason: "unparseable report line", malformed: true };
+    if (raw.t === "test:pass" || raw.t === "test:fail") {
+      if (
+        typeof raw.f !== "string" ||
+        !raw.f ||
+        typeof raw.s !== "boolean" ||
+        typeof raw.k !== "boolean" ||
+        typeof raw.o !== "boolean" ||
+        typeof raw.c !== "boolean" ||
+        (raw.t === "test:pass" && raw.c)
+      )
+        return { tests: 0, reason: "unparseable report line", malformed: true };
+      const k = key(suite, raw.f);
+      let c = events.get(k);
+      if (!c) {
+        c = zeroCounts();
+        events.set(k, c);
+      }
+      if (raw.s) c.suites++;
+      else {
+        if (raw.k) c.skipped++;
+        else if (raw.o) c.todo++;
+        else if (raw.c) c.cancelled++;
+        else if (raw.t === "test:fail") c.failed++;
+        else c.passed++;
+        c.tests++;
+      }
+    } else if (raw.t === "test:summary") {
+      const counts = readCounts(raw.n);
+      if (typeof raw.ok !== "boolean" || !counts)
+        return { tests: 0, reason: "unparseable report line", malformed: true };
+      if (raw.f === undefined) end = { success: raw.ok, counts };
+      else if (typeof raw.f === "string" && raw.f) {
+        const k = key(suite, raw.f);
+        if (files.has(k))
+          return {
+            tests: 0,
+            reason: "duplicate file summary",
+            malformed: true,
+          };
+        files.set(k, counts);
+      } else
+        return { tests: 0, reason: "unparseable report line", malformed: true };
+    } else
+      return { tests: 0, reason: "unparseable report line", malformed: true };
+  }
+  if (!end) return { tests: 0, reason: "missing end summary", malformed: true };
+  const ran = [...files.values()].reduce((a, c) => a + c.tests, 0);
+  const selected = new Set(tests.map((f) => key(suite, f)));
+  const empty = tests.filter(
+    (f) => (files.get(key(suite, f))?.tests ?? 0) <= 0,
+  );
+  if (empty.length > 0)
+    return { tests: ran, reason: `no test ran: ${empty.join(", ")}` };
+  if (
+    files.size !== selected.size ||
+    [...files.keys()].some((k) => !selected.has(k)) ||
+    [...events.keys()].some((k) => !selected.has(k))
+  )
+    return { tests: ran, reason: "file mismatch" };
+  const sum = zeroCounts();
+  for (const [k, c] of files) {
+    const ev = events.get(k);
+    if (!ev || !sameCounts(c, ev) || !addCounts(sum, c))
+      return { tests: ran, reason: "count mismatch" };
+  }
+  const total =
+    end.counts.passed +
+    end.counts.failed +
+    end.counts.cancelled +
+    end.counts.skipped +
+    end.counts.todo;
+  if (!sameCounts(sum, end.counts) || total !== end.counts.tests)
+    return { tests: ran, reason: "count mismatch" };
+  if (!end.success) return { tests: ran, reason: "run failed" };
+  if (ran <= 0) return { tests: ran, reason: "no test ran" };
+  if (end.counts.passed !== end.counts.tests)
+    return { tests: ran, reason: "incomplete pass" };
+  return { tests: ran, reason: "" };
 }
 
 function list(ref: string, cwd: string) {
@@ -108,7 +232,6 @@ export function runHoldout(opts: {
   );
   const suite = join(work, "s");
   const reporter = join(work, "r.mjs");
-  const reportPath = join(work, `${randomUUID()}.json`);
   try {
     for (const n of ["s", "h", "d"])
       fs.mkdirSync(join(work, n), { recursive: true });
@@ -148,32 +271,29 @@ export function runHoldout(opts: {
       node.path,
       [
         "--test",
-        "--test-reporter=tap",
-        "--test-reporter-destination=stdout",
+        "--test-isolation=process",
         `--test-reporter=${pathToFileURL(reporter).href}`,
-        `--test-reporter-destination=${reportPath}`,
+        "--test-reporter-destination=stdout",
+        "--test-reporter=tap",
+        "--test-reporter-destination=stderr",
         ...tests,
       ],
       { ...OPTS, cwd: suite, env, encoding: "utf8", timeout: timeoutMs },
     );
-    const report = readReport(reportPath, suite);
-    const ran = [...(report?.files.values() ?? [])].reduce((a, n) => a + n, 0);
-    const empty = report
-      ? tests.filter((f) => (report.files.get(key(suite, f)) ?? 0) <= 0)
-      : [];
+    const checked = checkHoldoutReport(run.stdout ?? "", suite, tests);
+    const ran = checked.tests;
     const reason =
       run.error?.message ||
       (run.signal && `signal ${run.signal}`) ||
       (run.status !== 0 && `exit ${String(run.status)}`) ||
-      (!report
-        ? "invalid report"
-        : (!report.ok && "run failed") ||
-          (empty.length > 0 && `no test ran: ${empty.join(", ")}`) ||
-          (ran <= 0 && "no test ran") ||
-          (report.passed !== report.tests && "incomplete pass")) ||
+      checked.reason ||
       "";
     const output = [...lines, `tests=${String(ran)}`];
-    const raw = `${run.stdout ?? ""}\n${run.stderr ?? ""}`.trim();
+    const raw = (
+      checked.malformed
+        ? `${run.stderr ?? ""}\n${run.stdout ?? ""}`
+        : (run.stderr ?? "")
+    ).trim();
     if (reason) output.push(`FAIL: ${reason}`, raw);
     const res = fail(base, output.join("\n"), reason ? 1 : 0);
     return { ...res, files, tests: ran };
