@@ -4,14 +4,12 @@
 
 ## Start your first home
 
-With Forge installed, create `.forge/config.yaml` in your project folder
-(or add the serve entry under your existing `blocks`).
+With Forge installed, run `forge up --template home` in your project folder
+to enable `serve`, `cloud`, `work` and `memory` and create `.forge/project.json`.
+If `.forge/config.yaml` already exists, keep it and add the blocks with:
 
-```yaml
-schemaVersion: forge.config/1
-blocks:
-  serve:
-    source: { builtin: forge/serve }
+```sh
+forge template import home --expect-revision "$(forge config show | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).result.revision')"
 ```
 
 From that folder, run `forge serve up --data-dir ../my-home --project my-project`.
@@ -84,7 +82,9 @@ and writes nothing. Before approving one, compare its fingerprint with the
 one shown on the new device: the requester picks every other label.
 `serve device approve` refuses a fingerprint that doesn't match. These
 commands work while the server runs. Agents can't use them over MCP, and
-approve and deny refuse to run in an agent session. No network route files requests yet, so the list stays empty.
+approve and deny refuse to run in an agent session. Requests stay empty unless
+the server starts with `--device-requests <project>`, which accepts
+`POST /device/request` and `POST /device/redeem` for that project.
 
 ## Live claims
 

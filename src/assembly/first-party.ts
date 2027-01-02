@@ -33,6 +33,7 @@ const packageRoot = new URL(
 /** Shipped templates, by the name a user imports them with; importing is always explicit. */
 export const firstPartyTemplates: Readonly<Record<string, URL>> = {
   delivery: new URL("templates/delivery/", packageRoot),
+  home: new URL("templates/home/", packageRoot),
 };
 
 export type ForegroundHandler = (

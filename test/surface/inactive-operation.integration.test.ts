@@ -61,6 +61,48 @@ test("inactive bundled operations and nouns name the import that enables them", 
     expect(await dispatch(assembly.catalog, "issue.lsit", {}, options)).toEqual(
       disabled,
     );
+    for (const op of [
+      "serve.up",
+      "serve.start",
+      "serve.",
+      "remote.connect",
+      "remote.",
+    ]) {
+      const result = await dispatch(assembly.catalog, op, {}, options);
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          code: "UNKNOWN_COMMAND",
+          retry: "reconcile_first",
+          hint: {
+            template: "home",
+            command: "forge up --template home",
+          },
+        },
+      });
+    }
+    const deviceMint = await runCli(
+      assembly.catalog,
+      ["serve", "device", "mint", "--json"],
+      options,
+    );
+    expect(deviceMint.envelope).toMatchObject({
+      ok: false,
+      error: {
+        code: "UNKNOWN_COMMAND",
+        retry: "reconcile_first",
+        hint: {
+          template: "home",
+          command: "forge up --template home",
+        },
+      },
+    });
+    for (const op of ["serve.bogus", "remote.bogus"]) {
+      const result = await dispatch(assembly.catalog, op, {}, options);
+      expect(result.ok).toBe(false);
+      if (!result.ok)
+        expect(result.error.hint).not.toMatchObject({ template: "home" });
+    }
     const provider = shippedTemplates().get("delivery");
     if (provider === undefined)
       throw new Error("Expected bundled delivery template");
@@ -78,6 +120,23 @@ test("inactive bundled operations and nouns name the import that enables them", 
         ],
       }),
     );
+    const shown = await dispatch(assembly.catalog, "config.show", {}, options);
+    const revision = String(
+      record(shown.ok ? shown.result : undefined)?.revision,
+    );
+    for (const op of ["serve.up", "remote.connect"]) {
+      expect(await dispatch(assembly.catalog, op, {}, options)).toMatchObject({
+        ok: false,
+        error: {
+          code: "UNKNOWN_COMMAND",
+          retry: "reconcile_first",
+          hint: {
+            template: "home",
+            command: `forge template import home --expect-revision ${revision}`,
+          },
+        },
+      });
+    }
     for (const op of ["issue.list", "issue.show", "issue."]) {
       expect(await dispatch(assembly.catalog, op, {}, options)).toEqual(
         disabled,

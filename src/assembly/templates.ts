@@ -10,6 +10,7 @@ import type { Caller, TemplateHint } from "../generated/types.ts";
 import { validateBlockManifest } from "../generated/validators.ts";
 import { DEFAULT_CAPTURE_LIMITS } from "../core/catalog/index.ts";
 import { blockCapture, resolveBlock } from "./capture.ts";
+import { cliOperation } from "../contract/mcp.ts";
 import { parseOperationName } from "../contract/naming.ts";
 import { validateTemplateDocument } from "../generated/validators.ts";
 import { firstPartyBlocks, firstPartyTemplates } from "./first-party.ts";
@@ -22,6 +23,10 @@ interface Shipped {
   readonly dir: string;
   readonly document: TemplateDocument;
 }
+
+const matchesOp = (candidate: string, target: string): boolean =>
+  candidate === target ||
+  (target.endsWith(".") && candidate.startsWith(target));
 
 /**
  * Shipped templates, read from the installed package when a call first asks for them. A template
@@ -109,14 +114,31 @@ export function shippedTemplates(): TemplateSource & {
               const parsed = parseOperationName(declared);
               if (parsed === undefined) continue;
               const name = `${instance.rename?.[parsed.noun] ?? parsed.noun}.${parsed.verb}`;
+              const cli = cliOperation({
+                op: name,
+                declaredOp: declared,
+                declaration,
+              });
+              const isHome = template.name === "home";
+              const matched = isHome
+                ? cli.startsWith("remote.")
+                  ? matchesOp(cli, op)
+                  : cli.startsWith("serve.") &&
+                    (matchesOp(name, op) ||
+                      matchesOp(cli, op) ||
+                      (cli.split(".").length > 2 && cli.startsWith(`${op}.`)))
+                : matchesOp(name, op);
               if (
-                (name === op || (op.endsWith(".") && name.startsWith(op))) &&
+                matched &&
                 (declaration.callers?.includes(caller) ?? caller === "human") &&
                 (!readOnly || declaration.effects.length === 0)
               )
                 return {
                   template: template.name,
-                  command: `forge template import ${template.name}${project?.configured ? ` --expect-revision ${project.revision}` : ""}`,
+                  command:
+                    isHome && !project?.configured
+                      ? `forge up --template ${template.name}`
+                      : `forge template import ${template.name}${project?.configured ? ` --expect-revision ${project.revision}` : ""}`,
                 };
             }
           } catch {

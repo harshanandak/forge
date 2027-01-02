@@ -13,19 +13,21 @@ Set `d=h`, `d=a` or `d=b` in the corresponding terminal, then run this in each. 
 
 ```bash
 export PATH="$PWD/node_modules/.bin:$PATH" HOME="$PWD/$d" FORGE_DEVICE_ROOT="$PWD/$d/state" FORGE_DEVICE_ID="$d" FORGE_DAEMON=0
-mkdir -p "$HOME/demo/.forge" && chmod 700 "$HOME" && cd "$HOME/demo"
-cat >.forge/config.yaml <<'YAML'
-schemaVersion: forge.config/1
-blocks:
-  serve: { source: { builtin: forge/serve } }
-  cloud: { source: { builtin: forge/cloud } }
-  work: { source: { builtin: forge/work } }
-  memory: { source: { builtin: forge/memory } }
-  mesh: { source: { builtin: forge/mesh } }
-YAML
+mkdir -p "$HOME/demo" && chmod 700 "$HOME" && cd "$HOME/demo"
 ```
 
-A and B need the same [project manifest](reference/project-manifest.md). For this throwaway example only, run `echo '{"schema":1,"id":"5b0f3c1e-2a4d-4e8f-9a6b-7c1d2e3f4a5b"}' >.forge/project.json` in both. For a real project use the committed file.
+On H, run `forge up --template home` to enable `serve`, `cloud`, `work` and
+`memory` and create `.forge/project.json`. A and B need the same
+[project manifest](reference/project-manifest.md), so copy H's
+`.forge/project.json` into `demo/.forge/` on A and B before running
+`forge up --template home` there (running `forge up` first creates a
+different random id; for a real project, commit `.forge/project.json` and
+clone it first). On A and B, run `forge up --template home` and then enable
+`forge/mesh` for the tool step below:
+
+```bash
+forge config apply --patch '[{"op":"set","path":"/blocks/mesh","value":{"source":{"builtin":"forge/mesh"}}}]' --expect-revision "$(forge config show | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).result.revision')"
+```
 
 ## Connect and compare
 

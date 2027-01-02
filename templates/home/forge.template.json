@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "forge.template/1",
+  "id": "forge/home",
+  "version": "0.1.0",
+  "summary": "Self-hosted Home template enabling serve, cloud, work and memory.",
+  "config": {
+    "schemaVersion": "forge.config/1",
+    "blocks": {
+      "serve": { "source": { "builtin": "forge/serve" } },
+      "cloud": { "source": { "builtin": "forge/cloud" } },
+      "work": { "source": { "builtin": "forge/work" } },
+      "memory": { "source": { "builtin": "forge/memory" } }
+    }
+  }
+}

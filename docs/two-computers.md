@@ -74,18 +74,19 @@ Mesh cannot apply it. For Git sync see [agent config](../src/blocks/agent-config
 
 ## Optional shared issues through Home
 
-HTTP carries tokens. Use an encrypted private network. Run this in a fresh folder on each computer.
+HTTP carries tokens. Use an encrypted private network. On the PC, create a
+fresh folder and run `forge up --template home` to enable `serve`, `cloud`,
+`work` and `memory` and create `.forge/project.json`. On the laptop, create
+`demo/.forge` and copy the PC's `.forge/project.json` into it before running
+`forge up --template home` (for a real project, commit `.forge/project.json`
+and clone the repository first). Running `forge up --template home` before
+copying creates a different random project id. If `.forge/config.yaml` already
+exists, run `forge template import home --expect-revision <revision>` using
+the revision from `forge config show` instead.
 
 ```bash
-mkdir -p demo/.forge && cd demo
-cat >.forge/config.yaml <<'YAML'
-schemaVersion: forge.config/1
-blocks:
-  serve: { source: { builtin: forge/serve } }
-  cloud: { source: { builtin: forge/cloud } }
-  work: { source: { builtin: forge/work } }
-YAML
-echo '{"schema":1,"id":"5b0f3c1e-2a4d-4e8f-9a6b-7c1d2e3f4a5b"}' >.forge/project.json
+mkdir demo && cd demo
+forge up --template home
 ```
 
 On the PC run `forge serve up --data-dir ../home --project demo --host 192.168.1.20`.
