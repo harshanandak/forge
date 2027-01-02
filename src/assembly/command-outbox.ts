@@ -27,7 +27,7 @@ type Status =
   | ({ state: "attempting" } & Attempt)
   | { state: "blocked"; reason: string; maybeSent?: boolean }
   | { state: "sent"; permanentId: string };
-type Entry = Command & Status & { ref: Ref };
+type Entry = Command & Status & { ref: Ref; notified?: number };
 type Validator = (op: Command["op"], input: unknown) => boolean;
 
 function encode(command: Command, validate: Validator) {
@@ -91,6 +91,7 @@ function decode(row: SqlRow): Entry {
 export async function inspectCommands(
   root: string,
   cursor?: { last?: number },
+  home?: Destination,
 ): Promise<Entry[]> {
   const path = resolve(root, "command-outbox.sqlite");
   if (!pathExists(path)) {
@@ -109,6 +110,13 @@ export async function inspectCommands(
     const db = opened.handle.value;
     if (Number(db.get("PRAGMA user_version")?.user_version) !== 1)
       throw new Error("Unsupported command outbox schema");
+    if (home)
+      return db
+        .all(
+          "SELECT * FROM commands WHERE origin=? AND project=? AND (json_extract(status,'$.notified') IS NULL OR json_extract(status,'$.state')='blocked') ORDER BY id",
+          [home.origin, home.project],
+        )
+        .map(decode);
     const rows = db.all(
       "SELECT commands.*, seq FROM (SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='commands'),0) AS seq) LEFT JOIN commands ON 1 ORDER BY id",
     );
@@ -139,6 +147,7 @@ export interface CommandOutbox {
   attempt(ref: Ref, firstSendAt: number, replayDeadline: number): void;
   sent(ref: Ref, id: string): void;
   block(ref: Ref, reason: string, maybeSent?: boolean): void;
+  notify(ref: Ref, state: Status["state"]): boolean;
   acknowledge(ref: Ref): void;
   discard(ref: Ref): void;
 }
@@ -258,6 +267,14 @@ export async function openCommandOutbox(root: string): Promise<CommandOutbox> {
         reason: detail(reason),
         ...(maybeSent ? { maybeSent } : {}),
       }),
+    notify: (ref, state) =>
+      local(
+        () =>
+          !!db.run(
+            "UPDATE commands SET status=json_set(status,'$.notified',1) WHERE id=? AND json_extract(status,'$.state')=? AND json_extract(status,'$.notified') IS NULL",
+            [Number(ref.slice(1)), state],
+          ).changes,
+      ),
     acknowledge: (ref: Ref) => change(ref, ["sent"]),
     discard: (ref: Ref) =>
       change(ref, ["waiting", "attempting", "blocked", "sent"]),

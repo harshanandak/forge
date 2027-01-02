@@ -459,6 +459,14 @@ export async function runCli(
       ...respond(envelope, text),
       ...(former ? { stderr: `${envelope.warnings[0]!.message}\n` } : {}),
     };
+    const local = response.envelope.local ?? [];
+    const notes = local.length
+      ? {
+          stderr:
+            (response.stderr ?? "") +
+            local.map((note) => renderText(note.message) + "\n").join(""),
+        }
+      : {};
     if (
       (text || (!json && entry?.outputSchema?.["x-cli-output"] === "text")) &&
       entry &&
@@ -471,7 +479,7 @@ export async function runCli(
         const stdout = lines
           .map((s) => s.replaceAll("\n", "\\n") + "\n")
           .join("");
-        return { ...response, stdout: renderText(stdout) };
+        return { ...response, ...notes, stdout: renderText(stdout) };
       }
     }
     const output = entry?.outputSchema?.["x-cli-output"];
@@ -484,6 +492,7 @@ export async function runCli(
     const result = envelope.result;
     return {
       ...response,
+      ...notes,
       stdout:
         result === null
           ? ""

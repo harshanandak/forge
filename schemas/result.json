@@ -21,7 +21,8 @@
           "maxItems": 32,
           "items": { "$ref": "#/$defs/Warning" }
         },
-        "observation": { "$ref": "observation.json" }
+        "observation": { "$ref": "observation.json" },
+        "local": { "type": "array", "items": { "$ref": "#/$defs/LocalNote" } }
       },
       "additionalProperties": false
     },
@@ -42,7 +43,18 @@
           "maxItems": 32,
           "items": { "$ref": "#/$defs/Warning" }
         },
-        "observation": { "$ref": "observation.json" }
+        "observation": { "$ref": "observation.json" },
+        "local": { "type": "array", "items": { "$ref": "#/$defs/LocalNote" } }
+      },
+      "additionalProperties": false
+    },
+    "LocalNote": {
+      "type": "object",
+      "required": ["message"],
+      "properties": {
+        "id": { "type": "string" },
+        "message": { "type": "string" },
+        "body": { "type": "string" }
       },
       "additionalProperties": false
     },

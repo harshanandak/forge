@@ -39,7 +39,7 @@ import { isLoginSession } from "../contract/login-session.ts";
 import { removeConflict } from "../core/config/files.ts";
 import type { DeviceFiles } from "../ports/device-files.ts";
 import type { ForgeHandleStore } from "../ports/secret-provider.ts";
-import type { Unavailable } from "../generated/types.ts";
+import type { Unavailable, Warning } from "../generated/types.ts";
 import { PROJECT_ID_PATTERN } from "./project-manifest.ts";
 
 export const CREDENTIAL_FILE = "credentials.json";
@@ -291,6 +291,30 @@ function isoMs(value: unknown): number | undefined {
 }
 const keyOf = (key: CredentialKey): string =>
   `${key.origin}|${key.identity}|${key.project}`;
+
+export function offlineViews(
+  files: DeviceFiles,
+  warnings?: Warning[],
+): boolean {
+  try {
+    const settings: unknown = JSON.parse(
+      files.read("settings.json")?.replace(/^\uFEFF/, "") ?? "{}",
+    );
+    return (
+      !!settings &&
+      typeof settings === "object" &&
+      "offlineEdits" in settings &&
+      settings.offlineEdits === "on"
+    );
+  } catch (error) {
+    if (error instanceof ForgeFailure)
+      warnings?.push({
+        code: "UNAVAILABLE",
+        message: "Offline saving is off. " + error.error.message,
+      });
+    return false;
+  }
+}
 
 /** The home's cloud folder as private device files, with the host's native checks on Windows. */
 export function openCloudFiles(

@@ -1,19 +1,9 @@
+import { openCloudFiles } from "../../src/assembly/cloud-profile.ts";
 import { test, expect } from "bun:test";
 import { Database } from "bun:sqlite";
-import { powerShellArgs } from "../powershell.ts";
-import {
-  processStartTime,
-  whileWindowsIdIsHeld,
-} from "../tools/owned-process.ts";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import {
-  existsSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-  statSync,
-} from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { replyCacheOriginRefresherLockPath } from "../../src/adapters/store-sqlite/reply-cache.ts";
@@ -23,69 +13,7 @@ import { until } from "./remote-ssh-host.fixture.ts";
 import { CLOUD_REPLY_REFRESH_HOT_WINDOW_MS } from "../../src/assembly/cloud-refresher.ts";
 import { bin, profile, project } from "./sync-client.fixture.ts";
 import { syncProxy } from "./live-sync-proxy.fixture.ts";
-
-function refresherOwner(lock: string) {
-  if (!existsSync(lock)) return;
-  return readdirSync(lock).find((name) =>
-    /^owner-[1-9]\d*-[a-f0-9-]{36}$/.test(name),
-  );
-}
-
-async function stopRefresher(lock: string, owner: string | undefined) {
-  const markers = new Set(
-    [owner, refresherOwner(lock)].filter((name) => name !== undefined),
-  );
-
-  if (!markers.size && existsSync(lock))
-    throw new Error("Missing refresher owner");
-  const results = await Promise.allSettled(
-    [...markers].map((marker) => stopOwner(lock, marker)),
-  );
-  for (const result of results) {
-    if (result.status === "rejected") throw result.reason;
-  }
-}
-
-async function stopOwner(lock: string, marker: string) {
-  const pid = Number(marker.split("-")[1]);
-  const gone = () => {
-    try {
-      process.kill(pid, 0);
-      return false;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
-      throw error;
-    }
-  };
-  if (!existsSync(join(lock, marker))) {
-    await until("detached refresher exit", gone, 3000);
-    return;
-  }
-  if (process.platform === "win32") {
-    whileWindowsIdIsHeld(pid, () => {
-      const started = processStartTime(pid)?.split(":")[1];
-      const path = join(lock, marker);
-      if (!started || !existsSync(path)) return false;
-      const created = statSync(path, { bigint: true }).birthtimeNs;
-      const epoch = 116444736000000000n;
-      if ((BigInt(started) - epoch) * 100n > created) return false;
-      const query = `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`;
-      const result = spawnSync("powershell.exe", powerShellArgs(query), {
-        encoding: "utf8",
-        windowsHide: true,
-        timeout: 3000,
-      });
-      return (
-        result.status === 0 &&
-        result.stdout.includes(join("bin", "cloud-reply-refresher.js")) &&
-        existsSync(path) &&
-        !gone() &&
-        process.kill(pid, "SIGKILL")
-      );
-    });
-  } else if (!gone()) process.kill(pid, "SIGKILL");
-  await until("detached refresher exit", gone, 3000);
-}
+import { refresherOwner, stopRefresher } from "./refresher-stop.fixture.ts";
 
 test("built CLI refresher receives a push, replays one missed change and loses access on revoke", async () => {
   expect(hidesCommandWindow(undefined)).toBe(true);
@@ -179,6 +107,10 @@ test("built CLI refresher receives a push, replays one missed change and loses a
       (await a.issue("create", { title: "Amber", kind: "task" }))["id"],
     );
     await a.issue("claim", { id });
+    openCloudFiles({ deviceRoot }).write(
+      "settings.json",
+      '{"offlineEdits":"on"}',
+    );
     b.env.FORGE_CLOUD_REPLY_REFRESH_DISABLE = "0";
     expect(await b.issue("show", { id })).toMatchObject({ title: "Amber" });
     await until(
@@ -209,6 +141,9 @@ test("built CLI refresher receives a push, replays one missed change and loses a
               .get(Date.now() - CLOUD_REPLY_REFRESH_HOT_WINDOW_MS),
           4000,
         );
+      const hasCopy = () =>
+        !!db.query("SELECT 1 FROM replies WHERE op='offline'").get();
+      expect(hasCopy()).toBe(true);
       expect(cached("Amber")).toBe(true);
       events.length = 0;
       changes.length = 0;
@@ -255,7 +190,11 @@ test("built CLI refresher receives a push, replays one missed change and loses a
       const count = events.length;
       await update("Revoked", 3);
       expect(events.slice(count)).toEqual([]);
-      expect(cached("Away")).toBe(true);
+      await until(
+        "revoked cache removed",
+        () => !cached("Away") && !hasCopy(),
+        3000,
+      );
       expect(changes.map(({ head, issues }) => [head, issues])).toEqual([
         [head, [id]],
         [head + 1, [id]],
