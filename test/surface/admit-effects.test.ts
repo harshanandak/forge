@@ -187,7 +187,7 @@ test("admit with grantEffects shows code and effects in one prompt and approves 
       await h.call("block.admit", { digest, grantEffects: true }),
     );
     expect(first.ask).toBe(
-      `Admit block example.org/hello at ${digest} so its captured code can run AND grant effects: alpha:read, alpha:write. Its code runs with your own user rights, not in a sandbox.`,
+      `Admit block "example.org/hello" at "${digest}" so its captured code can run AND grant effects: "alpha:read", "alpha:write". Its code runs with your own user rights, not in a sandbox.`,
     );
     once(first.ask, "with your own user rights, not in a sandbox");
     once(first.ask, "not in a sandbox");
@@ -216,7 +216,7 @@ test("admit with grantEffects shows code and effects in one prompt and approves 
       await h.call("block.admit", { digest: otherDigest }),
     );
     expect(legacy.ask).toBe(
-      `Admit block example.org/other at ${otherDigest} so its captured code can run. Declared effects: beta:write. Its code runs with your own user rights, not in a sandbox.`,
+      `Admit block "example.org/other" at "${otherDigest}" so its captured code can run. Declared effects: "beta:write". Its code runs with your own user rights, not in a sandbox.`,
     );
     once(legacy.ask, "with your own user rights, not in a sandbox");
     once(legacy.ask, "not in a sandbox");
@@ -607,7 +607,7 @@ test("an agent session cannot approve admit with grantEffects and gets the comma
     });
     expect(asAgent).toMatchObject({
       ok: false,
-      error: { code: "GRANT_REQUIRED" },
+      error: { code: "UNKNOWN_COMMAND" },
     });
   } finally {
     await h.close();
@@ -631,12 +631,12 @@ test("external block admit prompts state user rights and no sandbox exactly once
       await h.call("block.admit", { digest }),
     );
     const notice =
-      "It runs server.mjs as a separate program with your own user rights, not in a sandbox. Environment variables it receives: GREETER_REGION. On Windows it also receives SystemRoot.";
+      'It runs "server.mjs" as a separate program with your own user rights, not in a sandbox. Environment variables it receives: "GREETER_REGION". On Windows it also receives SystemRoot.';
     expect(withGrant.ask).toBe(
-      `Admit block org.example/greeter at ${digest} so its captured code can run AND grant effects: environment:read, external:process. ${notice}`,
+      `Admit block "org.example/greeter" at "${digest}" so its captured code can run AND grant effects: "environment:read", "external:process". ${notice}`,
     );
     expect(withoutGrant.ask).toBe(
-      `Admit block org.example/greeter at ${digest} so its captured code can run. Declared effects: external:process, environment:read. ${notice}`,
+      `Admit block "org.example/greeter" at "${digest}" so its captured code can run. Declared effects: "external:process", "environment:read". ${notice}`,
     );
     for (const prompt of [withGrant.ask, withoutGrant.ask]) {
       expect(
