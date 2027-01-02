@@ -1467,6 +1467,48 @@ async function gate(
         rules[0].length === 0
       );
     };
+    const branchProtectionJq =
+      "{name,protected,protection:{enabled:.protection.enabled,required_status_checks:.protection.required_status_checks}}";
+    const allowsProtectedBase = async (name: unknown) => {
+      if (typeof name !== "string" || !name.trim()) return false;
+      const branch = await gh([
+        "api",
+        `repos/${repository[2]}/${repository[3]}/branches/${encodeURIComponent(name)}`,
+        "--hostname",
+        repository[1]!,
+        "--jq",
+        branchProtectionJq,
+      ])
+        .then((text): unknown => JSON.parse(text))
+        .catch(() => null);
+      active();
+      if (timedOut) invalid();
+      const protection = isRecord(branch) && branch.protection;
+      const status = isRecord(protection) && protection.required_status_checks;
+      const verified = (value: unknown) =>
+        typeof value === "string" &&
+        !!value.trim() &&
+        checks.some((check) => check.name === value);
+      return (
+        isRecord(branch) &&
+        branch.name === name &&
+        branch.protected === true &&
+        isRecord(protection) &&
+        protection.enabled !== false &&
+        isRecord(status) &&
+        status.enforcement_level === "everyone" &&
+        (status.contexts === undefined ||
+          (Array.isArray(status.contexts) &&
+            status.contexts.every(verified))) &&
+        (status.checks === undefined ||
+          (Array.isArray(status.checks) &&
+            status.checks.every(
+              (item: unknown) => isRecord(item) && verified(item.context),
+            ))) &&
+        Boolean(status.contexts?.length || status.checks?.length)
+      );
+    };
+    let protectedBase = false;
     let nonStrictStatus: string | undefined;
     let protectedPath = false;
     const filenames = new Set<string>();
@@ -1639,39 +1681,16 @@ async function gate(
               invalid();
             const defaultBranch = pull.base.repo.default_branch;
             if (pull.base.ref !== defaultBranch) {
-              const branch = await read(
-                `branches/${encodeURIComponent(pr.baseRefName)}`,
-              ).catch(() => null);
-              active();
-              const protection = isRecord(branch) && branch.protection;
-              const status =
-                isRecord(protection) && protection.required_status_checks;
-              const verified = (value: unknown) =>
-                typeof value === "string" &&
-                !!value.trim() &&
-                checks.some((check) => check.name === value);
               if (
                 typeof defaultBranch !== "string" ||
                 !defaultBranch.trim() ||
-                !isRecord(branch) ||
-                branch.protected !== true ||
-                !isRecord(status) ||
-                status.enforcement_level !== "everyone" ||
-                (status.contexts !== undefined &&
-                  (!Array.isArray(status.contexts) ||
-                    !status.contexts.every(verified))) ||
-                (status.checks !== undefined &&
-                  (!Array.isArray(status.checks) ||
-                    !status.checks.every(
-                      (item: unknown) =>
-                        isRecord(item) && verified(item.context),
-                    ))) ||
-                !(status.contexts?.length || status.checks?.length)
+                !(await allowsProtectedBase(pr.baseRefName))
               )
                 refuse(
                   "GITHUB_BASE_CHANGED",
                   "Cannot verify required checks enforced for everyone on this base. Run locally for a PASS.",
                 );
+              else protectedBase = true;
             }
             headRepo = pull.head.repo.full_name;
             created = timestamp(pull.created_at);
@@ -1852,6 +1871,11 @@ async function gate(
     }
     if (nonStrictStatus && !(await allowsStaleBase(pr.baseRefName)))
       refuse("BASE_NOT_UPDATED", "Base branch policy changed during the gate");
+    if (runUrl && protectedBase && !(await allowsProtectedBase(pr.baseRefName)))
+      refuse(
+        "GITHUB_BASE_CHANGED",
+        "Cannot verify required checks enforced for everyone on this base. Run locally for a PASS.",
+      );
     const after = await view();
     if (nonStrictStatus && after.url !== pr.url) invalid();
     if (
