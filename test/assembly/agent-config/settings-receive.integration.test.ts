@@ -11,11 +11,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import * as processes from "../../../src/adapters/process/index.ts";
 import { GIT_LOCATION_VARIABLES } from "../../../src/adapters/vcs-git/index.ts";
 import {
   answerSettingsBundle,
   SETTINGS_BUNDLE_BYTES,
+  SETTINGS_SCAN_BYTES,
   settingsPrefix,
 } from "../../../src/assembly/agent-config/settings-carrier.ts";
 import {
@@ -758,6 +760,157 @@ test("refuses oversized, endless, stalled, truncated, bad-timeout, and invalid r
       Buffer.from([0xff, 0xfe, 0x0a]),
     ]);
     expect(decodeSettingsReply(badUtf8)).toBeUndefined();
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("refuses received history over total uncompressed scan limit and accepts just under it", async () => {
+  const w = makeWorld();
+  try {
+    const count = 16;
+    const blobSize = Math.floor(SETTINGS_SCAN_BYTES / count) - 1024;
+    const buf = Buffer.alloc(blobSize);
+    const entries: string[] = [];
+    for (let i = 0; i < count; i++) {
+      buf[blobSize - 1] = i + 1;
+      const oid = runGit(
+        w.sender,
+        w.gitHome,
+        ["hash-object", "-w", "--stdin"],
+        undefined,
+        buf,
+      ).trim();
+      entries.push(`100644 blob ${oid}\tb${i}.bin`);
+    }
+    const extraBuf = Buffer.alloc(16 * 1024 + 1024);
+    const extraOid = runGit(
+      w.sender,
+      w.gitHome,
+      ["hash-object", "-w", "--stdin"],
+      undefined,
+      extraBuf,
+    ).trim();
+    const commitEntries = (lines: string[], message: string) => {
+      const tree = runGit(
+        w.sender,
+        w.gitHome,
+        ["mktree"],
+        undefined,
+        Buffer.from(`${lines.join("\n")}\n`),
+      ).trim();
+      const sha = runGit(w.sender, w.gitHome, [
+        "commit-tree",
+        tree,
+        "-p",
+        w.seedSha,
+        "-m",
+        message,
+      ]).trim();
+      runGit(w.sender, w.gitHome, ["update-ref", BRANCH, sha]);
+      return sha;
+    };
+
+    const overSha = commitEntries(
+      [...entries, `100644 blob ${extraOid}\textra.bin`],
+      "over-scan-limit",
+    );
+    const overBundle = w.bundle();
+    expect(overBundle.length).toBeLessThan(256 * 1024);
+    await w.checkRefused(serveBundle(overSha, BRANCH, overBundle).exchange, {
+      have: w.seedSha,
+      lastAccepted: w.seedSha,
+      pattern: /history scan/i,
+    });
+
+    const underSha = commitEntries(entries, "under-scan-limit");
+    const underBundle = w.bundle();
+    expect(underBundle.length).toBeLessThan(256 * 1024);
+    const beforeRefs = runGit(w.receiver, w.gitHome, ["show-ref"]);
+    const accepted = await fetchFromDevice(
+      serveBundle(underSha, BRANCH, underBundle),
+      {
+        repoDir: w.receiver,
+        have: w.seedSha,
+        lastAccepted: w.seedSha,
+      },
+    );
+    expect(accepted).toEqual({
+      ok: true,
+      status: "accepted",
+      commit: underSha,
+      branch: BRANCH,
+    });
+    expect(runGit(w.receiver, w.gitHome, ["show-ref"])).toBe(beforeRefs);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("reports timeout or cancellation when git bundle unbundle is interrupted during import", async () => {
+  const w = makeWorld();
+  try {
+    const next = w.commitFile("instructions/import.md", "hello\n", "import");
+    const bundle = w.bundle();
+    const create = processes.createProcessPort;
+    const runCase = async (cancel: boolean) => {
+      const controller = new AbortController();
+      let intercepted = false;
+      const beforeRepo = repoSnapshot(w.receiver, w.gitHome);
+      const beforeTemp = tempRunDirs();
+      const spy = spyOn(processes, "createProcessPort").mockImplementation(
+        (options) => {
+          const port = create(options);
+          return {
+            ...port,
+            run(command, args, settings) {
+              if (
+                settings.cwd === w.receiver &&
+                args.includes("bundle") &&
+                args.includes("unbundle")
+              ) {
+                intercepted = true;
+                if (cancel) controller.abort();
+                return Promise.resolve({
+                  exitCode: null,
+                  signal: "SIGKILL",
+                  stdout: "",
+                  stderr: "",
+                  timedOut: !cancel,
+                  truncated: false,
+                  durationMs: 0,
+                });
+              }
+              return port.run(command, args, settings);
+            },
+          };
+        },
+      );
+      try {
+        const result = await fetchFromDevice(
+          serveBundle(next, BRANCH, bundle),
+          {
+            repoDir: w.receiver,
+            have: w.seedSha,
+            lastAccepted: w.seedSha,
+            signal: controller.signal,
+          },
+        );
+        expect(intercepted).toBe(true);
+        expect(result).toEqual({
+          ok: false,
+          reason: cancel
+            ? "Settings transfer was cancelled."
+            : "Timed out while receiving settings.",
+        });
+        expect(repoSnapshot(w.receiver, w.gitHome)).toEqual(beforeRepo);
+        expect(tempRunDirs()).toEqual(beforeTemp);
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    await runCase(false);
+    await runCase(true);
   } finally {
     w.cleanup();
   }

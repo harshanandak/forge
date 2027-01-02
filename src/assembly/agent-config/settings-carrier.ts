@@ -12,6 +12,7 @@ import { COMMIT_SHA, gitRunner, type GitRunner } from "./git-sync.ts";
 
 export const settingsPrefix = "forge.mesh-settings/1 ";
 export const SETTINGS_BUNDLE_BYTES: number = 8 * 1024 * 1024;
+export const SETTINGS_SCAN_BYTES: number = 64 * 1024 * 1024;
 export const HARDENED: readonly string[] = [
   "--no-optional-locks",
   "--no-replace-objects",
@@ -176,6 +177,7 @@ function createBatchParser(
   oids: string[],
   type: string,
   onObject: (oid: string, body: Buffer) => boolean,
+  budget?: { remaining: number },
 ) {
   const objects: BatchObject[] = [];
   let over = false;
@@ -208,7 +210,10 @@ function createBatchParser(
               header !== `${oid} ${type} ${size}`
             )
               return fail();
-            if (size > SETTINGS_BUNDLE_BYTES) {
+            if (
+              size > SETTINGS_BUNDLE_BYTES ||
+              (budget && (budget.remaining -= size) < 0)
+            ) {
               over = true;
               return fail();
             }
@@ -361,12 +366,13 @@ export async function scanHistory(input: {
     return false;
   };
   const limit = () => halt("too-large");
+  const budget = rejectUnsafe ? { remaining: SETTINGS_SCAN_BYTES } : undefined;
   const readBatch = async (
     type: "commit" | "tree" | "blob",
     oids: string[],
     visit: (oid: string, body: Buffer) => boolean,
   ) => {
-    const parser = createBatchParser(oids, type, visit);
+    const parser = createBatchParser(oids, type, visit, budget);
     const blobsOnly = type === "blob";
     const batchInput = blobsOnly
       ? oids.join("\n") + "\n"

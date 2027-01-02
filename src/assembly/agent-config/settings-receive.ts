@@ -37,6 +37,7 @@ const VERIFY = "Received settings bundle failed verification.";
 const REPO = "Could not read or update the local settings repository.";
 const SPLIT = "Settings history has split from the last accepted commit.";
 const BIG = "Settings exceed the history scan or 8 MiB bundle limit.";
+const TIMEOUT = "Timed out while receiving settings.";
 
 export const SETTINGS_ERRORS: Readonly<Record<string, string>> = {
   off: "Settings sharing is turned off on that device.",
@@ -93,9 +94,7 @@ const hasKeys = (
   req.every((k) => Object.hasOwn(o, k)) &&
   Object.keys(o).every((k) => req.includes(k) || opt.includes(k));
 const abortedMsg = (d: AbortSignal) =>
-  d.aborted
-    ? "Timed out while receiving settings."
-    : "Settings transfer was cancelled.";
+  d.aborted ? TIMEOUT : "Settings transfer was cancelled.";
 
 export function decodeSettingsReply(bytes: Uint8Array): Reply | undefined {
   if (bytes.length > MESSAGE_BYTES) return undefined;
@@ -163,10 +162,11 @@ async function gitMust(
   opts: readonly string[],
   args: readonly string[],
   err: string,
+  stop?: () => string | undefined,
 ) {
   const r = await git.run(args[0]!, [...opts, ...args]).catch(() => undefined);
   if (!r || r.timedOut || r.truncated || r.exitCode !== 0)
-    throw new Reject(err);
+    throw new Reject(stop?.() ?? (r?.timedOut ? TIMEOUT : err));
   return oneLine(r.stdout);
 }
 
@@ -293,6 +293,7 @@ export async function fetchFromDevice(
   const signal = options.signal
     ? AbortSignal.any([options.signal, deadline])
     : deadline;
+  const stop = () => (signal.aborted ? abortedMsg(deadline) : undefined);
   let temp: string | undefined;
   try {
     const rec = await receiveBundle(connection, have, signal, deadline);
@@ -300,7 +301,7 @@ export async function fetchFromDevice(
     const repoOpts = await localFilterOptions(repoGit, SAFE);
     if (!repoOpts) throw new Reject(REPO);
     const repoMust = (a: readonly string[]) =>
-      gitMust(repoGit, repoOpts, a, REPO);
+      gitMust(repoGit, repoOpts, a, REPO, stop);
     if ("same" in rec && rec.same) {
       if (
         lastAccepted !== undefined &&
@@ -328,7 +329,7 @@ export async function fetchFromDevice(
     io.createPrivateDirectory(bare);
     const bareGit = gitRunner(bare, 30_000, signal, true);
     const bareMust = (a: readonly string[], err = VERIFY) =>
-      gitMust(bareGit, SAFE, a, err);
+      gitMust(bareGit, SAFE, a, err, stop);
     await bareMust(
       ["init", "--bare", "--template="],
       "Could not prepare a temporary repository to check received settings.",
