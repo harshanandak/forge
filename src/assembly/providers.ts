@@ -1128,21 +1128,26 @@ export function createAssemblyProviders(
               "INPUT_INVALID",
               "Select up to 1024 explicit environment variable names",
             );
+          const windows = process.platform === "win32";
           const selected: Record<string, string> = {};
+          const seen = new Set<string>();
           for (const name of requested) {
-            const key =
-              process.platform === "win32"
-                ? Object.keys(env).find(
-                    (key) => key.toUpperCase() === name.toUpperCase(),
-                  )
-                : name;
-            if (key !== undefined && Object.hasOwn(env, key))
-              Object.defineProperty(selected, key, {
+            const upper = name.toUpperCase();
+            if (windows && seen.has(upper)) continue;
+            const key = windows
+              ? Object.keys(env).find(
+                  (candidate) => candidate.toUpperCase() === upper,
+                )
+              : name;
+            if (key !== undefined && Object.hasOwn(env, key)) {
+              if (windows) seen.add(upper);
+              Object.defineProperty(selected, name, {
                 value: env[key]!,
                 enumerable: true,
                 writable: true,
                 configurable: true,
               });
+            }
           }
           return selected;
         },

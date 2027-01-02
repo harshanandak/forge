@@ -120,12 +120,6 @@ export function bundleJobs(root: string) {
       specifier: "../../contract/rooted-paths",
     },
     {
-      block: "agent",
-      entry: "entry.cjs",
-      module: "contract/env-value.ts",
-      specifier: "../../contract/env-value",
-    },
-    {
       block: "accounts",
       entry: "entry.cjs",
       module: "contract/display-text.ts",

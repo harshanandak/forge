@@ -204,7 +204,9 @@ While device connections are off, `fetch` is refused.
 `forge.environment@1` exposes `platform` and `select(names)`. Selection requires
 `environment:read`, returns only existing explicitly named variables, and returns a
 fresh object. Empty names returns `{}`. PATH, loader variables and credentials are
-never implicitly added. Names use the host platform's case rules. Do not serialize
+never implicitly added. Names use the host platform's case rules, and each matched variable is returned
+under the name requested (on Windows, matching ignores case and duplicates that
+differ only in case are returned once). Do not serialize
 selected credentials into output or persistent state. Hosts may supply a restricted
 baseline through `AssemblyOptions.providers.env`.
 

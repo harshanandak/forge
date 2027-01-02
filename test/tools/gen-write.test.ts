@@ -95,7 +95,6 @@ const expectedJobs = [
   "memory/note-match",
   "report/store",
   "agent/rooted-paths",
-  "agent/env-value",
   "accounts/display-text",
   "work/github-env",
   "check/github-env",
