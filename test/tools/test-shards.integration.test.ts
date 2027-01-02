@@ -345,7 +345,7 @@ test("the manifest binds the PR diff and synthetic merge diff to the tested comm
 
     const sizeOfEntry = (path: string) =>
       Buffer.byteLength(JSON.stringify(path)) + 1;
-    const prefix = `test/${"Ã©".repeat(60)}/${"x".repeat(55)}`;
+    const prefix = `test/${"é".repeat(60)}/${"x".repeat(55)}`;
     const paths: string[] = [];
     let remaining =
       CHANGE_MANIFEST_MAX_BYTES - Buffer.byteLength(JSON.stringify(small));

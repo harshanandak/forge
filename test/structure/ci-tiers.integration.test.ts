@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
@@ -80,7 +81,7 @@ const macSelected =
 const packagesSelected =
   "needs.changes.outputs.tier == 'packages' || needs.changes.outputs.tier == 'full'";
 const tierExpression =
-  "${{ inputs.run || (github.event_name == 'push' && 'main') || (github.event_name == 'workflow_dispatch' && 'full') || (github.base_ref == 'main' && github.head_ref == 'dev' && 'full') || (github.event.pull_request.draft && 'quick') || 'merge' }}";
+  "${{ inputs.run || (github.event_name == 'push' && 'main') || (github.event_name == 'workflow_dispatch' && 'full') || (github.event.pull_request.draft && 'quick') || (github.base_ref == 'main' && github.head_ref == 'dev' && 'full') || 'merge' }}";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
@@ -195,6 +196,10 @@ test("CI requests checks on merge group commits and keeps the PR triggers", () =
 
 test("Changes selects the tier from the event and draft flag", () => {
   assert.equal(jobs.changes?.outputs?.tier, tierExpression);
+  assert.equal(
+    jobs.changes?.steps.find((step) => step.id === "diff")?.env?.PROMOTION,
+    "${{ github.base_ref == 'main' && github.head_ref == 'dev' && !github.event.pull_request.draft }}",
+  );
   assert.equal(gateStep.env?.EVENT, "${{ github.event_name }}");
   assert.equal(gateStep.env?.DRAFT, "${{ github.event.pull_request.draft }}");
   assert.equal(gateStep.env?.TIER, "${{ needs.changes.outputs.tier }}");
@@ -223,7 +228,7 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     native: "${{ steps.diff.outputs.native }}",
     packed: "${{ steps.diff.outputs.packed }}",
     main_jobs:
-      "${{ (github.event_name == 'push' && github.ref != 'refs/heads/dev' || github.event_name == 'workflow_dispatch' || github.base_ref == 'main' && github.head_ref == 'dev' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}",
+      "${{ (github.event_name == 'push' && github.ref != 'refs/heads/dev' || github.event_name == 'workflow_dispatch' || github.base_ref == 'main' && github.head_ref == 'dev' && !github.event.pull_request.draft || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}",
     source_manifest: "${{ steps.upload-source-manifest.outputs.artifact-id }}",
     started: "${{ steps.start.outputs.at }}",
     tier: tierExpression,
@@ -891,7 +896,7 @@ test("additive PR verification transfers one manifest to all Linux shards withou
   const producer = steps.find((step) => step.id === "source-manifest");
   const upload = steps.find((step) => step.id === "upload-source-manifest");
   const condition =
-    "github.event_name == 'pull_request' && (!github.event.pull_request.draft || github.base_ref == 'main' && github.head_ref == 'dev') && steps.diff.outputs.scope == 'full'";
+    "github.event_name == 'pull_request' && !github.event.pull_request.draft && steps.diff.outputs.scope == 'full'";
   assert.equal(producer?.if, condition);
   assert.equal(upload?.if, condition);
   assert.equal(
@@ -1022,6 +1027,7 @@ const fixture = {
   DRAFT: "false",
   TIER: "merge",
   SCOPE: "full",
+  DIFF_SCOPE: "full",
   MAIN_JOBS: "false",
   WINDOWS_CHANGED: "false",
   GUARD_CHANGED: "false",
@@ -1105,6 +1111,11 @@ const expectedJobs: [string, string, Record<string, string>][] = [
     "CHANGES STRUCTURE",
     { ...draft, ...skippedSubsystems, SCOPE: "docs" },
   ],
+  [
+    "draft dev to main",
+    "CHANGES STRUCTURE",
+    { ...draft, BASE_REF: "main", HEAD_REF: "dev" },
+  ],
   ["draft Windows-risk PR", "CHANGES STRUCTURE", { ...draft, ...allRisks }],
   ["ready docs PR", docs, { ...skippedSubsystems, SCOPE: "docs" }],
   ["ready code PR", ready, {}],
@@ -1174,14 +1185,14 @@ const expectedJobs: [string, string, Record<string, string>][] = [
     docs + " VERIFY_PR",
     { BASE_REF: "dev", POLICY: "clean", ACTION: "edited", REUSE: "false" },
   ],
-  ...["clean", "flagged", "owner"].map(
+  ...["clean", "flagged"].map(
     (POLICY): [string, string, Record<string, string>] => [
       POLICY + " dev PR",
       docs + " VERIFY_PR",
       { POLICY, BASE_REF: "dev" },
     ],
   ),
-  ...["ci:windows", ".github"].map(
+  ...["ci:windows", ".github", "owner"].map(
     (reason): [string, string, Record<string, string>] => [
       reason + " dev PR",
       ready + " VERIFY_WINDOWS PACK VERIFY_PACKED_PR NATIVE",
@@ -1314,6 +1325,15 @@ const failures: [Record<string, string>, string][] = [
   [{ BASE_REF: "main", HEAD_REF: "dev" }, "promotion"],
   [{ PR_TITLE: "failure" }, "pr-title"],
   [{ BASE_REF: "dev", POLICY: "flagged", ...windows }, "dev selection"],
+  [{ BASE_REF: "dev", POLICY: "owner" }, "owner dev scope"],
+  [
+    { BASE_REF: "dev", POLICY: "clean", DIFF_SCOPE: "" },
+    "Invalid dev diff scope",
+  ],
+  [
+    { BASE_REF: "dev", POLICY: "clean", DIFF_SCOPE: "other" },
+    "Invalid dev diff scope",
+  ],
   [{ BASE_REF: "dev", POLICY: "" }, "Missing dev policy"],
   [{ TIER: "" }, "unexpected CI tier"],
   [{ TIER: "other" }, "unexpected CI tier"],
@@ -1661,6 +1681,68 @@ test("main and dev compare through cancelled pushes only from a successful ances
   }
 }, 10_000);
 
+test("text edits use only the base reuse script and dev requires policy key support", () => {
+  const script = jobs.changes!.steps.find(
+    (step) => step.id === "previous",
+  )?.run;
+  assert.ok(script);
+  const cwd = mkdtempSync(join(tmpdir(), "forge-reuse-"));
+  const git = (...args: string[]) =>
+    execFileSync(gitExecutable(), args, {
+      cwd,
+      encoding: "utf8",
+      stdio: "pipe",
+    }).trim();
+  try {
+    git("init", "-q");
+    mkdirSync(join(cwd, "tools/ci"), { recursive: true });
+    const path = join(cwd, "tools/ci/reuse-gate.ts");
+    for (const [ref, source, expected] of [
+      ["dev", "", ""],
+      ["dev", 'console.log("reuse=true")', ""],
+      ["dev", 'console.log("reuse=" + !process.env.POLICY_KEY)', "reuse=false"],
+      ["main", 'console.log("reuse=false")', "reuse=false"],
+    ] as const) {
+      if (source) {
+        writeFileSync(path, source);
+        git("add", path);
+      }
+      git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "base",
+      );
+      const base = git("rev-parse", "HEAD");
+      writeFileSync(path, 'console.log("reuse=true")');
+      const temp = mkdtempSync(join(cwd, "run-"));
+      const output = join(temp, "out");
+      writeFileSync(output, "");
+      if (ref === "dev")
+        git("worktree", "add", "--detach", join(temp, "policy-base"), base);
+      execFileSync("bash", ["-eo", "pipefail", "-c", script], {
+        cwd,
+        stdio: "pipe",
+        env: {
+          ...process.env,
+          RUNNER_TEMP: temp,
+          BASE_SHA: base,
+          POLICY_KEY: "a".repeat(64),
+          GITHUB_BASE_REF: ref,
+          GITHUB_OUTPUT: output,
+        },
+      });
+      assert.equal(readFileSync(output, "utf8").trim(), expected);
+    }
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 15000);
+
 test("dev policy executes only the base revision and defaults to owner on errors or unknown results", () => {
   const step = jobs.changes!.steps.find((step) => step.id === "policy");
   assert.equal(
@@ -1668,10 +1750,12 @@ test("dev policy executes only the base revision and defaults to owner on errors
     "github.event_name == 'pull_request' && github.base_ref == 'dev'",
   );
   assert.deepEqual(step.env, {
+    LABELS: "${{ toJSON(github.event.pull_request.labels.*.name) }}",
     BASE_SHA: "${{ github.event.pull_request.base.sha }}",
     HEAD_SHA: "${{ github.event.pull_request.head.sha }}",
   });
-  assert.ok(step.run);
+  const script = step.run;
+  assert.ok(script);
   const dir = mkdtempSync(join(tmpdir(), "forge-dev-"));
   const env = {
     ...process.env,
@@ -1700,7 +1784,7 @@ test("dev policy executes only the base revision and defaults to owner on errors
         path,
         value === "failure"
           ? "throw Error()"
-          : `console.log(JSON.stringify({class:"${value}"}))`,
+          : `console.log(JSON.stringify({class:process.env.FIXTURE_CLASS ?? "${value}"}))`,
       );
       git("add", "tools/ci/pr-policy.ts");
       git(
@@ -1726,22 +1810,52 @@ test("dev policy executes only the base revision and defaults to owner on errors
         "-qam",
         "replace policy",
       );
-      const output = join(dir, "out" + i);
-      execFileSync("bash", ["-eo", "pipefail", "-c", step.run], {
-        cwd: dir,
-        env: {
-          ...env,
-          BASE_SHA: base,
-          HEAD_SHA: git("rev-parse", "HEAD"),
-          RUNNER_TEMP: join(dir, "run" + i),
-          GITHUB_OUTPUT: output,
-        },
-        stdio: "pipe",
-      });
-      assert.equal(
-        readFileSync(output, "utf8").trim(),
-        "policy=" + (i < 3 ? value : "owner"),
-      );
+      const labels = JSON.stringify(["ci:windows"]);
+      const runPolicy = (sha: string, names: string, decision: string) => {
+        const temp = mkdtempSync(join(dir, "run-"));
+        const output = join(temp, "out");
+        execFileSync("bash", ["-eo", "pipefail", "-c", script], {
+          cwd: dir,
+          env: {
+            ...env,
+            FIXTURE_CLASS: decision,
+            LABELS: names,
+            BASE_SHA: sha,
+            HEAD_SHA: git("rev-parse", "HEAD"),
+            RUNNER_TEMP: temp,
+            GITHUB_OUTPUT: output,
+          },
+          stdio: "pipe",
+        });
+        const actual = readFileSync(output, "utf8").trim();
+        const key = createHash("sha256")
+          .update([sha, decision, names, ""].join("\n"))
+          .digest("hex");
+        assert.equal(
+          actual,
+          i < 3 ? `key=${key}\npolicy=${decision}` : "policy=owner",
+        );
+        return actual.split("\n")[0];
+      };
+      const key = runPolicy(base, labels, value);
+      if (value === "clean") {
+        assert.equal(runPolicy(base, labels, value), key);
+        assert.notEqual(runPolicy(base, "[]", value), key);
+        assert.notEqual(runPolicy(base, labels, "flagged"), key);
+        const other = git(
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=test@example.org",
+          "commit-tree",
+          base + "^{tree}",
+          "-p",
+          base,
+          "-m",
+          "alternate base",
+        );
+        assert.notEqual(runPolicy(other, labels, value), key);
+      }
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1753,7 +1867,9 @@ for (const [name, policy, paths, heavy, scope] of [
   ["mixed", "clean", ["docs/a.md", "src/version.ts"], false, "full"],
   ["ci:windows", "clean", ["docs/a.md"], true, "full"],
   ["flagged docs", "flagged", ["docs/a.md"], false, "full"],
-  ["owner docs", "owner", ["docs/a.md"], false, "full"],
+  ["native", "flagged", ["native/client.rs"], true, "full"],
+  ["windows adapter", "clean", ["src/adapters/windows/run.ts"], true, "full"],
+  ["owner docs", "owner", ["docs/a.md"], true, "full"],
   ["unreadable", "clean", null, true, "full"],
 ] as const) {
   test(
@@ -1825,9 +1941,14 @@ test("dev changes override Windows and pack selection without changing main", ()
       ".github/actions/a.yml",
       "tools/release/a.ts",
       "tools/publish.ts",
+      "native/client.rs",
+      "src/adapters/windows/run.ts",
     ]) {
       const result = classify(policy, path);
-      const heavy = path.startsWith(".github/") || path.startsWith("tools/");
+      const heavy =
+        policy === "owner" ||
+        path.startsWith("native/") ||
+        path.startsWith("src/adapters/windows/");
       assert.equal(
         result.scope,
         policy === "clean" && path === "docs/guide.md" ? "docs" : "full",

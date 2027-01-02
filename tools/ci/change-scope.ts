@@ -602,14 +602,12 @@ export function classifyChange(
 ) {
   if (env.EVENT === "pull_request" && env.PROMOTION === "true")
     return classifyEvent({ EVENT: "workflow_dispatch" }, readPaths);
-  let heavy = env.DEV_WINDOWS === "true";
+  let heavy = env.DEV_WINDOWS === "true" || env.DEV_POLICY === "owner";
   const result = classifyEvent(env, (base, head) => {
     const paths = readPaths(base, head);
     heavy ||=
       paths === null ||
-      paths.some((path) =>
-        /^\.github\/|(?:^|[/. _-])(?:release|publish)(?:[/. _-]|$)/i.test(path),
-      );
+      paths.some((path) => /^(?:native|src\/adapters\/windows)\//i.test(path));
     return paths;
   });
   if (env.EVENT === "push" && env.GITHUB_REF === "refs/heads/dev")
