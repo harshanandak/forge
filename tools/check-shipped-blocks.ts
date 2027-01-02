@@ -7,7 +7,7 @@ import {
   type PackedBlock,
 } from "../src/core/catalog/index.ts";
 import type { BlockManifest } from "../src/generated/types.ts";
-import { importProblems } from "./check-block-package.ts";
+import { importProblems } from "./block-import-problems.ts";
 import { writeGenerated } from "./gen/write.ts";
 
 export interface PackedShippedBlocks {

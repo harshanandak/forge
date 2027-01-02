@@ -8,7 +8,6 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { isBuiltin } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { blockCapture } from "../src/assembly/capture.ts";
@@ -17,6 +16,7 @@ import { codeFile, packBlock } from "../src/core/catalog/index.ts";
 import type { BlockManifest } from "../src/generated/types.ts";
 import { windowsPrivateFiles } from "../src/adapters/process/windows-acl.ts";
 import { privateFileGuard } from "../src/adapters/store-sqlite/private-files.ts";
+import { importProblems } from "./block-import-problems.ts";
 
 interface PackageJson {
   readonly name?: string;
@@ -45,14 +45,6 @@ const FOREIGN_SCOPE = "@forge/";
 const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall"];
 const PACKAGE_ROOT =
   /^(?:(?:.*\/)?node_modules\/(?:@[^/]+\/)?[^/]+\/)?package\.json$/;
-const FREE_REQUIRE = "__forge_free_require__";
-const IMPORT_TEXT = "__forge_import_text__";
-const IMPORT_CALL = "__forge_import_call__";
-const entryScanner = new Bun.Transpiler({
-  loader: "js",
-  deadCodeElimination: false,
-  define: { require: FREE_REQUIRE, [IMPORT_TEXT]: IMPORT_CALL },
-});
 const packageName = (id: string): string =>
   `@${id}`.replace(/^@(?:forge|southbrick)\//, "@southbrick/forge-block-");
 const messageOf = (error: unknown): string =>
@@ -108,32 +100,6 @@ function pack(folder: string, args: readonly string[]): Packed {
   );
   if (!packed) throw new Error("npm pack gave no package");
   return packed;
-}
-
-export function importProblems(
-  entry: string,
-  source: string,
-  ownProcess: boolean,
-): string[] {
-  const marked = entryScanner
-    .transformSync(source)
-    .replace(/(?<![\w$.])import\b(?=\s*\()/g, IMPORT_TEXT);
-  const code = entryScanner.transformSync(marked);
-  const named = entryScanner.scan(source).imports.map(({ path }) => path);
-  const loaded = [
-    ...code.matchAll(
-      new RegExp(
-        `(?:${FREE_REQUIRE}|${IMPORT_CALL})\\s*(?:\\(\\s*["'\`]([^"'\`]*))?`,
-        "g",
-      ),
-    ),
-  ].map(([, path]) => path ?? "a computed name");
-  return [...new Set([...named, ...loaded])]
-    .filter((path) => !(ownProcess && isBuiltin(path)))
-    .map(
-      (path) =>
-        `${entry} imports ${path}; an installed block runs as one file, so bundle it into ${entry}`,
-    );
 }
 
 export function builtBlockEntry(
