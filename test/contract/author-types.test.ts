@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import {
   ForgeFailure,
+  redactDiagnosticPaths,
   type Operations,
   type HandlerArgs,
   type StateClient,
@@ -109,5 +110,6 @@ test("the §4 handlers run against the author types and a state client", () => {
     });
   expect(mark(0)).toEqual({ version: "1.5.0", revision: 1 });
   expect(() => mark(0)).toThrow(ForgeFailure);
+  expect(redactDiagnosticPaths("/tmp/secret.txt")).toBe("[redacted]");
   expect(asyncOperations).toBeDefined();
 }, 30_000);

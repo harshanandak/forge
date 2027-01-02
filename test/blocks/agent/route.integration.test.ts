@@ -394,10 +394,15 @@ test("route.get uses the host executable even when PATH offers a shim", async ()
           nodeExecutable,
           isAbsolute:
             platform === "win32" ? win32.isAbsolute : posix.isAbsolute,
-          select: () => ({
-            Forge_Models_Mjs: "C:/catalog.mjs",
-            PATH: "C:/planted",
-          }),
+          select: () =>
+            platform === "win32"
+              ? {
+                  FORGE_MODELS_MJS: "C:/catalog.mjs",
+                  PATH: "C:/planted",
+                }
+              : {
+                  PATH: "C:/planted",
+                },
         },
         process: {
           resolve: () => ({ kind: "resolved", path: "C:/planted/node.cmd" }),

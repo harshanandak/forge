@@ -17,6 +17,7 @@
     "noEmit": true,
     "types": ["bun", "node"],
     "paths": {
+      "@southbrick/forge/author": ["./src/contract/author.ts"],
       "@southbrick/forge/identity": ["./src/ports/identity.ts"]
     }
   },

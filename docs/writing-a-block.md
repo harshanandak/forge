@@ -156,6 +156,7 @@ and [operation schema](https://github.com/harshanandak/forge/blob/main/schemas/o
 
 Unexpected handler errors keep their public code, message and retry posture; `BLOCK_EXECUTION_FAILED` adds `error.observed.cause`: the constructor `name`, limited to 200 UTF-8 bytes, plus optional `code` matching `^[A-Z0-9_]{1,40}$` and `syscall` matching `^[a-z_]{1,40}$`. It never carries the message or stack, which can hold paths and secrets.
 Free-text error messages are omitted because they may contain credentials or private paths. Frames outside the block are omitted.
+Blocks that wrap commands can import `redactDiagnosticPaths(text)` from `@southbrick/forge/author` to replace rooted file paths with `[redacted]` in error details.
 
 ## Request sharing by stream
 

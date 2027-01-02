@@ -32,6 +32,7 @@ export type {
 } from "../ports/state.ts";
 export type { TrackerOperations, TrackerVerbs } from "../ports/tracker.ts";
 export { ForgeFailure } from "./failure.ts";
+export { redactDiagnosticPaths } from "./rooted-paths.ts";
 
 export interface HandlerArgs<Input, Config = unknown, Services = unknown> {
   readonly input: Input;

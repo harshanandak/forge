@@ -1,4 +1,4 @@
-import type { ProcessPort } from "../../ports/process.ts";
+import type { ProcessPort } from "@southbrick/forge/author";
 
 declare const fail: (
   code: string,
@@ -99,7 +99,7 @@ function routeFailure(
   observed: Readonly<Record<string, unknown>>,
 ): never {
   const { redactDiagnosticPaths } =
-    require("../../contract/rooted-paths.ts") as typeof import("../../contract/rooted-paths.ts");
+    require("@southbrick/forge/author") as typeof import("@southbrick/forge/author");
   fail(code, message, {
     observed: Object.fromEntries(
       Object.entries(observed).map(([key, value]) => [
@@ -116,11 +116,7 @@ function processError(error: unknown): string {
 
 async function routeGet({ input, services, signal }: RouteCall) {
   const env = services.environment.select(ROUTE_ENV);
-  const { envValue } =
-    require("../../contract/env-value.ts") as typeof import("../../contract/env-value.ts");
-  const models =
-    envValue(env, "FORGE_MODELS_MJS", services.environment.platform) ||
-    DEFAULT_MODELS_MJS;
+  const models = env.FORGE_MODELS_MJS || DEFAULT_MODELS_MJS;
   if (!services.environment.isAbsolute(models))
     routeFailure(
       "ROUTE_UNAVAILABLE",

@@ -94,8 +94,7 @@ const expectedJobs = [
   "memory/validity",
   "memory/note-match",
   "report/store",
-  "agent/rooted-paths",
-  "agent/env-value",
+  "agent/author",
   "accounts/display-text",
   "work/github-env",
   "check/github-env",
@@ -125,10 +124,10 @@ for (const removed of ["accounts", "agent", undefined]) {
       for (const job of jobs) {
         const output = join(root, "dist/src/blocks", job.block);
         mkdirSync(output, { recursive: true });
-        appendFileSync(
-          join(output, job.entry),
-          `require("${job.specifier}.js");\n`,
-        );
+        const required = job.specifier.startsWith(".")
+          ? `${job.specifier}.js`
+          : job.specifier;
+        appendFileSync(join(output, job.entry), `require("${required}");\n`);
         mkdirSync(join(root, "src/contract"), { recursive: true });
         writeFileSync(join(root, "src", job.module), "export const value = 1;");
       }
