@@ -491,7 +491,12 @@ for (const scenario of [
               expect(await a.run(args("comments", { id }))).toMatchObject({
                 ok: false,
                 status: "INCOMPLETE",
-                result: { records: [] },
+                result: {
+                  records:
+                    scenario === "next-command"
+                      ? [{ value: { body: "online" } }]
+                      : [],
+                },
                 local: [
                   {
                     id,
