@@ -1549,3 +1549,37 @@ test("Windows spellings of the same target get the same decision", () => {
     }
   }
 });
+
+test("Windows short names and dotted share names are refused", () => {
+  const loc = {
+    server: "desktop-commander",
+    homeDir: "C:\\Users\\RUNNER~1",
+    forgeDir: "C:\\Users\\RUNNER~1\\.forge",
+    platform: "win32",
+  };
+  for (const path of [
+    "C:\\PROGRA~1\\App\\evil.exe",
+    "\\\\?\\C:\\Users\\RUNNER~1\\APPDAT~1\\evil.bat",
+    "C:\\Users\\RUNNER~1\\SSH~1\\id",
+    "\\\\localhost\\c$.\\Users\\RUNNER~1\\.bashrc",
+    "\\\\localhost\\ADMIN$.\\System32\\evil.dll",
+  ])
+    expect(
+      checkCall({ ...loc, tool: "write_file", arguments: { path } }).result,
+    ).toBe("block");
+  expect(
+    checkCall({
+      ...loc,
+      tool: "read_file",
+      arguments: { path: "C:\\Users\\RUNNER~1\\SSH~1\\id" },
+    }),
+  ).toMatchObject({ result: "block", rule: "invalid-path" });
+  for (const path of [
+    "C:\\Users\\RUNNER~1\\notes\\a.txt",
+    "D:\\work\\draft~final.txt",
+    "D:\\work\\backup.txt~",
+  ])
+    expect(
+      checkCall({ ...loc, tool: "write_file", arguments: { path } }).result,
+    ).toBe("run");
+});

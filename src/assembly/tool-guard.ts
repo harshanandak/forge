@@ -72,6 +72,7 @@ function trimSuffix(value: string, chars: string) {
 const homeToken =
   /^(?:~|\$(?:\{?(?:env:)?(?:home|userprofile)\}?)|%(?:home|userprofile)%)(?=\/|$)/i;
 const winDevice = /^(?:\/{2,}[?.]|\/\?\?)\//;
+const winShortName = /(?:^|\/)[^/]{1,6}~\d{1,6}(?:\.[^/]{0,3})?(?=\/|$)/;
 const winRooted = (s: string) =>
   /^[a-z]:\//i.test(s) || /^\/\/[^/]+\/+[^/]+(?:\/|$)/.test(s);
 function stripWinDevice(s: string): string | undefined {
@@ -96,8 +97,8 @@ function canonicalWin(s: string) {
 }
 function expandWinShare(p: string) {
   return p
-    .replace(/^\/\/[^/]+\/([a-z])\$(?:\/|$)/i, "$1:/")
-    .replace(/^\/\/[^/]+\/admin\$(?:\/|$)/i, "c:/windows/");
+    .replace(/^\/\/[^/]+\/([a-z])\$[. ]*(?:\/|$)/i, "$1:/")
+    .replace(/^\/\/[^/]+\/admin\$[. ]*(?:\/|$)/i, "c:/windows/");
 }
 function normalizeWin(raw: string, homeDir: string): string | undefined {
   const trimmed = homeDir.trim().replaceAll("\\", "/");
@@ -253,6 +254,11 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
       const p = norm(file);
       if (p === undefined)
         return block("invalid-path", "could not resolve this path");
+      const home = norm("~");
+      const named =
+        home !== undefined && within(p, home) ? p.slice(home.length) : p;
+      if (c.platform === "win32" && winShortName.test(named))
+        return block("invalid-path", "use the full name of this path");
       const forge = norm(c.forgeDir);
       if (forge === undefined || within(p, forge))
         return block("forge-directory");
