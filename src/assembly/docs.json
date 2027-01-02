@@ -104,13 +104,13 @@
     },
     "block.admit": {
       "title": "Admit a block",
-      "summary": "Admit captured block bytes for this device.",
+      "summary": "Admit captured block bytes for this device. Pass --grant-effects to also grant every effect the block declares in the same prompt.",
       "examples": [
         {
-          "command": "POSIX: forge block admit \"$(forge block check ./example-block | node -pe 'JSON.parse(require(\"fs\").readFileSync(0,\"utf8\")).result.digest')\""
+          "command": "POSIX: forge block admit \"$(forge block check ./example-block | node -pe 'JSON.parse(require(\"fs\").readFileSync(0,\"utf8\")).result.digest')\" --grant-effects"
         },
         {
-          "command": "PowerShell 5.1: forge block admit ((forge block check ./example-block | ConvertFrom-Json).result.digest)"
+          "command": "PowerShell 5.1: forge block admit ((forge block check ./example-block | ConvertFrom-Json).result.digest) --grant-effects"
         }
       ]
     },

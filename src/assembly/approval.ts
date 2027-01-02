@@ -50,8 +50,14 @@ export const admissionAsk = (
   effects: readonly string[],
 ): string =>
   `Admit block ${ids.join(", ")} at ${digest} so its captured code can run. Declared effects: ${effects.join(", ") || "none"}.`;
+export const admissionGrantAsk = (
+  ids: readonly string[],
+  digest: string,
+  effects: readonly string[],
+): string =>
+  `Admit block ${ids.join(", ")} at ${digest} so its captured code can run AND grant effects: ${effects.join(", ") || "none"}.`;
 const ADMISSION_ASK =
-  /^Admit block (\S+(?:, \S+)*) at (sha256:[a-f0-9]{64}) so its captured code can run\./;
+  /^Admit block (\S+(?:, \S+)*) at (sha256:[a-f0-9]{64}) so its captured code can run(?: (AND) grant effects: ([^.]+))?\./;
 export function approvedAdmissions(
   approvals: readonly { readonly value: unknown }[],
   deviceRoot: string,
@@ -59,10 +65,19 @@ export function approvedAdmissions(
 ): (blockId: string) => string[] {
   const found = approvals.flatMap(({ value }) => {
     const { status, ask, binding, at } = object(value) ?? {};
-    const [, ids, digest] = ADMISSION_ASK.exec(String(ask)) ?? [];
+    const [, ids, digest, andGrant, effectText] =
+      ADMISSION_ASK.exec(String(ask)) ?? [];
     if (status !== "used" || ids === undefined || digest === undefined)
       return [];
-    const asked = { op: "block.admit", input: { digest }, deviceRoot };
+    const input =
+      andGrant === "AND" && effectText !== undefined
+        ? {
+            digest,
+            grantEffects: true,
+            effects: effectText === "none" ? [] : effectText.split(", "),
+          }
+        : { digest };
+    const asked = { op: "block.admit", input, deviceRoot };
     const here = projectRoots.some(
       (projectRoot) => binding === requestBinding({ ...asked, projectRoot }),
     );

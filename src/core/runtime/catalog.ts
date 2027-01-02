@@ -151,9 +151,10 @@ export class BlockCatalog {
         );
       if (request.dryRun && request.op !== "block.check")
         refuse("UNAVAILABLE", "block mutations have no dry-run contract");
-      const input = request.input as Record<string, string>;
+      const input = request.input as Record<string, unknown>;
       if (request.op === "block.admit") {
-        const digest = input.digest!;
+        const digest = input.digest as string;
+        const grantEffects = input.grantEffects === true;
         const candidates = [...this.#candidates.values()].filter(
           (candidate) => candidate.block.digest === digest,
         );
@@ -174,16 +175,31 @@ export class BlockCatalog {
             "APPROVAL_REQUIRED",
             "The embedding must supply owner approval evidence",
           );
-        this.#trust.admit(this.#approval(request), digest);
+        const effects = grantEffects
+          ? [
+              ...new Set(
+                candidates.flatMap((candidate) =>
+                  Object.values(candidate.block.manifest.operations).flatMap(
+                    (operation) => operation.effects,
+                  ),
+                ),
+              ),
+            ].sort()
+          : undefined;
+        this.#trust.admit(this.#approval(request), digest, effects);
         return {
           ok: true,
           op: request.op,
           status: "OK",
-          result: { digest, admitted: true },
+          result: {
+            digest,
+            admitted: true,
+            ...(effects === undefined ? {} : { effects }),
+          },
           warnings: [],
         };
       }
-      const root = input.path!;
+      const root = input.path as string;
       const block = captureInstalledBlock(root, this.#capture);
       const reserved = reservedPublisherRefusal(block.manifest.id, {
         path: root,

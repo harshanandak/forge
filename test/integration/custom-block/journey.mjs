@@ -77,7 +77,7 @@ const commands = guide
   .match(/```sh\n([\s\S]*?)```/)[1]
   .trim()
   .split("\n");
-assert.equal(commands.length, 4);
+assert.equal(commands.length, 3);
 const cli = withCliOwnerApproval((args, expected = 0) =>
   JSON.parse(run(process.execPath, [npx, "forge", ...args], expected)),
 );
@@ -90,12 +90,9 @@ for (const command of commands) {
     .slice(1);
   const envelope = cli(args.slice(1));
   assert.equal(envelope.ok, true);
-  if (args[2] === "check") {
+  if (args[2] === "add") {
     assert.equal(envelope.result.admitted, false);
     digest = envelope.result.digest;
-  } else if (args[2] === "add") {
-    assert.equal(envelope.result.admitted, false);
-    assert.equal(envelope.result.digest, digest);
     assert.equal(envelope.result.next, `npx forge block admit ${digest}`);
     const text = run(process.execPath, [npx, ...args, "--text"]);
     assert.ok(text.includes(`next: npx forge block admit ${digest}`));
@@ -109,6 +106,7 @@ for (const command of commands) {
     assert.equal(hidden.error.code, "ADMISSION_REQUIRED");
   } else if (args[2] === "admit") {
     assert.equal(envelope.result.admitted, true);
+    assert.deepEqual(envelope.result.effects, []);
   } else {
     assert.deepEqual(envelope.result, { message: "Hello, World!" });
   }
@@ -163,5 +161,5 @@ for (const [label, mutate, sentences] of [
 }
 writeFileSync(manifestPath, original);
 console.log(
-  "CUSTOM_BLOCK_JOURNEY_PASS: check → add → admit → hello say; three mistakes exit 6",
+  "CUSTOM_BLOCK_JOURNEY_PASS: add → admit --grant-effects → hello say; three mistakes exit 6",
 );

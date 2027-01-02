@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssembly, localContext } from "../../src/assembly/index.ts";
+import { grantCommand } from "../../src/assembly/grant-command.ts";
 import { LocalState } from "../../src/assembly/state.ts";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { approvalReply } from "../fixtures/owner-approval.mjs";
@@ -480,7 +481,7 @@ test("block.revoke removes admission and grants across reloads and requires a hu
       expect(await save()).toMatchObject({
         error: {
           code: "GRANT_REQUIRED",
-          repair: `forge config grant ${f.digest} --effects '["notes:write"]'`,
+          repair: grantCommand(f.digest, ["notes:write"]),
         },
       });
       await fresh.grant();

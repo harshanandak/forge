@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { quoteExampleArgument } from "../../contract/example.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { validateSecretRef } from "../../generated/validators.ts";
 import type { Caller, ForgeError, SecretRef } from "../../generated/types.ts";
@@ -43,30 +44,62 @@ export type ApprovalValidator = (
   op: string,
   input: unknown,
 ) => boolean;
+export type GrantRepair = (
+  digest: string,
+  effects: readonly string[],
+) => string;
+
+const defaultGrantRepair: GrantRepair = (capturedDigest, missing) => {
+  const prefix = `forge config grant --digest ${capturedDigest} --effects`;
+  const json = JSON.stringify(missing);
+  const bash = quoteExampleArgument(json, "POSIX", false);
+  const legacy = quoteExampleArgument(json, "PowerShell 5.1", false);
+  return `Bash or PowerShell 7.3+: ${prefix} ${bash}\nWindows PowerShell 5.1 or PowerShell 7.0-7.2: ${prefix} ${legacy}`;
+};
 
 /** The embedding owns approval evidence; block services never receive this store. */
 export class TrustStore {
   readonly #records: TrustRecords;
   readonly #approve: ApprovalValidator;
+  readonly #grantRepair: GrantRepair;
 
   constructor(
     records: TrustRecords = new Map<string, TrustRecord>(),
     approve: ApprovalValidator = () => false,
+    grantRepair: GrantRepair = defaultGrantRepair,
   ) {
     this.#records = records;
     this.#approve = approve;
+    this.#grantRepair = grantRepair;
   }
 
-  admit(approval: OwnerApproval, capturedDigest: string): void {
-    if (!this.#approve(approval, "block.admit", { digest: capturedDigest }))
+  admit(
+    approval: OwnerApproval,
+    capturedDigest: string,
+    effects?: readonly string[],
+    readScope?: string,
+  ): void {
+    const input =
+      effects === undefined
+        ? { digest: capturedDigest }
+        : { digest: capturedDigest, grantEffects: true, effects };
+    if (!this.#approve(approval, "block.admit", input))
       refuse("APPROVAL_REQUIRED", "Admission requires an owner approval proof");
     const previous = this.#records.get(capturedDigest);
+    const nextEffects =
+      effects === undefined
+        ? (previous?.effects ?? [])
+        : [...new Set([...(previous?.effects ?? []), ...effects])];
+    const readScopes =
+      readScope && effects?.includes("files:read")
+        ? [...new Set([...(previous?.readScopes ?? []), readScope])]
+        : previous?.readScopes;
     this.#records.set(
       capturedDigest,
       {
         admitted: true,
-        effects: previous?.effects ?? [],
-        ...(previous?.readScopes && { readScopes: previous.readScopes }),
+        effects: nextEffects,
+        ...(readScopes && { readScopes }),
       },
       previous?.revision ?? 0,
     );
@@ -151,11 +184,14 @@ export class TrustStore {
         repair: `forge block admit ${capturedDigest}`,
       });
     if (effects.some((effect) => !record.effects.includes(effect))) {
+      const missing = effects.filter(
+        (effect) => !record.effects.includes(effect),
+      );
       refuse(
         "GRANT_REQUIRED",
         "declared effects need human grants for these captured bytes",
         {
-          repair: `forge config grant ${capturedDigest} --effects '${JSON.stringify(effects.filter((effect) => !record.effects.includes(effect)))}'`,
+          repair: this.#grantRepair(capturedDigest, missing),
         },
       );
     }

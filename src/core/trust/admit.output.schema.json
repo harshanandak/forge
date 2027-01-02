@@ -3,7 +3,11 @@
   "required": ["digest", "admitted"],
   "properties": {
     "digest": { "type": "string" },
-    "admitted": { "const": true }
+    "admitted": { "const": true },
+    "effects": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
   },
   "additionalProperties": false
 }

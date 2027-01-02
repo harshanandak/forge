@@ -1,7 +1,15 @@
 # Writing a block
 
-Start with `examples/hello-block/`, also included in the `@southbrick/forge` npm
-package. It has five block files, a `package.json` and no dependencies:
+Create a new block with `npx forge block new ./my-block` and iterate with
+`npx forge block dev ./my-block` (add `--watch` to reload on changes):
+
+```console
+npx forge block new ./my-block
+npx forge block dev ./my-block
+```
+
+`block new` scaffolds five block files and no dependencies. You can also inspect
+the shipped `examples/hello-block/` in the `@southbrick/forge` npm package:
 
 - `forge.block.json` declares the block and its operations.
 - `input.schema.json` requires a nonempty text `name` and rejects unknown fields.
@@ -189,20 +197,20 @@ The schema must be a relative path to a valid JSON Schema inside the block.
 Forge captures it in the block digest. Only `containsSecrets: false` is allowed.
 Readers must preserve unknown fields they find in stream data.
 
-## Check, add, admit, use
+## Add, admit, use
 
 Use Node 24.15+ in the 24.x line, or Node 26+, and Git. In a scratch Git project,
 install locally with `npm install @southbrick/forge` (or `npm install <tarball>`).
-Copy `node_modules/@southbrick/forge/examples/hello-block` to `./hello-block`.
+Scaffold your block with `npx forge block new ./hello-block` (or copy
+`node_modules/@southbrick/forge/examples/hello-block` to `./hello-block`).
 Run the following from that project. `npx` uses the locally installed executable.
 With a global installation, the equivalent commands start with `forge`.
 
 <!-- The packed journey executes this sequence from the installed guide. -->
 
 ```sh
-npx forge block check ./hello-block
 npx forge block add ./hello-block
-npx forge block admit <digest>
+npx forge block admit <digest> --grant-effects
 npx forge hello say --name World
 ```
 
@@ -210,34 +218,40 @@ A block that enforces a rule can say so with `"enforces": {"<point>": "<config p
 in its manifest. `forge laws check` then counts a law at that point as enforced only
 when the block is enabled, loads, and the law's values sit under that config subtree.
 
-`check` succeeds with `ok: true`, a `blockId` of `example.org/hello`, a
-`sha256:` digest and `admitted: false`; it executes no handler and registers
-nothing. `add` writes the block source to `.forge/config.yaml`, then returns
-`ok: true`, exit 0, and `result` containing the `blockId`, `digest`,
-`admitted: false` and `next: npx forge block admit <digest>`. Human-readable
-output (`--text`) shows that exact `next` command too. Replace `<digest>` with
-the same digest returned by `check`.
+`block add` validates the manifest, docs and schemas, writes the block source to
+`.forge/config.yaml`, then returns `ok: true`, exit 0, and `result` containing
+the `blockId`, `digest`, `admitted: false` and `next`. For a block with no
+declared effects, `next` is `npx forge block admit <digest>`; when the block
+declares effects, `next` adds `--grant-effects`. Human-readable output (`--text`)
+shows that exact `next` command too. Use `npx forge block check ./hello-block`
+when you want to validate without touching `.forge/config.yaml`.
 The first `admit` refuses with `APPROVAL_REQUIRED` (exit 1), returning
 `result.request` with an `id`, `ask` and `binding`. Ask the owner `ask` in chat and
 wait for their reply. Retry `npx forge block admit --input` with JSON containing
-the same `digest` plus `approval: {request, quote, source: {harness, thread}}`.
+the same `digest` (and `grantEffects: true` when you passed `--grant-effects`)
+plus `approval: {request, quote, source: {harness, thread}}`.
+Passing `--grant-effects` approves both running the captured code and granting
+every effect the block declares in one prompt. Without it, admission grants no
+effects and you grant them separately with `config grant`.
 Use the request id and the owner's verbatim reply; add a source message id or link
 when available. Requests expire after 24 hours and can be used once for the exact
 operation and arguments. `config grant` and `store reinit` use the same flow.
 The CLI caller `human` means local CLI process; it does not authenticate consent.
-MCP cannot admit code. An approved retry returns `admitted: true`.
+MCP cannot admit code. An approved retry returns `admitted: true` (and `effects`
+when `grantEffects: true`).
 The final command returns `ok: true` and
 `result: {"message":"Hello, World!"}`. Each command runs in a fresh process.
 
 A person at a terminal (stdin and stderr are terminals, no agent session) is asked to
 type the prompt's `confirm <operation> <code>` phrase. Scripts and CI with no
 agent session can skip both once the owner approves `forge owner policy --input '{"unattended":["block.admit","config.grant"]}'`,
-which writes `owner.json` in the device folder. `store reinit` never reads it.
+which writes `owner.json` in the device folder. Unattended `block admit --grant-effects`
+requires both `block.admit` and `config.grant` in `owner.json`. `store reinit` never reads it.
 
-Changing captured files changes the digest: check, add and admit again after
+Changing captured files changes the digest: add and admit again after
 reviewing the new code. Bad manifests return `INPUT_INVALID`, exit 6, the manifest
 path and one sentence per failing field, including spelling suggestions. Fix
-every reported field and rerun `check` before proceeding.
+every reported field and rerun `block add` (or `block check`) before proceeding.
 
 If the block declares `distribution.state` with scope `project`, a person can also
 run `npx forge block enroll <block id>`. It approves the block's storage in this
@@ -322,5 +336,4 @@ After checking out the repository or waking a VM:
 Forge's own built-in blocks follow the same manifest and schema rules, but
 they are checked once, at Forge build time, and shipped packed (metadata and
 schemas in one bundled file inside the `@southbrick/forge` package) instead
-of being re-validated from disk on every start. Your blocks always go
-through `forge block check` above before admission.
+of being re-validated from disk on every start. Your blocks are validated when added (or with `forge block check`) before admission.

@@ -3,6 +3,10 @@
   "required": ["digest"],
   "properties": {
     "digest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+    "grantEffects": {
+      "type": "boolean",
+      "description": "Also grant every effect the captured block declares in the same approval prompt."
+    },
     "approval": {}
   },
   "additionalProperties": false

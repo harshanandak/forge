@@ -54,7 +54,10 @@ export function withCliOwnerApproval(call) {
     if (expected === 0 && gated.has(op)) {
       const input = args.includes("--input")
         ? JSON.parse(args[args.indexOf("--input") + 1])
-        : { digest: args[2] };
+        : {
+            digest: args[2],
+            ...(args.includes("--grant-effects") ? { grantEffects: true } : {}),
+          };
       if (!input.approval) {
         const first = call(args, 1, ...rest);
         const approval = approvalReply(first);

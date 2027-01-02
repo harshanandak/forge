@@ -241,6 +241,7 @@ import {
   laneResumeOp,
   POLICY_OPS,
   admissionAsk,
+  admissionGrantAsk,
   approvedAdmissions,
   requestBoundTo,
   requestSpent,
@@ -1182,6 +1183,7 @@ async function assemble(
       },
     },
     consumeOwnerApproval,
+    grantCommand,
   );
   const confirm = (op: string, ask: string, signal?: AbortSignal) => {
     const host = options.terminal?.confirm;
@@ -1229,12 +1231,14 @@ async function assemble(
     ask: string,
     displayAsk: string,
     signal?: AbortSignal,
+    beforeDirect?: () => void,
   ) {
     const { stdin, stderr } = tty();
     if (!attendedTerminal(process.env, stdin, stderr)) return undefined;
     const confirmed = await confirm(request.op, displayAsk, signal);
     checkCancellation(signal);
     if (!confirmed) return undefined;
+    beforeDirect?.();
     const { direct } = await openApproval(request);
     checkCancellation(signal);
     return directApproval({ ...direct, ask, method: "attended" });
@@ -1247,6 +1251,11 @@ async function assemble(
     relayedOnly = false,
     expectedQuote?: string,
     privateFailure = false,
+    policyOptions?: {
+      readonly requiredPolicyOps?: readonly string[];
+      readonly agentHint?: string;
+      readonly beforeDirect?: () => void;
+    },
   ) {
     const { direct, input } = await openApproval(request, privateFailure);
     checkCancellation(signal);
@@ -1258,13 +1267,25 @@ async function assemble(
       if (attendedTerminal(process.env, stdin, stderr)) {
         const confirmed = await confirm(request.op, displayAsk, signal);
         checkCancellation(signal);
-        if (confirmed)
+        if (confirmed) {
+          policyOptions?.beforeDirect?.();
           return directApproval({ ...direct, ask, method: "attended" });
+        }
       } else if (!agentSession(process.env) && POLICY_OPS.has(request.op)) {
         const policy = await ownerPolicy(deviceRoot);
-        if (policy.ops.has(request.op))
+        const needed = policyOptions?.requiredPolicyOps ?? [request.op];
+        const missing = needed.filter((op) => !policy.ops.has(op));
+        if (missing.length === 0) {
+          policyOptions?.beforeDirect?.();
           return directApproval({ ...direct, ask, method: "scripts-policy" });
-        warning = policy.problem;
+        }
+        warning =
+          policy.problem ??
+          (needed.length > 1 && missing.length < needed.length
+            ? `owner.json is missing ${missing.join(", ")} (both ${needed.join(" and ")} are required).`
+            : undefined);
+      } else if (policyOptions?.agentHint !== undefined) {
+        warning = policyOptions.agentHint;
       }
     }
     return ownerApproval({
@@ -4243,6 +4264,9 @@ async function assemble(
               )
                 throw error;
             }
+            const hasEffects = Object.values(block.manifest.operations).some(
+              (operation) => operation.effects.length > 0,
+            );
             return {
               ...success(request.op, {
                 blockId: block.manifest.id,
@@ -4250,7 +4274,12 @@ async function assemble(
                 admitted,
                 ...(request.op === "block.add" && !admitted
                   ? {
-                      next: localForgeCommand(["block", "admit", block.digest]),
+                      next: localForgeCommand([
+                        "block",
+                        "admit",
+                        block.digest,
+                        ...(hasEffects ? ["--grant-effects"] : []),
+                      ]),
                     }
                   : {}),
               }),
@@ -4301,10 +4330,13 @@ async function assemble(
           if (request.op === "block.admit" || request.op === "config.grant") {
             await ensureTrust(false);
             const digest = String(input.digest);
+            const grantEffects =
+              request.op === "block.admit" && input.grantEffects === true;
             const current = snapshot(call);
-            const candidates = [...current.blocks.values()].filter(
-              (block) => block.digest === digest,
+            const matched = [...current.blocks.entries()].filter(
+              ([, block]) => block.digest === digest,
             );
+            const candidates = matched.map(([, block]) => block);
             const refused = refusedDigest(root, current.unavailable, digest);
             if (refused) throw new ForgeFailure(refused);
             if (!candidates.length)
@@ -4312,15 +4344,21 @@ async function assemble(
                 "NOT_FOUND",
                 "No current block has this digest; add again before admission",
               );
-            const effects =
-              request.op === "config.grant" ? (input.effects as string[]) : [];
-            const declared = new Set(
-              candidates.flatMap((block) =>
-                Object.values(block.manifest.operations).flatMap(
-                  (operation) => operation.effects,
+            const declaredOf = (blocks: readonly CapturedBlock[]) =>
+              new Set(
+                blocks.flatMap((b) =>
+                  Object.values(b.manifest.operations).flatMap(
+                    (o) => o.effects,
+                  ),
                 ),
-              ),
-            );
+              );
+            const declared = declaredOf(candidates);
+            const effects =
+              request.op === "config.grant"
+                ? (input.effects as string[])
+                : grantEffects
+                  ? [...declared].sort()
+                  : [];
             if (request.op === "config.grant") {
               trust.check(digest, []);
               if (effects.some((effect) => !declared.has(effect)))
@@ -4331,37 +4369,104 @@ async function assemble(
                 ? routingScope()
                 : undefined;
             const blockIds = candidates.map((block) => block.manifest.id);
+            const routingNote = (format: (text: string) => string) =>
+              routingGrant
+                ? ` Its code runs with your account rights and can read routing settings and quota state for project ${format(basename(root))}.`
+                : "";
             const ask = (format: (text: string) => string) =>
               request.op === "block.admit"
-                ? admissionAsk(
+                ? (grantEffects ? admissionGrantAsk : admissionAsk)(
                     blockIds.map(format),
                     format(digest),
-                    [...declared].map(format),
+                    (grantEffects ? effects : [...declared]).map(format),
                   ) +
-                  candidates
-                    .map((block) => externalNotice(block, format))
-                    .join("")
-                : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.${routingGrant ? ` Its code runs with your account rights and can read routing settings and quota state for project ${format(basename(root))}.` : ""}`;
+                  routingNote(format) +
+                  candidates.map((b) => externalNotice(b, format)).join("")
+                : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.${routingNote(format)}`;
+            const verifyUnchanged = () => {
+              if (!grantEffects) return;
+              const stale =
+                "Block changed after the approval prompt; run block admit again.";
+              const fresh = matched.map(([name]) => {
+                const source = current.document.blocks[name]?.source;
+                if (!source) refuse("INPUT_CONFLICT", stale);
+                try {
+                  return captureOutsideBlock(root, source);
+                } catch {
+                  refuse("INPUT_CONFLICT", stale);
+                }
+              });
+              const freshEffects = [...declaredOf(fresh)].sort();
+              if (
+                fresh.some((b) => b.digest !== digest) ||
+                JSON.stringify(freshEffects) !== JSON.stringify(effects) ||
+                fresh.some(requiresRouting) !== Boolean(routingGrant)
+              )
+                refuse("INPUT_CONFLICT", stale);
+            };
+            const admitCommand = localForgeCommand([
+              "block",
+              "admit",
+              digest,
+              "--grant-effects",
+            ]);
+            const approvalField =
+              input.approval === undefined ? {} : { approval: input.approval };
+            const boundRequest =
+              request.op === "block.admit"
+                ? {
+                    ...request,
+                    input: {
+                      digest,
+                      ...(grantEffects ? { grantEffects: true, effects } : {}),
+                      ...approvalField,
+                    },
+                  }
+                : request;
             const approval = routingGrant
               ? await attendedApproval(
-                  request,
+                  boundRequest,
                   ask(String),
                   ask(quoteDisplayText),
                   signal,
+                  verifyUnchanged,
                 )
-              : await approve(request, ask(String), ask(quoteDisplayText));
+              : await approve(
+                  boundRequest,
+                  ask(String),
+                  ask(quoteDisplayText),
+                  false,
+                  undefined,
+                  false,
+                  grantEffects
+                    ? {
+                        requiredPolicyOps: ["block.admit", "config.grant"],
+                        agentHint: `Run ${admitCommand} in an attended terminal to approve directly.`,
+                        beforeDirect: verifyUnchanged,
+                      }
+                    : undefined,
+                );
             if (!approval)
               refuse(
                 "APPROVAL_REQUIRED",
                 "Routing access requires confirmation at an attended terminal.",
                 {
-                  repair: grantCommand(digest, effects),
+                  repair: grantEffects
+                    ? admitCommand
+                    : grantCommand(digest, effects),
                 },
               );
             checkCancellation(signal);
+            verifyUnchanged();
             trustActor = request.context.actor;
             try {
-              if (request.op === "block.admit") trust.admit(approval, digest);
+              if (request.op === "block.admit")
+                trust.admit(
+                  approval,
+                  digest,
+                  grantEffects ? effects : undefined,
+                  grantEffects ? routingGrant : undefined,
+                );
               else {
                 trust.grant(approval, digest, effects, routingGrant);
               }
@@ -4371,7 +4476,13 @@ async function assemble(
             return success(
               request.op,
               request.op === "block.admit"
-                ? { digest, admitted: true }
+                ? {
+                    digest,
+                    admitted: true,
+                    ...(grantEffects
+                      ? { effects: readTrust(digest)?.effects ?? [] }
+                      : {}),
+                  }
                 : {
                     digest,
                     effects: readTrust(digest)?.effects ?? [],
