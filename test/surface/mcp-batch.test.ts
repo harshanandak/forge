@@ -149,6 +149,35 @@ for (const cancel of [true, false]) {
   );
 }
 
+test("an already cancelled signal stops before any call without an unhandled rejection", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  let count = 0;
+  const { run } = setup(() => {
+    count++;
+    return Promise.resolve(success("sample.echo", 1));
+  });
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const reply = await run([echo, echo], controller.signal);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(count).toBe(0);
+    expect(reply).toMatchObject({
+      ok: false,
+      error: { code: "BATCH_STOPPED", message: "Cancelled." },
+      op: "catalog.batch",
+      result: { results: [skipped, skipped] },
+    });
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+}, 5000);
+
 test("eight calls forward arguments and abort signals sequentially", async () => {
   let active = false;
   const seen: unknown[] = [];

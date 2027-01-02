@@ -157,6 +157,40 @@ test("sender_bounds_http_and_classifies_receipts", async () => {
   expect(stalledRead.outcome).toEqual({ kind: "retryable" });
   expect(bodyCancelled).toBe(true);
 });
+
+test("sender-cancels-already-aborted-response-body-once", async () => {
+  const controller = new AbortController();
+  let pulled = 0;
+  let cancelled = 0;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(stream) {
+        pulled++;
+        stream.enqueue(enc(receiptBody(DAY, DIGEST)));
+        stream.close();
+      },
+      cancel() {
+        cancelled++;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const { net, outcome } = await run(
+    () => {
+      controller.abort();
+      return new Response(body, {
+        status: 200,
+        headers: { "x-forge-field-reports": "forge.field-reports/1" },
+      });
+    },
+    undefined,
+    { ...input, signal: controller.signal },
+  );
+  expect(outcome).toEqual({ kind: "cancelled" });
+  expect(net.calls).toHaveLength(1);
+  expect(pulled).toBe(0);
+  expect(cancelled).toBe(1);
+});
 test("sender-response-cap-2kib", async () => {
   const padded = receiptBody(DAY, DIGEST).padEnd(2_048);
   const exact = await run(() => receiptResponse(padded));

@@ -3,7 +3,6 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { onAbort } from "../../contract/abort.ts";
 import type {
   BoardHttpListener,
   BoardHttpResponse,
@@ -202,13 +201,10 @@ export const listenBoardHttpManaged: ManagedBoardHttpListener = (
     server.once("error", rejectListen);
     const signal = options?.startupSignal;
     signal?.throwIfAborted();
-    const offAbort = signal
-      ? onAbort(signal, () =>
-          rejectListen(new Error("Board listener aborted.")),
-        )
-      : () => {};
+    const cancel = () => rejectListen(new Error("Board listener aborted."));
+    signal?.addEventListener("abort", cancel, { once: true });
     server.listen({ port, host: bind, signal }, () => {
-      offAbort();
+      signal?.removeEventListener("abort", cancel);
       const address = server.address();
       if (!address || typeof address === "string") {
         server.close();

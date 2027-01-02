@@ -42,42 +42,45 @@ export async function runBatch(
   const confirmations: Confirm[] = [];
   let remaining = 256 * 1024 - 4096;
   let reason = "";
-  for (const call of calls) {
-    if (signal.aborted) {
-      reason = deadline.aborted ? "Deadline exceeded." : "Cancelled.";
-      break;
+  try {
+    for (const call of calls) {
+      if (signal.aborted) {
+        reason = deadline.aborted ? "Deadline exceeded." : "Cancelled.";
+        break;
+      }
+      let answer: ResultEnvelope;
+      try {
+        answer =
+          (await Promise.race([
+            callTool(call.name, call.arguments ?? {}, signal),
+            interrupted,
+          ])) ?? failure("INPUT_INVALID", "Unknown tool.");
+      } catch {
+        reason = signal.aborted
+          ? deadline.aborted
+            ? "Deadline exceeded."
+            : "Cancelled."
+          : "Tool threw an error.";
+        results.push({ status: "outcome_unknown" });
+        break;
+      }
+      remaining -= bytes(answer);
+      if (remaining < 0) {
+        results.push({ status: "finished", ok: answer.ok, omitted: true });
+        reason = "Batch response exceeds 256 KiB. Last result omitted.";
+        break;
+      }
+      results.push(answer);
+      const confirm = pending.get(answer);
+      if (confirm) confirmations.push(confirm);
+      if (!answer.ok) {
+        reason = "Tool failed.";
+        break;
+      }
     }
-    let answer: ResultEnvelope;
-    try {
-      answer =
-        (await Promise.race([
-          callTool(call.name, call.arguments ?? {}, signal),
-          interrupted,
-        ])) ?? failure("INPUT_INVALID", "Unknown tool.");
-    } catch {
-      reason = signal.aborted
-        ? deadline.aborted
-          ? "Deadline exceeded."
-          : "Cancelled."
-        : "Tool threw an error.";
-      results.push({ status: "outcome_unknown" });
-      break;
-    }
-    remaining -= bytes(answer);
-    if (remaining < 0) {
-      results.push({ status: "finished", ok: answer.ok, omitted: true });
-      reason = "Batch response exceeds 256 KiB. Last result omitted.";
-      break;
-    }
-    results.push(answer);
-    const confirm = pending.get(answer);
-    if (confirm) confirmations.push(confirm);
-    if (!answer.ok) {
-      reason = "Tool failed.";
-      break;
-    }
+  } finally {
+    offAbort();
   }
-  offAbort();
   while (results.length < calls.length) results.push({ status: "not_run" });
   const result = { results };
   const reply = reason
