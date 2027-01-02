@@ -99,6 +99,7 @@ export function runSteps(
 }
 
 const TARGET_REPO = "harshanandak/forge";
+const TARGET_BRANCHES = new Set(["main", "dev"]);
 
 function githubRepo(url: string): string | undefined {
   return /^(?:https:\/\/github\.com\/|ssh:\/\/git@(?:ssh\.)?github\.com(?::\d+)?\/|git@(?:ssh\.)?github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/i
@@ -200,7 +201,7 @@ export function pushHead(
   defaultBranch = "main",
 ) {
   if (pushed) return pushed;
-  if (tracked && tracked !== "main" && tracked !== defaultBranch)
+  if (tracked && !TARGET_BRANCHES.has(tracked) && tracked !== defaultBranch)
     return tracked;
   return local;
 }

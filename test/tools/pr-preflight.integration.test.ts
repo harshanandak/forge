@@ -289,6 +289,35 @@ test("a renamed local branch tracking origin/topic queries topic as the pull req
   }
 }, 10000);
 
+test("a new branch created from origin/dev with tracking uses the local name before its first push", () => {
+  const { cwd, git } = initTempRepo("main");
+  try {
+    git("remote", "add", "origin", "https://github.com/harshanandak/forge.git");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("update-ref", "refs/remotes/origin/dev", "HEAD");
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    git("checkout", "-q", "--track", "-b", "topic", "origin/dev");
+    const [, pushRef, upstreamTarget, upstreamRef] = git(
+      "-c",
+      "push.default=simple",
+      ...upstreamArgs("topic"),
+    ).split("\0");
+    expect(pushRef).toBe("");
+    const prefix = `refs/remotes/${upstreamTarget}/`;
+    const tracked = upstreamRef!.slice(prefix.length);
+    expect(tracked).toBe("dev");
+    const tip = git("symbolic-ref", "-q", prefix + "HEAD");
+    const defaultBranch = tip.slice(prefix.length);
+    expect(defaultBranch).toBe("main");
+    const head = pushHead("topic", "", tracked, defaultBranch);
+    expect(head).toBe("topic");
+    const args = pullRequestArgs("topic", head);
+    expect(args[args.indexOf("--head") + 1]).toBe("topic");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 10000);
+
 test("targetRemote refuses when the real target repository cannot be identified uniquely", () => {
   const { cwd, git } = initTempRepo("topic");
   try {
