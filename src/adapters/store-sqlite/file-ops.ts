@@ -320,43 +320,41 @@ export function readRegularFile(
   path: string,
   limit: number,
   exact = false,
-): Buffer | "missing" | "hostile" | "size" {
+): Buffer | "missing" | "hostile" | "size" | "unreadable" {
   const check = (stat: BigIntStats): "hostile" | "size" | undefined =>
     !stat.isFile() || stat.isSymbolicLink() || stat.nlink < 1n
       ? "hostile"
       : (exact ? stat.size !== BigInt(limit) : stat.size > BigInt(limit))
         ? "size"
         : undefined;
-  const leaf = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-  if (!leaf) return "missing";
-  const before = check(leaf);
-  if (before) return before;
-  let fd: number;
   try {
-    fd = openSync(
+    const leaf = lstatSync(path, { bigint: true });
+    const before = check(leaf);
+    if (before) return before;
+    const fd = openSync(
       path,
       constants.O_RDONLY |
         (constants.O_NOFOLLOW ?? 0) |
         (constants.O_NONBLOCK ?? 0),
     );
+    try {
+      const opened = fstatSync(fd, { bigint: true });
+      const after = !sameEntry(opened, leaf) ? "hostile" : check(opened);
+      if (after) return after;
+      const buffer = Buffer.alloc((exact ? limit : Number(opened.size)) + 1);
+      let count = 0;
+      for (let step = 1; count < buffer.length && step > 0; count += step)
+        step = readSync(fd, buffer, count, buffer.length - count, count);
+      return (exact ? count !== limit : count > limit)
+        ? "size"
+        : buffer.subarray(0, count);
+    } finally {
+      closeSync(fd);
+    }
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT"
-      ? "missing"
-      : "hostile";
-  }
-  try {
-    const opened = fstatSync(fd, { bigint: true });
-    const after = !sameEntry(opened, leaf) ? "hostile" : check(opened);
-    if (after) return after;
-    const buffer = Buffer.alloc((exact ? limit : Number(opened.size)) + 1);
-    let count = 0;
-    for (let step = 1; count < buffer.length && step > 0; count += step)
-      step = readSync(fd, buffer, count, buffer.length - count, count);
-    return (exact ? count !== limit : count > limit)
-      ? "size"
-      : buffer.subarray(0, count);
-  } finally {
-    closeSync(fd);
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return "missing";
+    return code === "ELOOP" ? "hostile" : "unreadable";
   }
 }
 

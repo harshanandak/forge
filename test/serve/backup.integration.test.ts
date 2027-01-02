@@ -1246,3 +1246,46 @@ test("restore accepts a hard-linked manifest and data files in another folder", 
     ]);
   });
 }, 30_000);
+
+for (const [call, name, message] of [
+  ["lstatSync", "manifest.json", "Backup manifest cannot be read"],
+  ["openSync", "manifest.json", "Backup manifest cannot be read"],
+  ["lstatSync", "proj.sqlite", "Backup file cannot be read: proj.sqlite"],
+  ["openSync", "proj.sqlite", "Backup file cannot be read: proj.sqlite"],
+] as const)
+  test(`restore hides the folder path when ${call} is denied on ${name}`, async () => {
+    await withTempDir(async (root) => {
+      const dataDir = join(root, "source");
+      await seeded(dataDir);
+      const from = join(root, "backup");
+      await invoke("serve.backup", { dataDir, out: from });
+      const dest = join(root, "dest");
+      const result = await restoreCli(
+        root,
+        ["--from", from, "--data-dir", dest, "--json"],
+        `
+import fs from "node:fs";
+import { basename, dirname } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const original = fs.${call};
+fs.${call} = (path, ...args) => {
+  const text = String(path);
+  if (basename(text) === "${name}" && basename(dirname(text)) === "backup")
+    throw Object.assign(
+      new Error("EACCES: permission denied, ${call} '" + text + "'"),
+      { code: "EACCES", path: text },
+    );
+  return original(path, ...args);
+};
+syncBuiltinESMExports();
+`,
+      );
+      expect(result.status).not.toBe(0);
+      const output = result.stdout + result.stderr;
+      expect(output).toContain("INPUT_INVALID");
+      expect(output).toContain(message);
+      expect(output).not.toContain("EACCES");
+      expect(output).not.toContain(root);
+      expect(output).not.toContain(JSON.stringify(root).slice(1, -1));
+    });
+  }, 30_000);

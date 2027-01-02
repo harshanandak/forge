@@ -59,11 +59,13 @@ const MANIFEST_ERRORS = {
   size: "Backup manifest exceeds 1 MiB",
   hostile: "Backup manifest is not a regular file",
   missing: "Backup manifest is invalid",
+  unreadable: "Backup manifest cannot be read",
 } as const;
 const COPY_ERRORS = {
   missing: "Backup file is missing",
   hostile: "Backup file is not a regular file",
   size: "Backup file size does not match manifest",
+  unreadable: "Backup file cannot be read",
 } as const;
 
 export function requireCompleteRestore(entries: readonly string[]): void {
