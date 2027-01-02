@@ -591,6 +591,31 @@ async function branchSetting(git: GitRunner, args: string[]) {
   return value;
 }
 
+export async function isAncestor(
+  git: GitRunner,
+  ancestor: string,
+  descendant: string,
+): Promise<boolean> {
+  const result = await git.run("merge-base", [
+    "merge-base",
+    "--is-ancestor",
+    ancestor,
+    descendant,
+  ]);
+  return !result.timedOut && result.exitCode === 0;
+}
+
+async function optionalBranchSetting(git: GitRunner, args: string[]) {
+  const step = args[0]!;
+  const result = await git.run(step, args);
+  if (!result.timedOut && result.exitCode === 1) return undefined;
+  mustSucceed(step, result);
+  const value = result.stdout.replace(/\r?\n$/, "");
+  if (result.truncated || !value || /[\r\n\uFFFD]/.test(value))
+    stepFailure(step, result);
+  return value;
+}
+
 export async function fetchUpstream(
   git: GitRunner,
   root: string,
@@ -598,6 +623,7 @@ export async function fetchUpstream(
   mode: "pull" | "push" | "preview" = "pull",
 ): Promise<{
   target: string | null;
+  previous: string | undefined;
   remote: string;
   branch: string;
   accept: (commit: string) => Promise<void>;
@@ -620,17 +646,18 @@ export async function fetchUpstream(
       ?.split("\0") ?? [];
   let [, remote, branch] = current;
   const tracking = current[3];
-  if (pushing && !remote && (await provenUnborn(git))) {
+  const unborn = pushing && !remote ? await provenUnborn(git) : false;
+  if (unborn) {
     const ref = await branchSetting(git, ["symbolic-ref", "HEAD"]);
     if (!ref.startsWith("refs/heads/"))
       refuse("INPUT_CONFLICT", "Expected a local branch for the first push.");
     const prefix = "branch." + ref.slice("refs/heads/".length);
-    remote = await branchSetting(git, [
+    remote = await optionalBranchSetting(git, [
       "config",
       "--get-all",
       prefix + ".remote",
     ]);
-    branch = await branchSetting(git, [
+    branch = await optionalBranchSetting(git, [
       "config",
       "--get-all",
       prefix + ".merge",
@@ -639,8 +666,14 @@ export async function fetchUpstream(
   if (!remote || !branch?.startsWith("refs/heads/"))
     refuse(
       "INPUT_CONFLICT",
-      "Configuration repository has no upstream branch configured.",
-      { repair: "Set one with git branch --set-upstream-to <branch>." },
+      unborn
+        ? "Configuration repository has no commit yet and no upstream branch is set."
+        : "Configuration repository has no upstream branch set.",
+      {
+        repair: unborn
+          ? "Make an initial commit, then run git push -u <remote> HEAD (or git branch --set-upstream-to <remote>/<branch> once that branch exists)."
+          : "If the remote branch already exists, run git branch --set-upstream-to <remote>/<branch>. Otherwise, publish it with git push -u <remote> HEAD.",
+      },
     );
   const key = createHash("sha256")
     .update(JSON.stringify([upstreamRoot(root), remote, branch]))
@@ -657,7 +690,7 @@ export async function fetchUpstream(
     mustSucceed("ls-remote", listing);
     if (listing.truncated) stepFailure("ls-remote", listing);
     if (listing.stdout === "")
-      return { target: null, accept, acceptLocked, remote, branch };
+      return { target: null, previous, accept, acceptLocked, remote, branch };
   }
   if (preview && !tracking?.startsWith("refs/remotes/"))
     refuse(
@@ -687,18 +720,10 @@ export async function fetchUpstream(
       "Cannot fetch the upstream branch. Check connectivity and verify that the branch still exists before retrying.",
     );
   const target = await commitSha(git, preview ? "@{upstream}" : "FETCH_HEAD");
-  if (previous) {
-    const result = await git.run("merge-base", [
-      "merge-base",
-      "--is-ancestor",
-      previous,
-      target,
-    ]);
-    if (result.timedOut || result.exitCode !== 0)
-      refuse(
-        "INPUT_CONFLICT",
-        `Upstream no longer proves ancestry from ${previous}. Inspect the history with git log and verify it with the owner. To accept a deliberate rewrite, use git clone into a new folder, review it and run forge setup pull there. Keep using the new path because the old path retains its accepted commit.`,
-      );
-  }
-  return { target, accept, acceptLocked, remote, branch };
+  if (previous && !(await isAncestor(git, previous, target)))
+    refuse(
+      "INPUT_CONFLICT",
+      `Upstream no longer proves ancestry from ${previous}. Inspect the history with git log and verify it with the owner. To accept a deliberate rewrite, use git clone into a new folder, review it and run forge setup pull there. Keep using the new path because the old path retains its accepted commit.`,
+    );
+  return { target, previous, accept, acceptLocked, remote, branch };
 }
