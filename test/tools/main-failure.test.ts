@@ -797,3 +797,42 @@ test("a cancelled run in an older slice is dropped when a newer run sits in a la
   expect(transport.store).toEqual([]);
   expect(transport.calls.filter(({ op }) => op === "issue.create")).toEqual([]);
 }, 30_000);
+
+test("a cancelled run is compared through a separate query when a range cannot be read", async () => {
+  const cancelled = {
+    ...run,
+    conclusion: "cancelled",
+    run_number: 5,
+    created_at: "2026-11-10T10:00:00Z",
+  };
+  const newerRun = {
+    ...run,
+    id: 102,
+    conclusion: "success",
+    run_number: 6,
+    created_at: "2026-11-28T10:00:00Z",
+  };
+  for (const newerReadable of [true, false]) {
+    const transport = fake((url) => {
+      if (url.pathname.endsWith("/jobs")) return page("jobs", []);
+      if (!url.pathname.endsWith("/runs")) return cancelled;
+      const created = url.searchParams.get("created") ?? "";
+      if (
+        url.searchParams.get("branch") !== "main" ||
+        url.searchParams.get("event") !== "push"
+      )
+        return page("workflow_runs", []);
+      if (created === ">=2026-11-10T10:00:00.000Z" && newerReadable)
+        return page("workflow_runs", [cancelled, newerRun]);
+      if (created.startsWith(">=")) return page("workflow_runs", [], 1_250);
+      return page(
+        "workflow_runs",
+        [cancelled].filter((item) => inRange(created, item)),
+      );
+    });
+    await expect(report(scheduled, {}, transport.fetch, now)).rejects.toThrow(
+      /incomplete.*workflow_runs/i,
+    );
+    expect(transport.store).toEqual([]);
+  }
+}, 30_000);
