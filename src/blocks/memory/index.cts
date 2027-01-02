@@ -1068,6 +1068,7 @@ function activeReplacer(source: Source, note: Note, config: MemoryConfig) {
   return replacers(readReplacements(source, [note]), note, config)[0];
 }
 function placeMove(
+  services: Services,
   source: Source,
   target: Source,
   notes: readonly Note[],
@@ -1088,7 +1089,15 @@ function placeMove(
       const replaced = activeReplacer(source, note, config);
       if (replaced) return replaced;
     }
-    noWait(() => destination.putMany(entries));
+    const writes = [...entries];
+    const read: { key: string; expectRevision: number }[] = [];
+    const copies = entries.filter((entry) => entry.key.startsWith(NOTE_PREFIX));
+    notes.forEach((note, i) => {
+      const pair = factFields(source, note.record);
+      if (pair)
+        transferFact(services, target, config, pair, copies[i]!, writes, read);
+    });
+    noWait(() => destination.putMany(writes, { readSet: read }));
     return undefined;
   });
 }
@@ -1576,24 +1585,124 @@ function freshness(
   return { age: "archived" as const };
 }
 
-function factFields(source: Source, record: StateRecord) {
+function currentFact(state: ExtendedStateClient, record: StateRecord) {
   const number = numberOf(record);
   const key = numberKey("fact-index/", number);
-  if (!source.state.count(key)) return;
-  const pointer = source.state.get(key)?.value;
+  if (!state.count(key)) return;
+  const pointer = state.get(key)?.value;
   if (typeof pointer !== "string" || !pointer.startsWith("fact/")) return;
-  const fact = source.state.get(pointer)?.value as Fact | undefined;
-  if (fact?.number === number && fact.revision === record.revision)
-    return { subject: fact.subject, predicate: fact.predicate };
+  const row = state.get(pointer);
+  const fact = row?.value as Fact | undefined;
+  if (row && fact?.number === number && fact.revision === record.revision)
+    return { row, fact };
 }
 
-function factNotice(dropped: boolean) {
-  return dropped
-    ? {
-        notice:
-          "The destination note has no subject or predicate because fact keys stay in their original store.",
+function factFields(source: Source, record: StateRecord) {
+  const current = currentFact(source.state, record);
+  if (current) {
+    const { subject, predicate } = current.fact;
+    return { subject, predicate };
+  }
+}
+
+function transferFact(
+  services: Services,
+  target: Source,
+  config: MemoryConfig,
+  pair: { subject?: string; predicate?: string },
+  entry: BatchEntry & { value: unknown },
+  entries: BatchEntry[],
+  read: { key: string; expectRevision: number }[],
+) {
+  const { subject, predicate } = pair;
+  if (subject === undefined && predicate === undefined) return;
+  const value = entry.value as NoteValue;
+  if (
+    !subject ||
+    !predicate ||
+    [subject, predicate].some(
+      (name) =>
+        typeof name !== "string" ||
+        !name.trim() ||
+        [...name].length > 120 ||
+        /[\p{Cc}\p{Zl}\p{Zp}]/u.test(name),
+    ) ||
+    value.status ||
+    value.proposal ||
+    value.tags.includes("rule") ||
+    ownerTag(value.tags, config)
+  )
+    return fail(
+      "INPUT_INVALID",
+      "Only ordinary facts with valid subject and predicate can be transferred.",
+    );
+  const number = Number(entry.key.slice(NOTE_PREFIX.length));
+  const key =
+    "fact/" +
+    services.crypto.sha256(JSON.stringify([value.scope, subject, predicate]));
+  const row = target.state.get(key);
+  const current = row?.value as Fact | undefined;
+  if (entries.some((item) => item.key === key))
+    return fail(
+      value.restored ? "RESTORE_CONFLICT" : "TRANSFER_CONFLICT",
+      "Duplicate fact in transfer.",
+    );
+  if (current) {
+    const record = target.state.get(noteKey(current.number));
+    const old = record?.value as NoteValue | undefined;
+    if (
+      record &&
+      old &&
+      !old.deleted &&
+      record.revision === current.revision &&
+      old.scope === value.scope
+    ) {
+      if (
+        current.number >= number ||
+        old.tags.includes("rule") ||
+        ownerTag(old.tags, config) ||
+        !value.changedAt ||
+        !(
+          Date.parse(value.changedAt) >
+          Date.parse(contentTime(target.state, record, old))
+        ) ||
+        old.text === value.text
+      )
+        return fail(
+          value.restored ? "RESTORE_CONFLICT" : "TRANSFER_CONFLICT",
+          "The destination already has a conflicting fact.",
+        );
+      const previous = idIn(target, current.number);
+      if (!value.replaces?.includes(previous)) {
+        const replaces = [...(value.replaces ?? []), previous];
+        if (replaces.length > 8)
+          return fail(
+            "INPUT_INVALID",
+            "A note can replace at most eight notes",
+          );
+        entry.value = { ...value, replaces };
+        entries.push({
+          key: numberKey(numberKey(REPLACED_BY, current.number) + "/", number),
+          value: number,
+          expectRevision: 0,
+        });
       }
-    : {};
+      read.push({ key: record.key, expectRevision: record.revision });
+    }
+  }
+  entries.push(
+    {
+      key,
+      value: {
+        subject,
+        predicate,
+        number,
+        revision: entry.expectRevision + 1,
+      } satisfies Fact,
+      expectRevision: row?.revision ?? 0,
+    },
+    { key: numberKey("fact-index/", number), value: key, expectRevision: 0 },
+  );
 }
 
 function isShownInScope(
@@ -4226,7 +4335,6 @@ module.exports = {
       let after = 0;
       let end = false;
       const moved: { id: string; to: string }[] = [];
-      let droppedFact = false;
       let skipped = 0;
       let stopped: { id: string; code: string } | undefined;
       let slowestMoveMs = 0;
@@ -4270,6 +4378,7 @@ module.exports = {
             services.levels.memoryProblem?.({
               ...note.value,
               links: qualifiedLinks(note.value.links),
+              ...factFields(source, note.record),
             })
           ) {
             refused.push(note.id);
@@ -4386,14 +4495,21 @@ module.exports = {
                   });
                   trim(affordable());
                   if (group.length === 0) return [];
-                  const replaced = placeMove(source, target, group, config, [
-                    {
-                      key: NOTE_COUNTER,
-                      value: { last: counter.last + group.length },
-                      expectRevision: counter.revision,
-                    },
-                    ...entries.slice(0, group.length * 2),
-                  ]);
+                  const replaced = placeMove(
+                    services,
+                    source,
+                    target,
+                    group,
+                    config,
+                    [
+                      {
+                        key: NOTE_COUNTER,
+                        value: { last: counter.last + group.length },
+                        expectRevision: counter.revision,
+                      },
+                      ...entries.slice(0, group.length * 2),
+                    ],
+                  );
                   if (replaced) return undefined;
                   return destinations.slice(0, group.length);
                 });
@@ -4476,7 +4592,6 @@ module.exports = {
               stopped ??= { id: note.id, code: "VERIFY_FAILED" };
               break;
             }
-            droppedFact ||= !!factFields(source, note.record);
             moved.push({ id: note.id, to });
             const ref = parseRef(to);
             const destination =
@@ -4527,7 +4642,6 @@ module.exports = {
       return {
         status: "moved" as const,
         moved,
-        ...factNotice(droppedFact),
         complete,
         ...(skipped > 0 ? { skipped } : {}),
         ...(refused.length ? { refused } : {}),
@@ -4567,9 +4681,11 @@ module.exports = {
         "REVISION_CONFLICT",
         `${qualified(input.id)} is at revision ${existing.revision}; read it again and move that revision`,
       );
-    const notice = factNotice(!!factFields(source, existing));
     const copy = moveCopy(source, existing, value, input.id);
-    const problem = services.levels.memoryProblem?.(copy);
+    const problem = services.levels.memoryProblem?.({
+      ...copy,
+      ...factFields(source, existing),
+    });
     if (problem) fail("INPUT_INVALID", qualified(input.id) + ": " + problem);
     if (value.tags.includes("rule"))
       await confirmRule(
@@ -4620,7 +4736,7 @@ module.exports = {
         if (settled) return settled;
         // The first copy, or a transfer record whose copy never landed.
         const written = (current?.revision ?? 0) + 1;
-        const replaced = placeMove(source, target, [note], config, [
+        const replaced = placeMove(services, source, target, [note], config, [
           ...(recorded
             ? []
             : [
@@ -4632,7 +4748,7 @@ module.exports = {
               ]),
           {
             key: noteKey(at),
-            value: deviceRule(target, copy),
+            value: deviceRule(target, { ...copy }),
             expectRevision: current?.revision ?? 0,
           },
           {
@@ -4657,7 +4773,6 @@ module.exports = {
     if (input.keep === true)
       return {
         status: "copied" as const,
-        ...notice,
         id: qualified(input.id),
         to,
         transfer: qualified(input.id),
@@ -4671,7 +4786,6 @@ module.exports = {
     await services.searchIndex?.purge(source.prefix);
     return {
       status: "moved" as const,
-      ...notice,
       id: qualified(input.id),
       to,
       transfer: qualified(input.id),
@@ -4832,6 +4946,7 @@ module.exports = {
       notes: chosen.map((note) => ({
         id: note.id,
         revision: note.record.revision,
+        ...factFields(source, note.record),
         history: exportHistory(note),
         ...(note.value.scope === undefined ? {} : { scope: note.value.scope }),
         ...(note.value.validTo === undefined
@@ -4890,6 +5005,8 @@ module.exports = {
       approval?: Approval;
       notes: readonly {
         id: string;
+        subject?: string;
+        predicate?: string;
         history?: {
           createdAt: string;
           createdAtApprox?: true;
@@ -4926,6 +5043,14 @@ module.exports = {
     const notes = input.notes.map((note) => {
       const problem = services.levels.memoryProblem?.(note);
       if (problem) fail("INPUT_INVALID", note.id + ": " + problem);
+      if (
+        (note.subject !== undefined || note.predicate !== undefined) &&
+        (note.tags.includes("rule") || !note.history)
+      )
+        fail(
+          "INPUT_INVALID",
+          "Keyed imports require ordinary notes with history.",
+        );
       const h = note.history;
       if (
         h &&
@@ -5250,6 +5375,15 @@ module.exports = {
           },
           expectRevision: 0,
         });
+        transferFact(
+          services,
+          target,
+          config,
+          note,
+          entries.at(-1)!,
+          entries,
+          read,
+        );
       }
       if (crossProject) {
         const addedSet = new Set(adding.map((a) => a.number));
@@ -5306,6 +5440,16 @@ module.exports = {
             read.push({ key, expectRevision: rec.revision });
             continue;
           }
+          const current = currentFact(state, rec);
+          if (
+            current &&
+            !entries.some((entry) => entry.key === current.row.key)
+          )
+            entries.push({
+              key: current.row.key,
+              value: { ...current.fact, revision: rec.revision + 1 },
+              expectRevision: current.row.revision,
+            });
           entries.push({
             key,
             expectRevision: rec.revision,
