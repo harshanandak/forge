@@ -128,6 +128,7 @@ test("blocks added credential paths on POSIX and Windows while keeping .pub outs
     "/home/owner/id_ed25519_work",
     "/home/owner/id_rsa_prod",
     "/home/owner/.ssh/id_ed25519_work.pub",
+    "//server/share/.kube/config",
   ])
     expect(checkCall(call("read_file", { path }))).toMatchObject({
       result: "block",
@@ -138,6 +139,14 @@ test("blocks added credential paths on POSIX and Windows while keeping .pub outs
     "C:\\Users\\owner\\.pypirc",
     "C:\\Users\\owner\\.docker\\config.json",
     "C:\\Users\\owner\\.kube\\config",
+    "C:\\Users\\owner\\.kube.\\config",
+    "C:\\Users\\owner\\.kube \\config",
+    "C:\\Users\\owner\\.kube\\config.",
+    "C:\\Users\\owner\\.ssh\\id_rsa.",
+    "C:\\Users\\owner\\.kube\\config::$DATA",
+    "C:\\Users\\owner\\.kube\\config:stream:$DATA",
+    "C:\\Users\\owner\\.kube::$INDEX_ALLOCATION\\config",
+    "//server/share/.kube/config",
     "C:\\Users\\owner\\.config\\gh\\hosts.yml",
     "C:\\work\\.envrc",
     "C:\\Users\\owner\\id_ed25519_work",
@@ -151,14 +160,114 @@ test("blocks added credential paths on POSIX and Windows while keeping .pub outs
   for (const path of [
     "/home/owner/id_ed25519_work.pub",
     "/home/owner/id_rsa_prod.pub",
+    "/home/owner/id_rsa_x/readme.txt",
   ])
     expect(checkCall(call("read_file", { path })).result).toBe("run");
   for (const path of [
     "C:\\Users\\owner\\id_ed25519_work.pub",
     "C:\\Users\\owner\\id_rsa_prod.pub",
+    "C:\\Users\\owner\\id_rsa_x\\readme.txt",
+    "C:notes.txt",
   ])
     expect(checkCall({ ...win, arguments: { path } }).result).toBe("run");
 });
+
+test("blocks Windows drive-relative secret paths while keeping allowed names and Linux unchanged", () => {
+  const win = {
+    server: "desktop-commander",
+    homeDir: "C:\\Users\\owner",
+    forgeDir: "C:\\Users\\owner\\.forge",
+    platform: "win32",
+    tool: "read_file",
+  };
+  for (const [path, expected] of [
+    ["C:.env", "block"],
+    ["c:.env", "block"],
+    ["C:id_rsa", "block"],
+    ["C:.kube\\config", "block"],
+    ["C:.\\.env", "block"],
+    ["C:..\\.env", "block"],
+    ["C:.env::$DATA", "block"],
+    ["C:.env.example", "run"],
+    ["C:notes.txt", "run"],
+    ["C:id_rsa.pub", "run"],
+  ] as const)
+    expect(checkCall({ ...win, arguments: { path } })).toMatchObject(
+      expected === "block"
+        ? { result: "block", rule: "secret-file" }
+        : { result: "run" },
+    );
+  expect(checkCall(call("read_file", { path: "C:.env" })).result).toBe("run");
+});
+
+test("resolves parent steps on raw segments before Windows segment cleanup", () => {
+  const win = {
+    server: "desktop-commander",
+    homeDir: "C:\\Users\\owner",
+    forgeDir: "C:\\Users\\owner\\.forge",
+    platform: "win32",
+    tool: "read_file",
+  };
+  const odd = [":s", "::$DATA", "...", ". ", " ", ".. "];
+  for (const seg of odd) {
+    for (const [path, rule] of [
+      [`C:\\Users\\owner\\.kube\\${seg}\\..\\config`, "secret-file"],
+      [`C:\\Users\\owner\\.ssh\\${seg}\\..\\known_hosts`, "secret-file"],
+      [`C:\\Users\\owner\\.forge\\${seg}\\..\\config`, "forge-directory"],
+    ] as const)
+      expect(checkCall({ ...win, arguments: { path } })).toMatchObject({
+        result: "block",
+        rule,
+      });
+    expect(
+      checkCall(
+        call("read_file", {
+          path: `C:\\Users\\owner\\.kube\\${seg}\\..\\config`,
+        }),
+      ),
+    ).toMatchObject({ result: "block", rule: "secret-file" });
+    expect(
+      checkCall(
+        call("read_file", {
+          path: `C:\\Users\\owner\\.kube\\${seg}\\config`,
+        }),
+      ).result,
+    ).toBe("run");
+  }
+  expect(
+    checkCall({
+      ...win,
+      arguments: { path: "C:/Users/owner/.kube/:s/../config" },
+    }),
+  ).toMatchObject({ result: "block", rule: "secret-file" });
+  for (const path of [
+    "C:\\Users\\owner\\.kube\\cache\\..\\..\\project\\config",
+    "C:\\Users\\owner\\.ssh\\..\\project\\readme.md",
+    "C:\\Users\\owner\\.forge\\..\\project\\readme.md",
+  ])
+    expect(checkCall({ ...win, arguments: { path } }).result).toBe("run");
+});
+
+test("checks 1 MB hostile paths with repeated key and segment prefixes within 2 seconds", () => {
+  const target = 1_000_000;
+  const repeat = (unit: string, suffix = "") =>
+    unit.repeat(Math.floor((target - suffix.length) / unit.length)) + suffix;
+  for (const [path, expected] of [
+    [repeat("/id_rsa_b", ".pub"), "run"],
+    [repeat("/id_ed25519_b", ".pub"), "run"],
+    [repeat("/id_rsa_b"), "block"],
+    [repeat("id_rsa_"), "block"],
+    [repeat("id_rsa_", ".pub"), "run"],
+    [repeat("id_rsa_/"), "block"],
+    [repeat("/.ssh/"), "block"],
+    [repeat("/.mesh-copy-"), "block"],
+    [repeat("/proc/"), "run"],
+  ] as const) {
+    const start = performance.now();
+    expect(checkCall(call("read_file", { path })).result).toBe(expected);
+    expect(performance.now() - start).toBeLessThan(2_000);
+  }
+}, 30_000);
 const ask = {
   field: "command",
   words: ["npm", "publish"],

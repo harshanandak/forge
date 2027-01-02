@@ -6,13 +6,38 @@ import {
 
 const repository = "harshanandak/forge";
 const ref = "refs/heads/main";
-const workflows = { "ci.yml": "push", "ci-macos-nightly.yml": "schedule" };
+const targets = [
+  { file: "ci.yml", event: "push", branch: "main" },
+  { file: "ci-macos-nightly.yml", event: "schedule", branch: "main" },
+  { file: "ci.yml", event: "push", branch: "dev" },
+  { file: "ci.yml", event: "workflow_dispatch", branch: "dev" },
+];
 const context = { actor: { kind: "agent", id: "ci-main-failure" } };
 const unconfiguredNotice =
   "::notice::Main CI failure reporter is not configured; skipping";
 const blank = (value: string | undefined) => !value?.trim();
 const day = 86_400_000;
 const rerunSearchDays = 32;
+const sweepSliceDays = 8;
+const isoSecond = (time: number) =>
+  new Date(time).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+function sweepRanges(now: number) {
+  const ranges: string[] = [];
+  for (
+    let from = now - rerunSearchDays * day;
+    from < now;
+    from += sweepSliceDays * day
+  ) {
+    const next = from + sweepSliceDays * day;
+    ranges.push(
+      next < now
+        ? `${isoSecond(from)}..${isoSecond(next - 1_000)}`
+        : `>=${isoSecond(from)}`,
+    );
+  }
+  return ranges;
+}
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 type Job = Pick<Run, "id" | "conclusion"> & { name: string };
 type IssueList = { items: Issue[]; truncated: boolean };
@@ -36,18 +61,18 @@ type Issue = { id: string; kind: string; labels: string[] };
 class ReportError extends Error {}
 const positive = (id: number) => Number.isSafeInteger(id) && id > 0;
 
-function admitted(run: Run) {
+function targetFor(run: Run) {
   if (
     run.repository?.full_name !== repository ||
-    run.head_repository?.full_name !== repository ||
-    (run.head_branch !== "main" &&
-      !(run.head_branch === "dev" && run.event === "push"))
+    run.head_repository?.full_name !== repository
   )
-    return false;
+    return;
   const path = strippedPath(run);
-  return Object.entries(workflows).some(
-    ([file, event]) =>
-      path === `.github/workflows/${file}` && run.event === event,
+  return targets.find(
+    ({ file, event, branch }) =>
+      path === `.github/workflows/${file}` &&
+      run.event === event &&
+      run.head_branch === branch,
   );
 }
 
@@ -86,9 +111,7 @@ function supersededCancel(run: Run, candidates: readonly Run[]) {
   return candidates.some(
     (other) =>
       other.id !== run.id &&
-      other.head_branch === run.head_branch &&
-      admitted(other) &&
-      strippedPath(other) === strippedPath(run) &&
+      targetFor(other) === targetFor(run) &&
       newer(other, run),
   );
 }
@@ -106,7 +129,8 @@ export function preflight(env: NodeJS.ProcessEnv, value: unknown) {
     event.repository.default_branch === "main" &&
     event.action === "completed" &&
     run &&
-    admitted(run) &&
+    run.event !== "workflow_dispatch" &&
+    targetFor(run) &&
     positive(run.id) &&
     positive(run.run_attempt) &&
     run.status === "completed" &&
@@ -226,7 +250,7 @@ export async function report(
         ...failed.map(({ name, conclusion }) => `- ${name} (${conclusion})`),
       ].join("\n");
       issue = await command<Issue>("issue.create", requestId, {
-        title: `${run.head_branch === "dev" ? "Dev" : "Main"} CI ${run.conclusion}: run ${run.id}, attempt ${run.run_attempt}`,
+        title: `${run.head_branch === "dev" ? "Dev" : "Main"}${run.event === "workflow_dispatch" ? " full" : ""} CI ${run.conclusion}: run ${run.id}, attempt ${run.run_attempt}`,
         kind: "bug",
         labels: ["p1", "area:ci", "ci-main-breakage", marker],
         body,
@@ -244,11 +268,9 @@ export async function report(
 
   const cutoff = now - day;
   async function newerRuns(run: Run) {
-    const entry = Object.entries(workflows).find(
-      ([file]) => strippedPath(run) === `.github/workflows/${file}`,
-    );
+    const entry = targetFor(run);
     if (!entry) throw new ReportError("Unexpected GitHub run identity");
-    const [file, workflowEvent] = entry;
+    const { file, event: workflowEvent } = entry;
     const createdAt = Date.parse(run.created_at ?? "");
     const since = Number.isFinite(createdAt) ? createdAt : completion(run);
     const created = `>=${new Date(since).toISOString()}`;
@@ -266,9 +288,8 @@ export async function report(
       const run = await github<Run>(path);
       if (
         run?.id !== latest.id ||
-        run.head_branch !== latest.head_branch ||
+        targetFor(run) !== targetFor(latest) ||
         run.run_attempt !== n ||
-        !admitted(run) ||
         !/^[a-f0-9]{40}$/.test(run.head_sha)
       )
         throw new ReportError("Unexpected GitHub run identity");
@@ -285,25 +306,33 @@ export async function report(
   }
   if (triggered) return reconcile(triggered);
   const failures: string[] = [];
-  const created = `>=${new Date(now - rerunSearchDays * day).toISOString()}`;
-  const targets = Object.entries(workflows).map(([file, event]) => ({
-    file,
-    event,
-    branch: "main",
-  }));
-  targets.push({ file: "ci.yml", event: "push", branch: "dev" });
-  for (const { file, event, branch } of targets) {
-    const filters = new URLSearchParams({ branch, event, created });
+  const ranges = sweepRanges(now);
+  for (const target of targets) {
+    const { file, event, branch } = target;
     const path = `workflows/${file}/runs`;
-    const runs = await pages<Run>(path, "workflow_runs", `&${filters}`);
-    const admittedRuns = runs.filter(
-      (run) => run.head_branch === branch && admitted(run),
-    );
+    const runs: Run[] = [];
+    let incomplete = false;
+    for (const created of ranges) {
+      const filters = new URLSearchParams({ branch, event, created });
+      const slice = await pages<Run>(
+        path,
+        "workflow_runs",
+        `&${filters}`,
+      ).catch((error) => {
+        incomplete = true;
+        failures.push(diagnostic(error));
+        return [];
+      });
+      runs.push(...slice);
+    }
+    const admittedRuns = runs.filter((run) => targetFor(run) === target);
     for (const run of admittedRuns)
-      if (completion(run) >= cutoff)
-        await reconcile(run, admittedRuns).catch((error) =>
-          failures.push(diagnostic(error)),
-        );
+      try {
+        if (completion(run) >= cutoff)
+          await reconcile(run, incomplete ? undefined : admittedRuns);
+      } catch (error) {
+        failures.push(diagnostic(error));
+      }
   }
   if (failures.length) throw new ReportError(failures.join("\n"));
 }

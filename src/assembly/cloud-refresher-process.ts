@@ -635,7 +635,7 @@ export async function runCloudReplyRefresherProcess(
           }
           return;
         }
-        const { state, sent, blocked } = await send(
+        const { state, sent, blocked, paused } = await send(
           {
             root: process.cwd(),
             home: config.home,
@@ -661,6 +661,7 @@ export async function runCloudReplyRefresherProcess(
           return sent + blocked > 0;
         }
         if (
+          !paused &&
           ["busy", "unavailable", "unknown", "not_reached", "limit"].includes(
             state,
           )

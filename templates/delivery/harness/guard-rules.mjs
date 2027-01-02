@@ -225,8 +225,32 @@ const secretExpansion = (text) =>
       .replace(/\$\{[A-Za-z_]\w*:?\+|\$\{#[A-Za-z_]\w*\}/g, "")
       .matchAll(/\$\{?([A-Za-z_]\w*)/g),
   ].some((match) => secret(match[1]));
-function secretPath(word) {
-  const path = word.replaceAll("\\", "/"),
+function trimSuffix(value, chars) {
+  let end = value.length;
+  while (end && chars.includes(value[end - 1])) end--;
+  return value.slice(0, end);
+}
+function normalizePath(word, platform) {
+  const win = platform === "win32";
+  const slashed = word.replaceAll("\\", "/");
+  const value = win ? slashed.replace(/^[a-z]:(?!\/)/i, "") : slashed;
+  const root = value.match(win ? /^(?:[a-z]:)?\//i : /^\//)?.[0] ?? "";
+  const parts = [];
+  for (const part of value.slice(root.length).split("/")) {
+    if (part === "..") {
+      if (parts.length && parts.at(-1) !== "..") parts.pop();
+      else if (!root) parts.push(part);
+    } else if (part && part !== ".") parts.push(part);
+  }
+  const clean = (part) => {
+    if (part === "..") return part;
+    const colon = part.indexOf(":");
+    return trimSuffix(colon < 0 ? part : part.slice(0, colon), ". ");
+  };
+  return root + (win ? parts.map(clean).filter(Boolean) : parts).join("/");
+}
+function secretPath(word, platform) {
+  const path = normalizePath(word, platform),
     base = basename(path);
   return (
     (/^\.env(?:\.|$)/i.test(base) &&
@@ -406,7 +430,7 @@ function windowsCommand(words, text, device, depth, budget) {
     return "env-dump";
   if (
     (search || /^(type|more|get-content|gc|cat|head)$/.test(cmd)) &&
-    paths.some(secretPath)
+    paths.some((path) => secretPath(path, device.platform))
   )
     return "secret-file";
   if (
@@ -564,7 +588,9 @@ function check(tokens, depth, text, device, budget, heredocRule) {
     /^(cat|bat|tac|nl|less|more|head|tail|strings|xxd|od|hexdump|base64|grep|egrep|fgrep|rg|awk|sed|cut|sort|jq)$/.test(
       cmd,
     ) &&
-    readerFiles(cmd, args, inputs).some(secretPath)
+    readerFiles(cmd, args, inputs).some((path) =>
+      secretPath(path, device.platform),
+    )
   )
     return "secret-file";
   const provider = operands.join(" ");
@@ -633,6 +659,7 @@ export function commandRule(command, location) {
   );
 }
 
-export function pathRule(path) {
-  return secretPath(path) ? "secret-file" : undefined;
+export function pathRule(path, location) {
+  const platform = location ? location.platform : process.platform;
+  return secretPath(path, platform) ? "secret-file" : undefined;
 }

@@ -38,9 +38,12 @@ The server does not send the token's expiry, so none is stored or shown. `forge 
 `forge issue list` to check the connection. `forge remote disconnect` removes it and stops any tunnel supervisor.
 
 Offline edits default to off. Run `forge remote edits --offline on` on this device.
-The background refresher sends saved comments when Home is reachable. After Forge exits,
+The background refresher sends saved comments and issue creations when Home is reachable. After Forge exits,
 sending resumes on the next command connected to that Home.
 Run `forge remote edits --send` for one pass to the connected Home.
+If a creation may have arrived, background delivery pauses there. Run that command
+to recover its number before later comments go through. A comment on a local
+reference such as Q1 is rejected and never saved. Use the Home number instead.
 Run `forge remote edits --offline off` to stop sending and keep saved edits.
 Run `forge remote edits --text` to review local references, or add `--all` for earlier Homes.
 After checking the destination, `forge remote edits --discard Q1` removes the local entry.
@@ -48,10 +51,10 @@ If an attempt may have reached Home, check there first and add `--maybe-sent` to
 Discarding a confirmation leaves the delivered edit at Home.
 
 With offline edits on, `issue comments` shows waiting text after Home records. `issue show`
-counts it and `issue list --text` marks affected rows. JSON and MCP keep device notes in
-`local` beside `result`. If Home is unreachable, show and comments return `INCOMPLETE`
+counts it and `issue list --text` marks affected rows. Waiting creations appear separately until Home assigns an issue number. JSON and MCP keep device notes in
+`local` beside `result`. If Home is unreachable, show, list and comments return `INCOMPLETE`
 with the last copy for that request when available. Check claims again online.
-The next successful cloud command except `issue.links` or `issue.stale` reports delivery or a decision once.
+The next successful read of `issue.show`, `issue.comments`, `issue.list`, `issue.ready` or `issue.blocked` reports delivery or a decision once. Writes to `issue.create`, `issue.comment`, `issue.checkpoint`, `memory.add` and `decision.propose` also qualify unless they are dry runs or use an explicit intent.
 
 Dump allows 12 days overall. If interrupted, the server is unchanged. Discard any folder marked `.incomplete` and retry in a new folder. Adjust `operationTimeouts["cloud.remote-dump"]` in milliseconds within `runtime.timeoutMs` if needed.
 

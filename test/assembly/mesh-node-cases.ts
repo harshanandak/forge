@@ -672,12 +672,16 @@ async function refusedStatus(
   work: Promise<unknown>,
   code: string,
   words: RegExp,
+  repair?: RegExp,
 ) {
   await assert.rejects(
     work,
-    (reason: { error?: { code: string; message: string } }) => {
+    (reason: {
+      error?: { code: string; message: string; repair?: string };
+    }) => {
       assert.equal(reason.error?.code, code);
       assert.match(reason.error.message, words);
+      if (repair) assert.match(reason.error.repair ?? "", repair);
       return true;
     },
   );
@@ -796,7 +800,12 @@ check("an untrusted caller is told it was not accepted", async () => {
   const { deps } = standIns();
   const config = laptopSettings({ lan: listener.port });
   const work = askMeshStatus(config, "desk", self, deps, signal);
-  await refusedStatus(work, "AUTH_FORBIDDEN", /did not accept this device/);
+  await refusedStatus(
+    work,
+    "AUTH_FORBIDDEN",
+    /did not accept this device\. It may be busy, or it may not trust this device\./,
+    /^Try again shortly\. If this keeps happening, on desk, trust this device/,
+  );
   assert.deepEqual(listener.seen, []);
   await listener.close();
 });

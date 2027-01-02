@@ -11,7 +11,7 @@ Orchestrator only. A worker never merges. Merge by: agent. Read [owner-approval.
 
 From trusted config, run `forge check gate --pr <n>`. Keep `result.head` as `<head>` and `result.receipt` as `<id>`.
 
-A clean local PASS on the head is required for changes at or under `.github`, `tools/ci`, `.forge` or `tools/git-executable.ts` (case-insensitive, including old names). GitHub receipts require the default base and verifiable history with no event matching `/base_ref|base_change|stack/`, even after retargeting.
+A clean local PASS on the head is required for changes at or under `.github`, `tools/ci`, `.forge` or `tools/git-executable.ts` (case-insensitive, including old names). GitHub receipts require the default base or a protected base with required checks enforced for everyone, including admins. Both require verifiable history with no event matching `/base_ref|base_change|stack/`, even after retargeting.
 
 The gate checks PR state, current-head `receiptChecks`, required CI, unresolved threads, and `doorPaths`. For `gate.requiredReviews`, the named reviewer submits a GitHub approval on `<head>` with one standalone `forge-review:<kind>` line. Fix refusals through `forge-review`.
 

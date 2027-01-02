@@ -735,3 +735,166 @@ test("forge up keeps the project folder out of configuration errors", () => {
     repo.close();
   }
 }, 30_000);
+
+test("forge up adds Node script and import guidance for missing default delivery commands and leaves other errors unchanged", async () => {
+  const repo = tempRepo();
+  try {
+    const example =
+      'Example (replace the value with your project\'s setting):\n    forge config apply --patch \'[{"op":"set","path":"/blocks/check/config/commands","value":{"test":"<cmd>"}}]\' --expect-revision rev-1';
+    const makeDepsForError = (
+      code: string,
+      pointer: string,
+      repair: string,
+      message: string,
+    ) =>
+      buildUpDeps({
+        manifestRoot: repo.root,
+        stateRoot: repo.root,
+        runOp: (op) =>
+          Promise.resolve(
+            op === "template.import"
+              ? {
+                  ok: false,
+                  op,
+                  status: "FAIL",
+                  warnings: [],
+                  error: { code, pointer, repair, message, retry: "never" },
+                }
+              : {
+                  ok: true,
+                  op,
+                  status: "OK",
+                  result: { configured: false, ready: true, blocks: [] },
+                  warnings: [],
+                },
+          ),
+        approve: () => Promise.resolve(),
+        isCloudBound: () => false,
+        checkLocalStore: () => Promise.resolve(),
+        hasSkillsTargets: () => false,
+        checkCancelled: () => {},
+      });
+    const catchFailure = async (fn: () => Promise<void>) => {
+      try {
+        await fn();
+      } catch (error) {
+        return error;
+      }
+      throw new Error("expected ForgeFailure");
+    };
+
+    const guided = await catchFailure(() =>
+      makeDepsForError(
+        "INPUT_INVALID",
+        "/blocks/check/config/commands",
+        example,
+        `blocks.check needs commands in ${repo.root}`,
+      ).importTemplate("delivery"),
+    );
+    expect(guided).toMatchObject({
+      error: {
+        code: "INPUT_INVALID",
+        pointer: "/blocks/check/config/commands",
+        message: "blocks.check needs commands in [project]",
+      },
+    });
+    const guidedRepair = (guided as ForgeFailure).error.repair ?? "";
+    expect(guidedRepair).toContain(example);
+    expect(guidedRepair).toContain("packageManager");
+    expect(guidedRepair).toContain("package.json");
+    expect(guidedRepair).toContain("lockfile");
+    expect(guidedRepair).toContain(
+      "forge template import delivery --expect-revision <revision>",
+    );
+    expect(guidedRepair).toContain("config apply");
+    expect(guidedRepair).toContain("keeps an existing config");
+    expect(guidedRepair).not.toContain("found scripts in");
+
+    const withoutRepair = await catchFailure(() =>
+      buildUpDeps({
+        manifestRoot: repo.root,
+        stateRoot: repo.root,
+        runOp: (op) =>
+          Promise.resolve({
+            ok: false,
+            op,
+            status: "FAIL",
+            warnings: [],
+            error: {
+              code: "INPUT_INVALID",
+              pointer: "/blocks/check/config/commands",
+              message: "blocks.check needs commands",
+              retry: "never",
+            },
+          }),
+        approve: () => Promise.resolve(),
+        isCloudBound: () => false,
+        checkLocalStore: () => Promise.resolve(),
+        hasSkillsTargets: () => false,
+        checkCancelled: () => {},
+      }).importTemplate("delivery"),
+    );
+    expect((withoutRepair as ForgeFailure).error.repair).toContain(
+      "forge template import delivery --expect-revision <revision>",
+    );
+
+    const otherCases = [
+      {
+        template: "delivery",
+        code: "INPUT_INVALID",
+        pointer: "/blocks/check/config/other",
+        repair: "other repair",
+      },
+      {
+        template: "delivery",
+        code: "CONFLICT",
+        pointer: "/blocks/check/config/commands",
+        repair: "conflict repair",
+      },
+      {
+        template: "custom",
+        code: "INPUT_INVALID",
+        pointer: "/blocks/check/config/commands",
+        repair: "custom repair",
+      },
+    ];
+    for (const item of otherCases) {
+      const unchanged = await catchFailure(() =>
+        makeDepsForError(
+          item.code,
+          item.pointer,
+          item.repair,
+          "unchanged error",
+        ).importTemplate(item.template),
+      );
+      expect(unchanged).toMatchObject({
+        error: {
+          code: item.code,
+          pointer: item.pointer,
+          message: "unchanged error",
+          repair: item.repair,
+        },
+      });
+    }
+
+    const configPath = join(repo.root, ".forge", "config.yaml");
+    mkdirSync(join(repo.root, ".forge"), { recursive: true });
+    const existing = "schemaVersion: forge.config/1\nblocks: {}\n";
+    writeFileSync(configPath, existing);
+    let imported = false;
+    const kept = await runUp(
+      makeDeps(repo.root, {
+        importTemplate: () => {
+          imported = true;
+          return Promise.resolve();
+        },
+      }),
+      {},
+    );
+    expect(imported).toBe(false);
+    expect(kept.steps.find((s) => s.id === "config")?.status).toBe("skipped");
+    expect(readFileSync(configPath, "utf8")).toBe(existing);
+  } finally {
+    repo.close();
+  }
+}, 30_000);

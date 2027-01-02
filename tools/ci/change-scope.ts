@@ -313,7 +313,7 @@ export function testedBaseParent(
   return first;
 }
 
-function testedChanges(
+export function testedChanges(
   base: string,
   head: string,
   tested: string,
@@ -596,14 +596,35 @@ function selfTest(): void {
   console.log("change-scope self-test passed");
 }
 
+export function devHeavyPaths(paths: readonly string[]) {
+  return paths.some((path) =>
+    /^(?:native|src\/adapters\/windows)\//i.test(path),
+  );
+}
+
 export function classifyChange(
   env: NodeJS.ProcessEnv,
   readPaths: (base: string, head: string) => readonly string[] | null,
 ) {
-  const result = classifyEvent(env, readPaths);
+  if (env.EVENT === "pull_request" && env.PROMOTION === "true")
+    return classifyEvent({ EVENT: "workflow_dispatch" }, readPaths);
+  let heavy = env.DEV_WINDOWS === "true" || env.DEV_POLICY === "owner";
+  const result = classifyEvent(env, (base, head) => {
+    const paths = readPaths(base, head);
+    heavy ||= paths === null || devHeavyPaths(paths);
+    return paths;
+  });
+  if (env.EVENT === "push" && env.GITHUB_REF === "refs/heads/dev")
+    return { ...result, windows: false, native: false, packed: false };
   if (env.EVENT !== "pull_request" || !env.DEV_POLICY) return result;
-  if (env.DEV_POLICY === "clean") return result;
-  return { ...result, scope: "full", windows: true, packed: true };
+  return {
+    ...result,
+    diff_scope: result.scope,
+    scope: env.DEV_POLICY === "clean" && !heavy ? result.scope : "full",
+    windows: heavy,
+    native: heavy,
+    packed: heavy,
+  };
 }
 
 function classifyEvent(
@@ -763,7 +784,7 @@ if (import.meta.main) {
         cwd,
         allTests(tested, cwd),
       ).flat();
-      if (process.env.DEV_POLICY !== "clean")
+      if (!process.env.DEV_POLICY)
         result.packed ||= members.some((file) =>
           file.endsWith("packed.integration.test.ts"),
         );

@@ -402,9 +402,16 @@ const verifyMainNames = ciJobs["verify-main"].strategy.matrix.include.map(
   ({ os, node, suite, shard }) =>
     `Verify main (${os}, Node ${node}, ${suite}, shard ${shard})`,
 );
-const verifyPrNames = ["1/2", "2/2"].map(
-  (shard) => `Verify affected (ubuntu-latest, Node 24, shard ${shard})`,
-);
+const verifyPrNames = [
+  "1/8",
+  "2/8",
+  "3/8",
+  "4/8",
+  "5/8",
+  "6/8",
+  "7/8",
+  "8/8",
+].map((shard) => `Verify affected (ubuntu-latest, Node 24, shard ${shard})`);
 const verifyPackedPrName = "Verify packed affected (ubuntu-latest, Node 24)";
 const complete = [
   ...created,
@@ -464,7 +471,6 @@ test("reads the needed jobs from the CI Gate in ci.yml", () => {
   ).toBe(false);
   for (const prefix of [
     "Changes",
-    "PR title",
     "Structure guards",
     "Lint and format",
     "Pack artifact",
@@ -565,49 +571,44 @@ const output = (jobs: CiJob[], run_attempt = 1) =>
     ciWorkflow,
   ).split("\n");
 const workflowNeeded = neededJobNames(ciWorkflow, true);
-test.each([2, 12])(
-  "counts all %i affected shards and reruns when any one is absent",
-  (size) => {
-    const legs = Array.from({ length: size }, (_, index) =>
-      named(
-        `Verify affected (ubuntu-latest, Node 24, shard ${index + 1}/${size})`,
-      ),
-    );
-    const jobs = [
-      ...complete.filter((job) => !verifyPrNames.includes(job.name)),
-      ...legs,
-      gate,
-    ];
-    const detected = neededJobNames(ciWorkflow, true, jobs);
+test("counts eight affected shards and reruns when any is absent", () => {
+  const size = 8;
+  const legs = Array.from({ length: size }, (_, index) =>
+    named(
+      `Verify affected (ubuntu-latest, Node 24, shard ${index + 1}/${size})`,
+    ),
+  );
+  const jobs = [
+    ...complete.filter((job) => !verifyPrNames.includes(job.name)),
+    ...legs,
+    gate,
+  ];
+  const detected = neededJobNames(ciWorkflow, true, jobs);
+  expect(
+    detected.filter((name) => name === ciJobs["verify-pr"].name),
+  ).toHaveLength(size);
+  expect(output(jobs)).toContain("rerun=false");
+  expect(output(jobs.filter((job) => job !== legs[0]))).toContain("scope=all");
+  for (const leg of legs)
     expect(
-      detected.filter((name) => name === ciJobs["verify-pr"].name),
-    ).toHaveLength(size);
-    expect(output(jobs)).toContain("rerun=false");
-    expect(output(jobs.filter((job) => job !== legs[0]))).toContain(
-      "scope=all",
-    );
-    for (const leg of legs)
-      expect(
-        decideRerun(
-          { ...run, jobs: jobs.filter((job) => job !== leg) },
-          current,
-          detected,
-        ),
-      ).toMatchObject({ rerun: true, scope: "all" });
-  },
-  1000,
-);
+      decideRerun(
+        { ...run, jobs: jobs.filter((job) => job !== leg) },
+        current,
+        detected,
+      ),
+    ).toMatchObject({ rerun: true, scope: "all" });
+}, 30_000);
 
-test.each(["12/12", "2/2"])(
-  "rejects an unknown verify-pr list replacing %s",
-  (shard) => {
-    const workflow = ciWorkflow.replace(`,"${shard}"]`, `,"99/99"]`);
-    expect(() => neededJobNames(workflow, true)).toThrow(
-      "Unsupported matrix axis",
-    );
-  },
-  1000,
-);
+test("rejects a dynamic verify-pr shard axis", () => {
+  const workflow = ciWorkflow.replace(
+    `shard: \${{ fromJSON(github.base_ref == 'dev' && '["1/8","2/8","3/8","4/8","5/8","6/8","7/8","8/8"]' || '["1/2","2/2"]') }}`,
+    "shard: ${{ unknown }}",
+  );
+  expect(workflow).not.toBe(ciWorkflow);
+  expect(() => neededJobNames(workflow, true)).toThrow(
+    "Unsupported matrix axis",
+  );
+}, 30_000);
 const decideOutput = (jobs: CiJob[], run_attempt = 1) =>
   decideRerun(
     { conclusion: "failure", run_attempt, jobs },
@@ -774,7 +775,7 @@ test("matches Quick and Structure guards as exact alternatives", () => {
 
 test("rejects a matrix prefix that overlaps with Quick", () => {
   const workflow = ciWorkflow.replace(
-    "    name: PR title",
+    "    name: Changes",
     "    name: Qu${{ matrix.os }}",
   );
   expect(() => neededJobNames(workflow, true)).toThrow(

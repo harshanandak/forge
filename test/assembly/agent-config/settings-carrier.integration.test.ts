@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -2069,3 +2070,243 @@ for (const secretAt of [-1, 0, 2500]) {
     },
   );
 }
+
+test("sender keeps prepared bundle through a transient settings location failure", async () => {
+  const w = makeWorld();
+  const handle = answerSettingsBundle(w.deskDevice);
+  const peer = {
+    nodeId: "laptop",
+    role: "worker" as const,
+    publicKey: w.untrusted.publicKey,
+  };
+  const sig = new AbortController().signal;
+  const ask = async (
+    have: string | undefined,
+    off = 0,
+    commit?: string,
+    sum?: string,
+  ) =>
+    decodeSettingsReply(
+      await handle(encodeSettingsRequest(have, off, commit, sum), peer, sig),
+    );
+  const create = processes.createProcessPort;
+  let preparations = 0;
+  let failLocationOnce = false;
+  const spy = spyOn(processes, "createProcessPort").mockImplementation(
+    (options) => {
+      const port = create(options);
+      return {
+        ...port,
+        run(command, args, settings) {
+          if (args.includes("bundle") && args.includes("create")) {
+            preparations++;
+          }
+          if (failLocationOnce && args.includes("--is-inside-work-tree")) {
+            failLocationOnce = false;
+            return Promise.reject(new Error("transient git failure"));
+          }
+          return port.run(command, args, settings);
+        },
+      };
+    },
+  );
+  try {
+    w.enableSettings();
+    writeFileSync(join(w.deskRepo, "data.bin"), makeLargeBlob());
+    git(w.deskRepo, w.gitHome, ["add", "data.bin"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "multi-part"]);
+    const first = await ask(w.seedSha, 0);
+    if (!first || !("piece" in first))
+      throw new Error(`expected piece, got ${JSON.stringify(first)}`);
+    expect(first.piece.length).toBeLessThan(first.size);
+    expect(preparations).toBe(1);
+    failLocationOnce = true;
+    expect(
+      await ask(w.seedSha, first.piece.length, first.commit, first.digest),
+    ).toEqual({ error: "failed" });
+    const parts = [first.piece];
+    let offset = first.piece.length;
+    while (offset < first.size) {
+      const next = await ask(w.seedSha, offset, first.commit, first.digest);
+      if (!next || !("piece" in next))
+        throw new Error(`expected piece, got ${JSON.stringify(next)}`);
+      expect(next.digest).toBe(first.digest);
+      parts.push(next.piece);
+      offset += next.piece.length;
+    }
+    expect(digest(Buffer.concat(parts))).toBe(first.digest);
+    expect(preparations).toBe(1);
+  } finally {
+    spy.mockRestore();
+    w.cleanup();
+  }
+}, 30_000);
+
+test("sender clears prepared bundle when the settings folder is removed", async () => {
+  const w = makeWorld();
+  const handle = answerSettingsBundle(w.deskDevice);
+  const peer = {
+    nodeId: "laptop",
+    role: "worker" as const,
+    publicKey: w.untrusted.publicKey,
+  };
+  const sig = new AbortController().signal;
+  const ask = async (
+    have: string | undefined,
+    off = 0,
+    commit?: string,
+    sum?: string,
+  ) =>
+    decodeSettingsReply(
+      await handle(encodeSettingsRequest(have, off, commit, sum), peer, sig),
+    );
+  try {
+    w.enableSettings();
+    writeFileSync(join(w.deskRepo, "data.bin"), makeLargeBlob());
+    git(w.deskRepo, w.gitHome, ["add", "data.bin"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "multi-part"]);
+    const first = await ask(w.seedSha, 0);
+    if (!first || !("piece" in first))
+      throw new Error(`expected piece, got ${JSON.stringify(first)}`);
+    const moved = join(w.work, "desk-repo-moved");
+    renameSync(w.deskRepo, moved);
+    expect(
+      await ask(w.seedSha, first.piece.length, first.commit, first.digest),
+    ).toEqual({ error: "not-full" });
+    renameSync(moved, w.deskRepo);
+    expect(
+      await ask(w.seedSha, first.piece.length, first.commit, first.digest),
+    ).toEqual({ error: "changed" });
+  } finally {
+    w.cleanup();
+  }
+}, 30_000);
+
+test("sender clears prepared bundle when the settings folder becomes nested", async () => {
+  const w = makeWorld();
+  const handle = answerSettingsBundle(w.deskDevice);
+  const peer = {
+    nodeId: "laptop",
+    role: "worker" as const,
+    publicKey: w.untrusted.publicKey,
+  };
+  const sig = new AbortController().signal;
+  const ask = async (
+    have: string | undefined,
+    off = 0,
+    commit?: string,
+    sum?: string,
+  ) =>
+    decodeSettingsReply(
+      await handle(encodeSettingsRequest(have, off, commit, sum), peer, sig),
+    );
+  try {
+    w.enableSettings();
+    writeFileSync(join(w.deskRepo, "data.bin"), makeLargeBlob());
+    git(w.deskRepo, w.gitHome, ["add", "data.bin"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "multi-part"]);
+    const first = await ask(w.seedSha, 0);
+    if (!first || !("piece" in first))
+      throw new Error(`expected piece, got ${JSON.stringify(first)}`);
+    const savedGit = join(w.work, "saved-git");
+    const parentGit = join(dirname(w.deskRepo), ".git");
+    renameSync(join(w.deskRepo, ".git"), savedGit);
+    git(dirname(w.deskRepo), w.gitHome, ["init", "-b", "main"]);
+    expect(
+      await ask(w.seedSha, first.piece.length, first.commit, first.digest),
+    ).toEqual({ error: "not-full" });
+    rmSync(parentGit, { recursive: true, force: true });
+    renameSync(savedGit, join(w.deskRepo, ".git"));
+    expect(
+      await ask(w.seedSha, first.piece.length, first.commit, first.digest),
+    ).toEqual({ error: "changed" });
+  } finally {
+    w.cleanup();
+  }
+}, 30_000);
+
+test("sender prepares concurrent first requests once and stops only when all callers cancel", async () => {
+  const w = makeWorld();
+  const handle = answerSettingsBundle(w.deskDevice);
+  const peer = {
+    nodeId: "laptop",
+    role: "worker" as const,
+    publicKey: w.untrusted.publicKey,
+  };
+  const create = processes.createProcessPort;
+  let preparations = 0;
+  let gate: (() => void) | undefined;
+  let entered: (() => void) | undefined;
+  let activeSignal: AbortSignal | undefined;
+  const spy = spyOn(processes, "createProcessPort").mockImplementation(
+    (options) => {
+      const port = create(options);
+      return {
+        ...port,
+        async run(command, args, settings) {
+          if (args.includes("bundle") && args.includes("create")) {
+            preparations++;
+            activeSignal = settings.signal;
+            entered?.();
+            if (gate) {
+              await new Promise<void>((resolve) => {
+                const done = resolve;
+                const onAbort = () => done();
+                settings.signal?.addEventListener("abort", onAbort, {
+                  once: true,
+                });
+                const release = gate!;
+                gate = () => {
+                  settings.signal?.removeEventListener("abort", onAbort);
+                  release();
+                  done();
+                };
+              });
+            }
+          }
+          return port.run(command, args, settings);
+        },
+      };
+    },
+  );
+  try {
+    w.enableSettings();
+    writeFileSync(join(w.deskRepo, "data.bin"), makeLargeBlob());
+    git(w.deskRepo, w.gitHome, ["add", "data.bin"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "multi-part"]);
+
+    const startedOne = new Promise<void>((resolve) => (entered = resolve));
+    gate = () => {};
+    const c1 = new AbortController();
+    const c2 = new AbortController();
+    const r1 = handle(encodeSettingsRequest(w.seedSha), peer, c1.signal);
+    const r2 = handle(encodeSettingsRequest(w.seedSha), peer, c2.signal);
+    await startedOne;
+    c1.abort(new Error("caller 1 cancelled"));
+    await expect(r1).rejects.toThrow("caller 1 cancelled");
+    expect(activeSignal?.aborted).toBe(false);
+    gate();
+    const reply = decodeSettingsReply(await r2);
+    expect(reply && "piece" in reply).toBe(true);
+    expect(preparations).toBe(1);
+
+    const startedTwo = new Promise<void>((resolve) => (entered = resolve));
+    gate = () => {};
+    const c3 = new AbortController();
+    const c4 = new AbortController();
+    const r3 = handle(encodeSettingsRequest(undefined), peer, c3.signal);
+    const r4 = handle(encodeSettingsRequest(undefined), peer, c4.signal);
+    await startedTwo;
+    c3.abort(new Error("caller 3 cancelled"));
+    await expect(r3).rejects.toThrow("caller 3 cancelled");
+    expect(activeSignal?.aborted).toBe(false);
+    c4.abort(new Error("caller 4 cancelled"));
+    await expect(r4).rejects.toThrow("caller 4 cancelled");
+    expect(activeSignal?.aborted).toBe(true);
+    expect(preparations).toBe(2);
+  } finally {
+    gate?.();
+    spy.mockRestore();
+    w.cleanup();
+  }
+}, 30_000);

@@ -426,6 +426,29 @@ export async function selectCloud(
   if (request.dryRun === true && declared !== "lane.stop") refuseDryRun();
   const refusal = unserved(declared, request.input);
   if (refusal) throw refusal;
+  const references = request.input as
+    | { id?: unknown; parent?: unknown; dependsOn?: unknown; target?: unknown }
+    | undefined;
+  const localId = [
+    references?.id,
+    references?.parent,
+    references?.dependsOn,
+    declared === "issue.dep" ? references?.target : undefined,
+  ]
+    .flat()
+    .find(
+      (value): value is string =>
+        typeof value === "string" && /^Q[1-9]\d*$/.test(value),
+    );
+  if (
+    declared.startsWith("issue.") &&
+    localId !== undefined &&
+    offlineViews(openCloudFiles(location, deps.cloud?.security, {}))
+  )
+    throw fail(
+      "INPUT_INVALID",
+      localId + " is not at Home yet. Run `forge remote edits`.",
+    );
   let prefixHint: string | undefined;
   if (declared === "issue.show") {
     const { checkConnectedIssueId } = await import("./issue-ids.ts");
@@ -529,7 +552,10 @@ export async function selectCloud(
         )
       : answer;
   const fallback =
-    views && (declared === "issue.show" || declared === "issue.comments");
+    views &&
+    (declared === "issue.list" ||
+      declared === "issue.show" ||
+      declared === "issue.comments");
   const cacheable =
     !continuation &&
     (fallback || CACHED_READS.has(declared)) &&
@@ -733,9 +759,7 @@ export async function selectCloud(
     let sent = false;
     let connection: ReturnType<typeof cloudConnectionFailure>;
     let edit:
-      | Awaited<
-          ReturnType<typeof import("./comment-admission.ts").admitComment>
-        >
+      | Awaited<ReturnType<typeof import("./comment-admission.ts").admitEdit>>
       | undefined;
     let refused = false;
     const cursor: { last?: number; matched?: boolean } = {};
@@ -762,7 +786,7 @@ export async function selectCloud(
           : undefined;
       signal.throwIfAborted();
       const saving =
-        declared === "issue.comment"
+        declared === "issue.comment" || declared === "issue.create"
           ? await import("./comment-admission.ts")
           : undefined;
       const admission =
@@ -821,7 +845,7 @@ export async function selectCloud(
         return pending !== null;
       };
       if (enabled && admission && credential) {
-        edit = await admission.reserveComment(
+        edit = await admission.reserveEdit(
           deps.deviceRoot,
           target,
           http,
@@ -1136,7 +1160,9 @@ export async function selectCloud(
       cacheWarnings.push({
         code: "WRITE_RECOVERED",
         message: edit?.recovered
-          ? "Delivered the saved comment."
+          ? declared === "issue.comment"
+            ? "Delivered the saved comment."
+            : "Delivered the saved issue."
           : !issueWrite
             ? "Recovered an earlier unconfirmed write."
             : "Returned the earlier unconfirmed write. No new write was made. For a deliberate second copy, include a new intent_id with the original fields in --input JSON.",
@@ -1200,13 +1226,16 @@ export async function selectCloud(
     if (
       error instanceof ForgeFailure &&
       error.error.observed &&
-      error instanceof (await import("./comment-admission.ts")).SavedComment
+      error instanceof (await import("./comment-admission.ts")).SavedEdit
     )
       return {
         ok: false,
         status: "INCOMPLETE",
         op: request.op,
-        error: (await wakeSaved?.()) ? error.automatic() : error.error,
+        error:
+          !error.paused && (await wakeSaved?.())
+            ? error.automatic()
+            : error.error,
         warnings: cacheWarnings,
       };
     if (memory && cacheWarnings.length)

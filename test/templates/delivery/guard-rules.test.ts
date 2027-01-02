@@ -46,13 +46,170 @@ test("blocks added credential paths on POSIX and Windows and keeps .pub public k
     "id_rsa.pub",
     "id_ed25519_work.pub",
     "id_rsa_prod.pub",
+    "id_rsa_x/readme.txt",
     "C:\\Users\\owner\\id_ed25519_work.pub",
     "C:\\Users\\owner\\id_rsa_prod.pub",
+    "C:\\Users\\owner\\id_rsa_x\\readme.txt",
   ]) {
     expect(pathRule(file)).toBeUndefined();
     expect(commandRule(`cat "${file}"`)).toBeUndefined();
   }
 }, 5000);
+
+test("normalizes path segments before checking credential files", () => {
+  const win = { platform: "win32", homeDir: "C:\\Users\\owner" };
+  for (const file of [
+    "~/.docker//config.json",
+    "~/.kube/./config",
+    "~/.config/gh/./hosts.yml",
+    "~/.docker/x/../config.json",
+    "~/.docker//a/./b/../c/../../config.json",
+    "../.docker/config.json",
+    "../x/../.kube/config",
+    "/.docker//./x/../config.json",
+    "//server/share/.docker/x/../config.json",
+    "//server/share/.kube/config",
+    "//proc/./self/environ",
+    "//proc/1/../self/environ",
+    "/proc/self/./environ",
+    "/proc/123//x/../environ",
+    "~//./.codex/x/../auth.json",
+    "id_rsa_work/.",
+    ".env/x/..",
+  ]) {
+    expect(pathRule(file)).toBe("secret-file");
+    expect(commandRule(`cat "${file}"`)).toBe("secret-file");
+  }
+  const winFile = "C:\\Users\\owner\\.kube\\.\\config";
+  expect(pathRule(winFile)).toBe("secret-file");
+  expect(commandRule(`Get-Content "${winFile}"`, win)).toBe("secret-file");
+  const linux = { platform: "linux", homeDir: "/home/owner" };
+  for (const file of [
+    "C:\\Users\\owner\\.kube.\\config",
+    "C:\\Users\\owner\\.kube \\config",
+    "C:\\Users\\owner\\.kube\\config.",
+    "C:\\Users\\owner\\.ssh\\id_rsa.",
+    "C:\\Users\\owner\\.kube\\config::$DATA",
+    "C:\\Users\\owner\\.kube\\config:stream",
+    "C:\\Users\\owner\\.kube\\config:stream:$DATA",
+    "C:\\Users\\owner\\.kube\\config.::$DATA",
+    "C:\\Users\\owner\\.kube::$INDEX_ALLOCATION\\config",
+  ]) {
+    expect(pathRule(file, win)).toBe("secret-file");
+    expect(commandRule(`Get-Content '${file}'`, win)).toBe("secret-file");
+    expect(pathRule(file, linux)).toBeUndefined();
+    expect(commandRule(`cat '${file}'`, linux)).toBeUndefined();
+  }
+  expect(pathRule("//server/share/.kube/config", win)).toBe("secret-file");
+  expect(commandRule('Get-Content "//server/share/.kube/config"', win)).toBe(
+    "secret-file",
+  );
+  for (const file of [
+    "C:\\work\\notes.txt",
+    "C:\\work\\config.",
+    "C:notes.txt",
+  ]) {
+    expect(pathRule(file, win)).toBeUndefined();
+    expect(commandRule(`Get-Content '${file}'`, win)).toBeUndefined();
+  }
+  for (const file of [
+    "readme.txt",
+    "src/index.ts",
+    "docs/config.json",
+    "../docs/readme.md",
+    "../../foo.txt",
+    "//server/share/docs/file.txt",
+    ".docker/docker-compose.yml",
+    ".kube/cache/file",
+    ".config/gh/config.yml",
+    "C:\\Users\\owner\\docs\\notes.txt",
+    "id_rsa_x/readme.txt",
+  ]) {
+    expect(pathRule(file)).toBeUndefined();
+    expect(commandRule(`cat "${file}"`)).toBeUndefined();
+  }
+  expect(
+    commandRule('Get-Content "C:\\Users\\owner\\docs\\notes.txt"', win),
+  ).toBeUndefined();
+}, 5000);
+
+test("blocks Windows drive-relative secret paths while keeping allowed names and Linux unchanged", () => {
+  const win = { platform: "win32", homeDir: "C:\\Users\\owner" };
+  const linux = { platform: "linux", homeDir: "/home/owner" };
+  for (const [file, expected] of [
+    ["C:.env", "secret-file"],
+    ["c:.env", "secret-file"],
+    ["C:id_rsa", "secret-file"],
+    ["C:.kube\\config", "secret-file"],
+    ["C:.\\.env", "secret-file"],
+    ["C:..\\.env", "secret-file"],
+    ["C:.env::$DATA", "secret-file"],
+    ["C:.env.example", undefined],
+    ["C:notes.txt", undefined],
+    ["C:id_rsa.pub", undefined],
+  ] as const) {
+    expect(pathRule(file, win)).toBe(expected);
+    expect(commandRule(`Get-Content '${file}'`, win)).toBe(expected);
+  }
+  expect(pathRule("C:.env", linux)).toBeUndefined();
+  expect(commandRule("cat 'C:.env'", linux)).toBeUndefined();
+}, 5000);
+
+test("resolves parent steps on raw segments before Windows segment cleanup", () => {
+  const win = { platform: "win32", homeDir: "C:\\Users\\owner" };
+  const linux = { platform: "linux", homeDir: "/home/owner" };
+  for (const seg of [":s", "::$DATA", "...", ". ", " ", ".. "]) {
+    const through = `C:\\Users\\owner\\.kube\\${seg}\\..\\config`;
+    expect(pathRule(through, win)).toBe("secret-file");
+    expect(commandRule(`Get-Content '${through}'`, win)).toBe("secret-file");
+    expect(pathRule(through, linux)).toBe("secret-file");
+    expect(commandRule(`cat '${through}'`, linux)).toBe("secret-file");
+    const literal = `C:\\Users\\owner\\.kube\\${seg}\\config`;
+    expect(pathRule(literal, linux)).toBeUndefined();
+    expect(commandRule(`cat '${literal}'`, linux)).toBeUndefined();
+  }
+  const slash = "C:/Users/owner/.kube/:s/../config";
+  expect(pathRule(slash, win)).toBe("secret-file");
+  expect(commandRule(`Get-Content '${slash}'`, win)).toBe("secret-file");
+  for (const file of [
+    "C:\\Users\\owner\\.kube\\cache\\..\\..\\project\\config",
+    "C:\\Users\\owner\\.ssh\\..\\project\\readme.md",
+  ]) {
+    expect(pathRule(file, win)).toBeUndefined();
+    expect(commandRule(`Get-Content '${file}'`, win)).toBeUndefined();
+  }
+}, 5000);
+
+test("dots followed by a space name a folder on Windows, not a parent step", () => {
+  const win = { platform: "win32", homeDir: "C:\\Users\\owner" };
+  for (const seg of [".. ", "..  ", ".. ."]) {
+    const file = `C:\\Users\\owner\\.kube\\x\\${seg}\\config`;
+    expect(pathRule(file, win)).toBeUndefined();
+    expect(commandRule(`Get-Content '${file}'`, win)).toBeUndefined();
+  }
+}, 5000);
+
+test("checks 1 MB hostile paths in pathRule within 2 seconds", () => {
+  const target = 1_000_000;
+  const repeat = (unit: string, suffix = "") =>
+    unit.repeat(Math.floor((target - suffix.length) / unit.length)) + suffix;
+  const win = { platform: "win32", homeDir: "C:\\Users\\owner" };
+  for (const [file, expected, location] of [
+    [repeat("/id_rsa_b", ".pub"), undefined, undefined],
+    [repeat("/id_rsa_b"), "secret-file", undefined],
+    [repeat("id_rsa_"), "secret-file", undefined],
+    [repeat("id_rsa_", ".pub"), undefined, undefined],
+    [repeat("/.docker/x/.."), undefined, undefined],
+    [repeat("x/../"), undefined, undefined],
+    [repeat("/proc/"), undefined, undefined],
+    [repeat(". "), undefined, win],
+    [repeat(":"), undefined, win],
+  ] as const) {
+    const start = performance.now();
+    expect(pathRule(file, location)).toBe(expected);
+    expect(performance.now() - start).toBeLessThan(2_000);
+  }
+}, 30_000);
 
 for (const [rule, commands] of Object.entries({
   "secret-file": [

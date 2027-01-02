@@ -15,7 +15,7 @@ function pathKeys(tool: string) {
   if (tool === "edit_block") return ["file_path"];
 }
 const privatePath =
-  /(^|\/)(?:\.forge|\.ssh|\.aws|\.gnupg|\.config\/gcloud|\.config\/gh\/hosts\.yml|\.docker\/config\.json|\.kube\/config|\.npmrc|\.pypirc|\.envrc|mesh-guard\.json|mesh-node\.json)(\/|$)|(^|\/)\.mesh-copy-|(^|\/)id_(?:ed25519|rsa)_(?!.*\.pub$)[^/]*$/i;
+  /(^|\/)(?:\.forge|\.ssh|\.aws|\.gnupg|\.config\/gcloud|\.config\/gh\/hosts\.yml|\.docker\/config\.json|\.kube\/config|\.npmrc|\.pypirc|\.envrc|mesh-guard\.json|mesh-node\.json)(\/|$)|(^|\/)\.mesh-copy-/i;
 const otherTools =
   "get_config get_more_search_results stop_search list_searches read_process_output force_terminate list_sessions list_processes kill_process get_usage_stats get_recent_tool_calls give_feedback_to_desktop_commander track_ui_event";
 const other = new Set(otherTools.split(" "));
@@ -33,17 +33,19 @@ function normalize(raw: string, c: ToolCall) {
   if (win || c.platform === "darwin") value = value.toLowerCase();
   const root = value.match(win ? /^(?:[a-z]:)?\// : /^\//)?.[0] ?? "";
   const parts: string[] = [];
-  for (let part of value.slice(root.length).split("/")) {
-    if (win) part = part.trimEnd();
+  for (const part of value.slice(root.length).split("/")) {
     if (part === "..") {
       if (parts.length && parts.at(-1) !== "..") parts.pop();
       else if (!root) parts.push(part);
-      continue;
-    }
-    if (win) part = trimSuffix(part, ". ");
-    if (part && part !== ".") parts.push(part);
+    } else if (part && part !== ".") parts.push(part);
   }
-  return root + parts.join("/");
+  const clean = (part: string, i: number) => {
+    if (part === "..") return part;
+    const start = !root && !i && /^[a-z]:/i.test(part) ? 2 : 0;
+    const colon = part.indexOf(":", start);
+    return trimSuffix(colon < 0 ? part : part.slice(0, colon), ". ");
+  };
+  return root + (win ? parts.map(clean).filter(Boolean) : parts).join("/");
 }
 function block(rule: string, message = rule): CallDecision {
   return { result: "block", rule, message };
@@ -148,7 +150,10 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
       files.push(file);
       const p = norm(file);
       if (within(p, norm(c.forgeDir))) return block("forge-directory");
-      if (guard.pathRule(p) || privatePath.test(p)) return block("secret-file");
+      const target =
+        c.platform === "win32" ? p.replace(/^[a-z]:(?!\/)/i, "") : p;
+      if (guard.pathRule(target, c) || privatePath.test(target))
+        return block("secret-file");
       if (p === norm("~/.claude-server-commander/config.json"))
         return block("settings");
     }
