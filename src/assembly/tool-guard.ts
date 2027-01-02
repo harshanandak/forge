@@ -216,6 +216,12 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
   const [commands, files]: [string[], string[]] = [[], []];
   const within = (p: string, dir: string) =>
     p === dir || p.startsWith(dir.endsWith("/") ? dir : dir + "/");
+  const home = c.platform === "win32" ? norm("~") : undefined;
+  const shortName = (p: string) =>
+    c.platform === "win32" &&
+    winShortName.test(
+      home !== undefined && within(p, home) ? p.slice(home.length) : p,
+    );
   if (!desktop) {
     if (!rules.some((r) => !r.tool || r.tool === tool)) return run;
     function visit(value: unknown, depth: number): boolean {
@@ -228,6 +234,17 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
       return Object.values(value).every((x) => visit(x, depth + 1));
     }
     if (!visit(a, 0)) return block("too-deep");
+    if (
+      c.platform === "win32" &&
+      rules.some(
+        (r) => (!r.tool || r.tool === tool) && r.pathPrefixes !== undefined,
+      )
+    )
+      for (const file of files) {
+        const p = norm(file);
+        if (p !== undefined && shortName(p))
+          return block("invalid-path", "use the full name of this path");
+      }
   } else if (tool === "set_config_value") return block("settings");
   else if (tool === "start_process" || tool === "interact_with_process") {
     const text = a[tool === "start_process" ? "command" : "input"];
@@ -254,10 +271,7 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
       const p = norm(file);
       if (p === undefined)
         return block("invalid-path", "could not resolve this path");
-      const home = norm("~");
-      const named =
-        home !== undefined && within(p, home) ? p.slice(home.length) : p;
-      if (c.platform === "win32" && winShortName.test(named))
+      if (shortName(p))
         return block("invalid-path", "use the full name of this path");
       const forge = norm(c.forgeDir);
       if (forge === undefined || within(p, forge))

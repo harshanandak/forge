@@ -1583,3 +1583,158 @@ test("Windows short names and dotted share names are refused", () => {
       checkCall({ ...loc, tool: "write_file", arguments: { path } }).result,
     ).toBe("run");
 });
+
+test("Windows short names are refused for other servers when pathPrefixes rules apply", () => {
+  const win = {
+    server: "other",
+    homeDir: "C:\\Users\\owner",
+    forgeDir: "C:\\Users\\owner\\.forge",
+    platform: "win32",
+    tool: "read_file",
+  };
+  const blockRules = validateRules([
+    {
+      field: "path",
+      pathPrefixes: ["C:\\private"],
+      result: "block",
+      message: "Private",
+    },
+  ]);
+  const askRules = validateRules([
+    {
+      field: "path",
+      pathPrefixes: ["~/private"],
+      result: "require_approval",
+      message: "Ask first",
+    },
+  ]);
+  for (const rules of [blockRules, askRules]) {
+    for (const args of [
+      { path: "C:\\PRIVAT~1\\secret.txt" },
+      { path: "C:\\Users\\owner\\PRIVAT~1\\secret.txt" },
+      { path: "\\\\?\\C:\\PRIVAT~1\\secret.txt" },
+      { path: "\\\\localhost\\c$\\PRIVAT~1\\secret.txt" },
+      { path: "~/PRIVAT~1/secret.txt" },
+      { path: "PRIVAT~1\\secret.txt" },
+      { path: "C:PRIVAT~1\\secret.txt" },
+      { nested: { items: ["C:\\PRIVAT~1\\secret.txt"] } },
+      { path: "C:\\PROGRA~1\\App\\run.exe" },
+    ]) {
+      const decision = checkCall({ ...win, arguments: args }, rules);
+      expect(decision).toMatchObject({
+        result: "block",
+        rule: "invalid-path",
+        message: "use the full name of this path",
+      });
+    }
+  }
+  const runnerWin = {
+    ...win,
+    homeDir: "C:\\Users\\RUNNER~1",
+    forgeDir: "C:\\Users\\RUNNER~1\\.forge",
+  };
+  expect(
+    checkCall(
+      {
+        ...runnerWin,
+        arguments: { path: "C:\\Users\\RUNNER~1\\notes\\a.txt" },
+      },
+      blockRules,
+    ).result,
+  ).toBe("run");
+  expect(
+    checkCall(
+      {
+        ...runnerWin,
+        arguments: { path: "C:\\Users\\RUNNER~1\\PRIVAT~1\\a.txt" },
+      },
+      blockRules,
+    ),
+  ).toMatchObject({ result: "block", rule: "invalid-path" });
+  for (const path of [
+    "backup~",
+    "C:\\work\\backup~",
+    "file~old.txt",
+    "C:\\work\\file~old.txt",
+    "~",
+    "~/notes/a.txt",
+  ]) {
+    expect(checkCall({ ...win, arguments: { path } }, blockRules).result).toBe(
+      "run",
+    );
+  }
+  expect(
+    checkCall({ ...win, arguments: { path: "C:\\PRIVAT~1\\secret.txt" } })
+      .result,
+  ).toBe("run");
+  const scopedRules = validateRules([
+    {
+      tool: "write_file",
+      field: "path",
+      pathPrefixes: ["C:\\private"],
+      result: "block",
+      message: "Private",
+    },
+  ]);
+  expect(
+    checkCall(
+      { ...win, arguments: { path: "C:\\PRIVAT~1\\secret.txt" } },
+      scopedRules,
+    ).result,
+  ).toBe("run");
+  expect(
+    checkCall(
+      {
+        ...win,
+        tool: "write_file",
+        arguments: { path: "C:\\PRIVAT~1\\secret.txt" },
+      },
+      scopedRules,
+    ),
+  ).toMatchObject({ result: "block", rule: "invalid-path" });
+  const wordRules = validateRules([ask]);
+  expect(
+    checkCall(
+      { ...win, arguments: { path: "C:\\PRIVAT~1\\secret.txt" } },
+      wordRules,
+    ).result,
+  ).toBe("run");
+  for (const [platform, homeDir, forgeDir, prefix, target] of [
+    [
+      "linux",
+      "/home/owner",
+      "/home/owner/.forge",
+      "/home/owner/private",
+      "/home/owner/PRIVAT~1/a.txt",
+    ],
+    [
+      "darwin",
+      "/Users/owner",
+      "/Users/owner/.forge",
+      "/Users/owner/private",
+      "/Users/owner/PRIVAT~1/a.txt",
+    ],
+  ] as const) {
+    const posixRules = validateRules([
+      {
+        field: "path",
+        pathPrefixes: [prefix],
+        result: "block",
+        message: "Private",
+      },
+    ]);
+    expect(
+      checkCall(
+        {
+          server: "other",
+          homeDir,
+          forgeDir,
+          platform,
+          tool: "read_file",
+          arguments: { path: target },
+        },
+        posixRules,
+      ).result,
+    ).toBe("run");
+  }
+});

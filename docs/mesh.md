@@ -108,8 +108,10 @@ rules block:
 - Unknown tool names on `desktop-commander` (`unknown-tool`).
 
 For other servers, built-in rules do not apply; only user rules in
-`mesh-guard.json` run. Force-push and `--no-verify` are not built in (use
-`mesh-guard-git.json` below if you want them).
+`mesh-guard.json` run (and on Windows, when a `pathPrefixes` rule applies to
+the call, string arguments containing short 8.3 names outside the home folder
+prefix itself are refused with `invalid-path`). Force-push and `--no-verify`
+are not built in (use `mesh-guard-git.json` below if you want them).
 
 **Not a sandbox:** a paired caller trying to evade the guard can encode a
 command, write a script and run it, or use an unblocked program. The guard only
