@@ -116,7 +116,7 @@
       "stability": "experimental"
     },
     "serve.device-ticket-cancel": {
-      "cli": "serve.device.ticket.cancel",
+      "cli": "serve.device.ticket-cancel",
       "input": "schemas/device-deny-input.json",
       "output": "schemas/device-deny-output.json",
       "context": "stateless",
