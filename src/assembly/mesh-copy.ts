@@ -155,14 +155,11 @@ export async function copyFiles(
         if (reply.refused) fail("Update Forge on " + id + ".");
         if (typeof reply.error === "string" && errors.has(reply.error)) {
           pending = false;
-          const autorun =
-            reply.error === "policy" && reply.reason === "autorun";
           const message =
             reply.error === "missing" && op !== "stat" && op !== "get"
               ? "Target parent folder does not exist."
-              : autorun
-                ? "Cannot create a file or folder the system or shell runs automatically." +
-                  (entry ? "" : " Path: " + JSON.stringify(path))
+              : reply.error === "policy" && reply.reason === "autorun"
+                ? "Cannot create a file or folder the system or shell runs automatically."
                 : errors.get(reply.error);
           fail((id || "here") + ": " + message);
         }

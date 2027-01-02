@@ -695,12 +695,40 @@ supported(
       );
       expect(existsSync(join(b, ".git", "config"))).toBe(false);
       expect(existsSync(join(b, ".git", "hooks", "pre-commit"))).toBe(false);
-      await expect(
-        copy(join(a, "README.md"), "pc:" + join(dir, ".mcp.json")),
-      ).rejects.toThrow(
-        /pc: Cannot create a file or folder the system or shell runs automatically\. Path: ".*\.mcp\.json"/,
+      const remoteTarget = join(dir, ".mcp.json");
+      const remoteError = await copy(
+        join(a, "README.md"),
+        "pc:" + remoteTarget,
+      ).then(
+        () => "",
+        (error: unknown) =>
+          error instanceof Error ? error.message : String(error),
       );
-      expect(existsSync(join(dir, ".mcp.json"))).toBe(false);
+      expect(remoteError).toContain(
+        "pc: Cannot create a file or folder the system or shell runs automatically.",
+      );
+      expect(remoteError).not.toContain("Path:");
+      expect(remoteError).not.toContain(homedir());
+      expect(remoteError).not.toContain(remoteTarget);
+      expect(existsSync(remoteTarget)).toBe(false);
+      const localDir = join(dir, "local");
+      mkdirSync(localDir, { mode: 0o700 });
+      const localTarget = join(localDir, ".mcp.json");
+      const localError = await copy(
+        "pc:" + join(a, "README.md"),
+        localTarget,
+      ).then(
+        () => "",
+        (error: unknown) =>
+          error instanceof Error ? error.message : String(error),
+      );
+      expect(localError).toContain(
+        "here: Cannot create a file or folder the system or shell runs automatically.",
+      );
+      expect(localError).not.toContain("Path:");
+      expect(localError).not.toContain(homedir());
+      expect(localError).not.toContain(localTarget);
+      expect(existsSync(localTarget)).toBe(false);
     } finally {
       await server.close();
     }
