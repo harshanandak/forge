@@ -28,11 +28,11 @@ Each one gets an entry here and an adapter in the same pull request.
 ### @modelcontextprotocol/server
 
 - **Saves:** MCP framing, protocol negotiation, era-specific wire codecs, stdio lifecycle, protocol errors and notifications. Node built-ins supply streams, not an MCP implementation. The adapter uses the SDK's `serveStdio` factory entry to serve both protocol eras without a protocol implementation of our own.
-- **Maintenance:** official TypeScript SDK maintained at [modelcontextprotocol/typescript-sdk](https://github.com/modelcontextprotocol/typescript-sdk); stable v2 implements the 2026-07-28 specification. Version 2.3.1 is pinned by owner decision; upgrades need review because the 2.3.0 API changes include per-request serving and redirect handling (plan section 6.2).
-- **Transitive packages:** two distinct runtime packages: `@modelcontextprotocol/core` 2.3.1 and `zod ^4.2.0`; core depends on the same zod range. Verified from registry metadata and isolated installs on 2026-10-18. No client package is needed.
+- **Maintenance:** official TypeScript SDK maintained at [modelcontextprotocol/typescript-sdk](https://github.com/modelcontextprotocol/typescript-sdk); stable v2 implements the 2026-07-28 specification. Version 2.6.0 (published 2026-12-17) is pinned exactly; upgrades need review because the 2.3.0 API changes include per-request serving and redirect handling (plan section 6.2).
+- **Transitive packages:** three distinct runtime packages: `@modelcontextprotocol/core` 2.6.0, `zod ^4.2.0` (core depends on the same range) and `@opentelemetry/api ~1.9.0` (Apache-2.0, no dependencies, no install scripts; tracing stays off unless a caller turns it on, and Forge does not). Verified from registry metadata on 2027-01-02. No client package is needed.
 - **Fit:** isolated installation succeeds with Node 24.18.0, Node 26.12.0 and Bun 1.4.3. The local adapter wire suite passes legacy `2025-11-25` initialize and modern `2026-07-28` metadata/discovery, tool listing/calls/errors and idempotent close. The artifact fixture is `test/surface/fixtures/artifact.mjs`; runtime results are recorded in the PR. The SDK declares Node >=20. No install scripts or user toolchain assumptions are added.
 - **Licence:** Apache-2.0 (published package metadata and LICENSE).
-- **Trust:** official scoped registry package; runtime declaration is exact `2.3.1` in `package.json`, with resolved versions and integrity hashes pinned in `bun.lock`. The dependency ships with the package so clean consumers can load the adapter without a separate SDK install.
+- **Trust:** official scoped registry package; runtime declaration is exact `2.6.0` in `package.json`, with resolved versions and integrity hashes pinned in `bun.lock`. The dependency ships with the package so clean consumers can load the adapter without a separate SDK install.
 - **Swap proof:** `McpTransportPort` is the only caller-facing interface. The same generated `McpHandlers` serve both eras through the adapter. The wire contract suite exercises discovery, structured/text envelope parity, protocol versus operation errors and owned-handle cleanup; the catalog is a fake and imports no runtime implementation.
 - **Adapter:** `src/adapters/mcp-transport/` implements `src/ports/mcp-transport.ts`.
 - **Conformance shortfall:** the official `@modelcontextprotocol/conformance` 0.1.16 runner's `server --help` accepts only `--url`, with no stdio transport option. `list --server --spec-version 2026-07-28` exits 1: `Unknown spec version: 2026-07-28` (valid date versions stop at 2025-11-25). Consequently official conformance is **not proven on either era** for this stdio adapter. Local wire journeys are narrower evidence, not certification. No HTTP transport, substitute SDK, or custom protocol implementation was added to hide this gap. Host interoperability remains an integration acceptance item. [SDK stdio documentation](https://ts.sdk.modelcontextprotocol.io/v2/api/%40modelcontextprotocol/server/stdio/) describes the factory's dual-era selection.
@@ -40,7 +40,7 @@ Each one gets an entry here and an adapter in the same pull request.
 ### koffi
 
 - **Saves:** maintained native FFI bindings for Windows Job Objects. Node child-process APIs cannot attach a child to a job or retain ownership after its parent exits; this avoids maintaining a native addon and compiler toolchain.
-- **Maintenance:** maintained Koffi 3.x project; exact 3.3.3 released 2026-10-10. [Official documentation](https://koffi.dev/) and [changelog](https://koffi.dev/changelog).
+- **Maintenance:** maintained Koffi 3.x project; exact 3.5.1 released 2026-12-17. [Official documentation](https://koffi.dev/) and [changelog](https://koffi.dev/changelog).
 - **Transitive packages:** no ordinary runtime dependencies; optional prebuilt native packages select the current platform and architecture. No additional package is installed for another platform by a normal install.
 - **Fit:** lazy-loaded only inside the process adapter on Windows (Job Objects). Supported Node 24/26 and Bun use the prebuilt native module; no compiler or service is required. Only synchronous FFI calls are used; bounded polling uses the existing event loop, with no FFI worker pool. The adapter starts each Windows command directly inside its own Job Object with one `CreateProcessW` call, so no helper process exists; at most one command and one device tunnel run at a time and each job is released after every command.
 - **Licence:** MIT.
@@ -51,7 +51,7 @@ Each one gets an entry here and an adapter in the same pull request.
 ### ws
 
 - **Saves:** a WebSocket server for `forge serve`: the RFC 6455 handshake, framing, masking, fragmentation, ping/pong and the close handshake, plus turning HTTP upgrades into framed sockets. Node ships a WebSocket client only; a correct server implementation is a large, subtle piece of protocol code we would otherwise write and keep up.
-- **Maintenance:** maintained at [websockets/ws](https://github.com/websockets/ws); exact 8.23.2 published 2026-12-09 (verified from npm registry metadata). The 8.x line is the long-lived stable series.
+- **Maintenance:** maintained at [websockets/ws](https://github.com/websockets/ws); exact 8.23.4 published 2026-12-18 (verified from npm registry metadata). The 8.x line is the long-lived stable series.
 - **Transitive packages:** 0 runtime dependencies; the optional peers `bufferutil` and `utf-8-validate` are not installed, so frame handling stays in pure JavaScript.
 - **Fit:** pure JavaScript with no install scripts; `engines` `node >=10.0.0`, covering the supported Node 24/26 floor. Used only behind the serve adapter on Node; not loaded by the Worker.
 - **Licence:** MIT.
@@ -64,8 +64,8 @@ Each one gets an entry here and an adapter in the same pull request.
 ### @arethetypeswrong/cli
 
 - **Saves:** checking the packed tarball's TypeScript resolution across module systems without maintaining our own resolution checker.
-- **Maintenance:** maintained in the [Are the Types Wrong? repository](https://github.com/arethetypeswrong/arethetypeswrong.github.io). Version 0.18.5 was published on 2026-07-09. [Registry history](https://registry.npmjs.org/@arethetypeswrong%2fcli)
-- **Transitive packages:** seven direct dependencies, including `@arethetypeswrong/core` 0.18.5, with the full graph recorded in `bun.lock`. [Pinned manifest](https://registry.npmjs.org/@arethetypeswrong%2fcli/0.18.5)
+- **Maintenance:** maintained in the [Are the Types Wrong? repository](https://github.com/arethetypeswrong/arethetypeswrong.github.io). Version 0.18.6 was published on 2026-12-12. [Registry history](https://registry.npmjs.org/@arethetypeswrong%2fcli)
+- **Transitive packages:** seven direct dependencies, including `@arethetypeswrong/core` 0.18.5, with the full graph recorded in `bun.lock`. [Pinned manifest](https://registry.npmjs.org/@arethetypeswrong%2fcli/0.18.6)
 - **Fit:** declares Node >=20. Bun installs the tool for development, and the Pack job calls its local `attw` binary on Node 24. The package has no install script.
 - **Licence:** MIT.
 - **Trust:** the upstream scoped npm package was already used by Pack. The exact version and integrity now live in `bun.lock`.
@@ -104,7 +104,7 @@ Each one gets an entry here and an adapter in the same pull request.
 ### @types/bun
 
 - **Saves:** type definitions for `bun:test` and `Bun.*` used by tests and structure guards, so `bun check` covers them.
-- **Maintenance:** released in step with Bun (1.4.4 published 2026-10-23); lives in DefinitelyTyped.
+- **Maintenance:** released in step with Bun (1.5.0 published 2026-12-19); lives in DefinitelyTyped.
 - **Transitive packages:** 2 (`bun-types`, `undici-types`), plus the shared `@types/node`.
 - **Fit:** only `tsconfig.json` (tests and tools) loads it; `tsconfig.build.json` loads Node types only, so Bun APIs cannot compile into the published package.
 - **Licence:** MIT.
@@ -114,7 +114,7 @@ Each one gets an entry here and an adapter in the same pull request.
 ### @types/node
 
 - **Saves:** type definitions for the Node 24 APIs the shipped code uses.
-- **Maintenance:** DefinitelyTyped; 24.19.2 published 2026-10-09.
+- **Maintenance:** DefinitelyTyped; 26.6.12 published 2026-12-10.
 - **Transitive packages:** 1 (`undici-types`).
 - **Fit:** pinned to the 24 line, the Node floor; no runtime code.
 - **Licence:** MIT.
@@ -144,10 +144,10 @@ Each one gets an entry here and an adapter in the same pull request.
 ### @anomaly/tear
 
 - **Saves:** a model-based test runner: random action sequences across concurrent hosts, shrinking to a minimal failing sequence, replay tokens and known-bug masks. Writing and keeping our own shrinker and scheduler would be a project of its own.
-- **Maintenance:** maintained at [anomalyco/tear](https://github.com/anomalyco/tear); 0.3.0 published 2026-12-07, first release 2026-12-01 (verified from npm registry metadata). Young 0.x line, so upgrades need review.
+- **Maintenance:** maintained at [anomalyco/tear](https://github.com/anomalyco/tear); 0.4.0 published 2026-12-16, first release 2026-12-01 (verified from npm registry metadata). Young 0.x line, so upgrades need review.
 - **Transitive packages:** 0 ordinary dependencies; 6 optional platform binaries (`@anomaly/tear-cli-<os>-<cpu>`), one installed per machine. Its peer dependencies (jest, vitest, effect, typescript) are all optional and not installed.
 - **Fit:** declares Node >=18; the CLI runs each `*.tear.ts` host as a Bun process. Used only by `test/tear/` and the `test:tear` script, absent from the runtime dependency graph, no install scripts.
-- **Licence:** MIT OR Apache-2.0.
+- **Licence:** MIT.
 - **Trust:** single maintainer on npm; about 2.5 MB unpacked plus one platform binary. Exact version and registry integrity pinned in `bun.lock`.
 - **Swap proof:** only `test/tear/*.tear.ts` import `@anomaly/tear/mbt`, and `test/tear/tear-models.integration.test.ts` is the only invocation. Removing it deletes that folder and the script; product code is unaffected.
 
