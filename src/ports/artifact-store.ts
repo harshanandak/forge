@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { onAbort } from "../contract/abort.ts";
 
 type BlobCode =
   | "BLOB_BATCH_LIMIT"
@@ -115,12 +116,11 @@ export async function receiveBlob(
   const hash = createHash("sha256");
   let size = 0;
   const interrupted = new BlobError("BLOB_UPLOAD_INTERRUPTED");
-  let abort = () => {};
-  const cancellation = new Promise<never>((_, reject) => {
-    abort = () => reject(interrupted);
-  });
   if (signal?.aborted) throw interrupted;
-  signal?.addEventListener("abort", abort, { once: true });
+  let offAbort = () => {};
+  const cancellation = new Promise<never>((_, reject) => {
+    if (signal) offAbort = onAbort(signal, () => reject(interrupted));
+  });
   let close: (() => unknown) | undefined;
   try {
     const iterator =
@@ -153,7 +153,7 @@ export async function receiveBlob(
   } catch (error) {
     throw error instanceof BlobError ? error : interrupted;
   } finally {
-    signal?.removeEventListener("abort", abort);
+    offAbort();
     if (close) void Promise.try(close).catch(() => undefined);
   }
 }

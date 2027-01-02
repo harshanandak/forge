@@ -4,6 +4,7 @@ import type {
   SpawnOptions,
 } from "../../ports/process.ts";
 import { constants } from "node:os";
+import { onAbort } from "../../contract/abort.ts";
 import { captureStreams } from "./capture.ts";
 import { ProcessSpawnError } from "./errors.ts";
 import type { SpawnPlan } from "./plan.ts";
@@ -86,8 +87,7 @@ export async function runBunProcessTree(
     },
     Math.max(1, options.timeoutMs - (performance.now() - started)),
   );
-  options.signal?.addEventListener("abort", cancel, { once: true });
-  if (options.signal?.aborted) cancel();
+  const offAbort = options.signal ? onAbort(options.signal, cancel) : () => {};
   const readers = {
     stdout: child.stdout.getReader(),
     stderr: child.stderr.getReader(),
@@ -135,7 +135,7 @@ export async function runBunProcessTree(
     stopped.promise,
   ]);
   clearTimeout(timer);
-  options.signal?.removeEventListener("abort", cancel);
+  offAbort();
   const leftBehind =
     options.converse && !interrupted && (await groupLingers(pid, supervision));
   const confirmed = await endProcessGroup(

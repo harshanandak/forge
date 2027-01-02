@@ -6,6 +6,7 @@ import {
 import type { ClockPort } from "../../ports/clock.ts";
 import { attends, spendAttendance, type Attendance } from "./attendance.ts";
 import { InvocationServices, type FinalizerState } from "./services.ts";
+import { onAbort } from "../../contract/abort.ts";
 import { bindContext } from "../../contract/context.ts";
 import { ForgeFailure, foregroundRequired } from "../../contract/failure.ts";
 import { boundWarnings } from "../../contract/warnings.ts";
@@ -501,7 +502,7 @@ export class Runtime {
     const cleanups = new Set<ServiceCleanup>();
     let invocation: InvocationServices | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let cancel: (() => void) | undefined;
+    let offAbort = () => {};
     let handle: ServiceHandle | undefined;
     let request: InvocationRequest | undefined;
     let started = false;
@@ -561,16 +562,17 @@ export class Runtime {
         this.#limits.parse,
       );
       const scope = invocation;
-      cancel = () =>
-        scope.controller.abort(
-          new ForgeFailure({
-            code: "INVOCATION_CANCELLED",
-            message: "Invocation cancelled",
-            retry: "reconcile_first",
-          }),
-        );
-      options.signal?.addEventListener("abort", cancel, { once: true });
-      if (options.signal?.aborted) cancel();
+      offAbort = options.signal
+        ? onAbort(options.signal, () =>
+            scope.controller.abort(
+              new ForgeFailure({
+                code: "INVOCATION_CANCELLED",
+                message: "Invocation cancelled",
+                retry: "reconcile_first",
+              }),
+            ),
+          )
+        : () => {};
       const armDeadline = (timeoutMs: number): void => {
         if (timer !== undefined) clearTimeout(timer);
         timer = setTimeout(
@@ -762,7 +764,7 @@ export class Runtime {
       failure = error;
     }
     if (timer !== undefined) clearTimeout(timer);
-    if (cancel) options.signal?.removeEventListener("abort", cancel);
+    offAbort();
     invocation?.stop();
     let processCleanupFailed = false;
     try {

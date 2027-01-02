@@ -1,3 +1,4 @@
+import { onAbort } from "../contract/abort.ts";
 import type { ResultEnvelope } from "../generated/types.ts";
 import type { McpTransportHandlers } from "../ports/mcp-transport.ts";
 import { success } from "./dispatch.ts";
@@ -32,15 +33,11 @@ export async function runBatch(
     return failure("INPUT_INVALID", "A batch cannot contain catalog.batch.");
   const deadline = AbortSignal.timeout(timeout);
   const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
+  let offAbort = () => {};
   const interrupted = new Promise<never>((_, reject) => {
-    signal.addEventListener(
-      "abort",
-      () => reject(new Error("Batch interrupted.")),
-      {
-        once: true,
-      },
-    );
+    offAbort = onAbort(signal, () => reject(new Error("Batch interrupted.")));
   });
+  interrupted.catch(() => undefined);
   const results: unknown[] = [];
   const confirmations: Confirm[] = [];
   let remaining = 256 * 1024 - 4096;
@@ -80,6 +77,7 @@ export async function runBatch(
       break;
     }
   }
+  offAbort();
   while (results.length < calls.length) results.push({ status: "not_run" });
   const result = { results };
   const reply = reason

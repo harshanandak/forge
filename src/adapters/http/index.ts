@@ -5,6 +5,7 @@ import type { HomeStart } from "../../contract/home-start.ts";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
+import { onAbort } from "../../contract/abort.ts";
 import { isIntentRequest } from "../../contract/retry-key.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { parseUntrustedJson } from "../../contract/untrusted.ts";
@@ -224,11 +225,9 @@ export async function readBody(
   }
   if (response.body === null) return "";
   const reader = response.body.getReader();
-  let onAbort: () => void = () => undefined;
+  let offAbort = () => {};
   const stop = new Promise<never>((_, reject) => {
-    onAbort = () => reject(new Error("aborted"));
-    if (signal.aborted) onAbort();
-    else signal.addEventListener("abort", onAbort, { once: true });
+    offAbort = onAbort(signal, () => reject(new Error("aborted")));
   });
   stop.catch(() => undefined);
   const chunks: Uint8Array[] = [];
@@ -242,7 +241,7 @@ export async function readBody(
       chunks.push(chunk.value);
     }
   } finally {
-    signal.removeEventListener("abort", onAbort);
+    offAbort();
     void reader.cancel().catch(() => undefined);
   }
   const bytes = new Uint8Array(total);
@@ -432,11 +431,11 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
     const signal =
       caller === undefined ? deadline : AbortSignal.any([caller, deadline]);
     let received = false;
-    let onAbort: () => void = () => undefined;
+    let offAbort = () => {};
     const stop = new Promise<never>((_, reject) => {
-      onAbort = () => reject(new Error("aborted"));
-      signal.addEventListener("abort", onAbort, { once: true });
+      offAbort = onAbort(signal, () => reject(new Error("aborted")));
     });
+    stop.catch(() => undefined);
     try {
       signal.throwIfAborted();
       const pending = send(`${origin}/p/${project}/${path}`, {
@@ -536,7 +535,7 @@ export function createCloudHttp(options: CloudHttpOptions): CloudHttp {
       );
       throw failure;
     } finally {
-      signal.removeEventListener("abort", onAbort);
+      offAbort();
     }
   }
   const post = async (

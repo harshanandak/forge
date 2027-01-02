@@ -1,4 +1,5 @@
 import { Script, createContext } from "node:vm";
+import { onAbort } from "../../contract/abort.ts";
 import type {
   RunIsolation,
   RunIsolationPort,
@@ -14,11 +15,12 @@ const evaluator: RunIsolation = {
     const pending = new Promise<unknown>((resolve, reject) => {
       let done = false;
       let pump: ReturnType<typeof setInterval> | undefined;
+      let offAbort = () => {};
       const finish = (error: unknown, output?: string): void => {
         if (done) return;
         done = true;
         if (pump !== undefined) clearInterval(pump);
-        options.signal.removeEventListener("abort", abort);
+        offAbort();
         options.settled();
         if (synchronous) {
           completed = true;
@@ -38,7 +40,7 @@ const evaluator: RunIsolation = {
         abort();
         return;
       }
-      options.signal.addEventListener("abort", abort, { once: true });
+      offAbort = onAbort(options.signal, abort);
       const context = createContext(
         {
           args: options.args,

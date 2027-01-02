@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
+import { onAbort } from "../../contract/abort.ts";
 import type { ProcessResult, SpawnOptions } from "../../ports/process.ts";
 import { captureStreams, type StreamCapture } from "./capture.ts";
 import { ProcessSpawnError } from "./errors.ts";
@@ -196,13 +197,12 @@ export function watchGroupAbort(
   const stop = () => {
     if (signal?.reason === immediateProcessAbort) kill();
   };
-  signal?.addEventListener("abort", stop, { once: true });
-  if (signal?.aborted) stop();
+  const offAbort = signal ? onAbort(signal, stop) : () => {};
   return {
     state: () => state,
     dispose() {
       release?.();
-      signal?.removeEventListener("abort", stop);
+      offAbort();
     },
   };
 }
@@ -312,12 +312,13 @@ export function runProcessTree(
     let timedOut = false,
       interrupted = false,
       settling = false;
+    let offAbort = () => {};
     const settle = async (interrupt: boolean): Promise<void> => {
       if (settling) return;
       settling = true;
       interrupted = interrupt;
       clearTimeout(timer);
-      options.signal?.removeEventListener("abort", cancel);
+      offAbort();
       const pid = child.pid;
       const leftBehind =
         options.converse &&
@@ -410,8 +411,7 @@ export function runProcessTree(
       },
       Math.max(1, options.timeoutMs - (performance.now() - started)),
     );
-    options.signal?.addEventListener("abort", cancel, { once: true });
-    if (options.signal?.aborted) cancel();
+    offAbort = options.signal ? onAbort(options.signal, cancel) : () => {};
     child.once("error", (cause) => {
       failure ??= new ProcessSpawnError(
         "SPAWN_FAILED",

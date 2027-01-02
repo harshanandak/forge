@@ -1,4 +1,5 @@
 import { FIELD_REPORT_SCHEMA } from "../../../field-reports/src/contract.ts";
+import { onAbort } from "../../contract/abort.ts";
 import { parseJsonWithUniqueNames } from "../../contract/json-unique-names.ts";
 import {
   REPORT_POST_MAX_RESPONSE_BYTES,
@@ -53,8 +54,13 @@ async function readBounded(
 ): Promise<Uint8Array | null> {
   if (response.body === null) return new Uint8Array();
   const reader = response.body.getReader();
-  const cancel = () => void reader.cancel().catch(() => undefined);
-  signal.addEventListener("abort", cancel, { once: true });
+  let cancelled = false;
+  const cancel = () => {
+    if (cancelled) return;
+    cancelled = true;
+    void reader.cancel().catch(() => undefined);
+  };
+  const offAbort = onAbort(signal, cancel);
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
@@ -67,7 +73,7 @@ async function readBounded(
       chunks.push(chunk.value);
     }
   } finally {
-    signal.removeEventListener("abort", cancel);
+    offAbort();
     cancel();
   }
   if (signal.aborted) throw new Error("aborted");

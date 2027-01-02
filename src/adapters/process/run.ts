@@ -1,5 +1,6 @@
 import { recordProcessLimit } from "./resolve.ts";
 import { existsSync } from "node:fs";
+import { onAbort } from "../../contract/abort.ts";
 import type {
   ProcessResult,
   SpawnOptions,
@@ -203,8 +204,7 @@ async function runInJob(
     },
     Math.min(remainingMs, MAX_TIMER_MS),
   );
-  options.signal?.addEventListener("abort", cancel, { once: true });
-  if (options.signal?.aborted) cancel();
+  const offAbort = options.signal ? onAbort(options.signal, cancel) : () => {};
   try {
     // A command that cannot start rejects here with SPAWN_FAILED and its errno; nothing is left.
     const launch = await launchCaptured(plan, scope.job, {
@@ -236,7 +236,7 @@ async function runInJob(
       failure = error instanceof Error ? error : new Error(String(error));
     }
     clearTimeout(timeout);
-    options.signal?.removeEventListener("abort", cancel);
+    offAbort();
     const leftBehind =
       options.converse &&
       commandExited &&
@@ -299,6 +299,6 @@ async function runInJob(
     };
   } finally {
     clearTimeout(timeout);
-    options.signal?.removeEventListener("abort", cancel);
+    offAbort();
   }
 }

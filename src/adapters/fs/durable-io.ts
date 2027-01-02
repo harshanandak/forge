@@ -1,3 +1,4 @@
+import { onAbort } from "../../contract/abort.ts";
 import { sameEntry } from "../../contract/file-identity.ts";
 import {
   type BigIntStats,
@@ -1146,14 +1147,12 @@ async function* interruptible(
   async function next() {
     if (!signal) return advance();
     const stopped = Promise.withResolvers<typeof cancelled>();
-    const abort = () => stopped.resolve(cancelled);
-    signal.addEventListener("abort", abort, { once: true });
+    const offAbort = onAbort(signal, () => stopped.resolve(cancelled));
     try {
       const started = advance();
-      if (signal.aborted) abort();
       return await Promise.race([started, stopped.promise]);
     } finally {
-      signal.removeEventListener("abort", abort);
+      offAbort();
     }
   }
   let close = true;

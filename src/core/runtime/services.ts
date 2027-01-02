@@ -1,3 +1,4 @@
+import { onAbort } from "../../contract/abort.ts";
 import { boundWarnings, MAX_WARNINGS } from "../../contract/warnings.ts";
 import { DEFAULT_PARSE_LIMITS } from "../../contract/untrusted.ts";
 import type { ParseLimits } from "../../generated/types.ts";
@@ -186,11 +187,10 @@ export class InvocationServices {
             : new Error("Invocation aborted", { cause: reason }),
         );
       };
-      this.controller.signal.addEventListener("abort", abort, { once: true });
-      if (this.controller.signal.aborted) abort();
+      const offAbort = onAbort(this.controller.signal, abort);
       const settled = pending.then(
         async (value) => {
-          this.controller.signal.removeEventListener("abort", abort);
+          offAbort();
           if (ended) {
             await late?.(value).catch(() => undefined);
             return;
@@ -199,7 +199,7 @@ export class InvocationServices {
           resolve(value);
         },
         (error: unknown) => {
-          this.controller.signal.removeEventListener("abort", abort);
+          offAbort();
           if (!ended) {
             ended = true;
             reject(
