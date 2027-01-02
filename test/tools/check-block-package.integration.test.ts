@@ -207,11 +207,257 @@ test("a native build that npm would run on install is refused", () => {
   expect(problems.join()).toContain("binding.gyp");
 }, 30_000);
 
+const makePublishable = (
+  block: string,
+  id = "southbrick/hello",
+  name = "@southbrick/forge-block-hello",
+  pkgPatch: Record<string, unknown> = {},
+): void => {
+  edit(block, "forge.block.json", { id });
+  const path = join(block, "package.json");
+  const current = JSON.parse(readFileSync(path, "utf8")) as Record<
+    string,
+    unknown
+  >;
+  delete current.private;
+  writeFileSync(
+    path,
+    JSON.stringify({
+      ...current,
+      name,
+      publishConfig: { access: "public", provenance: true },
+      license: "MIT",
+      repository: {
+        type: "git",
+        url: "git+https://github.com/harshanandak/forge.git",
+        directory: "blocks/hello",
+      },
+      ...pkgPatch,
+    }),
+  );
+};
+
 test("a block that is not private is refused", () => {
   expect(
     fixture((block) => edit(block, "package.json", { private: false })),
   ).toEqual([
-    'package.json must have "private": true; blocks are not published yet',
+    'package.json must set "private": true, or remove "private" and declare name, publishConfig, license and repository to make it publishable',
+  ]);
+}, 30_000);
+
+test("a publishable block passes for official and third-party ids", () => {
+  expect(fixture((block) => makePublishable(block))).toEqual([]);
+  expect(
+    fixture((block) =>
+      makePublishable(block, "example.org/hello", "@example.org/hello"),
+    ),
+  ).toEqual([]);
+}, 30_000);
+
+test("a publishable block with private set to false or null is refused", () => {
+  for (const value of [false, null, "true"]) {
+    const problems = fixture((block) =>
+      makePublishable(
+        block,
+        "southbrick/hello",
+        "@southbrick/forge-block-hello",
+        {
+          private: value,
+        },
+      ),
+    );
+    expect(problems).toEqual([
+      'package.json must set "private": true, or remove "private" and declare name, publishConfig, license and repository to make it publishable',
+    ]);
+  }
+}, 30_000);
+
+test("a publishable block whose name does not match its block id is refused", () => {
+  expect(
+    fixture((block) =>
+      makePublishable(block, "southbrick/hello", "@southbrick/hello"),
+    ),
+  ).toEqual([
+    'package.json must use the name @southbrick/forge-block-hello for block southbrick/hello; change "name" to "@southbrick/forge-block-hello"',
+  ]);
+  expect(
+    fixture((block) =>
+      makePublishable(block, "example.org/hello", "@example/hello-block"),
+    ),
+  ).toEqual([
+    'package.json must use the name @example.org/hello for block example.org/hello; change "name" to "@example.org/hello"',
+  ]);
+}, 30_000);
+
+for (const [label, publishConfig] of [
+  ["missing", undefined],
+  ["restricted access", { access: "restricted", provenance: true }],
+  ["missing provenance", { access: "public" }],
+  ["false provenance", { access: "public", provenance: false }],
+] as const)
+  test(`a publishable block with ${label} publishConfig is refused`, () => {
+    expect(
+      fixture((block) =>
+        makePublishable(
+          block,
+          "southbrick/hello",
+          "@southbrick/forge-block-hello",
+          { publishConfig },
+        ),
+      ),
+    ).toEqual([
+      'package.json must set "publishConfig": {"access": "public", "provenance": true} to be publishable',
+    ]);
+  }, 30_000);
+
+for (const [label, license] of [
+  ["missing", undefined],
+  ["blank", "   "],
+] as const)
+  test(`a publishable block with ${label} license is refused`, () => {
+    expect(
+      fixture((block) =>
+        makePublishable(
+          block,
+          "southbrick/hello",
+          "@southbrick/forge-block-hello",
+          { license },
+        ),
+      ),
+    ).toEqual([
+      'package.json must set a non-empty "license" (such as "MIT") to be publishable',
+    ]);
+  }, 30_000);
+
+for (const [label, repository] of [
+  ["missing", undefined],
+  ["string shorthand", "git+https://github.com/harshanandak/forge.git"],
+  [
+    "missing type",
+    {
+      url: "git+https://github.com/harshanandak/forge.git",
+      directory: "blocks/hello",
+    },
+  ],
+  ["missing url", { type: "git", directory: "blocks/hello" }],
+  [
+    "missing directory",
+    { type: "git", url: "git+https://github.com/harshanandak/forge.git" },
+  ],
+  [
+    "parent directory",
+    {
+      type: "git",
+      url: "git+https://github.com/harshanandak/forge.git",
+      directory: "../hello",
+    },
+  ],
+  [
+    "absolute directory",
+    {
+      type: "git",
+      url: "git+https://github.com/harshanandak/forge.git",
+      directory: "/blocks/hello",
+    },
+  ],
+  [
+    "backslash directory",
+    {
+      type: "git",
+      url: "git+https://github.com/harshanandak/forge.git",
+      directory: "blocks\\hello",
+    },
+  ],
+] as const)
+  test(`a publishable block with ${label} repository is refused`, () => {
+    expect(
+      fixture((block) =>
+        makePublishable(
+          block,
+          "southbrick/hello",
+          "@southbrick/forge-block-hello",
+          { repository },
+        ),
+      ),
+    ).toEqual([
+      'package.json must set "repository" with non-empty "type", "url", and a relative "directory" folder to be publishable',
+    ]);
+  }, 30_000);
+
+test("a publishable block refuses install scripts", () => {
+  expect(
+    fixture((block) =>
+      makePublishable(
+        block,
+        "southbrick/hello",
+        "@southbrick/forge-block-hello",
+        { scripts: { postinstall: "node index.cjs" } },
+      ),
+    ),
+  ).toEqual(["package.json has the install script postinstall; remove it"]);
+}, 30_000);
+
+test("a publishable block refuses a native build", () => {
+  expect(
+    fixture((block) => {
+      writeFileSync(join(block, "binding.gyp"), "{}");
+      makePublishable(
+        block,
+        "southbrick/hello",
+        "@southbrick/forge-block-hello",
+        { files: ["*"] },
+      );
+    }).join(),
+  ).toContain("binding.gyp");
+}, 30_000);
+
+test("a publishable block refuses an unbundled import", () => {
+  expect(
+    fixture((block) => {
+      makePublishable(block);
+      prepend(block, 'require("yaml");');
+    }),
+  ).toEqual([
+    "index.cjs imports yaml; an installed block runs as one file, so bundle it into index.cjs",
+  ]);
+}, 30_000);
+
+test("a publishable block refuses a manifest file missing from files", () => {
+  const { files } = JSON.parse(
+    readFileSync(join(example, "package.json"), "utf8"),
+  ) as { files: string[] };
+  expect(
+    fixture((block) =>
+      makePublishable(
+        block,
+        "southbrick/hello",
+        "@southbrick/forge-block-hello",
+        { files: files.filter((name) => name !== "docs.json") },
+      ),
+    ),
+  ).toEqual([
+    'docs.json is named by forge.block.json but is not in the package; list it in "files"',
+  ]);
+}, 30_000);
+
+test("a publishable block refuses a version that differs from the manifest", () => {
+  expect(
+    fixture((block) =>
+      makePublishable(
+        block,
+        "southbrick/hello",
+        "@southbrick/forge-block-hello",
+        { version: "1.0.1" },
+      ),
+    ),
+  ).toEqual(["package.json has version 1.0.1 but forge.block.json has 1.0.0"]);
+}, 30_000);
+
+test("a publishable block refuses a foreign scope", () => {
+  expect(
+    fixture((block) => makePublishable(block, "forge/hello", "@forge/hello")),
+  ).toEqual([
+    "package.json has the name @forge/hello, but another company owns @forge/ on npm; use @southbrick/forge-block-hello",
   ]);
 }, 30_000);
 

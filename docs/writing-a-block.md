@@ -270,6 +270,23 @@ The folder needs a `package.json` with a `name`, the manifest's `version`,
 Install scripts are refused, and so is any `require` or `import` left in `entry`.
 `docs.json` needs an example for one operation that runs in that project.
 
+### Publishable block packages
+
+Packages stay private by default with `"private": true`. To pass the check as a
+publishable package instead, remove `"private"` and set:
+
+- `"name"`: `@southbrick/forge-block-<name>` for `southbrick/<name>` or
+  `forge/<name>`, or `@<publisher>/<name>` for any other `<publisher>/<name>` id.
+- `"publishConfig"`: `{ "access": "public", "provenance": true }`.
+- `"license"`: a non-empty licence identifier, such as `"MIT"`.
+- `"repository"`: an object with non-empty `"type"`, `"url"`, and a relative
+  `"directory"` naming the block's folder.
+
+Every other rule still applies: no install scripts, no `binding.gyp`, no
+unbundled imports, no `@forge/` scope, a matching `"version"`, and every file
+named by `forge.block.json` listed in `"files"`. The check only validates and
+packs the folder locally; it never publishes anything to npm.
+
 ## A block that is its own program
 
 A tool that already exists can stay a separate program under its own name and

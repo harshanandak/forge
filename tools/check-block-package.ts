@@ -21,7 +21,10 @@ import { privateFileGuard } from "../src/adapters/store-sqlite/private-files.ts"
 interface PackageJson {
   readonly name?: string;
   readonly version?: string;
-  readonly private?: boolean;
+  readonly private?: unknown;
+  readonly license?: unknown;
+  readonly publishConfig?: unknown;
+  readonly repository?: unknown;
   readonly scripts?: Readonly<Record<string, string>>;
 }
 interface Packed {
@@ -163,18 +166,21 @@ export function blockPackageProblems(folder: string): string[] {
     readFileSync(join(folder, codeFile(manifest)), "utf8"),
     manifest.external !== undefined,
   );
-  if (pkg.name?.startsWith(FOREIGN_SCOPE))
+  const expectedName = packageName(manifest.id);
+  const name = typeof pkg.name === "string" ? pkg.name : undefined;
+  if (name?.startsWith(FOREIGN_SCOPE))
     problems.push(
-      `package.json has the name ${pkg.name}, but another company owns ${FOREIGN_SCOPE} on npm; use ${packageName(manifest.id)}`,
+      `package.json has the name ${name}, but another company owns ${FOREIGN_SCOPE} on npm; use ${expectedName}`,
     );
   if (pkg.version !== manifest.version)
     problems.push(
       `package.json has version ${pkg.version} but ${MANIFEST} has ${manifest.version}`,
     );
-  if (pkg.private !== true)
-    problems.push(
-      'package.json must have "private": true; blocks are not published yet',
-    );
+  if (Object.hasOwn(pkg, "private")) {
+    if (pkg.private !== true) problems.push(PRIVATE_REFUSAL);
+  } else {
+    problems.push(...publishableProblems(pkg, manifest, expectedName, name));
+  }
   let files: Set<string>;
   try {
     files = new Set(pack(folder, ["--dry-run"]).files.map(({ path }) => path));
@@ -195,6 +201,59 @@ export function blockPackageProblems(folder: string): string[] {
     if (files.has(posix.join(posix.dirname(file), "binding.gyp")))
       problems.push(`${file} has a binding.gyp, which npm builds on install`);
   }
+  return problems;
+}
+
+const PRIVATE_REFUSAL =
+  'package.json must set "private": true, or remove "private" and declare name, publishConfig, license and repository to make it publishable';
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const nonEmpty = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "";
+
+const isRelativeDirectory = (value: unknown): boolean =>
+  nonEmpty(value) &&
+  value === value.trim() &&
+  !value.startsWith("/") &&
+  !value.includes("\\") &&
+  !value
+    .split("/")
+    .some((part) => part === "" || part === "." || part === "..");
+
+function publishableProblems(
+  pkg: PackageJson,
+  manifest: BlockManifest,
+  expectedName: string,
+  name: string | undefined,
+): string[] {
+  const problems: string[] = [];
+  if (!name?.startsWith(FOREIGN_SCOPE) && name !== expectedName)
+    problems.push(
+      `package.json must use the name ${expectedName} for block ${manifest.id}; change "name" to "${expectedName}"`,
+    );
+  const publishConfig = isRecord(pkg.publishConfig)
+    ? pkg.publishConfig
+    : undefined;
+  if (publishConfig?.access !== "public" || publishConfig.provenance !== true)
+    problems.push(
+      'package.json must set "publishConfig": {"access": "public", "provenance": true} to be publishable',
+    );
+  if (!nonEmpty(pkg.license))
+    problems.push(
+      'package.json must set a non-empty "license" (such as "MIT") to be publishable',
+    );
+  const repository = isRecord(pkg.repository) ? pkg.repository : undefined;
+  if (
+    !repository ||
+    !nonEmpty(repository.type) ||
+    !nonEmpty(repository.url) ||
+    !isRelativeDirectory(repository.directory)
+  )
+    problems.push(
+      'package.json must set "repository" with non-empty "type", "url", and a relative "directory" folder to be publishable',
+    );
   return problems;
 }
 
