@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "dataDir": { "type": "string", "minLength": 1 },
+    "project": { "type": "string", "minLength": 1 },
+    "origin": { "type": "string", "minLength": 1, "maxLength": 500 },
+    "device": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    },
+    "ttlMs": { "type": "integer", "minimum": 1, "maximum": 600000 }
+  },
+  "required": ["dataDir", "project", "origin", "device"]
+}

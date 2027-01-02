@@ -104,9 +104,11 @@ import {
   requestDevice,
   redeemDevice,
 } from "./serve-device-requests.ts";
+export { issueTicket as issueDeviceTicket } from "./serve-device-requests.ts";
 import { rotateApproval, forgetApprovals } from "./serve-approvals.ts";
 export {
   approve as approveDevice,
+  cancelTicket as cancelDeviceTicket,
   deny as denyDevice,
   pending as pendingDevices,
 } from "./serve-approvals.ts";
@@ -730,25 +732,64 @@ export async function handleDeviceRequest(
   input: unknown,
   now: number,
 ): Promise<
-  { id: string; expiresAt: number; fingerprint: string } | { token: string }
+  | { id: string; expiresAt: number; fingerprint: string }
+  | { token: string }
+  | {
+      token: string;
+      id: string;
+      device: string;
+      session: string;
+      expiresAt: number;
+    }
 > {
   if (action === "request") return requestDevice(db, seal, project, input, now);
-  const { token } = await redeemDevice(db, seal, project, input, now, () =>
+  const ticket =
+    typeof input === "object" &&
+    input !== null &&
+    !Array.isArray(input) &&
+    Object.keys(input).length === 4;
+  const issued = await redeemDevice(db, seal, project, input, now, () =>
     prepareServeToken(db, seal),
   );
-  return { token };
+  return ticket
+    ? {
+        token: issued.token,
+        id: String(issued.id),
+        device: String(issued.device),
+        session: String(issued.session),
+        expiresAt: now + V3_MAX_TTL_MS,
+      }
+    : { token: issued.token };
 }
 
 export async function prepareServeToken(db: SqlDatabase, sealText: string) {
   const seal = sealFor(sealText);
   const prepared = await prepareV3Token();
-  return (input: CloudDeviceInput, now: number) => {
+  return (input: CloudDeviceInput, now: number, publicKey?: string) => {
     const cached = states.has(db);
     try {
       const state = stateFor(db);
       ensureRoot(state.db, seal, state);
       const retire = retireFor(state.db, seal);
-      return insertV3Token(state.db, seal, prepared, input, now, null, retire);
+      const bind =
+        publicKey === undefined
+          ? undefined
+          : () =>
+              JSON.stringify({
+                publicKey,
+                created: now,
+                epoch: epochFor(state, imageFor(state.db, seal, state)),
+              });
+      return insertV3Token(
+        state.db,
+        seal,
+        prepared,
+        input,
+        now,
+        null,
+        retire,
+        bind,
+      );
     } finally {
       if (!cached) states.delete(db);
     }

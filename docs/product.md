@@ -120,12 +120,12 @@ Bind or unbind a local checkout using the cloud sign-in flow.
 - `forge/cloud` / `cloud.remote-connect` · CLI `forge remote connect` · MCP human-only
 - `forge/cloud` / `cloud.remote-disconnect` · CLI `forge remote disconnect` · MCP human-only
 - `forge/cloud` / `cloud.remote-dump` · CLI `forge remote dump` · MCP human-only
+- `forge/cloud` / `cloud.remote-edits` · CLI `forge remote edits` · MCP human-only
 - `forge/cloud` / `cloud.remote-hold` · CLI `forge remote hold` · MCP human-only
 - `forge/cloud` / `cloud.remote-migrate` · CLI `forge remote migrate` · MCP human-only
 - `forge/cloud` / `cloud.remote-provision` · CLI `forge remote provision` · MCP human-only
 - `forge/cloud` / `cloud.remote-restore` · CLI `forge remote restore` · MCP human-only
 - `forge/cloud` / `cloud.remote-revoke` · CLI `forge remote revoke` · MCP human-only
-- `forge/cloud` / `cloud.remote-edits` · CLI `forge remote edits` · MCP human-only
 - `forge/cloud` / `cloud.remote-status` · CLI `forge remote status` · MCP human-only
 
 ### Project configuration
@@ -335,6 +335,8 @@ Run the foreground Forge serve commands when the serve block is enabled. Use ser
 - `forge/serve` / `serve.device-mint` · CLI `forge serve device mint` · MCP human-only
 - `forge/serve` / `serve.device-requests` · CLI `forge serve device requests` · MCP human-only
 - `forge/serve` / `serve.device-revoke` · CLI `forge serve device revoke` · MCP human-only
+- `forge/serve` / `serve.device-ticket-cancel` · CLI `forge serve device ticket cancel` · MCP human-only
+- `forge/serve` / `serve.device-ticket` · CLI `forge serve device ticket` · MCP human-only
 - `forge/serve` / `serve.init` · CLI `forge serve init` · MCP human-only
 - `forge/serve` / `serve.register` · CLI `forge serve register` · MCP human-only
 - `forge/serve` / `serve.restore` · CLI `forge serve restore` · MCP human-only

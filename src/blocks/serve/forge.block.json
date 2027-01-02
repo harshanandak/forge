@@ -103,6 +103,30 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "serve.device-ticket": {
+      "cli": "serve.device.ticket",
+      "input": "schemas/device-ticket-input.json",
+      "output": "schemas/device-ticket-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
+    "serve.device-ticket-cancel": {
+      "cli": "serve.device.ticket.cancel",
+      "input": "schemas/device-deny-input.json",
+      "output": "schemas/device-deny-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "serve.backup": {
       "cli": "serve.backup",
       "input": "schemas/backup-input.json",

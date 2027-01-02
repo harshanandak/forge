@@ -1420,6 +1420,18 @@
         },
         {
           "blockId": "forge/serve",
+          "declaredOp": "serve.device-ticket",
+          "cli": "forge serve device ticket",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
+          "declaredOp": "serve.device-ticket-cancel",
+          "cli": "forge serve device ticket cancel",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/serve",
           "declaredOp": "serve.status",
           "cli": "forge serve status",
           "mcp": { "exposure": "human-only" }

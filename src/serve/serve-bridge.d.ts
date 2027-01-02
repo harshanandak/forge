@@ -137,6 +137,19 @@ export interface DeviceRequest {
   readonly expiresAt: number;
 }
 
+export declare function issueDeviceTicket(
+  db: SqlDatabase,
+  seal: string,
+  project: string,
+  input: unknown,
+  now: number,
+): { id: string; secret: string; expiresAt: number };
+export declare function cancelDeviceTicket(
+  db: SqlDatabase,
+  seal: string,
+  id: string,
+  now: number,
+): DeviceRequest;
 export declare function handleDeviceRequest(
   db: SqlDatabase,
   seal: string,
@@ -145,7 +158,15 @@ export declare function handleDeviceRequest(
   input: unknown,
   now: number,
 ): Promise<
-  { id: string; expiresAt: number; fingerprint: string } | { token: string }
+  | { id: string; expiresAt: number; fingerprint: string }
+  | { token: string }
+  | {
+      token: string;
+      id: string;
+      device: string;
+      session: string;
+      expiresAt: number;
+    }
 >;
 
 export declare function listDevices(

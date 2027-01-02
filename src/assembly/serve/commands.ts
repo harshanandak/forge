@@ -1,6 +1,10 @@
 import { windowsDeletePending } from "../../adapters/process/windows-delete-pending.ts";
 import { hostname } from "node:os";
-import { validateOrigin, validateProject } from "../../adapters/http/index.ts";
+import {
+  validateOrigin,
+  validateProject,
+  validateRemoteOrigin,
+} from "../../adapters/http/index.ts";
 import { approveHomeStart } from "./home-approval.ts";
 import { homeMachine } from "./home-machine.ts";
 import { loginProgress, type CloudLoginDeps } from "../cloud-login.ts";
@@ -390,8 +394,9 @@ const projectHandler = (
 
 const ownerHandler = (
   execute: Parameters<typeof projectHandler>[0],
+  existingOnly = true,
 ): ForegroundHandler => {
-  const run = projectHandler(execute, true);
+  const run = projectHandler(execute, existingOnly);
   return async (...call) => {
     if (agentSession(process.env))
       refuse(
@@ -1079,6 +1084,43 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       const { denyDevice } = await serveBridge();
       return denyDevice(db, seal, stringArg(args, "id"), Date.now());
     }),
+  ],
+  [
+    "serve.device-ticket",
+    ownerHandler(async ({ db, seal, projectId }, args) => {
+      const origin = validateRemoteOrigin(stringArg(args, "origin"), false);
+      const device = stringArg(args, "device");
+      const ttl = args.ttlMs === undefined ? {} : { ttlMs: Number(args.ttlMs) };
+      const { id, secret, expiresAt } = (await serveBridge()).issueDeviceTicket(
+        db,
+        seal,
+        projectId,
+        { device, ...ttl },
+        Date.now(),
+      );
+      const payload = { v: 1, origin, project: projectId, id, secret };
+      const ticket =
+        "fjt1." + Buffer.from(JSON.stringify(payload)).toString("base64url");
+      return {
+        id,
+        ticket,
+        device,
+        project: projectId,
+        role: "worker",
+        expiresAt,
+      };
+    }, false),
+  ],
+  [
+    "serve.device-ticket-cancel",
+    ownerHandler(async ({ db, seal }, args) =>
+      (await serveBridge()).cancelDeviceTicket(
+        db,
+        seal,
+        stringArg(args, "id"),
+        Date.now(),
+      ),
+    ),
   ],
   ...serverOperations(listener()),
   [

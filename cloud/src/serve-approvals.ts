@@ -2,6 +2,9 @@ import { createHmac, createHash, timingSafeEqual } from "node:crypto";
 import { ForgeFailure } from "../../src/contract/failure.ts";
 import type { SqlDatabase } from "../../src/ports/store.ts";
 import { fail } from "../../src/serve/errors.ts";
+export const TICKET_PREFIX = "ticket:";
+const ZERO_HASH = "0".repeat(64);
+const ticketHash = (s: string) => createHash("sha256").update(s).digest("hex");
 function same(left: string, right: string) {
   return (
     /^[a-f0-9]{64}$/.test(left) &&
@@ -366,6 +369,83 @@ const redeemable = (
   entry.tokenHash === null &&
   now >= entry.approvedAt &&
   now < entry.expiresAt;
+const isTicket = (e: Entry | undefined): boolean =>
+  e?.status === "approved" && e.fingerprint.startsWith(TICKET_PREFIX);
+export function addTicket(
+  db: SqlDatabase,
+  seal: string,
+  r: ApprovalRequest,
+  now: number,
+) {
+  checkTime(now);
+  db.transaction(() => {
+    const entries = read(db, seal);
+    prune(entries, now);
+    const c: Entry = {
+      ...r,
+      status: "approved",
+      approverKind: "local-server-command",
+      approvedAt: now,
+      tokenHash: null,
+    };
+    if (
+      entries.size >= capacity ||
+      !validEntry(c) ||
+      !isTicket(c) ||
+      !(c.expiresAt > now) ||
+      entries.has(c.id) ||
+      [...entries.values()].filter((e) => redeemable(e, now) && isTicket(e))
+        .length >= 16
+    )
+      refuse();
+    db.run(
+      `CREATE TABLE IF NOT EXISTS ${table}(data TEXT NOT NULL,signature TEXT NOT NULL)`,
+    );
+    write(db, seal, entries, now, c);
+  });
+}
+export function cancelTicket(
+  db: SqlDatabase,
+  seal: string,
+  id: string,
+  now: number,
+) {
+  checkTime(now);
+  return db.transaction(() => {
+    const entries = read(db, seal);
+    const entry = entries.get(id);
+    if (!redeemable(entry, now) || !isTicket(entry))
+      throw fail("INPUT_INVALID", "No unused join ticket has this id.");
+    write(db, seal, entries, now, {
+      id,
+      expiresAt: entry.expiresAt,
+      status: "denied",
+    });
+    return details(entry);
+  });
+}
+export function readApprovedTicket(
+  db: SqlDatabase,
+  seal: string,
+  id: string,
+  secret: string,
+  now: number,
+  project: string,
+): ApprovalRequest {
+  checkTime(now);
+  const entry = read(db, seal).get(id);
+  const stored = isTicket(entry)
+    ? (entry as ApprovalRequest).fingerprint.slice(TICKET_PREFIX.length)
+    : ZERO_HASH;
+  if (
+    !same(stored, ticketHash(secret)) ||
+    !redeemable(entry, now) ||
+    entry.project !== project ||
+    !isTicket(entry)
+  )
+    refuse();
+  return entry;
+}
 export function readApproved(
   db: SqlDatabase,
   seal: string,
@@ -397,6 +477,7 @@ export function linkApproval(
   id: string,
   now: number,
   expected: Identity,
+  nextFingerprint?: string,
 ) {
   checkTime(now);
   db.transaction(() => {
@@ -412,7 +493,11 @@ export function linkApproval(
       )
     )
       refuse();
-    write(db, seal, entries, now, { ...entry, tokenHash });
+    write(db, seal, entries, now, {
+      ...entry,
+      tokenHash,
+      ...(nextFingerprint ? { fingerprint: nextFingerprint } : {}),
+    });
   });
 }
 export function rotateApproval(

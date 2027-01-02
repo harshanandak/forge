@@ -4,14 +4,18 @@ import type { SqlDatabase } from "../../src/ports/store.ts";
 import { fail } from "../../src/serve/errors.ts";
 import {
   addPending,
+  addTicket,
   type ApprovalRequest,
   linkApproval,
   readApproved,
+  readApprovedTicket,
   refuse,
+  TICKET_PREFIX,
 } from "./serve-approvals.ts";
-import { admitV3TokenInput } from "./v3-tokens.ts";
+import { admitV3TokenInput, V3_MAX_TTL_MS } from "./v3-tokens.ts";
 
 const DEVICE_LOGIN_DOMAIN = "forge/serve/device-login/v1";
+const DEVICE_TICKET_DOMAIN = "forge/serve/device-ticket/v1";
 const DEVICE_REQUEST_MS = 10 * 60 * 1000;
 const REQUEST_FIELDS = new Set([
   "publicKey",
@@ -41,6 +45,54 @@ export const deviceLoginMessage = (
   id: string,
   publicKey: string,
 ) => Buffer.from(JSON.stringify([DEVICE_LOGIN_DOMAIN, project, id, publicKey]));
+export const deviceTicketMessage = (
+  project: string,
+  id: string,
+  publicKey: string,
+) =>
+  Buffer.from(JSON.stringify([DEVICE_TICKET_DOMAIN, project, id, publicKey]));
+export function issueTicket(
+  db: SqlDatabase,
+  seal: string,
+  project: string,
+  input: unknown,
+  now: number,
+) {
+  if (
+    !record(input) ||
+    Object.keys(input).some((k) => k !== "device" && k !== "ttlMs")
+  )
+    throw fail("INPUT_INVALID", "Join ticket input is invalid");
+  const { device, ttlMs = DEVICE_REQUEST_MS } = input;
+  if (
+    typeof device !== "string" ||
+    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(device) ||
+    typeof ttlMs !== "number" ||
+    !Number.isSafeInteger(ttlMs) ||
+    ttlMs <= 0 ||
+    ttlMs > DEVICE_REQUEST_MS
+  )
+    throw fail("INPUT_INVALID", "Join ticket fields are invalid");
+  const id = randomBytes(32).toString("base64url");
+  const secret = randomBytes(32).toString("base64url");
+  const request: ApprovalRequest = {
+    id,
+    device,
+    fingerprint:
+      TICKET_PREFIX + createHash("sha256").update(secret).digest("hex"),
+    name: device,
+    requester: "owner",
+    session: "main",
+    agent: "worker",
+    harness: "worker",
+    ttlMs: V3_MAX_TTL_MS,
+    project,
+    expiresAt: now + ttlMs,
+  };
+  admitV3TokenInput(request);
+  addTicket(db, seal, request, now);
+  return { id, secret, expiresAt: request.expiresAt };
+}
 
 export function requestDevice(
   db: SqlDatabase,
@@ -86,16 +138,33 @@ export function requestDevice(
 }
 
 function proven(project: string, input: unknown) {
-  if (!record(input) || Object.keys(input).length !== 3) refuse();
-  const { id, publicKey, signature } = input;
-  if (!canonical(id, 32) || !strongKey(publicKey) || !canonical(signature, 64))
+  if (!record(input)) refuse();
+  const count = Object.keys(input).length;
+  const isTicket = count === 4;
+  if (!isTicket && count !== 3) refuse();
+  const { id, secret, publicKey, signature } = input;
+  if (
+    !canonical(id, 32) ||
+    (isTicket && !canonical(secret, 32)) ||
+    !strongKey(publicKey) ||
+    !canonical(signature, 64)
+  )
     refuse();
   verifyDevice(
     publicKey,
     signature,
-    deviceLoginMessage(project, id, publicKey),
+    (isTicket ? deviceTicketMessage : deviceLoginMessage)(
+      project,
+      id,
+      publicKey,
+    ),
   );
-  return { id, fingerprint: fingerprintOf(publicKey) };
+  return {
+    secret: isTicket ? (secret as string) : undefined,
+    id,
+    publicKey,
+    fingerprint: fingerprintOf(publicKey),
+  };
 }
 export function verifyDevice(
   publicKey: string,
@@ -131,15 +200,34 @@ export async function redeemDevice<T extends { readonly token: string }>(
   project: string,
   input: unknown,
   now: number,
-  issue: () => Promise<(approved: Terms, now: number) => T>,
+  issue: () => Promise<(approved: Terms, now: number, publicKey?: string) => T>,
 ): Promise<T> {
-  const { id, fingerprint } = proven(project, input);
+  const proof = proven(project, input);
   const insert = await issue();
   return db.transaction(() => {
-    const approved = readApproved(db, seal, id, now, { fingerprint, project });
+    const approved =
+      proof.secret !== undefined
+        ? readApprovedTicket(db, seal, proof.id, proof.secret, now, project)
+        : readApproved(db, seal, proof.id, now, {
+            fingerprint: proof.fingerprint,
+            project,
+          });
     const { device, session, agent, harness, ttlMs } = approved;
-    const issued = insert({ device, session, agent, harness, ttlMs }, now);
-    linkApproval(db, seal, issued.token, id, now, approved);
+    const isTicket = proof.secret !== undefined;
+    const issued = insert(
+      { device, session, agent, harness, ttlMs },
+      now,
+      isTicket ? proof.publicKey : undefined,
+    );
+    linkApproval(
+      db,
+      seal,
+      issued.token,
+      proof.id,
+      now,
+      approved,
+      isTicket ? proof.fingerprint : undefined,
+    );
     return issued;
   });
 }

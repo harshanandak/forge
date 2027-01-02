@@ -97,6 +97,33 @@
         }
       ]
     },
+    "serve.device-ticket": {
+      "title": "Issue a single-use join ticket",
+      "summary": "Create a single-use worker join ticket valid for at most 10 minutes. Only a hash of its secret is stored.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "/tmp/forge-serve",
+            "project": "my-project",
+            "origin": "http://127.0.0.1:8787",
+            "device": "worker-1"
+          }
+        }
+      ]
+    },
+    "serve.device-ticket-cancel": {
+      "title": "Cancel an unused join ticket",
+      "summary": "Cancel one unused join ticket by id so it can never be redeemed.",
+      "examples": [
+        {
+          "input": {
+            "dataDir": "/tmp/forge-serve",
+            "project": "my-project",
+            "id": "mS7hYb0kT2v9QeXw4cLr8uNfJ3aZpD6gKi1oVtBnRxE"
+          }
+        }
+      ]
+    },
     "serve.backup": {
       "title": "Back up Forge serve data",
       "summary": "Snapshot the serve registry and each project database into an output directory with a SHA-256 manifest. Offline only: refuses while a server holds the data directory.",
