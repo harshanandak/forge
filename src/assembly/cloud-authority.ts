@@ -1143,7 +1143,7 @@ export async function selectCloud(
         invalidations,
       );
       if (copyKey)
-        session.store("offline", copyKey, result, startedAt, 0, invalidations);
+        session.store("offline", copyKey, result, startedAt, clockNow(), invalidations);
       if (!waking) void startRefresher();
     }
     return present({

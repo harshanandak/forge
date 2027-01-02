@@ -1896,3 +1896,24 @@ test("a refused read that is never cached clears the offline copies", async () =
     r.close();
   }
 }, 15000);
+
+test("offline show keeps the latest read after clock rollback", async () => {
+  const r = await rig({
+    refresher: false,
+    steps: [
+      () => answer(),
+      () => answer(UPDATED),
+      () => { throw new Error("away"); },
+    ],
+  });
+  try {
+    openCloudFiles(r.s.home).write("settings.json", '{"offlineEdits":"on"}');
+    const show = () => r.select("issue.show", { id: "forge-1" });
+    await show();
+    r.time.advance(-3600000);
+    await show();
+    expect(JSON.stringify(await show())).toContain("Renamed");
+  } finally {
+    r.close();
+  }
+}, 15000);
