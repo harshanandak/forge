@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import * as io from "../adapters/fs/durable-io.ts";
+import { onAbort } from "../contract/abort.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { parseUntrustedJson } from "../contract/untrusted.ts";
 import { resolvePinnedPeer } from "../contract/mesh-config.ts";
@@ -31,17 +32,19 @@ function record(root: string, event: object) {
   );
 }
 function race<T>(work: Promise<T>, ms: number, cancel?: AbortSignal) {
-  let abort = () => {};
+  let stopAbort = () => {};
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<undefined>((resolve) => {
-    abort = () => resolve(undefined);
-    if (cancel?.aborted) return abort();
+    const abort = () => {
+      clearTimeout(timer);
+      resolve(undefined);
+    };
     timer = setTimeout(abort, ms);
-    cancel?.addEventListener("abort", abort, { once: true });
+    if (cancel) stopAbort = onAbort(cancel, abort);
   });
   return Promise.race([work, limit]).finally(() => {
     clearTimeout(timer);
-    cancel?.removeEventListener("abort", abort);
+    stopAbort();
   });
 }
 export function answerTools(

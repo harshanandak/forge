@@ -1,6 +1,7 @@
 import { randomBytes, type KeyObject } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { connect, createServer, type Server, type TLSSocket } from "node:tls";
+import { onAbort } from "../contract/abort.ts";
 import { type MeshChannel, signMeshProof } from "../ports/node-mesh.ts";
 import { meshCertificate } from "./mesh-certificate.ts";
 
@@ -27,6 +28,8 @@ export function session(
   let server: Server | undefined;
   let socket: TLSSocket | undefined;
   let req: AbortSignal | undefined;
+  let offSig = () => {};
+  let offCancel = () => {};
   let binding = "";
   let frame = zero;
   let answered = false;
@@ -47,8 +50,8 @@ export function session(
     if (cleaned) return;
     cleaned = true;
     clearTimeout(timer);
-    sig.removeEventListener("abort", fail);
-    req?.removeEventListener("abort", cancelProof);
+    offSig();
+    offCancel();
     raw.off("end", destroyRaw).off("close", finish).off("error", fail);
     raw.on("error", noop);
     socket?.off("secureConnect", clientReady).off("data", receive);
@@ -116,7 +119,7 @@ export function session(
       throw error;
     }
     req = cancel;
-    cancel.addEventListener("abort", cancelProof, { once: true });
+    offCancel = onAbort(cancel, cancelProof);
     socket?.write(Buffer.concat([Buffer.from([1]), nonce]));
     return proof.promise;
   }
@@ -142,7 +145,7 @@ export function session(
     if (!id) {
       clearTimeout(timer);
       setImmediate(() => {
-        req?.removeEventListener("abort", cancelProof);
+        offCancel();
         if (req?.aborted) fail();
         proof.resolve(bytes.subarray(0, 64));
       });
@@ -187,10 +190,10 @@ export function session(
     }
   }
   raw.on("error", fail).once("close", finish);
-  sig.addEventListener("abort", fail, { once: true });
   try {
-    if (raw.closed) finish();
-    else if (sig.aborted || raw.destroyed) fail();
+    if (!raw.closed) offSig = onAbort(sig, fail);
+    if (raw.closed && !failed) finish();
+    else if (failed || raw.destroyed) fail();
     else if (id) {
       server = createServer({
         ...versions,

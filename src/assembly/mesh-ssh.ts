@@ -1,3 +1,4 @@
+import { onAbort } from "../contract/abort.ts";
 import { sshOptions } from "./ssh-options.ts";
 import { isIPv6 } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
@@ -58,7 +59,7 @@ async function boundedProbe(
   const signal = AbortSignal.any([parent, timeout.signal]);
   const stopped = Promise.withResolvers<boolean>();
   const stop = () => stopped.resolve(false);
-  signal.addEventListener("abort", stop, { once: true });
+  const offAbort = onAbort(signal, stop);
   try {
     return (
       (await Promise.race([stopped.promise, probe(host, port, signal, ms)])) &&
@@ -68,7 +69,7 @@ async function boundedProbe(
     return false;
   } finally {
     clearTimeout(timer);
-    signal.removeEventListener("abort", stop);
+    offAbort();
   }
 }
 export function meshSsh(options: SshOptions): MeshRoute | undefined;

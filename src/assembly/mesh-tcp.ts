@@ -1,3 +1,4 @@
+import { onAbort } from "../contract/abort.ts";
 import type { MeshChannel } from "../ports/node-mesh.ts";
 import { Socket } from "node:net";
 import type { Duplex } from "node:stream";
@@ -20,10 +21,11 @@ function dial(
   return new Promise<Socket | undefined>((resolve, reject) => {
     const socket = new Socket();
     let reached = false;
+    let offAbort = () => {};
     const timer = setTimeout(stop, clampMs(ms));
     function cleanup() {
       clearTimeout(timer);
-      sig.removeEventListener("abort", stop);
+      offAbort();
       socket.off("error", stop).off("close", finish).off("connect", connected);
       socket.on("error", noop);
     }
@@ -43,7 +45,7 @@ function dial(
       resolve(socket);
     }
     socket.on("error", stop).once("close", finish).once("connect", connected);
-    sig.addEventListener("abort", stop, { once: true });
+    offAbort = onAbort(sig, stop);
     try {
       socket.connect(port, host);
     } catch {

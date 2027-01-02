@@ -10,6 +10,7 @@ import { join as path } from "node:path";
 import { lockDirectory } from "../adapters/fs/clone-files.ts";
 import { processStartTime } from "../adapters/process/index.ts";
 import { refuse } from "../core/trust/index.ts";
+import { onAbort } from "../contract/abort.ts";
 import { escapeDisplayText } from "../contract/display-text.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { MeshKey, meshIdentity, withMeshLock } from "./mesh-identity.ts";
@@ -75,7 +76,7 @@ function terminal(parent: AbortSignal) {
   const ends = ["end", "close", "error"] as const;
   let pending: PromiseWithResolvers<string> | undefined;
   let closed = false;
-  signal.onabort = () => pending?.reject(signal.reason);
+  const offAbort = onAbort(signal, () => pending?.reject(signal.reason));
   let value = "";
   const cancel = () => stop.abort();
   const restoreMode = () => {
@@ -103,7 +104,7 @@ function terminal(parent: AbortSignal) {
     closed = true;
     process.off("exit", restoreMode);
     cancel();
-    signal.onabort = null;
+    offAbort();
     value = "";
     for (const event of ends) input.off(event, cancel);
     input.off("data", data);

@@ -12,6 +12,7 @@ import type {
   ProcessResult,
   SpawnOptions,
 } from "../ports/process.ts";
+import { onAbort } from "../contract/abort.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { clampMs } from "./mesh-session.ts";
 
@@ -93,13 +94,12 @@ async function bounded<T>(
   const control = new AbortController();
   let timeout: ReturnType<typeof setTimeout> | undefined;
   const cancel = () => control.abort(parent.reason);
-  parent.addEventListener("abort", cancel, { once: true });
+  const offParent = onAbort(parent, cancel);
+  let offControl = () => {};
   try {
     const deadline = performance.now() + ms;
     const limit = new Promise<T>((resolve) => {
-      control.signal.addEventListener("abort", () => resolve(expired), {
-        once: true,
-      });
+      offControl = onAbort(control.signal, () => resolve(expired));
       timeout = setTimeout(() => control.abort(), ms);
     });
     const value = await Promise.race([limit, work(control.signal)]);
@@ -114,7 +114,8 @@ async function bounded<T>(
     return value;
   } finally {
     clearTimeout(timeout);
-    parent.removeEventListener("abort", cancel);
+    offControl();
+    offParent();
   }
 }
 
@@ -135,8 +136,7 @@ async function reachable<T>(attempt: () => Promise<T>) {
 }
 async function release<T>(signal: AbortSignal, send: () => T) {
   const stopped = Promise.withResolvers<never>();
-  const cancel = () => stopped.reject(signal.reason);
-  signal.addEventListener("abort", cancel, { once: true });
+  const offAbort = onAbort(signal, () => stopped.reject(signal.reason));
   try {
     return await Promise.race([
       stopped.promise,
@@ -146,7 +146,7 @@ async function release<T>(signal: AbortSignal, send: () => T) {
       }),
     ]);
   } finally {
-    signal.removeEventListener("abort", cancel);
+    offAbort();
   }
 }
 export async function openMesh<C extends MeshChannel, T>(

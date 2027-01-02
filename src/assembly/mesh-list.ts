@@ -1,3 +1,4 @@
+import { onAbort } from "../contract/abort.ts";
 import { errorCode, canonicalPath } from "../adapters/fs/durable-io.ts";
 import { homedir } from "node:os";
 import { filePolicy, withFolder } from "./mesh-file-access.ts";
@@ -61,9 +62,10 @@ export function answerList(
     real: string,
   ) {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let offAbort = () => {};
     const release = () => {
       clearTimeout(timer);
-      signal.removeEventListener("abort", release);
+      offAbort();
       if (active.get(signal) === listing) active.delete(signal);
     };
     const listing: Listing = {
@@ -83,7 +85,7 @@ export function answerList(
     };
 
     active.set(signal, listing);
-    signal.addEventListener("abort", release, { once: true });
+    offAbort = onAbort(signal, release);
 
     return listing;
   }
