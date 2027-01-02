@@ -100,7 +100,6 @@ async function bounded<T>(
       control.signal.addEventListener("abort", () => resolve(expired), {
         once: true,
       });
-      if (control.signal.aborted) resolve(expired);
       timeout = setTimeout(() => control.abort(), ms);
     });
     const value = await Promise.race([limit, work(control.signal)]);

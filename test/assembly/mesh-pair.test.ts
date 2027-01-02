@@ -1207,6 +1207,35 @@ test("first exchange that hangs in connect ends after about 10 s", async () => {
   }
 });
 
+test("openLink with an already aborted signal aborts over and settles done promptly", async () => {
+  const raw = new PassThrough();
+  const socket = new TLSSocket(raw);
+  const timer = new AbortController();
+  try {
+    const link = openLink(
+      socket,
+      raw,
+      AbortSignal.abort(),
+      checkedLimits({}, 1000),
+    );
+    expect(link.over.aborted).toBe(true);
+    const outcome = await Promise.race([
+      link.done.then(
+        () => "resolved",
+        () => "rejected",
+      ),
+      timers
+        .setTimeout(500, "pending", { signal: timer.signal })
+        .catch(() => "pending"),
+    ]);
+    expect(outcome).toBe("rejected");
+  } finally {
+    timer.abort();
+    socket.destroy();
+    raw.destroy();
+  }
+});
+
 test("first exchange that connects and stays silent ends after about 10 s", async () => {
   const inviter = makeDevice("device-a", "hub");
   const joiner = makeDevice("device-b", "worker");
