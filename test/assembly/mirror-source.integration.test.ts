@@ -2,8 +2,14 @@ import fs from "node:fs";
 import { StoreRestoringError } from "../../src/adapters/store-sqlite/index.ts";
 import { stateMigrations } from "../../src/core/state/migrations.ts";
 import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, readdirSync, readFileSync } from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
+import {
+  copyFileSync,
+  mkdtempSync,
+  rmSync,
+  readdirSync,
+  readFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { inspect } from "node:util";
@@ -27,18 +33,53 @@ const issue = {
   status: "open",
 };
 
+const templates = new Map<number, string>();
+let templateRoot: string | undefined;
+afterAll(() => {
+  if (templateRoot !== undefined)
+    rmSync(templateRoot, { recursive: true, force: true });
+});
+
+function templateDatabase(through: number): string {
+  const existing = templates.get(through);
+  if (existing !== undefined) return existing;
+  templateRoot ??= mkdtempSync(join(tmpdir(), "mirror-template-"));
+  const file = join(templateRoot, `store-${through}.sqlite`);
+  const db = new Database(file);
+  try {
+    db.exec("CREATE TABLE state_migrations(id TEXT PRIMARY KEY NOT NULL)");
+    db.transaction(() => {
+      for (const migration of stateMigrations.slice(0, through)) {
+        for (const sql of migration.statements) db.exec(sql);
+        db.run("INSERT INTO state_migrations VALUES(?)", [migration.id]);
+      }
+    })();
+    if (through >= 6) db.exec("UPDATE state_retention SET sequence=42");
+    db.run("INSERT OR REPLACE INTO state_records VALUES(?,?,?,?)", [
+      "forge/core-project",
+      "identity",
+      1,
+      JSON.stringify({
+        namespace: "forge/core-project",
+        key: "identity",
+        value: approved,
+        revision: 1,
+        updatedAt: at,
+        updatedBy: actor,
+      }),
+    ]);
+  } finally {
+    db.close(true);
+  }
+  templates.set(through, file);
+  return file;
+}
+
 function fixture(through = stateMigrations.length) {
   const root = mkdtempSync(join(tmpdir(), "mirror-"));
   const path = join(root, "store.sqlite");
+  copyFileSync(templateDatabase(through), path);
   const db = new Database(path);
-  db.exec("CREATE TABLE state_migrations(id TEXT PRIMARY KEY NOT NULL)");
-  db.transaction(() => {
-    for (const migration of stateMigrations.slice(0, through)) {
-      for (const sql of migration.statements) db.exec(sql);
-      db.run("INSERT INTO state_migrations VALUES(?)", [migration.id]);
-    }
-  })();
-  if (through >= 6) db.exec("UPDATE state_retention SET sequence=42");
   const insert = db.prepare(
     "INSERT OR REPLACE INTO state_records VALUES(?,?,?,?)",
   );
@@ -63,7 +104,6 @@ function fixture(through = stateMigrations.length) {
       }),
     );
   }
-  put("forge/core-project", "identity", approved);
   return {
     db,
     path,
