@@ -2,7 +2,7 @@ import {
   request,
   valueOf,
 } from "../../src/assembly/remote-migrate-protocol.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   deviceRootOverride,
   privateLocation,
@@ -163,6 +163,7 @@ function profile(
     FORGE_DEVICE_ID: name,
     FORGE_SESSION: name,
     FORGE_DAEMON: "0",
+    FORGE_ENCRYPTION_KEY: randomBytes(32).toString("base64url"),
     FORGE_CLOUD_REPLY_REFRESH_DISABLE: "1",
   };
   let session: ReturnType<typeof cliSession> | undefined;
