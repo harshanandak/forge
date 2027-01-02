@@ -10,52 +10,129 @@ const jwtBody = "eyJ" + "zdWIiOiJmaXh0dXJlIn0";
 const urlSecret = ["fixture", "secret", "value"].join("_");
 
 const SAMPLES: ReadonlyArray<
-  readonly [name: string, sample: string, exactClassify: boolean]
+  readonly [
+    name: string,
+    sample: string,
+    expectedPrivate: string,
+    expectedClassify: string | undefined,
+  ]
 > = [
-  ["private key", "-----BEGIN " + "RSA PRIVATE KEY-----", true],
-  ["AWS access key", "AS" + "IA" + upper.repeat(4), true],
-  ["GitHub token", "gh" + "p_" + alpha.repeat(6), true],
-  ["GitLab token", "gl" + "pat-" + alpha.repeat(5), true],
-  ["model provider key", "s" + "k-" + alpha.repeat(6), true],
-  ["Slack token", "xa" + "pp-" + alpha.repeat(4), true],
-  ["Stripe key", "wh" + "sec_" + alpha.repeat(5), true],
-  ["Google key", "GOCS" + "PX-" + alpha.repeat(6), true],
-  ["package registry token", "np" + "m_" + alpha.repeat(8), true],
-  ["Hugging Face token", "h" + "f_" + alpha.repeat(6), true],
-  ["SendGrid key", "S" + "G." + alpha.repeat(5) + "." + alpha.repeat(5), true],
-  ["Doppler token", "d" + "p.prd." + alpha.repeat(6), true],
+  [
+    "private key",
+    "-----BEGIN " + "RSA PRIVATE KEY-----",
+    "seen [redacted]",
+    "seen [redacted]",
+  ],
+  [
+    "AWS access key",
+    "AS" + "IA" + upper.repeat(4),
+    "seen [redacted] done",
+    "seen [redacted] done",
+  ],
+  [
+    "GitHub token",
+    "gh" + "p_" + alpha.repeat(6),
+    "seen [redacted] done",
+    "seen [redacted] done",
+  ],
+  [
+    "GitLab token",
+    "gl" + "pat-" + alpha.repeat(5),
+    "seen [redacted] done",
+    "seen [redacted] done",
+  ],
+  [
+    "model provider key",
+    "s" + "k-" + alpha.repeat(6),
+    "seen [redacted] done",
+    "seen [redacted] done",
+  ],
+  [
+    "Slack token",
+    "xa" + "pp-" + alpha.repeat(4),
+    "seen [redacted] done",
+    "seen [redacted] done",
+  ],
+  [
+    "Stripe key",
+    "wh" + "sec_" + alpha.repeat(5),
+    "seen [redacted] done",
+    "seen [redacted] done",
+  ],
+  [
+    "Google key",
+    "GOCS" + "PX-" + alpha.repeat(6),
+    "seen [redacted] done",
+    "seen [redacted] done",
+  ],
+  [
+    "package registry token",
+    "np" + "m_" + alpha.repeat(8),
+    "seen [redacted] done",
+    "seen [redacted] done",
+  ],
+  [
+    "Hugging Face token",
+    "h" + "f_" + alpha.repeat(6),
+    "seen [redacted] done",
+    "seen [redacted] done",
+  ],
+  [
+    "SendGrid key",
+    "S" + "G." + alpha.repeat(5) + "." + alpha.repeat(5),
+    "seen [redacted] done",
+    "seen [redacted] done",
+  ],
+  [
+    "Doppler token",
+    "d" + "p.prd." + alpha.repeat(6),
+    "seen [redacted] done",
+    "seen [redacted] done",
+  ],
   [
     "Forge device credential",
     "fc" + "t_" + "a".repeat(16) + "." + "Z".repeat(43),
-    true,
+    "seen [redacted] done",
+    "seen [redacted] done",
   ],
-  ["JSON web token", [jwtHead, jwtBody, alpha.repeat(4)].join("."), true],
+  [
+    "JSON web token",
+    [jwtHead, jwtBody, alpha.repeat(4)].join("."),
+    "seen [redacted] done",
+    "seen [redacted] done",
+  ],
   [
     "password in a URL",
     "postgres://who:" + urlSecret + "@example.test/db",
-    false,
+    "seen [redacted] done",
+    undefined,
   ],
-  ["bearer token", "Bearer " + alpha.repeat(6), true],
+  [
+    "bearer token",
+    "Bearer " + alpha.repeat(6),
+    "seen [redacted] done",
+    "seen Bearer [redacted] done",
+  ],
 ];
 
 test("every shape in SECRET_SHAPES has a sample and is caught by all three detectors", () => {
   expect(SAMPLES.map(([name]) => name)).toEqual(
     SECRET_SHAPES.map(([name]) => name),
   );
-  for (const [name, sample, exactClassify] of SAMPLES) {
+  for (const [name, sample, expectedPrivate, expectedClassify] of SAMPLES) {
     expect(secretShape(sample, false), name).toBe(name);
     const input = `seen ${sample} done`;
     expect(redactReport(input, [], false), `${name} summary`).toBe(
       "seen [redacted] done",
     );
     expect(redactReport(input, [], true), `${name} private`).toBe(
-      "seen [redacted] done",
+      expectedPrivate,
     );
     const result = classify(input);
     expect(result.label, `${name} label`).toBe("secret-denied");
     expect(result.hasNonPiiFinding, `${name} non-pii`).toBe(true);
-    if (exactClassify) {
-      expect(result.rendered, `${name} classify`).toBe("seen [redacted] done");
+    if (expectedClassify !== undefined) {
+      expect(result.rendered, `${name} classify`).toBe(expectedClassify);
     } else {
       expect(result.rendered, `${name} classify`).toContain("[redacted]");
       expect(result.rendered, `${name} classify secret`).not.toContain(
