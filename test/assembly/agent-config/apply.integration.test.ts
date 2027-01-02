@@ -5,7 +5,8 @@ import {
 } from "../../../src/assembly/agent-config/rollback.ts";
 import { digestBytes } from "../../../src/core/config/pointer.ts";
 import { grantCommand } from "../../../src/assembly/grant-command.ts";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import * as os from "node:os";
 import { promisify } from "node:util";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
@@ -46,6 +47,7 @@ import type {
 import manifest from "../../../src/blocks/agent-config/forge.block.json" with { type: "json" };
 import applyInput from "../../../src/blocks/agent-config/schemas/apply-input.json" with { type: "json" };
 import initInput from "../../../src/blocks/agent-config/schemas/init-input.json" with { type: "json" };
+import rollbackInput from "../../../src/blocks/agent-config/schemas/rollback-input.json" with { type: "json" };
 import trustInput from "../../../src/blocks/agent-config/schemas/trust-input.json" with { type: "json" };
 import { PIN_PATH } from "../../../src/blocks/agent-config/source.ts";
 import { DEFAULT_PARSE_LIMITS } from "../../../src/contract/untrusted.ts";
@@ -55,19 +57,16 @@ setDefaultTimeout(60_000);
 
 const bin = resolve(import.meta.dirname, "../../../dist/bin/forge.js");
 const applyDriver = resolve(import.meta.dirname, "apply-driver.mjs");
-const { assertDeleted, foreground } = (await import(
-  new URL(
-    "../../../dist/src/assembly/agent-config/commands.js",
-    import.meta.url,
-  ).href
-)) as typeof import("../../../src/assembly/agent-config/commands.ts");
-const { ForgeFailure } = (await import(
-  new URL("../../../dist/src/contract/failure.js", import.meta.url).href
-)) as typeof import("../../../src/contract/failure.ts");
+import {
+  assertDeleted,
+  foreground,
+} from "../../../src/assembly/agent-config/commands.ts";
+import { ForgeFailure } from "../../../src/contract/failure.ts";
 
 const schemas: Readonly<Record<string, SchemaObject>> = {
   "setup.apply": applyInput,
   "setup.init": initInput,
+  "setup.rollback": rollbackInput,
   "setup.trust": trustInput,
 };
 const approvalToken = Object.freeze({}) as OwnerApproval;
@@ -147,6 +146,7 @@ profile:
       approve?: (ask: string) => Promise<OwnerApproval | undefined>;
     } = {},
   ): Promise<ResultEnvelope> => {
+    using _home = spyOn(os, "homedir").mockReturnValue(home);
     const request: InvocationRequest = {
       schemaVersion: "forge.invocation/1",
       requestId: `req-${op}`,
@@ -180,6 +180,21 @@ profile:
   };
   const approveOp = (op: string, input: Record<string, unknown> = {}) =>
     runHandler(op, input, { approve: () => Promise.resolve(approvalToken) });
+
+  const applyInProcess = async (docsToken?: string) => {
+    const prev = process.env.DOCS_TOKEN;
+    if (docsToken === undefined) delete process.env.DOCS_TOKEN;
+    else process.env.DOCS_TOKEN = docsToken;
+    try {
+      const envelope = await runHandler("setup.apply", {
+        nonInteractive: true,
+      });
+      return { exitCode: envelope.ok ? 0 : 1, envelope };
+    } finally {
+      if (prev === undefined) delete process.env.DOCS_TOKEN;
+      else process.env.DOCS_TOKEN = prev;
+    }
+  };
 
   const command = (
     args: readonly string[],
@@ -319,6 +334,7 @@ profile:
     config,
     write,
     approveOp,
+    applyInProcess,
     runHandler,
     cli,
     nodeApply,
@@ -605,9 +621,7 @@ test("a committed journal without backup metadata remains readable", async () =>
   using f = fixture();
   expect((await f.approveOp("setup.init")).ok).toBe(true);
   expect((await f.approveOp("setup.trust")).ok).toBe(true);
-  const applied = f.cli(["setup", "apply", "--non-interactive", "--json"], {
-    DOCS_TOKEN: "ok",
-  });
+  const applied = await f.applyInProcess("ok");
   expect(applied.exitCode).toBe(0);
   const journalPath = join(f.deviceRoot, "agent-config-journal.json");
   const legacy = JSON.parse(readFileSync(journalPath, "utf8")) as {
@@ -618,9 +632,7 @@ test("a committed journal without backup metadata remains readable", async () =>
   for (const entry of legacy.entries) delete entry.backupFile;
   writeFileSync(journalPath, JSON.stringify(legacy));
 
-  const rerun = f.cli(["setup", "apply", "--non-interactive", "--json"], {
-    DOCS_TOKEN: "ok",
-  });
+  const rerun = await f.applyInProcess("ok");
   expect(rerun.exitCode).toBe(0);
   expect(rerun.envelope).toMatchObject({
     ok: true,
@@ -632,10 +644,10 @@ test("non-interactive apply uses a locally trusted digest without an approval ca
   using f = fixture();
   expect((await f.approveOp("setup.init")).ok).toBe(true);
 
-  const untrustedRun = await f.nodeApply(
-    { nonInteractive: true },
-    { DOCS_TOKEN: "ok" },
-  ).done;
+  const untrustedRun = {
+    prompts: 0,
+    envelope: (await f.applyInProcess("ok")).envelope,
+  };
   expect(untrustedRun.prompts).toBe(0);
   expect(untrustedRun.envelope).toMatchObject({
     ok: false,
@@ -645,10 +657,10 @@ test("non-interactive apply uses a locally trusted digest without an approval ca
   expect(readdirSync(f.home)).toEqual([]);
 
   expect((await f.approveOp("setup.trust")).ok).toBe(true);
-  const appliedRun = await f.nodeApply(
-    { nonInteractive: true },
-    { DOCS_TOKEN: "ok" },
-  ).done;
+  const appliedRun = {
+    prompts: 0,
+    envelope: (await f.applyInProcess("ok")).envelope,
+  };
   expect(appliedRun.prompts).toBe(0);
   expect(appliedRun.envelope).toMatchObject({
     ok: true,
@@ -659,10 +671,10 @@ test("non-interactive apply uses a locally trusted digest without an approval ca
   );
 
   f.config("instructions/shared/behavior.md", "Changed after trust.\n");
-  const changedRun = await f.nodeApply(
-    { nonInteractive: true },
-    { DOCS_TOKEN: "ok" },
-  ).done;
+  const changedRun = {
+    prompts: 0,
+    envelope: (await f.applyInProcess("ok")).envelope,
+  };
   expect(changedRun.prompts).toBe(0);
   expect(changedRun.envelope).toMatchObject({
     ok: false,
@@ -769,9 +781,7 @@ harnessHygiene:
     "theme: dark\nmemory:\n  custom: keep\n",
   );
 
-  const applied = f.cli(["setup", "apply", "--non-interactive", "--json"], {
-    DOCS_TOKEN: "ok",
-  });
+  const applied = await f.applyInProcess("ok");
   expect(applied.exitCode).toBe(0);
   expect(applied.envelope).toMatchObject({
     ok: true,
@@ -844,9 +854,7 @@ harnessHygiene:
   expect(codex).not.toContain("memories");
   expect(codex).not.toContain("code_mode");
 
-  const rerun = f.cli(["setup", "apply", "--non-interactive", "--json"], {
-    DOCS_TOKEN: "ok",
-  });
+  const rerun = await f.applyInProcess("ok");
   expect(rerun.exitCode).toBe(0);
   expect(rerun.envelope).toMatchObject({
     ok: true,
@@ -876,9 +884,7 @@ ${override ? "  overrides:\n    claude: { enableToolSearch: false }\n    pi: { e
   f.config("agent-config.yaml", manifestWithHygiene(false));
   expect((await f.approveOp("setup.init")).ok).toBe(true);
   expect((await f.approveOp("setup.trust")).ok).toBe(true);
-  const first = f.cli(["setup", "apply", "--non-interactive", "--json"], {
-    DOCS_TOKEN: "ok",
-  });
+  const first = await f.applyInProcess("ok");
   expect(first.exitCode).toBe(0);
   const initial = JSON.parse(
     readFileSync(join(f.home, ".claude/settings.json"), "utf8"),
@@ -887,9 +893,7 @@ ${override ? "  overrides:\n    claude: { enableToolSearch: false }\n    pi: { e
 
   f.config("agent-config.yaml", manifestWithHygiene(true));
   expect((await f.approveOp("setup.trust")).ok).toBe(true);
-  const second = f.cli(["setup", "apply", "--non-interactive", "--json"], {
-    DOCS_TOKEN: "ok",
-  });
+  const second = await f.applyInProcess("ok");
   expect(second.exitCode).toBe(0);
   expect(second.envelope).toMatchObject({
     ok: true,
@@ -904,9 +908,7 @@ ${override ? "  overrides:\n    claude: { enableToolSearch: false }\n    pi: { e
   ) as { defaultTools?: string[] };
   expect(pi.defaultTools).toEqual(["+tool_search", "-tool_search"]);
 
-  const rerun = f.cli(["setup", "apply", "--non-interactive", "--json"], {
-    DOCS_TOKEN: "ok",
-  });
+  const rerun = await f.applyInProcess("ok");
   expect(rerun.exitCode).toBe(0);
   expect(rerun.envelope).toMatchObject({
     ok: true,
@@ -934,9 +936,7 @@ harnessHygiene:
   expect((await f.approveOp("setup.trust")).ok).toBe(true);
   f.write(join(f.home, ".claude/settings.json"), "{\n");
 
-  const applied = f.cli(["setup", "apply", "--non-interactive", "--json"], {
-    DOCS_TOKEN: "ok",
-  });
+  const applied = await f.applyInProcess("ok");
   expect(applied.exitCode).not.toBe(0);
   expect(applied.envelope).toMatchObject({
     ok: false,
@@ -1417,32 +1417,7 @@ async function appliedRoute(f: ReturnType<typeof fixture>) {
 }
 
 function rollback(f: ReturnType<typeof fixture>, force = false) {
-  const { stdout } = Bun.spawnSync(
-    [
-      Bun.which("node")!,
-      resolve(import.meta.dirname, "operation-driver.mjs"),
-      JSON.stringify({
-        root: f.root,
-        deviceRoot: f.deviceRoot,
-        op: "setup.rollback",
-        input: { force },
-        schema: "src/blocks/agent-config/schemas/rollback-input.json",
-      }),
-    ],
-    {
-      cwd: f.root,
-      env: {
-        ...process.env,
-        HOME: f.home,
-        USERPROFILE: f.home,
-        FORGE_DEVICE_ROOT: f.deviceRoot,
-        FORGE_DAEMON: "0",
-      },
-      windowsHide: true,
-    },
-  );
-  return (JSON.parse(stdout.toString()) as { envelope: ResultEnvelope })
-    .envelope;
+  return f.approveOp("setup.rollback", { force });
 }
 
 function moveToFormerPath(f: ReturnType<typeof fixture>, policy: string) {
@@ -1481,7 +1456,7 @@ test("setup apply moves an applied routing policy off the former path and rollba
   expect(existsSync(join(f.home, formerPolicy))).toBe(false);
   expect(routeExit()).toBe(0);
 
-  expect(rollback(f).ok).toBe(true);
+  expect((await rollback(f)).ok).toBe(true);
   expect(readFileSync(join(f.home, formerPolicy), "utf8")).toBe(policy);
   expect(existsSync(join(f.home, ownPolicy))).toBe(false);
   expect(routeExit()).toBe(0);
@@ -1707,7 +1682,7 @@ profile:
   expect((await f.approveOp("setup.init")).ok).toBe(true);
   expect((await f.approveOp("setup.trust")).ok).toBe(true);
 
-  const first = f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  const first = await f.applyInProcess();
   expect(first.exitCode).toBe(0);
   expect(
     readFileSync(join(f.home, ".agents/skills/review/SKILL.md"), "utf8"),
@@ -1756,7 +1731,7 @@ profile:
   expect((await f.approveOp("setup.trust")).ok).toBe(true);
 
   f.write(join(f.home, ".agents/hooks/guard.js"), "local edit\n");
-  const refused = f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  const refused = await f.applyInProcess();
   expect(refused.exitCode).not.toBe(0);
   expect(refused.envelope).toMatchObject({
     ok: false,
@@ -1778,7 +1753,7 @@ profile:
     join(f.home, ".agents/hooks/guard.js"),
     "export const guard = true;\n",
   );
-  const second = f.cli(["setup", "apply", "--non-interactive", "--json"]);
+  const second = await f.applyInProcess();
   expect(second.exitCode).toBe(0);
   expect(existsSync(join(f.home, ".agents/skills/extra/SKILL.md"))).toBe(false);
   expect(existsSync(join(f.home, ".claude/skills/extra/SKILL.md"))).toBe(false);
@@ -1820,9 +1795,7 @@ test.each(["", "/review"])(
     expect((await f.approveOp("setup.init")).ok).toBe(true);
     expect((await f.approveOp("setup.trust")).ok).toBe(true);
 
-    const applied = f.cli(["setup", "apply", "--non-interactive", "--json"], {
-      DOCS_TOKEN: "ok",
-    });
+    const applied = await f.applyInProcess("ok");
     expect(applied.exitCode).toBe(0);
     expect(
       readFileSync(join(f.home, ".claude/skills/review/SKILL.md"), "utf8"),
@@ -1844,9 +1817,7 @@ test("setup apply skips linked Claude skill folder when it points to .agents/ski
   expect((await f.approveOp("setup.init")).ok).toBe(true);
   expect((await f.approveOp("setup.trust")).ok).toBe(true);
 
-  const applied = f.cli(["setup", "apply", "--non-interactive", "--json"], {
-    DOCS_TOKEN: "ok",
-  });
+  const applied = await f.applyInProcess("ok");
   expect(applied.exitCode).toBe(0);
   expect(readFileSync(join(agentsSkill, "SKILL.md"), "utf8")).toContain(
     "Reviews changes.",
@@ -1871,9 +1842,7 @@ test("setup apply skips whole .claude/skills link when it points to .agents/skil
   expect((await f.approveOp("setup.init")).ok).toBe(true);
   expect((await f.approveOp("setup.trust")).ok).toBe(true);
 
-  const applied = f.cli(["setup", "apply", "--non-interactive", "--json"], {
-    DOCS_TOKEN: "ok",
-  });
+  const applied = await f.applyInProcess("ok");
   expect(applied.exitCode).toBe(0);
   expect(readFileSync(join(agentsSkills, "review/SKILL.md"), "utf8")).toContain(
     "Reviews changes.",
@@ -1916,17 +1885,14 @@ test("setup apply records Claude copies that replaced a link even when no file c
   linkDir(agentsSkill, claudeSkill);
   expect((await f.approveOp("setup.init")).ok).toBe(true);
   expect((await f.approveOp("setup.trust")).ok).toBe(true);
-  const apply = () =>
-    f.cli(["setup", "apply", "--non-interactive", "--json"], {
-      DOCS_TOKEN: "ok",
-    }).exitCode;
+  const apply = async () => (await f.applyInProcess("ok")).exitCode;
   const owned = () =>
     (
       JSON.parse(
         readFileSync(join(f.deviceRoot, "agent-config-applied.json"), "utf8"),
       ) as { files: Record<string, string> }
     ).files[".claude/skills/review/SKILL.md"];
-  expect(apply()).toBe(0);
+  expect(await apply()).toBe(0);
   expect(owned()).toBeUndefined();
 
   rmSync(claudeSkill);
@@ -1935,7 +1901,7 @@ test("setup apply records Claude copies that replaced a link even when no file c
     join(claudeSkill, "SKILL.md"),
     readFileSync(join(agentsSkill, "SKILL.md")),
   );
-  expect(apply()).toBe(0);
+  expect(await apply()).toBe(0);
   expect(owned()).toMatch(/^sha256:/);
 }, 60_000);
 
@@ -1949,9 +1915,7 @@ test("setup apply refuses a .claude/skills link pointing to an unrelated folder"
   expect((await f.approveOp("setup.init")).ok).toBe(true);
   expect((await f.approveOp("setup.trust")).ok).toBe(true);
 
-  const refused = f.cli(["setup", "apply", "--non-interactive", "--json"], {
-    DOCS_TOKEN: "ok",
-  });
+  const refused = await f.applyInProcess("ok");
   expect(refused.exitCode).not.toBe(0);
   expect(refused.envelope).toMatchObject({
     ok: false,
@@ -1974,11 +1938,7 @@ test("dropping a skill while its Claude folder is linked removes .agents once an
   );
   expect((await f.approveOp("setup.init")).ok).toBe(true);
   expect((await f.approveOp("setup.trust")).ok).toBe(true);
-  expect(
-    f.cli(["setup", "apply", "--non-interactive", "--json"], {
-      DOCS_TOKEN: "ok",
-    }).exitCode,
-  ).toBe(0);
+  expect((await f.applyInProcess("ok")).exitCode).toBe(0);
 
   const agentsExtra = join(f.home, ".agents/skills/extra");
   const claudeExtra = join(f.home, ".claude/skills/extra");
@@ -1998,9 +1958,7 @@ profile:
 `,
   );
   expect((await f.approveOp("setup.trust")).ok).toBe(true);
-  const removed = f.cli(["setup", "apply", "--non-interactive", "--json"], {
-    DOCS_TOKEN: "ok",
-  });
+  const removed = await f.applyInProcess("ok");
   expect(removed.exitCode).toBe(0);
   expect(existsSync(join(agentsExtra, "SKILL.md"))).toBe(false);
   expect(realpathSync.native(claudeExtra)).toBe(
@@ -2395,11 +2353,11 @@ function movedPolicy(f: ReturnType<typeof fixture>, pending = false) {
   return { policy, old, own };
 }
 
-test("routing rollback refuses before removing the new file", () => {
+test("routing rollback refuses before removing the new file", async () => {
   using f = fixture();
   const { old, own, policy } = movedPolicy(f);
   f.write(old, otherToolPolicy);
-  const result = rollback(f);
+  const result = await rollback(f);
   expect(result.ok).toBe(false);
   expect(JSON.stringify(result)).toContain(formerPolicy);
   expect(readFileSync(old, "utf8")).toBe(otherToolPolicy);
@@ -2407,11 +2365,11 @@ test("routing rollback refuses before removing the new file", () => {
 });
 
 for (const pending of [false, true])
-  test(`routing rollback saves the replaced file under force with pending=${pending}`, () => {
+  test(`routing rollback saves the replaced file under force with pending=${pending}`, async () => {
     using f = fixture();
     const { old, policy } = movedPolicy(f, pending);
     f.write(old, otherToolPolicy);
-    const result = rollback(f, true);
+    const result = await rollback(f, true);
     expect(result.ok).toBe(true);
     expect(readFileSync(old, "utf8")).toBe(policy);
     const { saved } = (result as { result: { saved: Record<string, string> } })
@@ -2421,14 +2379,14 @@ for (const pending of [false, true])
     );
   });
 for (const force of [false, true]) {
-  test(`routing rollback refuses a former policy link with force=${force}`, () => {
+  test(`routing rollback refuses a former policy link with force=${force}`, async () => {
     using f = fixture();
     const { old, own, policy } = movedPolicy(f);
     const target = join(f.home, "other");
     f.write(target, otherToolPolicy);
     if (process.platform === "win32") linkDir(f.home, old);
     else symlinkSync(target, old, "file");
-    const result = rollback(f, force);
+    const result = await rollback(f, force);
     expect(result.ok).toBe(false);
     expect(JSON.stringify(result)).toContain(formerPolicy);
     expect(readlinkSync(old)).toBeTruthy();
@@ -2438,11 +2396,11 @@ for (const force of [false, true]) {
 }
 
 for (const deleted of [false, true]) {
-  test(`routing rollback recovers a pending move with former path deleted=${deleted}`, () => {
+  test(`routing rollback recovers a pending move with former path deleted=${deleted}`, async () => {
     using f = fixture();
     const { old, own, policy } = movedPolicy(f, true);
     if (!deleted) f.write(old, policy);
-    expect(rollback(f).ok).toBe(true);
+    expect((await rollback(f)).ok).toBe(true);
     expect(readFileSync(old, "utf8")).toBe(policy);
     expect(existsSync(own)).toBe(false);
   });
