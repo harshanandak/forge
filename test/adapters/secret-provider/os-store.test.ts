@@ -46,10 +46,10 @@ function keychain(
         : { kind: "unavailable", reason: "missing", remedy: "install" },
     run: (executable, args, options) => {
       runs.push({ path: executable.path, args, options });
-      if (behaviour.locked) return Promise.resolve(result(1, "", "locked"));
       if (executable.path.endsWith("security")) {
         if (args[0] === "default-keychain")
           return Promise.resolve(result(behaviour.none ? 1 : 0));
+        if (behaviour.locked) return Promise.resolve(result(1, "", "locked"));
         if (args[0] === "-i") {
           const words = options.stdin!.trim().split(" ");
           if (!behaviour.dropWrites)
@@ -66,6 +66,7 @@ function keychain(
           value === undefined ? result(44) : result(0, `${value}\n`),
         );
       }
+      if (behaviour.locked) return Promise.resolve(result(1, "", "locked"));
       const name = at(args, "account");
       if (args[0] === "store") {
         if (!behaviour.dropWrites) items.set(name, options.stdin!);
@@ -127,10 +128,22 @@ test.each(["darwin", "linux"] as const)(
   async (platform) => {
     const dropped = storeFor(platform, keychain({ dropWrites: true }).port);
     expect(isUnavailable(await dropped.set("cloud/token", CANARY))).toBe(true);
-    const locked = storeFor(platform, keychain({ locked: true }).port);
+    const { port, runs } = keychain({ locked: true });
+    const locked = storeFor(platform, port);
     expect(isUnavailable(await locked.get("cloud/token"))).toBe(true);
     expect(isUnavailable(await locked.set("cloud/token", CANARY))).toBe(true);
     expect(isUnavailable(await locked.delete("cloud/token"))).toBe(true);
+    expect(runs.map(({ args }) => args[0])).toEqual(
+      platform === "darwin"
+        ? [
+            "find-generic-password",
+            "default-keychain",
+            "-i",
+            "delete-generic-password",
+            "find-generic-password",
+          ]
+        : ["lookup", "store", "clear", "lookup"],
+    );
   },
   timeout,
 );
