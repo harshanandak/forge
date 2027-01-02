@@ -427,8 +427,14 @@ export async function selectCloud(
   const refusal = unserved(declared, request.input);
   if (refusal) throw refusal;
   const references = request.input as
-    { id?: unknown; parent?: unknown; dependsOn?: unknown } | undefined;
-  const localId = [references?.id, references?.parent, references?.dependsOn]
+    | { id?: unknown; parent?: unknown; dependsOn?: unknown; target?: unknown }
+    | undefined;
+  const localId = [
+    references?.id,
+    references?.parent,
+    references?.dependsOn,
+    declared === "issue.dep" ? references?.target : undefined,
+  ]
     .flat()
     .find(
       (value): value is string =>

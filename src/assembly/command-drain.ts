@@ -147,8 +147,6 @@ export async function drainCommands(options: Options): Promise<Report> {
       const uncertain = entry.state === "attempting";
       if (!["issue.create", "issue.comment", "memory.add"].includes(op))
         return finish("unsupported");
-      if (options.background && uncertainCreation(entry))
-        return { ...finish("unknown"), paused: true };
       const row: Row = { ref, state: entry.state };
       function block(reason: string) {
         box.block(ref, reason, uncertain);
@@ -193,6 +191,8 @@ export async function drainCommands(options: Options): Promise<Report> {
         }
         if (waiting) return { ...finish("waiting_for_sign_in"), waiting: ref };
       }
+      if (options.background && uncertainCreation(entry))
+        return { ...finish("unknown"), paused: true };
       if (entries.length >= batch) return finish("limit");
       if (options.background && options.enabled?.() === false)
         return finish("cancelled");

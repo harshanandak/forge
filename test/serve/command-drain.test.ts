@@ -150,7 +150,8 @@ async function fixture(ttlMs = 3600000) {
     override?: typeof credentials,
     background = false,
     enabled = () => true,
-    saved = (_id: string) => false,
+    saved: NonNullable<Parameters<typeof drainCommands>[0]["saved"]> = () =>
+      false,
   ) =>
     drainCommands({
       box,
@@ -311,12 +312,62 @@ test("a comment on another issue stays behind a creation with a lost answer", as
   control.drop = true;
   await run();
   control.drop = false;
-  await run(undefined, true);
+  const posts = control.posts;
+  expect(await run(undefined, true)).toMatchObject({
+    state: "unknown",
+    paused: true,
+  });
+  expect(control.posts).toBe(posts);
   expect(box.get(comment)?.state).toBe("waiting");
   expect((await run()).entries.map((row) => row.ref)).toEqual([
     creation,
     comment,
   ]);
+}, 30000);
+
+test("an unreadable sign-in's uncertain creation lets another sign-in comment", async () => {
+  const { box, run, control, seed, enqueue, now } = await fixture();
+  const id = await seed();
+  const creation = enqueue(undefined, "other");
+  box.attempt(creation, now, now + 60000);
+  const comment = enqueue(id);
+  const posts = control.posts;
+  const result = await run(undefined, true, undefined, () => {
+    throw new Error("unreadable");
+  });
+  expect(result).toMatchObject({ state: "unavailable", sent: 1 });
+  expect(box.get(comment)?.state).toBe("sent");
+  expect(box.get(creation)?.state).toBe("attempting");
+  expect(control.posts).toBe(posts + 1);
+}, 30000);
+
+test("a deferred uncertain creation waits without another probe after the comment sends", async () => {
+  const { box, run, control, seed, enqueue, now } = await fixture();
+  const id = await seed();
+  const creation = enqueue(undefined, "other");
+  box.attempt(creation, now, now + 60000);
+  enqueue(id);
+  let probes = 0;
+  const drain = () =>
+    run(undefined, true, undefined, (_id, signal) => {
+      if (!signal) return true;
+      probes++;
+      return Promise.resolve("defer" as const);
+    });
+  expect(await drain()).toMatchObject({
+    state: "waiting_for_sign_in",
+    sent: 1,
+    waiting: creation,
+  });
+  const posts = control.posts;
+  expect(await drain()).toMatchObject({
+    state: "waiting_for_sign_in",
+    sent: 0,
+    waiting: creation,
+  });
+  expect(probes).toBe(1);
+  expect(control.posts).toBe(posts);
+  expect(box.get(creation)?.state).toBe("attempting");
 }, 30000);
 
 test("an older sender leaves an unknown waiting operation untouched", async () => {

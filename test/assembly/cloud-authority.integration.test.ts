@@ -9573,16 +9573,20 @@ for (const scenario of [
 }
 
 for (const input of [
+  { ...DEP, target: "Q1" },
   { title: "child", kind: "task", parent: "Q1" },
   { title: "child", kind: "task", dependsOn: ["forge-1", "Q1"] },
 ])
   test(
-    "a creation linked to a local reference is never saved: " +
-      Object.keys(input).at(-1),
+    "an edit linked to a local reference is never saved: " +
+      ("target" in input ? "target" : Object.keys(input).at(-1)),
     () =>
       using({ steps: [] }, async (r) => {
         enableComments(r);
-        const request = r.request("issue.create", input);
+        const request = r.request(
+          "target" in input ? "issue.dep" : "issue.create",
+          input,
+        );
         const result = await r.assembly.catalog.invoke({
           ...request,
           context: { ...request.context, session: LEASE.holder.session },
