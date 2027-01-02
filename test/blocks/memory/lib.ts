@@ -8,19 +8,15 @@ import {
 
 import {
   cpSync,
-  existsSync,
   mkdirSync,
   readFileSync,
-  renameSync,
   symlinkSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { tmpdir } from "node:os";
 import { runInNewContext } from "node:vm";
 import { projectFolders } from "../../support/project-temp.ts";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { LocalState } from "../../../src/assembly/state.ts";
 import {
   createAssembly,
@@ -80,41 +76,7 @@ export async function memoryTimings(run: () => Promise<void>) {
 
 const repo = resolve(import.meta.dirname, "../../..");
 const transpiler = new Bun.Transpiler({ loader: "ts" });
-const bundleCacheDir = join(tmpdir(), "forge-memory-bundle-cache");
-function bundleCacheKey(relPath: string): string {
-  const seen = new Set<string>();
-  const pending = [join(repo, relPath)];
-  while (pending.length > 0) {
-    const file = pending.pop()!;
-    if (seen.has(file) || !existsSync(file)) continue;
-    seen.add(file);
-    const source = readFileSync(file, "utf8");
-    for (const entry of transpiler.scan(source).imports) {
-      if (!entry.path.startsWith(".")) continue;
-      const target = resolve(dirname(file), entry.path);
-      if (existsSync(target)) pending.push(target);
-    }
-  }
-  const hash = createHash("sha256");
-  hash.update(Bun.revision);
-  hash.update("\0cjs\0");
-  for (const file of [...seen].sort()) {
-    hash.update(file.slice(repo.length));
-    hash.update("\0");
-    hash.update(readFileSync(file));
-    hash.update("\0");
-  }
-  return hash.digest("hex");
-}
 async function bundleModule(relPath: string): Promise<string> {
-  const key = bundleCacheKey(relPath);
-  const cachePath = join(bundleCacheDir, `${key}.js`);
-  try {
-    const cached = readFileSync(cachePath, "utf8");
-    if (cached.length > 0) return cached;
-  } catch (error) {
-    void error;
-  }
   const path = join(repo, relPath);
   const result = await Bun.build({
     entrypoints: [path],
@@ -125,37 +87,13 @@ async function bundleModule(relPath: string): Promise<string> {
   const code = await result.outputs[0]!.text();
   if (new Bun.Transpiler({ loader: "js" }).scan(code).imports.length !== 0)
     throw new Error(`${path} must be self-contained`);
-  const wrapped = `(() => { const module = { exports: {} }; const exports = module.exports;\n${code}\nreturn module.exports; })()`;
-  const tempPath = join(
-    bundleCacheDir,
-    `${key}.${process.pid}.${randomUUID()}.tmp`,
-  );
-  try {
-    mkdirSync(bundleCacheDir, { recursive: true });
-    writeFileSync(tempPath, wrapped, "utf8");
-    renameSync(tempPath, cachePath);
-  } catch {
-    try {
-      unlinkSync(tempPath);
-    } catch (cleanupError) {
-      void cleanupError;
-    }
-  }
-  return wrapped;
+  return `(() => { const module = { exports: {} }; const exports = module.exports;\n${code}\nreturn module.exports; })()`;
 }
-const [
-  prEvidenceBundle,
-  snapshotRevBundle,
-  noteMatchBundle,
-  historyBundle,
-  validityBundle,
-] = await Promise.all([
-  bundleModule("src/blocks/memory/pr-evidence.ts"),
-  bundleModule("src/contract/snapshot-rev.ts"),
-  bundleModule("src/contract/note-match.ts"),
-  bundleModule("src/blocks/memory/history.ts"),
-  bundleModule("src/blocks/memory/validity.ts"),
-]);
+const prEvidenceBundle = await bundleModule("src/blocks/memory/pr-evidence.ts");
+const snapshotRevBundle = await bundleModule("src/contract/snapshot-rev.ts");
+const noteMatchBundle = await bundleModule("src/contract/note-match.ts");
+const historyBundle = await bundleModule("src/blocks/memory/history.ts");
+const validityBundle = await bundleModule("src/blocks/memory/validity.ts");
 function inlineRequires(code: string): string {
   return code
     .replace('require("./pr-evidence.ts")', () => prEvidenceBundle)
