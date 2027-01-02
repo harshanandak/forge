@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   cpSync,
   mkdirSync,
@@ -34,7 +34,7 @@ registerHooks({
 process.on("exit", () => console.error("LOADED " + JSON.stringify(loaded)));
 `;
 
-async function packaged(body: (copy: string) => Promise<void>): Promise<void> {
+function makePackagedCopy(): string {
   const copy = realpathSync.native(
     mkdtempSync(join(tmpdir(), "forge-bundle-cli-")),
   );
@@ -47,11 +47,37 @@ async function packaged(body: (copy: string) => Promise<void>): Promise<void> {
       process.platform === "win32" ? "junction" : "dir",
     );
     writeFileSync(join(copy, "recorder.mjs"), recorder);
+    return copy;
+  } catch (error) {
+    rmSync(copy, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function packaged(body: (copy: string) => Promise<void>): Promise<void> {
+  const copy = makePackagedCopy();
+  try {
     await body(copy);
   } finally {
     rmSync(copy, { recursive: true, force: true });
   }
 }
+
+let sharedBundled = "";
+let unbundledBin = "";
+let bundledBin = "";
+
+beforeAll(async () => {
+  sharedBundled = makePackagedCopy();
+  const bin = join(sharedBundled, "dist/bin/forge.js");
+  unbundledBin = readFileSync(bin, "utf8");
+  await bundleCli(join(sharedBundled, "dist"));
+  bundledBin = readFileSync(bin, "utf8");
+}, 60_000);
+
+afterAll(() => {
+  if (sharedBundled) rmSync(sharedBundled, { recursive: true, force: true });
+});
 
 function run(
   copy: string,
@@ -60,6 +86,7 @@ function run(
     "--help",
     "--json",
   ],
+  cwd = copy,
 ) {
   const node = Bun.which("node");
   if (!node) throw new Error("Node is required");
@@ -70,8 +97,8 @@ function run(
       ...command,
     ],
     {
-      cwd: copy,
-      env: { ...process.env, FORGE_DEVICE_ROOT: join(copy, "device") },
+      cwd,
+      env: { ...process.env, FORGE_DEVICE_ROOT: join(cwd, "device") },
       windowsHide: true,
     },
   );
@@ -86,11 +113,13 @@ function run(
   };
 }
 
-test("the bundled CLI answers as the separate modules do, from few files", async () => {
-  await packaged(async (copy) => {
-    const separate = run(copy);
-    await bundleCli(join(copy, "dist"));
-    const bundled = run(copy);
+test("the bundled CLI answers as the separate modules do, from few files", () => {
+  const bin = join(sharedBundled, "dist/bin/forge.js");
+  try {
+    writeFileSync(bin, unbundledBin);
+    const separate = run(sharedBundled);
+    writeFileSync(bin, bundledBin);
+    const bundled = run(sharedBundled);
     expect(bundled.exitCode).toBe(0);
     expect(bundled.stdout).toBe(separate.stdout);
     expect(separate.modules.length).toBeGreaterThan(100);
@@ -105,25 +134,28 @@ test("the bundled CLI answers as the separate modules do, from few files", async
       "src/registration.js",
       "src/version.js",
     ]);
-    runSeparateModules(copy);
-    expect(run(copy).modules).toEqual(separate.modules);
-  });
+    runSeparateModules(sharedBundled);
+    expect(run(sharedBundled).modules).toEqual(separate.modules);
+  } finally {
+    writeFileSync(bin, bundledBin);
+  }
 }, 60_000);
 
-test("the bundled CLI loads block registration from its own module", async () => {
-  await packaged(async (copy) => {
-    await bundleCli(join(copy, "dist"));
-    mkdirSync(join(copy, ".forge"));
+test("the bundled CLI loads block registration from its own module", () => {
+  const workdir = realpathSync.native(
+    mkdtempSync(join(tmpdir(), "forge-bundle-cli-check-")),
+  );
+  try {
+    mkdirSync(join(workdir, ".forge"));
     writeFileSync(
-      join(copy, ".forge/config.yaml"),
+      join(workdir, ".forge/config.yaml"),
       "blocks:\n  check:\n    config:\n      commands:\n        probe: node --version\n",
     );
-    const check = run(copy, [
-      join(copy, "dist/bin/forge.js"),
-      "check",
-      "list",
-      "--json",
-    ]);
+    const check = run(
+      sharedBundled,
+      [join(sharedBundled, "dist/bin/forge.js"), "check", "list", "--json"],
+      workdir,
+    );
     expect(check.exitCode).toBe(0);
     expect(JSON.parse(check.stdout)).toMatchObject({
       ok: true,
@@ -131,54 +163,45 @@ test("the bundled CLI loads block registration from its own module", async () =>
       result: { commands: ["probe"] },
     });
     expect(check.modules).toContain("src/registration.js");
-  });
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
 }, 60_000);
 
 test("an already bundled CLI is not bundled again", async () => {
-  await packaged(async (copy) => {
-    await bundleCli(join(copy, "dist"));
-    const again = bundleCli(join(copy, "dist"));
-    await expect(again).rejects.toThrow("Expected one import");
-  });
+  const again = bundleCli(join(sharedBundled, "dist"));
+  await expect(again).rejects.toThrow("Expected one import");
 }, 60_000);
 
-test("source maps name each module once and hold no source text", async () => {
-  await packaged(async (copy) => {
-    await bundleCli(join(copy, "dist"));
-    const assembly = join(copy, "dist/src/assembly");
-    const sources = readdirSync(assembly)
-      .filter((name) => /^cli-.*\.js$/.test(name))
-      .flatMap((name) => {
-        const map = JSON.parse(
-          readFileSync(join(assembly, `${name}.map`), "utf8"),
-        ) as { sources: string[]; sourcesContent?: unknown };
-        expect(map.sources).not.toContain("../registration.js");
-        expect(map.sourcesContent).toBeUndefined();
-        return name === "cli-daemon-client.js" ? [] : map.sources;
-      });
-    for (const module of [
-      "../adapters/node-runtime/isolation.js",
-      "../core/runtime/index.js",
-    ])
-      expect(sources.filter((source) => source === module)).toHaveLength(1);
-    for (const shared of [
-      "../contract/failure.js",
-      "../ports/identity-mint.js",
-    ])
-      expect(sources).not.toContain(shared);
-    const readsItsOwnPlace = sources.filter(
-      (source) =>
-        source.startsWith("../") &&
-        readFileSync(join(assembly, source), "utf8").includes(
-          "import.meta.url",
-        ),
-    );
-    expect([...new Set(readsItsOwnPlace)].sort()).toEqual([
-      "../adapters/config-yaml/yaml.js",
-      "../adapters/process/report-sender-launch.js",
-      "../adapters/process/windows-native.js",
-    ]);
-  });
+test("source maps name each module once and hold no source text", () => {
+  const assembly = join(sharedBundled, "dist/src/assembly");
+  const sources = readdirSync(assembly)
+    .filter((name) => /^cli-.*\.js$/.test(name))
+    .flatMap((name) => {
+      const map = JSON.parse(
+        readFileSync(join(assembly, `${name}.map`), "utf8"),
+      ) as { sources: string[]; sourcesContent?: unknown };
+      expect(map.sources).not.toContain("../registration.js");
+      expect(map.sourcesContent).toBeUndefined();
+      return name === "cli-daemon-client.js" ? [] : map.sources;
+    });
+  for (const module of [
+    "../adapters/node-runtime/isolation.js",
+    "../core/runtime/index.js",
+  ])
+    expect(sources.filter((source) => source === module)).toHaveLength(1);
+  for (const shared of ["../contract/failure.js", "../ports/identity-mint.js"])
+    expect(sources).not.toContain(shared);
+  const readsItsOwnPlace = sources.filter(
+    (source) =>
+      source.startsWith("../") &&
+      readFileSync(join(assembly, source), "utf8").includes("import.meta.url"),
+  );
+  expect([...new Set(readsItsOwnPlace)].sort()).toEqual([
+    "../adapters/config-yaml/yaml.js",
+    "../adapters/process/report-sender-launch.js",
+    "../adapters/process/windows-native.js",
+  ]);
 }, 60_000);
 
 test("the report sender is found from its own module and from the bundle", () => {
@@ -266,64 +289,59 @@ console.log(await readStoreCopy(${JSON.stringify(store)}, (copy) => Number(copy.
   });
 }, 60_000);
 
-test("the daemon client loads one file besides the version", async () => {
-  await packaged(async (copy) => {
-    await bundleCli(join(copy, "dist"));
-    const client = run(copy, [
-      "--input-type=module",
-      "--eval",
-      `await import(${JSON.stringify(
-        pathToFileURL(join(copy, "dist/src/assembly/cli-daemon-client.js"))
-          .href,
-      )}).then(({ readDaemonKey }) =>
-        readDaemonKey(${JSON.stringify(copy)}, ${JSON.stringify(
-          join(copy, "absent.key"),
-        )}),
-      ).then((key) => console.log(key));`,
-    ]);
-    expect(client.exitCode).toBe(0);
-    expect(["absent", "untrusted"]).toContain(client.stdout.trim());
-    expect(client.modules.sort()).toEqual([
-      "src/assembly/cli-daemon-client.js",
-      "src/version.js",
-    ]);
-    const bundledClient = readFileSync(
-      join(copy, "dist/src/assembly/cli-daemon-client.js"),
-      "utf8",
-    );
-    expect(bundledClient).not.toContain("windowsPrivateFiles");
-    expect(bundledClient).not.toContain("privateFileGuard");
-    expect(bundledClient).not.toContain("admitPrivateParent");
-  });
+test("the daemon client loads one file besides the version", () => {
+  const client = run(sharedBundled, [
+    "--input-type=module",
+    "--eval",
+    `await import(${JSON.stringify(
+      pathToFileURL(
+        join(sharedBundled, "dist/src/assembly/cli-daemon-client.js"),
+      ).href,
+    )}).then(({ readDaemonKey }) =>
+      readDaemonKey(${JSON.stringify(sharedBundled)}, ${JSON.stringify(
+        join(sharedBundled, "absent.key"),
+      )}),
+    ).then((key) => console.log(key));`,
+  ]);
+  expect(client.exitCode).toBe(0);
+  expect(["absent", "untrusted"]).toContain(client.stdout.trim());
+  expect(client.modules.sort()).toEqual([
+    "src/assembly/cli-daemon-client.js",
+    "src/version.js",
+  ]);
+  const bundledClient = readFileSync(
+    join(sharedBundled, "dist/src/assembly/cli-daemon-client.js"),
+    "utf8",
+  );
+  expect(bundledClient).not.toContain("windowsPrivateFiles");
+  expect(bundledClient).not.toContain("privateFileGuard");
+  expect(bundledClient).not.toContain("admitPrivateParent");
 }, 60_000);
 
-test("a crash position in the bundle leads back to its module and line", async () => {
-  await packaged(async (copy) => {
-    await bundleCli(join(copy, "dist"));
-    const module = join(copy, "dist/src/core/runtime/index.js");
-    const lines = readFileSync(module, "utf8").split("\n");
-    const thrown = "(bound.error);";
-    const line = lines.findIndex((text) => text.endsWith(thrown));
-    const assembly = join(copy, "dist/src/assembly");
-    const found = readdirSync(assembly)
-      .filter((name) => /^cli-.*\.js$/.test(name))
-      .flatMap((name) => {
-        const url = pathToFileURL(join(assembly, name)).href;
-        return readFileSync(join(assembly, name), "utf8")
-          .split("\n")
-          .flatMap((text, row) =>
-            text.includes(thrown)
-              ? [originalFrame(url, row + 1, text.indexOf("throw") + 1)]
-              : [],
-          );
-      });
-    expect(found).toContainEqual({
-      url: pathToFileURL(module).href,
-      line: line + 1,
-      column: lines[line]!.indexOf("throw") + 1,
+test("a crash position in the bundle leads back to its module and line", () => {
+  const module = join(sharedBundled, "dist/src/core/runtime/index.js");
+  const lines = readFileSync(module, "utf8").split("\n");
+  const thrown = "(bound.error);";
+  const line = lines.findIndex((text) => text.endsWith(thrown));
+  const assembly = join(sharedBundled, "dist/src/assembly");
+  const found = readdirSync(assembly)
+    .filter((name) => /^cli-.*\.js$/.test(name))
+    .flatMap((name) => {
+      const url = pathToFileURL(join(assembly, name)).href;
+      return readFileSync(join(assembly, name), "utf8")
+        .split("\n")
+        .flatMap((text, row) =>
+          text.includes(thrown)
+            ? [originalFrame(url, row + 1, text.indexOf("throw") + 1)]
+            : [],
+        );
     });
-    expect(
-      originalFrame(pathToFileURL(join(copy, "absent.js")).href, 1, 1),
-    ).toBeUndefined();
+  expect(found).toContainEqual({
+    url: pathToFileURL(module).href,
+    line: line + 1,
+    column: lines[line]!.indexOf("throw") + 1,
   });
+  expect(
+    originalFrame(pathToFileURL(join(sharedBundled, "absent.js")).href, 1, 1),
+  ).toBeUndefined();
 }, 60_000);
