@@ -1,6 +1,7 @@
 import * as crypto from "node:crypto";
 import timers from "node:timers/promises";
 import type { Duplex } from "node:stream";
+import { onAbort } from "../contract/abort.ts";
 import { meshTranscript } from "../ports/node-mesh.ts";
 import { session, type Identity } from "./mesh-session.ts";
 import { checkedLimits, openLink } from "./mesh-exchange.ts";
@@ -151,10 +152,11 @@ export function openInvite(d: InviteOptions): LiveInvite {
     if (remaining <= 0) finish(refused("expired"));
     else timer = setTimeout(expire, remaining);
   }
+  let offAbort = () => {};
   function abortNow() {
     clearTimeout(drain);
     drain = undefined;
-    d.signal.removeEventListener("abort", close);
+    offAbort();
     stop.abort();
   }
   function close() {
@@ -164,8 +166,7 @@ export function openInvite(d: InviteOptions): LiveInvite {
     if (!active) return abortNow();
     drain = setTimeout(abortNow, 250);
   }
-  d.signal.addEventListener("abort", close, { once: true });
-  if (d.signal.aborted) close();
+  offAbort = onAbort(d.signal, close);
   const confirm: LiveInvite["confirm"] = (typedCode) => {
     expire();
     if (final) return "over";
@@ -281,15 +282,16 @@ export function openInvite(d: InviteOptions): LiveInvite {
     }
     const delivered =
       reply.status === "pending" ? Promise.withResolvers<void>() : undefined;
+    let offDelivered = () => {};
     const doneSending = () => {
       if (!delivered) return;
-      link.over.removeEventListener("abort", doneSending);
+      offDelivered();
       delivering.delete(delivered.promise);
       delivered.resolve();
     };
     if (delivered) {
       delivering.add(delivered.promise);
-      link.over.addEventListener("abort", doneSending, { once: true });
+      offDelivered = onAbort(link.over, doneSending);
     }
     try {
       if (reply.status === "pending") {
@@ -300,12 +302,11 @@ export function openInvite(d: InviteOptions): LiveInvite {
           link.over.throwIfAborted();
           const next = Promise.withResolvers<JoinReply>();
           waiting.add(next.resolve);
-          link.over.addEventListener("abort", () => next.reject(invalid), {
-            once: true,
-          });
+          const offNext = onAbort(link.over, () => next.reject(invalid));
           try {
             reply = await next.promise;
           } finally {
+            offNext();
             waiting.delete(next.resolve);
           }
         }

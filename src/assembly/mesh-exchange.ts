@@ -1,6 +1,7 @@
 import { createPublicKey, sign, verify } from "node:crypto";
 import type { Duplex } from "node:stream";
 import type { TLSSocket } from "node:tls";
+import { onAbort } from "../contract/abort.ts";
 import {
   meshCallerTranscript,
   meshTranscript,
@@ -90,11 +91,12 @@ export function openLink(
   let replying = false;
   let deadline = Infinity;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let offAbort = () => {};
 
   function stop(clean: boolean) {
     if (over.signal.aborted) return;
     clearTimeout(timer);
-    signal.removeEventListener("abort", fail);
+    offAbort();
     socket.off("data", receive).off("end", left);
     for (const stream of [socket, raw])
       stream.off("error", fail).off("close", fail);
@@ -167,11 +169,11 @@ export function openLink(
     socket.end(() => stop(true));
     return done.promise;
   }
-  signal.addEventListener("abort", fail, { once: true });
   socket.on("data", receive).once("end", left);
   for (const stream of [socket, raw])
     stream.on("error", fail).on("close", fail);
-  if (raw.destroyed || signal.aborted) fail();
+  offAbort = onAbort(signal, fail);
+  if (raw.destroyed) fail();
   const ended = { done: done.promise, over: over.signal };
   return { ...ended, arm, close, fail, read, reply, send };
 }
@@ -210,7 +212,7 @@ export async function createMeshExchange(
       void close();
       throw error;
     }
-    cancel.addEventListener("abort", active.fail, { once: true });
+    const offCancel = onAbort(cancel, active.fail);
     try {
       if (state !== from || cancel.aborted) throw error;
       state = "busy";
@@ -227,7 +229,7 @@ export async function createMeshExchange(
       active.fail();
       throw error;
     } finally {
-      cancel.removeEventListener("abort", active.fail);
+      offCancel();
     }
   }
   const channel: MeshExchangeChannel = {

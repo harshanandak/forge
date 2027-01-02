@@ -1,3 +1,4 @@
+import { onAbort } from "../contract/abort.ts";
 import { isIP, SocketAddress } from "node:net";
 import type {
   MeshChannel,
@@ -50,7 +51,7 @@ export function tcpRoute(
     const timer = setTimeout(() => control.abort(), clampMs(ms));
     const stopped = Promise.withResolvers<undefined>();
     const stop = () => stopped.resolve(undefined);
-    signal.addEventListener("abort", stop, { once: true });
+    const offAbort = onAbort(signal, stop);
     try {
       const endpoint = await Promise.race([
         resolve(target, ms, signal),
@@ -65,7 +66,7 @@ export function tcpRoute(
       return undefined;
     } finally {
       clearTimeout(timer);
-      signal.removeEventListener("abort", stop);
+      offAbort();
     }
   }
   return {

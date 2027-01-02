@@ -2,6 +2,7 @@ import type { KeyObject } from "node:crypto";
 import { once } from "node:events";
 import { createServer, isIPv4, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
+import { onAbort } from "../contract/abort.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import {
   type MeshNodeConfig,
@@ -81,7 +82,7 @@ export function deviceShare(): NonNullable<MeshAnswer["admit"]> {
       throw new Error("Too many connections from one device");
     open.set(nodeId, count + 1);
     const leave = () => open.set(nodeId, (open.get(nodeId) ?? 1) - 1);
-    connection.addEventListener("abort", leave, { once: true });
+    onAbort(connection, leave);
   };
 }
 export interface MeshListener {
@@ -186,6 +187,7 @@ export async function listenMesh(
   const draining = new Set<Promise<void>>();
   let port = deps.port;
   let cancel = () => {};
+  let offAbort = () => {};
   let refreshing: Promise<void> | undefined;
   function report(action: string, ip: string) {
     process.stderr.write(`${action} ${ip} port ${port}.\n`);
@@ -211,7 +213,7 @@ export async function listenMesh(
   }
   async function close() {
     if (ended.signal.aborted) return closed.promise;
-    signal.removeEventListener("abort", stop);
+    offAbort();
     cancel();
     ended.abort();
     for (const ip of servers.keys()) drop(ip);
@@ -274,7 +276,7 @@ export async function listenMesh(
       );
     }
     signal.throwIfAborted();
-    signal.addEventListener("abort", stop, { once: true });
+    offAbort = onAbort(signal, stop);
     return { hosts: [...servers.keys()], port, closed: closed.promise, close };
   } catch (error) {
     await close();
