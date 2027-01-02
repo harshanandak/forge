@@ -10,16 +10,18 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createAssembly } from "../../src/assembly/index.ts";
-import { answerDevices } from "../../src/assembly/mesh-commands.ts";
+import { answerDevices, foreground } from "../../src/assembly/mesh-commands.ts";
 import * as meshConfig from "../../src/assembly/mesh-config.ts";
 import { writeMeshNodeConfig } from "../../src/assembly/mesh-config.ts";
 import { meshIdentity } from "../../src/assembly/mesh-identity.ts";
 import manifest from "../../src/blocks/mesh/forge.block.json" with { type: "json" };
+import copyInput from "../../src/blocks/mesh/schemas/copy-input.json" with { type: "json" };
+import { ForgeFailure } from "../../src/contract/failure.ts";
 import { selectMcpTools, type McpCandidate } from "../../src/contract/mcp.ts";
-import { runCli } from "../../src/surface/cli.ts";
 import { renderSkills } from "../../src/surface/skills.ts";
+import { spawnCapture } from "../spawn-capture.ts";
 import { candidate } from "../surface/fixtures/catalog.ts";
+import { forge, node } from "./mesh-devices.ts";
 
 setDefaultTimeout(30_000);
 
@@ -66,21 +68,26 @@ async function setup() {
     });
   }
   configure();
-  const assembly = await createAssembly({
-    root: dir,
-    deviceRoot: root,
-    project: false,
-  });
   const signal = new AbortController().signal;
-  async function run(from: string, to: string, abort: AbortSignal = signal) {
-    return runCli(assembly.catalog, ["mesh", "copy", from, to], {
-      caller: "human",
-      context: {
-        actor: { kind: "human", id: "local-cli" },
-        device: { id: "me" },
+  async function run(from: string, to: string) {
+    const out = await spawnCapture(node, [forge, "mesh", "copy", from, to], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        HOME: dir,
+        USERPROFILE: dir,
+        FORGE_DEVICE_ROOT: root,
+        FORGE_DAEMON: "0",
       },
-      signal: abort,
+      timeout: 20_000,
     });
+    const start = out.stdout.indexOf('{"ok"');
+    if (start < 0)
+      throw new Error(`No result in: ${out.stdout}\n${out.stderr}`);
+    return {
+      exitCode: out.status,
+      envelope: JSON.parse(out.stdout.slice(start)) as Record<string, unknown>,
+    };
   }
   return {
     root,
@@ -91,7 +98,7 @@ async function setup() {
     signal,
     configure,
     run,
-    close: () => assembly.close(),
+    close: async () => {},
   };
 }
 
@@ -274,15 +281,44 @@ supported(
       mkdirSync(env.a, { mode: 0o700 });
       writeFileSync(join(env.a, "first"), "one");
       writeFileSync(join(env.a, "second"), "two");
-      const response = await env.run(env.a, "pc:" + env.b, stop.signal);
-      expect(response.exitCode).toBe(1);
-      expect(response.envelope).toMatchObject({
-        ok: false,
-        error: {
-          code: "UNAVAILABLE",
-          message:
-            'Copy interrupted. Entry: "second" Target incomplete. Files received: ["first"]',
-        },
+      const runCopy = foreground.get("mesh.copy")!;
+      let caught: unknown;
+      try {
+        await runCopy(
+          {
+            schemaVersion: "forge.invocation/1",
+            requestId: "copy-cancel",
+            op: "mesh.copy",
+            caller: "human",
+            input: { from: env.a, to: "pc:" + env.b },
+            context: {
+              actor: { kind: "human", id: "local-cli" },
+              device: { id: "me" },
+            },
+          },
+          {
+            ...candidate(
+              "mesh.copy",
+              manifest.operations["mesh.copy"] as McpCandidate["declaration"],
+            ),
+            inputSchema: copyInput as McpCandidate["inputSchema"],
+          },
+          {
+            root: env.dir,
+            stateRoot: env.dir,
+            manifestRoot: env.dir,
+            deviceRoot: env.root,
+          },
+          stop.signal,
+        );
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(ForgeFailure);
+      expect((caught as ForgeFailure).error).toMatchObject({
+        code: "UNAVAILABLE",
+        message:
+          'Copy interrupted. Entry: "second" Target incomplete. Files received: ["first"]',
       });
       expect(readFileSync(join(env.b, "first"), "utf8")).toBe("one");
       expect(existsSync(join(env.b, "second"))).toBe(false);
