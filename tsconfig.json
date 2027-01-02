@@ -21,5 +21,14 @@
       "@southbrick/forge/identity": ["./src/ports/identity.ts"]
     }
   },
-  "include": ["bin", "cloud", "field-reports", "src", "team", "test", "tools"]
+  "include": [
+    "bin",
+    "blocks",
+    "cloud",
+    "field-reports",
+    "src",
+    "team",
+    "test",
+    "tools"
+  ]
 }

@@ -1,7 +1,13 @@
-import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, join } from "node:path";
 import { blockCapture } from "../src/assembly/capture.ts";
-import { packBlock, type PackedBlock } from "../src/core/catalog/index.ts";
+import {
+  codeFile,
+  packBlock,
+  type PackedBlock,
+} from "../src/core/catalog/index.ts";
+import type { BlockManifest } from "../src/generated/types.ts";
+import { importProblems } from "./check-block-package.ts";
 import { writeGenerated } from "./gen/write.ts";
 
 export interface PackedShippedBlocks {
@@ -52,18 +58,51 @@ export function checkShippedBlocks(
   return packShippedBlocks(blocks, capture).digests;
 }
 
+function hasShippedBlocks(blocks: string): boolean {
+  return (
+    existsSync(blocks) &&
+    readdirSync(blocks).some((name) =>
+      existsSync(join(blocks, name, "forge.block.json")),
+    )
+  );
+}
+
 if (import.meta.main) {
-  const blocks = join(import.meta.dirname, "../dist/src/blocks");
+  const dist = join(import.meta.dirname, "../dist");
+  const roots = [join(dist, "src/blocks"), join(dist, "blocks")];
+  let current = roots[0]!;
   try {
-    const { digests, packed } = packShippedBlocks(blocks);
-    writeGenerated(
-      join(blocks, "checked.json"),
-      JSON.stringify(digests) + "\n",
-    );
-    writeGenerated(join(blocks, "packed.json"), JSON.stringify(packed) + "\n");
+    for (const blocks of roots) {
+      if (!hasShippedBlocks(blocks)) continue;
+      current = blocks;
+      const { digests, packed } = packShippedBlocks(blocks);
+      if (blocks === roots[1]) {
+        const problems = Object.keys(packed.blocks).flatMap((name) => {
+          const dir = join(blocks, name);
+          const manifest = JSON.parse(
+            readFileSync(join(dir, "forge.block.json"), "utf8"),
+          ) as BlockManifest;
+          const entry = codeFile(manifest);
+          return importProblems(
+            entry,
+            readFileSync(join(dir, entry), "utf8"),
+            manifest.external !== undefined,
+          );
+        });
+        if (problems.length > 0) throw new Error(problems.join("\n"));
+      }
+      writeGenerated(
+        join(blocks, "checked.json"),
+        JSON.stringify(digests) + "\n",
+      );
+      writeGenerated(
+        join(blocks, "packed.json"),
+        JSON.stringify(packed) + "\n",
+      );
+    }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    console.error(withoutPath(detail, blocks));
+    console.error(withoutPath(detail, current));
     process.exitCode = 1;
   }
 }

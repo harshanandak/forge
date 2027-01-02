@@ -198,7 +198,7 @@ test("integration: rendered memory command keeps relayed rules out of installed 
     expect(capped).not.toContain("- [general]");
     const docs = JSON.parse(
       readFileSync(
-        resolve(import.meta.dirname, "../../../src/blocks/agent/docs.json"),
+        resolve(import.meta.dirname, "../../../blocks/agent/docs.json"),
         "utf8",
       ),
     ) as {

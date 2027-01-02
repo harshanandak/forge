@@ -55,6 +55,14 @@ export function buildIdentity(
 if (import.meta.main) {
   copyJson(join(root, "src"));
   copyJson(join(root, "schemas"));
+  const blocks = join(root, "blocks");
+  if (existsSync(blocks))
+    for (const entry of readdirSync(blocks, { withFileTypes: true }))
+      if (
+        entry.isDirectory() &&
+        existsSync(join(root, "dist/blocks", entry.name))
+      )
+        copyJson(join(blocks, entry.name));
   writeGenerated(
     join(root, "dist/build.json"),
     JSON.stringify({

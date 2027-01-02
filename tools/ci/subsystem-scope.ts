@@ -44,6 +44,7 @@ const cloudSpecific = [
   "test/parity/",
   "schemas/",
   "tools/gen/",
+  "blocks/",
   "src/blocks/",
   "src/contract/",
   "src/core/",

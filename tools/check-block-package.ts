@@ -110,7 +110,7 @@ function pack(folder: string, args: readonly string[]): Packed {
   return packed;
 }
 
-function importProblems(
+export function importProblems(
   entry: string,
   source: string,
   ownProcess: boolean,
@@ -136,12 +136,41 @@ function importProblems(
     );
 }
 
+export function builtBlockEntry(
+  folder: string,
+  manifest: BlockManifest,
+  repoRoot = resolve(folder, "../.."),
+): string | undefined {
+  const entry = codeFile(manifest);
+  if (existsSync(join(folder, entry))) return undefined;
+  const source = entry.replace(/\.([cm])?js$/, ".$1ts");
+  if (source === entry || !existsSync(join(folder, source))) return undefined;
+  return join(repoRoot, "dist/blocks", basename(folder), entry);
+}
+
 export function blockPackageProblems(folder: string): string[] {
   let manifest: BlockManifest;
   let named: string[];
   try {
-    const { packed } = packBlock(folder, blockCapture);
     manifest = readJson(join(folder, MANIFEST));
+  } catch (error) {
+    return [messageOf(error)];
+  }
+  const built = builtBlockEntry(folder, manifest);
+  if (built !== undefined) {
+    const entry = codeFile(manifest);
+    if (!existsSync(built))
+      return [
+        `${entry} is not built at dist/blocks/${basename(folder)}/${entry}`,
+      ];
+    return importProblems(
+      entry,
+      readFileSync(built, "utf8"),
+      manifest.external !== undefined,
+    );
+  }
+  try {
+    const { packed } = packBlock(folder, blockCapture);
     named = [MANIFEST, codeFile(manifest), ...Object.keys(packed.files)].map(
       (name) => posix.normalize(name),
     );

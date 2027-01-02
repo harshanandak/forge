@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { listRepoFiles, readRepoFiles } from "./lib/repo.ts";
 
 const AGENT_ID = /(?<![\w-])forge\/agent(?![\w-])/;
-const ALLOWED_PREFIX = "src/blocks/agent/";
+const ALLOWED_PREFIX = "blocks/agent/";
 const ALLOWED_FILES = new Set(["src/assembly/first-party.ts"]);
 
 function findAgentNameLiterals(
@@ -46,10 +46,10 @@ test("the guard rejects forge/agent outside allowed paths and ignores forge/agen
   const allowed = [
     {
       path: "src/assembly/first-party.ts",
-      text: '"forge/agent": new URL("../blocks/agent/", import.meta.url),\n',
+      text: '"forge/agent": new URL("../../blocks/agent/", import.meta.url),\n',
     },
     {
-      path: "src/blocks/agent/forge.block.json",
+      path: "blocks/agent/forge.block.json",
       text: '{ "id": "forge/agent" }\n',
     },
     {

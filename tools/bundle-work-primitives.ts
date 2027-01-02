@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { writeGenerated } from "./gen/write.ts";
 
@@ -55,9 +55,9 @@ export function inlineGithubEnv(entry: string, block: string): Promise<string> {
   );
 }
 
+const blockRoots = ["src/blocks", "blocks"] as const;
+
 export function bundleJobs(root: string) {
-  const blocks = join(root, "src/blocks");
-  const present = new Set(readdirSync(blocks));
   return [
     {
       block: "work",
@@ -137,21 +137,24 @@ export function bundleJobs(root: string) {
       module: "contract/github-env.ts",
       specifier: "../../contract/github-env",
     },
-  ].filter(({ block, entry }) => {
-    if (!present.has(block)) return false;
+  ].flatMap((job) => {
+    const dir = blockRoots.find((base) =>
+      existsSync(join(root, base, job.block)),
+    );
+    if (!dir) return [];
     const manifest = JSON.parse(
-      readFileSync(join(blocks, block, "forge.block.json"), "utf8"),
+      readFileSync(join(root, dir, job.block, "forge.block.json"), "utf8"),
     ) as { entry?: unknown };
-    if (manifest.entry !== entry)
-      throw new Error(`Expected ${block}/${entry} in forge.block.json`);
-    return true;
+    if (manifest.entry !== job.entry)
+      throw new Error(`Expected ${job.block}/${job.entry} in forge.block.json`);
+    return [{ ...job, dir }];
   });
 }
 
 export async function bundleBlocks(root: string): Promise<void> {
   const jobs = bundleJobs(root);
-  for (const { block, entry, module, specifier } of jobs) {
-    const entryPath = join(root, "dist/src/blocks", block, entry);
+  for (const { dir, block, entry, module, specifier } of jobs) {
+    const entryPath = join(root, "dist", dir, block, entry);
     const relative = specifier.startsWith(".");
     const marker = relative
       ? `require("${specifier}.ts")`
@@ -168,9 +171,10 @@ export async function bundleBlocks(root: string): Promise<void> {
       ),
     );
   }
-  if (!jobs.some((job) => job.block === "agent")) return;
+  const agentJob = jobs.find((job) => job.block === "agent");
+  if (!agentJob) return;
   const agent = readFileSync(
-    join(root, "dist/src/blocks/agent/entry.cjs"),
+    join(root, "dist", agentJob.dir, "agent", agentJob.entry),
     "utf8",
   );
   if (/\brequire\s*\(/.test(agent))

@@ -2,8 +2,9 @@ import { comparisonBase } from "../../tools/checks/comparison-base.ts";
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { posix } from "node:path";
 import { parse } from "yaml";
-import { blockImports, importEdges } from "./lib/imports.ts";
+import { blockImports, importEdges, importsOf } from "./lib/imports.ts";
 import {
   CODE_FILE,
   listRepoFiles,
@@ -119,6 +120,44 @@ let cached: ReturnType<typeof parseCurrent> | undefined;
 function currentImports() {
   return (cached ??= parseCurrent());
 }
+
+function blocksImportingSrc(files: readonly { path: string; text: string }[]) {
+  return files.flatMap((file) =>
+    importsOf(file).flatMap((specifier) => {
+      const normalized = specifier.replaceAll("\\", "/");
+      const target = normalized.startsWith(".")
+        ? posix.join(posix.dirname(file.path.replaceAll("\\", "/")), normalized)
+        : posix.normalize(normalized);
+      return target === "src" || target.startsWith("src/")
+        ? [`${file.path} -> ${specifier}`]
+        : [];
+    }),
+  );
+}
+
+test("blocks never import from src and core never imports from blocks", async () => {
+  const blockFiles = readRepoFiles(
+    listRepoFiles().filter(
+      (path) => path.startsWith("blocks/") && CODE_FILE.test(path),
+    ),
+  );
+  expect(blocksImportingSrc(blockFiles)).toEqual([]);
+  expect(
+    blocksImportingSrc([
+      {
+        path: "blocks/sample/entry.cts",
+        text: 'require("../../src/contract/rooted-paths.ts");',
+      },
+    ]),
+  ).toHaveLength(1);
+  const planted = [
+    { path: "src/core/bad.ts", text: 'import "../../blocks/agent/entry.cts";' },
+  ];
+  const edges = await importEdges(planted);
+  expect(blockImports(edges(planted))).toEqual({
+    "src/core/bad.ts": { agent: 1 },
+  });
+}, 30_000);
 
 test("block imports match the inventory", async () => {
   const { observed, edges, planted, computed, path } = await currentImports();

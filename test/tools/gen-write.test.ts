@@ -108,7 +108,10 @@ for (const removed of ["accounts", "agent", undefined]) {
         expectedJobs.map((job) => job.split("/")[0]!),
       )) {
         if (block === removed) continue;
-        const directory = join("src/blocks", block);
+        const directory = join(
+          block === "agent" ? "blocks" : "src/blocks",
+          block,
+        );
         mkdirSync(join(root, directory), { recursive: true });
         copyFileSync(
           join(import.meta.dirname, "../..", directory, "forge.block.json"),
@@ -122,7 +125,7 @@ for (const removed of ["accounts", "agent", undefined]) {
         ),
       ).toEqual(expectedJobs.filter((job) => !job.startsWith(removed + "/")));
       for (const job of jobs) {
-        const output = join(root, "dist/src/blocks", job.block);
+        const output = join(root, "dist", job.dir, job.block);
         mkdirSync(output, { recursive: true });
         const required = job.specifier.startsWith(".")
           ? `${job.specifier}.js`
@@ -141,7 +144,7 @@ for (const removed of ["accounts", "agent", undefined]) {
 test("a registered agent with a missing compiled entry fails packaging", async () => {
   const root = mkdtempSync(join(tmpdir(), "forge-packaging-"));
   try {
-    const directory = "src/blocks/agent";
+    const directory = "blocks/agent";
     mkdirSync(join(root, directory), { recursive: true });
     copyFileSync(
       join(import.meta.dirname, "../..", directory, "forge.block.json"),

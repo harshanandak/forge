@@ -402,6 +402,7 @@ test.each([
   ["docs/writing-a-block.md", noSubsystems],
   ["docs/reference/cloud.md", allSubsystems],
   ["docs/reference/example.json", allSubsystems],
+  ["blocks/agent/entry.cts", cloudOnly],
   ["src/blocks/memory/index.cts", cloudOnly],
   ["cloud/src/store.ts", cloudOnly],
   ["team/directory.ts", teamOnly],

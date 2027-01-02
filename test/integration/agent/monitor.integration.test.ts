@@ -15,7 +15,7 @@ type Input = {
 type Wait = { kind: string; steps: string[]; then: string };
 type Env = Record<string, string>;
 type Monitor = { command: string; timeout_ms: number; description: string };
-const operations = require("../../../src/blocks/agent/entry.cts") as Record<
+const operations = require("../../../blocks/agent/entry.cts") as Record<
   string,
   (call: unknown) => Wait
 >;

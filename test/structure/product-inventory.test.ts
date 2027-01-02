@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -130,15 +131,23 @@ function manifestOperations(value: unknown): ProductOperation[] {
   );
 }
 
-function firstPartyManifestOperations(
-  blocks = new URL("../../src/blocks/", import.meta.url),
-): ProductOperation[] {
-  return [
-    ...new Bun.Glob("**/forge.block.json").scanSync(fileURLToPath(blocks)),
-  ].flatMap((path) =>
-    manifestOperations(
-      JSON.parse(readFileSync(new URL(path, blocks), "utf8")) as unknown,
-    ),
+function firstPartyManifestOperations(blocks?: URL): ProductOperation[] {
+  const roots = blocks
+    ? [blocks]
+    : [
+        new URL("../../src/blocks/", import.meta.url),
+        new URL("../../blocks/", import.meta.url),
+      ];
+  return roots.flatMap((root) =>
+    [...new Bun.Glob("**/forge.block.json").scanSync(fileURLToPath(root))]
+      .filter(
+        (path) => !existsSync(new URL("package.json", new URL(path, root))),
+      )
+      .flatMap((path) =>
+        manifestOperations(
+          JSON.parse(readFileSync(new URL(path, root), "utf8")) as unknown,
+        ),
+      ),
   );
 }
 

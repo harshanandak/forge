@@ -16,11 +16,13 @@ const work = [
   "test/blocks/work/show.test.ts",
 ];
 const reporter = "test/blocks/report/report.test.ts";
+const agent = "test/blocks/agent/wait-guard.test.ts";
 const boardConsumer = "test/blocks/board/consumer.test.ts";
 const packed = "test/integration/packed.integration.test.ts";
 const tests = [
   ...assembly,
   adapter,
+  agent,
   check,
   ...work,
   reporter,
@@ -31,6 +33,7 @@ const select = (paths: string[]) =>
 
 test("assembled blocks, adapters and templates contribute their cohorts and all packed journeys", () => {
   for (const [path, coarse] of [
+    ["blocks/agent/entry.cts", [agent]],
     ["src/blocks/work/entry.cts", work],
     ["src/blocks/check/block.json", [check]],
     ["src/blocks/report/entry.ts", [reporter]],

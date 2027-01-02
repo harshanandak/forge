@@ -736,7 +736,7 @@ test("unreadable and other-tool payloads pass silently", () => {
   }
 });
 test("the exact rendered command runs through the platform shell for both harnesses", () => {
-  const operations = require("../../../src/blocks/agent/entry.cts") as Record<
+  const operations = require("../../../blocks/agent/entry.cts") as Record<
     string,
     (call: unknown) => {
       config: {

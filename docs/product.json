@@ -751,7 +751,7 @@
       ],
       "evidence": {
         "commit": "c3a3511ea1e39fb5c62f67de8b0dbc16799a1c65",
-        "sourcePaths": ["src/blocks/agent/entry.cts"],
+        "sourcePaths": ["blocks/agent/entry.cts"],
         "testPaths": ["test/blocks/agent/wait-guard.test.ts"],
         "supportLimitation": "Outside the supported release."
       }

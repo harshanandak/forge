@@ -78,14 +78,21 @@ export function shippedOperationDeclarations(): [
   BlockManifest["operations"][string],
 ][] {
   const root = new URL("../blocks/", import.meta.url);
-  return globSync("*/forge.block.json", { cwd: fileURLToPath(root) }).flatMap(
-    (path) => {
-      const manifest = JSON.parse(
-        readFileSync(new URL(path, root), "utf8"),
-      ) as BlockManifest;
-      return Object.entries(manifest.operations);
-    },
-  );
+  const files = new Map<string, URL>();
+  for (const path of globSync("*/forge.block.json", {
+    cwd: fileURLToPath(root),
+  })) {
+    const url = new URL(path, root);
+    files.set(url.href, url);
+  }
+  for (const folder of Object.values(firstPartyBlocks)) {
+    const url = new URL("forge.block.json", folder);
+    if (existsSync(url)) files.set(url.href, url);
+  }
+  return [...files.values()].flatMap((url) => {
+    const manifest = JSON.parse(readFileSync(url, "utf8")) as BlockManifest;
+    return Object.entries(manifest.operations);
+  });
 }
 
 export function readCheckedDigests(file: URL): ReadonlySet<string> {
@@ -99,9 +106,12 @@ export function readCheckedDigests(file: URL): ReadonlySet<string> {
 
 let buildChecked: ReadonlySet<string> | undefined;
 export function buildCheckedBlocks(): ReadonlySet<string> {
-  return (buildChecked ??= readCheckedDigests(
-    new URL("../blocks/checked.json", import.meta.url),
-  ));
+  return (buildChecked ??= new Set([
+    ...readCheckedDigests(new URL("../blocks/checked.json", import.meta.url)),
+    ...readCheckedDigests(
+      new URL("../../blocks/checked.json", import.meta.url),
+    ),
+  ]));
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -151,9 +161,10 @@ export function readPackedBlocks(file: URL): ReadonlyMap<string, PackedBlock> {
 
 let packedShipped: ReadonlyMap<string, PackedBlock> | undefined;
 export function packedShippedBlocks(): ReadonlyMap<string, PackedBlock> {
-  return (packedShipped ??= readPackedBlocks(
-    new URL("../blocks/packed.json", import.meta.url),
-  ));
+  return (packedShipped ??= new Map([
+    ...readPackedBlocks(new URL("../blocks/packed.json", import.meta.url)),
+    ...readPackedBlocks(new URL("../../blocks/packed.json", import.meta.url)),
+  ]));
 }
 
 export function captureShippedBlock(

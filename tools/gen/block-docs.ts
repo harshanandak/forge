@@ -13,23 +13,26 @@ interface Manifest {
 
 /** Throws the assembly error, naming the block's docs file, for the first block whose docs are invalid. */
 export function checkBlockDocsIn(root: string = repoRoot): void {
-  const blocks = join(root, "src/blocks");
-  for (const entry of readdirSync(blocks, { withFileTypes: true })) {
-    const dir = join(blocks, entry.name);
-    const file = join(dir, "forge.block.json");
-    if (!entry.isDirectory() || !existsSync(file)) continue;
-    const manifest = JSON.parse(readFileSync(file, "utf8")) as Manifest;
-    try {
-      checkBlockDocs(
-        readFileSync(join(dir, manifest.docs), "utf8"),
-        Object.keys(manifest.operations),
-        manifest.docs,
-      );
-    } catch (error) {
-      if (!(error instanceof ForgeFailure)) throw error;
-      throw new Error(`src/blocks/${entry.name}: ${error.error.message}`, {
-        cause: error,
-      });
+  for (const folder of ["src/blocks", "blocks"]) {
+    const blocks = join(root, folder);
+    if (!existsSync(blocks)) continue;
+    for (const entry of readdirSync(blocks, { withFileTypes: true })) {
+      const dir = join(blocks, entry.name);
+      const file = join(dir, "forge.block.json");
+      if (!entry.isDirectory() || !existsSync(file)) continue;
+      const manifest = JSON.parse(readFileSync(file, "utf8")) as Manifest;
+      try {
+        checkBlockDocs(
+          readFileSync(join(dir, manifest.docs), "utf8"),
+          Object.keys(manifest.operations),
+          manifest.docs,
+        );
+      } catch (error) {
+        if (!(error instanceof ForgeFailure)) throw error;
+        throw new Error(`${folder}/${entry.name}: ${error.error.message}`, {
+          cause: error,
+        });
+      }
     }
   }
 }

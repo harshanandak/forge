@@ -75,6 +75,7 @@ function testPath(path: string): boolean {
 
 function domain(path: string): readonly string[] | undefined {
   const [root, layer, name, file] = path.split("/");
+  if (root === "blocks" && layer && name) return blocks.get(layer);
   if (root === "src" && name && file) {
     if (layer === "blocks") return blocks.get(name);
     if (layer === "adapters" && adapters.has(name)) return ["test/adapters"];
@@ -102,7 +103,8 @@ export function selectAffectedTests(
       return undefined;
     if (documentationOnly(path)) continue;
     const owners = domain(path);
-    if (/^src\/(?:blocks|adapters)\//.test(path) && !owners) return undefined;
+    if (/^(?:src\/)?(?:blocks|adapters)\//.test(path) && !owners)
+      return undefined;
     if (testPath(path)) {
       if (path.endsWith("packed.integration.test.ts")) linuxPacked = "all";
       else selected.add(path);

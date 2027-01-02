@@ -51,11 +51,11 @@ type Guard = {
     >;
   };
 };
-const operations = require("../../../src/blocks/agent/entry.cts") as Record<
+const operations = require("../../../blocks/agent/entry.cts") as Record<
   string,
   (call: Call) => Wait | Guard
 >;
-const root = resolve(import.meta.dirname, "../../../src/blocks/agent");
+const root = resolve(import.meta.dirname, "../../../blocks/agent");
 const globals = globalThis as Record<string, unknown>;
 const hadFail = "fail" in globals;
 const previousFail = globals.fail;

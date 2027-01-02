@@ -11,7 +11,7 @@ const module = { exports: {} };
 runInNewContext(
   new Bun.Transpiler({ loader: "ts" }).transformSync(
     readFileSync(
-      resolve(import.meta.dirname, "../../../src/blocks/agent/entry.cts"),
+      resolve(import.meta.dirname, "../../../blocks/agent/entry.cts"),
       "utf8",
     ),
   ),
@@ -105,7 +105,7 @@ test("memory capability is schema-declared and rejects incomplete hooks and extr
     readFileSync(
       resolve(
         import.meta.dirname,
-        "../../../src/blocks/agent/schemas/adapter.json",
+        "../../../blocks/agent/schemas/adapter.json",
       ),
       "utf8",
     ),

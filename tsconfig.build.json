@@ -11,6 +11,6 @@
     "isolatedDeclarations": true,
     "types": ["node"]
   },
-  "include": ["bin", "src"],
+  "include": ["bin", "blocks", "src"],
   "exclude": ["**/*.test.ts", "src/**/test/**"]
 }

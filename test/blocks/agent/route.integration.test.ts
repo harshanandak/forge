@@ -35,7 +35,7 @@ type Handler = (call: {
   };
 }) => Promise<Route>;
 
-const root = resolve(import.meta.dirname, "../../../src/blocks/agent");
+const root = resolve(import.meta.dirname, "../../../blocks/agent");
 const fixture = resolve(import.meta.dirname, "fixtures/models.mjs");
 const missing = resolve(import.meta.dirname, "fixtures/missing-models.mjs");
 let operations: Record<string, Handler>;
