@@ -109,6 +109,56 @@ test("file checks include secondary paths and normalized device folders", () => 
     checkCall(call("read_file", { path: "~/.forge-other/a" })).result,
   ).toBe("run");
 });
+
+test("blocks added credential paths on POSIX and Windows while keeping .pub outside .ssh allowed", () => {
+  const win = {
+    server: "desktop-commander",
+    homeDir: "C:\\Users\\owner",
+    forgeDir: "C:\\Users\\owner\\.forge",
+    platform: "win32",
+    tool: "read_file",
+  };
+  for (const path of [
+    "~/.npmrc",
+    "~/.pypirc",
+    "~/.docker/config.json",
+    "~/.kube/config",
+    "~/.config/gh/hosts.yml",
+    "/home/owner/app/.envrc",
+    "/home/owner/id_ed25519_work",
+    "/home/owner/id_rsa_prod",
+    "/home/owner/.ssh/id_ed25519_work.pub",
+  ])
+    expect(checkCall(call("read_file", { path }))).toMatchObject({
+      result: "block",
+      rule: "secret-file",
+    });
+  for (const path of [
+    "C:\\Users\\owner\\.npmrc",
+    "C:\\Users\\owner\\.pypirc",
+    "C:\\Users\\owner\\.docker\\config.json",
+    "C:\\Users\\owner\\.kube\\config",
+    "C:\\Users\\owner\\.config\\gh\\hosts.yml",
+    "C:\\work\\.envrc",
+    "C:\\Users\\owner\\id_ed25519_work",
+    "C:\\Users\\owner\\id_rsa_prod",
+    "C:\\Users\\owner\\.ssh\\id_rsa_prod.pub",
+  ])
+    expect(checkCall({ ...win, arguments: { path } })).toMatchObject({
+      result: "block",
+      rule: "secret-file",
+    });
+  for (const path of [
+    "/home/owner/id_ed25519_work.pub",
+    "/home/owner/id_rsa_prod.pub",
+  ])
+    expect(checkCall(call("read_file", { path })).result).toBe("run");
+  for (const path of [
+    "C:\\Users\\owner\\id_ed25519_work.pub",
+    "C:\\Users\\owner\\id_rsa_prod.pub",
+  ])
+    expect(checkCall({ ...win, arguments: { path } }).result).toBe("run");
+});
 const ask = {
   field: "command",
   words: ["npm", "publish"],

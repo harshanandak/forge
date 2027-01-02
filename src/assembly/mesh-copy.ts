@@ -70,6 +70,7 @@ export function answerCopy(
           if (size > limit) return pack({ error: "large" });
           if (op === "stat") return pack({ size, version });
           const bytes = await files.read(target, size, observe);
+          if (bytes.length !== size) return pack({ error: "changed" });
           return pack({ size, version, hash: digest(bytes) }, bytes);
         }
         if (op === "put" && valid(req)) {
@@ -100,6 +101,8 @@ const errors = new Map([
   ["cancelled", "File operation cancelled."],
   ["missing", "Source not found."],
   ["writable-parent", "Folder writable by others. Run chmod go-w."],
+  ["too-many", "Folder exceeds 256 entries."],
+  ["copy-pending", "Copy already in progress in this folder."],
   ["denied", "File access refused."],
 ]);
 export async function copyFiles(
