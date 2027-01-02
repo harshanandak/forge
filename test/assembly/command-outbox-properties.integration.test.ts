@@ -16,7 +16,7 @@ const seal = "A".repeat(43);
 const origin = "https://home.example";
 const project = "proj";
 const key = { origin, project, identity: "local" };
-const opts = { numRuns: 12, ...(process.env.CI ? { seed: 3409 } : {}) };
+const opts = { numRuns: 40, ...(process.env.CI ? { seed: 3409 } : {}) };
 type Op = "create" | "comment" | "note";
 type Fault = "ok" | "dropAfter" | "dropBefore";
 type Step = { kind: string; op?: Op; slot?: 0 | 1; fault?: Fault };
@@ -29,11 +29,23 @@ const addArb = fc.record({
   slot: fc.constantFrom<0 | 1>(0, 1),
 });
 const sendArb = fc.record({ kind: fc.constant("send"), fault: faultArb });
-const basicArb = fc.oneof(addArb, sendArb, fc.constant({ kind: "restart" }));
+const basicArb = fc.oneof(
+  { arbitrary: addArb, weight: 4 },
+  { arbitrary: sendArb, weight: 4 },
+  { arbitrary: fc.constant({ kind: "restart" }), weight: 1 },
+);
+const orderArb = fc.oneof(
+  { arbitrary: addArb, weight: 4 },
+  { arbitrary: sendArb, weight: 4 },
+  { arbitrary: fc.constant({ kind: "switch" }), weight: 1 },
+  { arbitrary: fc.constant({ kind: "restart" }), weight: 1 },
+);
 const scopeArb = fc.oneof(
-  basicArb,
-  fc.constant({ kind: "switch" }),
-  fc.constant({ kind: "rotate" }),
+  { arbitrary: addArb, weight: 4 },
+  { arbitrary: sendArb, weight: 4 },
+  { arbitrary: fc.constant({ kind: "switch" }), weight: 1 },
+  { arbitrary: fc.constant({ kind: "rotate" }), weight: 1 },
+  { arbitrary: fc.constant({ kind: "restart" }), weight: 1 },
 );
 const renewArb = fc.oneof(
   addArb,
@@ -43,7 +55,7 @@ const renewArb = fc.oneof(
     .map((kind) => ({ kind })),
 );
 const arr = <T>(arb: fc.Arbitrary<T>) =>
-  fc.array(arb, { minLength: 1, maxLength: 20 });
+  fc.array(arb, { minLength: 3, maxLength: 20 });
 
 async function exercise(
   steps: Step[],
@@ -53,12 +65,12 @@ async function exercise(
   let box = await openCommandOutbox(root);
   const db = makeDatabase();
   const host = createV3Host();
-  let time = 1_700_000_000_000;
+  let time = Date.now();
   const issue = (device: string, session: string) =>
     host.tokens.issue(db, seal, { device, session, ttlMs: 3_600_000 }, time);
   const tokens = [
     await issue("laptop", "s1"),
-    await issue("tablet", "s2"),
+    await issue(mode === "scope" ? "laptop" : "tablet", "s2"),
   ] as const;
   let slot: 0 | 1 = 0;
   let fault: Fault = "ok";
@@ -97,6 +109,29 @@ async function exercise(
         );
       const before = host.sync.info(db, seal)!;
       const body = init.body ?? "";
+      const parsed = write
+        ? (JSON.parse(body) as {
+            requestId: string;
+            input?: { title?: string; body?: string; text?: string };
+            guard?: { epoch?: string };
+          })
+        : undefined;
+      const editId =
+        parsed?.input?.title ?? parsed?.input?.body ?? parsed?.input?.text;
+      const m = parsed
+        ? (byId.get(parsed.requestId) ??
+          (editId ? byId.get(editId) : undefined))
+        : undefined;
+      const post = parsed
+        ? {
+            owner: m?.t ?? "",
+            presented: tok.tokenId,
+            epoch: parsed.guard?.epoch ?? "",
+            serverEpoch: before.epoch,
+            applied: false,
+          }
+        : undefined;
+      if (post) posts.push(post);
       try {
         const res = await host.handler({
           db,
@@ -117,25 +152,12 @@ async function exercise(
             expiresAt: tok.expiresAt,
           },
         });
-        if (write) {
-          const parsed = JSON.parse(body) as {
-            requestId: string;
-            guard?: { epoch?: string };
-          };
+        if (parsed && post) {
           const ok = host.sync.info(db, seal)!.head > before.head;
-          const m = byId.get(parsed.requestId);
-          posts.push({
-            owner: m?.t ?? "",
-            presented: tok.tokenId,
-            epoch: parsed.guard?.epoch ?? "",
-            serverEpoch: before.epoch,
-            applied: ok,
-          });
+          post.applied = ok;
           if (ok) {
-            applied.set(
-              parsed.requestId,
-              (applied.get(parsed.requestId) ?? 0) + 1,
-            );
+            const keyId = m?.id ?? parsed.requestId;
+            applied.set(keyId, (applied.get(keyId) ?? 0) + 1);
             if (m) order.push({ s: m.s, i: m.i });
           }
           if (fault === "dropAfter") throw new Error("lost after");
@@ -257,7 +279,7 @@ async function exercise(
     if (mode === "scope")
       for (const p of posts) {
         if (p.owner) expect(p.presented).toBe(p.owner);
-        if (p.applied) expect(p.epoch).toBe(p.serverEpoch);
+        expect(p.epoch).toBe(p.serverEpoch);
       }
   } finally {
     await box.close();
@@ -275,10 +297,7 @@ test("at most once and never silently lost", async () => {
 }, 10_000);
 test("edits send in acceptance order per session", async () => {
   await fc.assert(
-    fc.asyncProperty(
-      arr(fc.oneof(basicArb, fc.constant({ kind: "switch" }))),
-      (s) => exercise(s, "order"),
-    ),
+    fc.asyncProperty(arr(orderArb), (s) => exercise(s, "order")),
     opts,
   );
 }, 10_000);
