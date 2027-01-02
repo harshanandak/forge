@@ -510,7 +510,8 @@ type ProbeResult =
   | { kind: "unsupported" | "sign_in_ended" | "unavailable" };
 type EditResult =
   | { kind: "accepted"; result: Record<string, unknown> }
-  | { kind: "refused" | "sign_in_ended" | "not_reached" | "unknown" }
+  | { kind: "refused"; reason?: string }
+  | { kind: "sign_in_ended" | "not_reached" | "unknown" }
   | { kind: "epoch_changed" | "deadline_passed" };
 type StoredCommand = Pick<CommandWire, "requestId" | "input" | "context"> & {
   op: "issue.create" | "issue.comment" | "memory.add";
@@ -602,21 +603,27 @@ export function createStoredEditClient(
             if (answer.reasonId === "guard.deadline_passed")
               return { kind: "deadline_passed" };
           }
+          const { code, reasonId } = answer;
+          const refused = () => {
+            if (op !== "issue.create") return { kind: "refused" as const };
+            const reason = requireWorkCloud().isCloudRefusalReasonId(reasonId)
+              ? requireWorkCloud().reasonMessages[reasonId]
+              : Object.hasOwn(refusalMessages, code)
+                ? refusalMessages[code as keyof typeof refusalMessages]
+                : "Home refused the command";
+            return { kind: "refused" as const, reason };
+          };
           if (
             answer.code === "AUTH_FORBIDDEN" ||
             answer.code === "AUTH_DEVICE_MISMATCH"
           )
-            return { kind: "refused" };
+            return refused();
           if (terminal.has(answer.code))
             options.refusedCredential?.(credential);
           if (answer.code.startsWith("AUTH_")) return { kind: "sign_in_ended" };
-          return {
-            kind: ["INTERNAL", "UNAVAILABLE", "RATE_LIMITED"].includes(
-              answer.code,
-            )
-              ? "unknown"
-              : "refused",
-          };
+          return ["INTERNAL", "UNAVAILABLE", "RATE_LIMITED"].includes(code)
+            ? { kind: "unknown" }
+            : refused();
         }
         if (
           answer.kind !== "ok" ||

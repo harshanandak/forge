@@ -102,6 +102,9 @@ function profile(dir: string, name: string, blocks: string[]) {
 }
 
 for (const scenario of [
+  "create-recovery",
+  "create-proxy",
+  "offline-create",
   "automatic",
   "send-race",
   "next-command",
@@ -176,7 +179,12 @@ for (const scenario of [
             "settings.json",
             JSON.stringify({ offlineEdits: "on" }),
           );
-        if (offline) enable(a.deviceRoot);
+        const devices =
+          scenario === "offline-create"
+            ? [a, profile(dir, "beta", ["work", "cloud"])]
+            : [a];
+        if (offline || scenario === "offline-create")
+          for (const device of devices) enable(device.deviceRoot);
         async function connect(c: typeof a) {
           const minted = await admin(
             "device",
@@ -204,7 +212,7 @@ for (const scenario of [
             minted["token"],
           );
         }
-        await connect(a);
+        for (const c of devices) await connect(c);
         const create = async (c: typeof a, title: string) =>
           String((await c.issue("create", { title, kind: "task" }))["id"]);
         const id = scenario === "create" ? "" : await create(a, "seed");
@@ -272,12 +280,91 @@ for (const scenario of [
             expect(out.stdout).toBe("");
           } else expect(out.signal).toBe("SIGKILL");
         };
+
+        if (scenario === "offline-create") {
+          const edits = (c: typeof a, send = false) =>
+            c.call(["remote", "edits", ...(send ? ["--send"] : []), "--json"]);
+          const createArgs = (title: string, extra = {}) =>
+            args("create", { title, kind: "task", ...extra });
+          await fault(createArgs("lost creation"), "drop");
+          expect((await edits(a, true)).entries).toMatchObject([
+            { state: "sent" },
+          ]);
+          expect((await a.issue("list")).items).toHaveLength(2);
+          await stop();
+          for (const c of devices) {
+            const ref = c === a ? "Q3" : "Q1";
+            const title = c.env.FORGE_DEVICE_ID;
+            expect(
+              await c.run(createArgs(title, { parent: id })),
+            ).toMatchObject({
+              ok: false,
+              error: { observed: { ref, state: "waiting" } },
+            });
+            for (const verb of ["show", "comment"])
+              expect(
+                await c.run(
+                  args(verb, {
+                    id: ref,
+                    ...(verb === "comment" ? { body: "later" } : {}),
+                  }),
+                ),
+              ).toMatchObject({
+                ok: false,
+                error: {
+                  message:
+                    ref + " is not at Home yet. Run `forge remote edits`.",
+                },
+              });
+            expect((await edits(c)).entries).toHaveLength(c === a ? 2 : 1);
+          }
+          await a.run(
+            createArgs("bad link", {
+              dependsOn: [id.replace(/\d+$/, "99999")],
+            }),
+          );
+          await start();
+          const ids = new Set<string>();
+          for (const c of devices) {
+            const ref = c === a ? "Q3" : "Q1";
+            await edits(c, true);
+            const rows = (await edits(c)).entries as {
+              ref: string;
+              permanentId: string;
+              reason?: string;
+            }[];
+            const permanent = rows.find((r) => r.ref === ref)!.permanentId;
+            expect(permanent).toMatch(/-\d+$/);
+            ids.add(permanent);
+            if (c === a) {
+              expect(rows.at(-1)).toMatchObject({ state: "blocked" });
+              expect(rows.at(-1)?.reason).toContain("not found");
+            }
+          }
+          expect(ids.size).toBe(2);
+          expect((await a.issue("list")).items).toHaveLength(4);
+          const settings = join(a.deviceRoot, "cloud", "settings.json");
+          const invalid = createArgs("missing parent", {
+            parent: id.replace(/\d+$/, "99999"),
+          });
+          rmSync(settings);
+          const baseline = await a.run(invalid);
+          expect(baseline.ok).toBe(false);
+          openCloudFiles({ deviceRoot: a.deviceRoot }).write(
+            "settings.json",
+            JSON.stringify({ offlineEdits: "off" }),
+          );
+          expect(await a.run(invalid)).toEqual(baseline);
+          return;
+        }
         const comments = async () =>
           (await a.issue("comments", { id }))["records"] as {
             value: { body: string };
           }[];
         if (
           [
+            "create-recovery",
+            "create-proxy",
             "automatic",
             "send-race",
             "next-command",
@@ -293,7 +380,10 @@ for (const scenario of [
           ].includes(scenario)
         ) {
           const cloud = join(a.deviceRoot, "cloud");
-          const argv = args("comment", { id, body: scenario });
+          const creation = scenario.startsWith("create-");
+          const argv = creation
+            ? args("create", { title: scenario, kind: "task" })
+            : args("comment", { id, body: scenario });
           if (scenario === "legacy") await fault(argv, "drop");
           enable(a.deviceRoot);
           const edits = (send = false) =>
@@ -323,6 +413,29 @@ for (const scenario of [
             });
             expect((await edits()).entries).toEqual(saved);
             expect(await comments()).toHaveLength(1);
+            return;
+          }
+          if (scenario === "create-recovery") {
+            await fault(argv, "temporary");
+            const saved = (await edits()).entries;
+            expect(saved).toMatchObject([{ state: "attempting" }]);
+            openCloudFiles({ deviceRoot: a.deviceRoot }).write(
+              "settings.json",
+              JSON.stringify({ offlineEdits: "off" }),
+            );
+            expect(await a.run(argv)).toMatchObject({
+              ok: false,
+              error: { retry: "reconcile_first" },
+            });
+            enable(a.deviceRoot);
+            await fault(argv, "output");
+            expect((await edits()).entries).toEqual(saved);
+            expect(await a.run(argv)).toMatchObject({
+              ok: true,
+              warnings: [{ code: "WRITE_RECOVERED" }],
+            });
+            expect((await edits()).entries).toEqual([]);
+            expect((await a.issue("list")).items).toHaveLength(2);
             return;
           }
           if (scenario === "temporary") {
@@ -356,7 +469,7 @@ for (const scenario of [
             expect(await comments()).toHaveLength(3);
             return;
           }
-          if (scenario === "proxy" || scenario === "damaged") {
+          if (scenario.endsWith("proxy") || scenario === "damaged") {
             await a.issue("comment", { id, body: "seed" });
             await stop();
             if (scenario === "damaged") {
@@ -399,7 +512,8 @@ for (const scenario of [
               ok: true,
               warnings: [{ code: "WRITE_RECOVERED" }],
             });
-            expect(await comments()).toHaveLength(2);
+            if (creation) expect((await a.issue("list")).items).toHaveLength(2);
+            else expect(await comments()).toHaveLength(2);
             return;
           }
           if (scenario === "legacy") {
@@ -532,7 +646,9 @@ for (const scenario of [
               ]);
             expect(
               JSON.parse(
-                readFileSync(join(cloud, "pending-writes.json"), "utf8"),
+                readdirSync(cloud).includes("pending-writes.json")
+                  ? readFileSync(join(cloud, "pending-writes.json"), "utf8")
+                  : "[]",
               ),
             ).toEqual([]);
             for (let i = 0; i < 2; i++)
@@ -710,7 +826,7 @@ for (const scenario of [
         }
       }
     },
-    30000,
+    scenario === "offline-create" ? 90000 : 30000,
   );
 
 function readPending(deviceRoot: string): string {

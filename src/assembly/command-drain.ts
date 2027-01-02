@@ -120,6 +120,10 @@ export async function drainCommands(options: Options): Promise<Report> {
       if (signal.aborted) return finish(stop());
       const { ref, op, input, requestId, actor, session, epoch } = entry;
       const uncertain = entry.state === "attempting";
+      if (!["issue.create", "issue.comment", "memory.add"].includes(op))
+        return finish("unsupported");
+      if (options.background && uncertain && op === "issue.create")
+        return finish("unknown");
       const row: Row = { ref, state: entry.state };
       function block(reason: string) {
         box.block(ref, reason, uncertain);
@@ -201,7 +205,7 @@ export async function drainCommands(options: Options): Promise<Report> {
         case "sign_in_ended":
           return await ended();
         case "refused":
-          block("Home refused the command");
+          block(answer.reason ?? "Home refused the command");
           break;
         case "deadline_passed":
           block(

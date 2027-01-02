@@ -138,7 +138,7 @@ export async function unresolved(
   return old;
 }
 
-export class SavedComment extends ForgeFailure {
+export class SavedEdit extends ForgeFailure {
   automatic(): ForgeFailure["error"] {
     return {
       ...this.error,
@@ -162,15 +162,15 @@ type Edit = {
   close(): Promise<void>;
 };
 
-export async function admitComment(
-  ...args: Parameters<typeof reserveComment>
+export async function admitEdit(
+  ...args: Parameters<typeof reserveEdit>
 ): Promise<Edit> {
-  const edit = await reserveComment(...args);
+  const edit = await reserveEdit(...args);
   if (!edit) throw new Reconcile();
   return edit;
 }
 
-export async function reserveComment(
+export async function reserveEdit(
   root: string,
   target: { epoch: string; home?: HomeCapabilities } | undefined,
   http: Pick<CloudHttp, "origin" | "project">,
@@ -222,9 +222,14 @@ export async function reserveComment(
       throw new ForgeFailure({
         code: "UNAVAILABLE",
         retry: "reconcile_first",
-        message: `${seen.ref} was probably delivered. Check \`forge issue comments --id <id>\` and \`forge remote edits\` before repeating.`,
+        message: `${seen.ref} was probably delivered. Check \`${request.op === "issue.create" ? "forge issue list" : "forge issue comments --id <id>"}\` and \`forge remote edits\` before repeating.`,
       });
-    if (!actor || !session) throw unavailable;
+    if (
+      !actor ||
+      !session ||
+      (request.op !== "issue.comment" && request.op !== "issue.create")
+    )
+      throw unavailable;
     const context = {
       actor,
       session: { ...session, device: credential.device },
@@ -246,6 +251,7 @@ export async function reserveComment(
     signal.throwIfAborted();
     const requestId = old?.requestId ?? request.requestId;
     let queued = old?.ref;
+    const op = request.op;
     const enqueue = () => {
       if (!target) throw unavailable;
       const { epoch } = target;
@@ -257,7 +263,7 @@ export async function reserveComment(
           tokenId: credential.id,
           requestId,
           savedAt: now,
-          op: "issue.comment",
+          op,
           input: request.input,
           ...context,
         },
@@ -283,7 +289,7 @@ export async function reserveComment(
     if (!queued) throw unavailable;
     const ref = queued;
     function saved(state: "waiting" | "attempting") {
-      return new SavedComment({
+      return new SavedEdit({
         code: "UNAVAILABLE",
         retry: "reconcile_first",
         observed: { ref, state },

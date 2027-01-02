@@ -1,6 +1,7 @@
+import { Database } from "bun:sqlite";
 import { expect, spyOn, test, setDefaultTimeout, afterEach } from "bun:test";
 import {
-  admitComment,
+  admitEdit,
   destination,
 } from "../../src/assembly/comment-admission.ts";
 import { openCloudFiles } from "../../src/assembly/cloud-profile.ts";
@@ -212,7 +213,7 @@ async function fixture(ttlMs = 3600000) {
         session: { id: session!, device },
       },
     } as const;
-    const edit = await admitComment(
+    const edit = await admitEdit(
       root,
       target,
       http,
@@ -302,6 +303,39 @@ for (const fault of ["drop", "sent", "invalid", "before"]) {
     expect(head()).toBe(start + 1);
   });
 }
+test("a comment on another issue stays behind a creation with a lost answer", async () => {
+  const { box, run, control, seed, enqueue } = await fixture();
+  const id = await seed();
+  const creation = enqueue();
+  const comment = enqueue(id);
+  control.drop = true;
+  await run();
+  control.drop = false;
+  await run(undefined, true);
+  expect(box.get(comment)?.state).toBe("waiting");
+  expect((await run()).entries.map((row) => row.ref)).toEqual([
+    creation,
+    comment,
+  ]);
+}, 30000);
+
+test("an older sender leaves an unknown waiting operation untouched", async () => {
+  const { root, box, run, control, enqueue } = await fixture();
+  const ref = enqueue();
+  const sql = new Database(join(root, "command-outbox.sqlite"));
+  try {
+    sql.exec(
+      "UPDATE commands SET payload=json_set(payload,'$.op','issue.future')",
+    );
+  } finally {
+    sql.close();
+  }
+  const before = box.get(ref);
+  expect((await run()).state).toBe("unsupported");
+  expect(box.get(ref)).toEqual(before);
+  expect(control.posts).toBe(0);
+}, 30000);
+
 test("create recovers its permanent id after a lost answer", async () => {
   const { box, run, control, head, enqueue } = await fixture();
   const start = head();
@@ -309,6 +343,10 @@ test("create recovers its permanent id after a lost answer", async () => {
   control.drop = true;
   await run();
   control.drop = false;
+  const posts = control.posts;
+  await run(undefined, true);
+  expect(control.posts).toBe(posts);
+  expect(box.get(ref)?.state).toBe("attempting");
   const result = await run();
   expect(result.entries[0]?.permanentId).toBeTruthy();
   expect(box.get(ref)).toMatchObject({
@@ -316,7 +354,7 @@ test("create recovers its permanent id after a lost answer", async () => {
     permanentId: result.entries[0]?.permanentId,
   });
   expect(head()).toBe(start + 1);
-});
+}, 30000);
 test("expired attempts still ask Home and changed credentials never send", async () => {
   const { box, run, control, enqueue, now } = await fixture();
   const late = enqueue();
