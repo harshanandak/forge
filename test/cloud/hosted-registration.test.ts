@@ -863,6 +863,7 @@ test("stored refusals expose only reason ids known to work", () => {
     "guard.epoch_changed",
     "guard.deadline_passed",
     "claim.reopen_disabled",
+    "claim.ttl_exceeds_token",
     "intent.conflict",
     "intent.expired",
     "lane.stop_unsupported",
@@ -888,7 +889,7 @@ test("stored refusals expose only reason ids known to work", () => {
     work.known(reasonId) ? { ...error, reasonId } : error,
   );
   expect(expected).toEqual(
-    reasons.map((reasonId, i) => (i < 12 ? { ...error, reasonId } : error)),
+    reasons.map((reasonId, i) => (i < 13 ? { ...error, reasonId } : error)),
   );
   using _work = withoutWork();
   for (const [i, id] of reasons.entries()) {
@@ -897,7 +898,7 @@ test("stored refusals expose only reason ids known to work", () => {
       error: expected[i],
     });
     expect(failed(error, id)).toMatchObject({ error: expected[i] });
-    if (i >= 12) expect(failed(error, id)).not.toHaveProperty("error.reasonId");
+    if (i >= 13) expect(failed(error, id)).not.toHaveProperty("error.reasonId");
   }
 }, 5000);
 
