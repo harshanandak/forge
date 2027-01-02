@@ -242,10 +242,9 @@ function normalizePath(word, platform) {
       else if (!root) parts.push(part);
     } else if (part && part !== ".") parts.push(part);
   }
-  const clean = (part, i) => {
+  const clean = (part) => {
     if (part === "..") return part;
-    const start = !root && !i && /^[a-z]:/i.test(part) ? 2 : 0;
-    const colon = part.indexOf(":", start);
+    const colon = part.indexOf(":");
     return trimSuffix(colon < 0 ? part : part.slice(0, colon), ". ");
   };
   return root + (win ? parts.map(clean).filter(Boolean) : parts).join("/");
