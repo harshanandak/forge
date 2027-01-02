@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { parse } from "yaml";
+import { prPolicy } from "../../tools/ci/pr-policy.ts";
 import { greenBase } from "../../tools/ci/green-base.ts";
 import { changedPaths, classifyChange } from "../../tools/ci/change-scope.ts";
 import { gitExecutable } from "../../tools/git-executable.ts";
@@ -217,6 +218,8 @@ test("Changes preserves the diff, outputs and setup steps", () => {
   assert.deepEqual(changes.outputs, {
     policy:
       "${{ steps.diff.outputs.fallback_policy == 'owner' && 'owner' || steps.policy.outputs.policy || 'owner' }}",
+    base_scope: "${{ steps.policy.outputs.scope }}",
+    base_heavy: "${{ steps.policy.outputs.heavy }}",
     title: "${{ steps.title.outcome }}",
     reuse: "${{ steps.previous.outputs.reuse }}",
     scope: "${{ steps.diff.outputs.scope }}",
@@ -1035,6 +1038,8 @@ const fixture = {
   TEAM_CHANGED: "true",
   NATIVE_CHANGED: "false",
   PACKED_CHANGED: "false",
+  BASE_SCOPE: "full",
+  BASE_HEAVY: "false",
   DEV_SHARDS: "11111111",
   STARTED: "",
 };
@@ -1105,6 +1110,68 @@ function evaluateGate(passedJobs: string, overrides: NodeJS.ProcessEnv) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test("dev rejects forged docs and omitted heavy jobs using base policy paths", () => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-scope-"));
+  const git = (...args: string[]) =>
+    execFileSync(
+      gitExecutable(),
+      ["-c", "user.name=Fixture", "-c", "user.email=test@example.org", ...args],
+      { cwd: dir, encoding: "utf8" },
+    ).trim();
+  try {
+    git("init", "-q");
+    git("commit", "--allow-empty", "-qm", "base");
+    for (const path of [
+      "src/contract/env-value.ts",
+      "src/adapters/process/index.ts",
+      "native/client.rs",
+      "src/adapters/windows/run.ts",
+      "docs/guide.md",
+    ]) {
+      const base = git("rev-parse", "HEAD");
+      mkdirSync(join(dir, path, ".."), { recursive: true });
+      writeFileSync(join(dir, path), 'console.log("scope=docs")');
+      git("add", path);
+      git("commit", "-qm", "change");
+      const policy = prPolicy(base, git("rev-parse", "HEAD"), dir);
+      const env = {
+        BASE_REF: "dev",
+        POLICY: policy.class,
+        BASE_SCOPE: policy.scope,
+        BASE_HEAVY: String(policy.heavy),
+      };
+      const forged = evaluateGate(docs, {
+        ...env,
+        SCOPE: "docs",
+        DIFF_SCOPE: "docs",
+      });
+      assert.equal(
+        forged.exit,
+        path.startsWith("docs/") ? 0 : 1,
+        path + forged.log,
+      );
+      if (
+        path.startsWith("native/") ||
+        path.startsWith("src/adapters/windows/")
+      ) {
+        assert.equal(policy.heavy, true);
+        assert.equal(evaluateGate(docs + " VERIFY_PR", env).exit, 1);
+      }
+    }
+    for (const key of ["BASE_SCOPE", "BASE_HEAVY"])
+      assert.equal(
+        evaluateGate(docs + " VERIFY_PR", {
+          BASE_REF: "dev",
+          POLICY: "clean",
+          [key]: "",
+        }).exit,
+        1,
+      );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15000);
 
 test("dev requires all eight completed shards and a successful matrix", () => {
   const run = (VERIFY_PR: string, DEV_SHARDS = "11111111") =>
@@ -1765,6 +1832,8 @@ test("dev policy executes only the base revision and defaults to owner on errors
     "github.event_name == 'pull_request' && github.base_ref == 'dev'",
   );
   assert.deepEqual(step.env, {
+    DEV_WINDOWS:
+      "${{ contains(github.event.pull_request.labels.*.name, 'ci:windows') }}",
     LABELS: "${{ toJSON(github.event.pull_request.labels.*.name) }}",
     BASE_SHA: "${{ github.event.pull_request.base.sha }}",
     HEAD_SHA: "${{ github.event.pull_request.head.sha }}",
@@ -1794,12 +1863,15 @@ test("dev policy executes only the base revision and defaults to owner on errors
       "owner",
       "unknown",
       "failure",
+      "legacy",
     ].entries()) {
       writeFileSync(
         path,
         value === "failure"
           ? "throw Error()"
-          : `console.log(JSON.stringify({class:process.env.FIXTURE_CLASS ?? "${value}"}))`,
+          : value === "legacy"
+            ? 'console.log(JSON.stringify({class:"clean"}))'
+            : `console.log(JSON.stringify({class:process.env.FIXTURE_CLASS ?? "${value}",scope:"full",heavy:false}))`,
       );
       git("add", "tools/ci/pr-policy.ts");
       git(
@@ -1848,7 +1920,9 @@ test("dev policy executes only the base revision and defaults to owner on errors
           .digest("hex");
         assert.equal(
           actual,
-          i < 3 ? `key=${key}\npolicy=${decision}` : "policy=owner",
+          i < 3
+            ? `key=${key}\npolicy=${decision}\nscope=full\nheavy=${decision === "owner"}`
+            : "policy=owner\nscope=full\nheavy=true",
         );
         return actual.split("\n")[0];
       };
@@ -1913,6 +1987,8 @@ for (const [name, policy, paths, heavy, scope] of [
           "fallback_policy" in result
             ? (result.fallback_policy ?? policy)
             : policy,
+        BASE_SCOPE: result.diff_scope,
+        BASE_HEAVY: String(heavy),
         SCOPE: result.scope,
         DIFF_SCOPE: result.diff_scope,
         WINDOWS_CHANGED: String(result.windows),

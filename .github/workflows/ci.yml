@@ -59,6 +59,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       policy: ${{ steps.diff.outputs.fallback_policy == 'owner' && 'owner' || steps.policy.outputs.policy || 'owner' }}
+      base_scope: ${{ steps.policy.outputs.scope }}
+      base_heavy: ${{ steps.policy.outputs.heavy }}
       title: ${{ steps.title.outcome }}
       reuse: ${{ steps.previous.outputs.reuse }}
       scope: ${{ steps.diff.outputs.scope }}
@@ -91,16 +93,24 @@ jobs:
       - id: policy
         if: github.event_name == 'pull_request' && github.base_ref == 'dev'
         env:
+          DEV_WINDOWS: ${{ contains(github.event.pull_request.labels.*.name, 'ci:windows') }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           policy=unknown
+          scope=full
+          heavy=true
           tree="$RUNNER_TEMP/policy-base"
           if git worktree add --detach "$tree" "$BASE_SHA" &&
-             decision=$(cd "$tree" && bun tools/ci/pr-policy.ts "$BASE_SHA" "$HEAD_SHA" |
-               bun -e 'const {class: value} = await Bun.stdin.json(); if (["clean","flagged","owner"].includes(value)) console.log(value)'); then
-            case "$decision" in clean|flagged|owner) policy=$decision ;; esac
+             decision=$(cd "$tree" && bun tools/ci/pr-policy.ts "$BASE_SHA" "$HEAD_SHA" "$CI_BUILD_SHA" |
+               bun -e '
+                 const {class: value, scope, heavy} = await Bun.stdin.json();
+                 if (["clean","flagged","owner"].includes(value) &&
+                     ["docs","full"].includes(scope) && typeof heavy === "boolean")
+                   console.log(value, scope, heavy);
+               '); then
+            if [[ -n "$decision" ]]; then read -r policy scope heavy <<< "$decision"; fi
           fi
           if [[ "$policy" != unknown ]]; then
             key=$(printf '%s\n' "$BASE_SHA" "$policy" "$LABELS" | sha256sum | cut -d' ' -f1)
@@ -108,7 +118,8 @@ jobs:
           else
             policy=owner
           fi
-          echo "policy=$policy" >> "$GITHUB_OUTPUT"
+          if [[ "$policy" = owner || "${DEV_WINDOWS:-}" = true ]]; then heavy=true; fi
+          printf 'policy=%s\nscope=%s\nheavy=%s\n' "$policy" "$scope" "$heavy" >> "$GITHUB_OUTPUT"
       - id: previous
         if: github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null && (github.event.changes.title != null || github.event.changes.body != null) && github.event.pull_request.draft == false && !(github.base_ref == 'main' && github.head_ref == 'dev')
         env:
@@ -1044,6 +1055,8 @@ jobs:
           DIFF_SCOPE: ${{ needs.changes.outputs.diff_scope }}
           MAIN_JOBS: ${{ needs.changes.outputs.main_jobs }}
           POLICY: ${{ needs.changes.outputs.policy }}
+          BASE_SCOPE: ${{ needs.changes.outputs.base_scope }}
+          BASE_HEAVY: ${{ needs.changes.outputs.base_heavy }}
           BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
           REF: ${{ github.ref }}
@@ -1100,6 +1113,12 @@ jobs:
           done
 
           if [ "$EVENT:$BASE_REF" = pull_request:dev ]; then
+            case "$BASE_SCOPE:$BASE_HEAVY" in
+              docs:true|docs:false|full:true|full:false) ;;
+              *) echo "::error::Missing base selection"; ok=0 ;;
+            esac
+            if [ "$SCOPE" = docs ]; then require "base dev scope" "$BASE_SCOPE" docs; fi
+            if [ "$BASE_HEAVY" = true ]; then require "heavy dev scope" "$SCOPE:$PACKED_CHANGED" full:true; fi
             case "$DIFF_SCOPE" in
               docs|full) ;;
               *) echo "::error::Invalid dev diff scope"; ok=0 ;;
