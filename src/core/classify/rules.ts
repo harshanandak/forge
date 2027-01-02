@@ -71,7 +71,7 @@ const URL_PASSWORD_SOURCE =
 
 const EMBEDDED_START = String.raw`(?<=\w)`;
 const JWT_CHAIN =
-  EMBEDDED_START + `(${JWT}(?:\\.${JWT_PART}\\.[A-Za-z0-9_-]{10,})*)\\b`;
+  EMBEDDED_START + `(${JWT}(?:\\.${JWT_PART}\\.[A-Za-z0-9_-]{10,})*)`;
 
 const GITHUB_PAT = "github_pat_[a-zA-Z0-9]{22}_[a-zA-Z0-9]{59}";
 const FCT_TOKEN = "fct_[0-9a-f]{16}\\.[A-Za-z0-9_-]{43}";

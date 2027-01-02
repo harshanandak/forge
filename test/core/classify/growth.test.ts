@@ -13,7 +13,12 @@ const cases: Record<string, string[][]> = {
   "github-pat": [["github_pat_X_"]],
   "github-token": [["ghp_-"]],
   "google-api-key": [["AIza-"]],
-  jwt: [["xeyJ"], ["eyJ-"], ["eyJ-.", "eyJ" + "x".repeat(12) + "."]],
+  jwt: [
+    ["xeyJ"],
+    ["eyJaeyJ----------."],
+    ["eyJ-"],
+    ["eyJ-.", "eyJ" + "x".repeat(12) + "."],
+  ],
   "openai-api-key": [["-", "sk-"]],
   "private-key": [["-----BEGIN A-"]],
   "slack-token": [["xoxb-"]],
