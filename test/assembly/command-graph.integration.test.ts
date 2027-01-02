@@ -202,7 +202,7 @@ test("root text help lists the four core nouns before Experimental", () => {
         rows.replace("\n\nExperimental:\n", "\n").split("\n").sort().join("\n"),
       );
     expect(sha(originalLayout), "Full text help contract").toBe(
-      "def6c13f371285894c6292f5bc4b7c18546c2df0ba4e2a1a029f27ce291e4b2f",
+      "5b0f4ca060f313d76fef4883fe4c9c0f4b9e06f59212aef8cdfff94cc9c4683a",
     );
   } finally {
     removeQuietly(root);

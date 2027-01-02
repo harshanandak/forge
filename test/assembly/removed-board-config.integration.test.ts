@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAssembly, localCall } from "../../src/assembly/index.ts";
+import { createAssembly, localCall } from "#built-assembly";
 import { runCli } from "../../src/surface/cli.ts";
 
 for (const [label, boardEntry, expected] of [
