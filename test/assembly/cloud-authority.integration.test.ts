@@ -9589,7 +9589,11 @@ for (const input of [
         );
         const result = await r.assembly.catalog.invoke({
           ...request,
-          context: { ...request.context, session: LEASE.holder.session },
+          context: {
+            ...request.context,
+            session: LEASE.holder.session,
+            ...("target" in input ? { leaseGeneration: LEASE.generation } : {}),
+          },
         });
         expect(result).toMatchObject({
           ok: false,
