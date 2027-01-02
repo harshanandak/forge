@@ -1,0 +1,33 @@
+{
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "id", "subject", "checkedAt"],
+      "properties": {
+        "ok": { "const": true },
+        "id": { "type": "string", "pattern": "^[a-f0-9-]{36}$" },
+        "subject": { "type": "string", "minLength": 1 },
+        "checkedAt": { "type": "string", "minLength": 1 }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "reason"],
+      "properties": {
+        "ok": { "const": false },
+        "reason": {
+          "enum": [
+            "not_found",
+            "damaged",
+            "not_passed",
+            "uncommitted_changes",
+            "superseded",
+            "different_subject"
+          ]
+        }
+      }
+    }
+  ]
+}

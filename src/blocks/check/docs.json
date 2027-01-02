@@ -33,6 +33,11 @@
           "command": "PowerShell 5.1: forge check show --id ((forge check run | ConvertFrom-Json).result.id)"
         }
       ]
+    },
+    "check.verify": {
+      "title": "Verify receipt validity",
+      "summary": "Check whether a stored receipt still counts for an optional subject commit without returning check output. Holds only for this device's store, since receipts are not signed. Valid: ok:true, exit 0; refused: ok:false with reason, exit 1.",
+      "description": "This answer holds only for this device's store, since receipts are not signed."
     }
   }
 }

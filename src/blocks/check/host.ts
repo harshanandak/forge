@@ -71,6 +71,21 @@ export function interpretResult(
       },
     };
   }
+  if (operation.declaredOp === "check.verify" && envelope.ok) {
+    const verdict = envelope.result as { ok: boolean; reason?: string };
+    return verdict.ok
+      ? envelope
+      : {
+          ...envelope,
+          ok: false,
+          status: "FAIL",
+          error: {
+            code: "CHECK_RECEIPT_INVALID",
+            message: `Receipt verification failed: ${verdict.reason}.`,
+            retry: "never",
+          },
+        };
+  }
   if (operation.declaredOp !== "check.run") return envelope;
   if (!envelope.ok) return envelope;
   const receipt = envelope.result as CheckReceipt;

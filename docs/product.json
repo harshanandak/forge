@@ -350,6 +350,12 @@
           "declaredOp": "check.show",
           "cli": "forge check show",
           "mcp": { "exposure": "conditional", "name": "check_show" }
+        },
+        {
+          "blockId": "forge/check",
+          "declaredOp": "check.verify",
+          "cli": "forge check verify",
+          "mcp": { "exposure": "conditional", "name": "check_verify" }
         }
       ],
       "evidence": {

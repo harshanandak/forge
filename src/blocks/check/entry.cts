@@ -28,6 +28,8 @@ import type {
   MergeResult,
   PullIdentity,
   PullRequestAddress,
+  VerifyInput,
+  VerifyResult,
 } from "./types.ts";
 import type { SpawnOptions } from "../../ports/process.ts";
 const { GH_COM_ENV, GH_ENV } =
@@ -286,6 +288,49 @@ function newestBlockingReceipt(
     compareReceipts(blocker, presented) < 0
     ? blocker
     : undefined;
+}
+function verifyStoredReceipt(
+  input: VerifyInput,
+  state: CatalogServices["state"],
+  crypto: CryptoService,
+): VerifyResult {
+  const load = (key: string, v: unknown, id?: string) =>
+    isRecord(v) &&
+    typeof v.id === "string" &&
+    (!id || v.id === id) &&
+    key === `runs/${v.id}` &&
+    typeof v.inputsDigest === "string" &&
+    verify(v, v.inputsDigest, crypto) &&
+    Number.isFinite(Date.parse(v.checkedAt))
+      ? v
+      : undefined;
+  const record = state.get(`runs/${input.id}`);
+  if (!record) return { ok: false, reason: "not_found" };
+  const value = load(record.key, record.value, input.id);
+  if (!value) return { ok: false, reason: "damaged" };
+  if (value.reason.startsWith("TRACKED_INPUTS_DIRTY:"))
+    return { ok: false, reason: "uncommitted_changes" };
+  if (value.status !== "PASS") return { ok: false, reason: "not_passed" };
+  if (input.subject !== undefined && value.subject !== input.subject)
+    return { ok: false, reason: "different_subject" };
+  const target = value.subject.toLowerCase();
+  const candidates = state.list("runs/").flatMap(({ key, value: v }) => {
+    const item =
+      isRecord(v) &&
+      typeof v.subject === "string" &&
+      v.subject.toLowerCase() === target
+        ? load(key, v)
+        : undefined;
+    return item ? [item] : [];
+  });
+  return newestBlockingReceipt(value, candidates)
+    ? { ok: false, reason: "superseded" }
+    : {
+        ok: true,
+        id: value.id,
+        subject: value.subject,
+        checkedAt: value.checkedAt,
+      };
 }
 
 function blank(
@@ -2810,6 +2855,13 @@ const operations = {
     )
       failure("INPUT_CONFLICT", "Check receipt integrity failed");
     return value;
+  },
+  "check.verify"(args: Call<VerifyInput>) {
+    return verifyStoredReceipt(
+      args.input,
+      args.services.state,
+      args.services.crypto,
+    );
   },
 };
 module.exports = {

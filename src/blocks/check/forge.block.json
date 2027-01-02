@@ -121,6 +121,17 @@
       "callers": ["human", "agent"],
       "stability": "experimental",
       "args": ["id"]
+    },
+    "check.verify": {
+      "input": "schemas/verify.input.json",
+      "output": "schemas/verify.output.json",
+      "context": "project",
+      "timeoutMs": 5000,
+      "effects": [],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental",
+      "args": ["id"]
     }
   },
   "docs": "docs.json",

@@ -160,3 +160,21 @@ export interface CheckReceipt {
   readonly digest: string;
   readonly runs: readonly CheckRun[];
 }
+export type VerifyInput = { readonly id: string; readonly subject?: string };
+export type VerifyResult =
+  | {
+      readonly ok: true;
+      readonly id: string;
+      readonly subject: string;
+      readonly checkedAt: string;
+    }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | "not_found"
+        | "damaged"
+        | "not_passed"
+        | "uncommitted_changes"
+        | "superseded"
+        | "different_subject";
+    };

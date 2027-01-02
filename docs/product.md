@@ -237,6 +237,7 @@ Record check results against a commit. The merge gate requires the newest verifi
 - `forge/check` / `check.list` · CLI `forge check list` · MCP conditional `check_list`
 - `forge/check` / `check.run` · CLI `forge check run` · MCP conditional `check_run`
 - `forge/check` / `check.show` · CLI `forge check show` · MCP conditional `check_show`
+- `forge/check` / `check.verify` · CLI `forge check verify` · MCP conditional `check_verify`
 - `forge/check` / `pr.merge` · CLI `forge pr merge` · MCP conditional `pr_merge`
 - `forge/check` / `pr.state` · CLI `forge pr state` · MCP conditional `pr_state`
 

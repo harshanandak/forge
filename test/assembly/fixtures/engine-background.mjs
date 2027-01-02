@@ -145,6 +145,7 @@ async function main() {
   await assembly.close();
   const inputs = {
     "check.show": { id: "00000000-0000-0000-0000-000000000000" },
+    "check.verify": { id: "00000000-0000-0000-0000-000000000000" },
     "cloud.block-invoke": { id: "missing", operation: "missing" },
     "cloud.block-show": { id: "forge/work" },
     "cloud.decision-show": { id: "ADR-001" },
