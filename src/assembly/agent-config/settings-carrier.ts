@@ -321,14 +321,29 @@ async function readGitBytes(
   return { body: Buffer.concat(chunks), over, exitCode: r.exitCode };
 }
 
+const UNSAFE_NAME =
+  /^(?:\.{1,2}|\.git(?:modules|attributes)?|\.lfsconfig|\.?git~\d+.*)$/i;
+
+function isUnsafeTreeEntry(mode: string, name: string): boolean {
+  return (
+    mode === "120000" ||
+    mode === "160000" ||
+    !name ||
+    /[ .]$|[\\/:]|\uFFFD/.test(name) ||
+    UNSAFE_NAME.test(name) ||
+    [...name].some((c) => c.charCodeAt(0) <= 0x1f || c.charCodeAt(0) === 0x7f)
+  );
+}
+
 export async function scanHistory(input: {
   readonly dir: string;
   readonly opts: readonly string[];
   readonly signal: AbortSignal;
   readonly range: readonly string[];
   readonly head: string;
+  readonly rejectUnsafe?: boolean;
 }): Promise<{ error: string; files: string[] } | undefined> {
-  const { dir, opts, signal, range, head } = input;
+  const { dir, opts, signal, range, head, rejectUnsafe = false } = input;
   const bytes = (a: string[], max: number, stdin?: string) =>
     readGitBytes(dir, opts, signal, a, max, stdin);
   const list = await bytes(["rev-list", ...range], SETTINGS_BUNDLE_BYTES);
@@ -340,11 +355,12 @@ export async function scanHistory(input: {
     commits.some((id) => !COMMIT_SHA.test(id))
   )
     return { error: "failed", files: [] };
-  let limited = false;
-  const limit = () => {
-    limited = true;
+  let stopped: string | undefined;
+  const halt = (reason: string) => {
+    stopped = reason;
     return false;
   };
+  const limit = () => halt("too-large");
   const readBatch = async (
     type: "commit" | "tree" | "blob",
     oids: string[],
@@ -389,7 +405,7 @@ export async function scanHistory(input: {
       )
       .catch(() => undefined);
     if (!r || r.timedOut || r.exitCode !== 0 || !parser.done())
-      return limited ? "too-large" : parser.error();
+      return stopped ?? parser.error();
   };
   const batch = async (
     type: Parameters<typeof readBatch>[0],
@@ -423,11 +439,10 @@ export async function scanHistory(input: {
     const rand = !body.includes(0);
     const parts = body.toString().replaceAll("\0", "").split("\n");
     const skip = rand ? signedCommitBodyLines(parts) : undefined;
-    if (
-      hits.size < 10 &&
-      parts.some((t, i) => sec.secretShape(t, rand && !skip?.has(i)))
-    )
-      hits.add(oid.slice(0, 7));
+    if (parts.some((t, i) => sec.secretShape(t, rand && !skip?.has(i)))) {
+      if (rejectUnsafe) return halt("secret");
+      if (hits.size < 10) hits.add(oid.slice(0, 7));
+    }
     const tree = body.toString("latin1", 5, 5 + oid.length);
     return (
       body.toString("latin1", 0, 5) === "tree " &&
@@ -442,6 +457,8 @@ export async function scanHistory(input: {
     pending = new Map();
     const treeError = await batch("tree", [...level.keys()], (oid, body) =>
       parseTreeNames(body, oid.length / 2, (mode, name, id) => {
+        if (rejectUnsafe && isUnsafeTreeEntry(mode, name))
+          return halt("unsafe");
         for (const folder of level.get(oid)!) {
           const path = folder + name;
           if (++entries > MAX_ENTRIES) return limit();
@@ -453,6 +470,7 @@ export async function scanHistory(input: {
             );
           }
           if (checked.get(path)) {
+            if (rejectUnsafe) return halt("secret");
             hits.add("[redacted]");
             continue;
           }
@@ -485,10 +503,11 @@ export async function scanHistory(input: {
           ? requireAgentConfig().PIN_PATH
           : "/" + path,
         body,
-      ).length &&
-      hits.size < 10
-    )
-      hits.add(sec.redactPathSecrets(path));
+      ).length
+    ) {
+      if (rejectUnsafe) return halt("secret");
+      if (hits.size < 10) hits.add(sec.redactPathSecrets(path));
+    }
     return true;
   });
   if (blobError) return { error: blobError, files: [] };
