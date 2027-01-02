@@ -1,3 +1,4 @@
+import { win32 } from "node:path";
 import * as guard from "#guard-rules";
 import { commandSegments } from "./command-words.ts";
 type Location = Record<"homeDir" | "forgeDir" | "platform", string>;
@@ -22,29 +23,14 @@ const winAutorun =
 function isAutorunPath(target: string, c: ToolCall) {
   const win = c.platform === "win32";
   const raw = typeof c.homeDir === "string" ? c.homeDir.trim() : "";
-  const home = raw ? normalize(raw, c) : "";
-  const rawWin = win ? stripWinPrefix(raw.replaceAll("\\", "/")) : "";
-  const winRoot = win
-    ? ((/^[a-z]:\//i.test(rawWin)
-        ? /^[a-z]:/i.exec(home)?.[0]
-        : /^\/\/[^/]+\/[^/]+/.test(rawWin)
-          ? /^\/[^/]+\/[^/]+/.exec(home)?.[0]
-          : "") ?? "")
-    : "";
-  if (!home || (win ? !winRoot : !home.startsWith("/"))) return true;
-  const base = win
-    ? target.replace(/^\/[^/]+\/([a-z])\$(?:\/|$)/i, "$1:/")
-    : target;
-  const full =
-    win &&
-    base.startsWith("/") &&
-    base !== winRoot &&
-    !base.startsWith(winRoot + "/")
-      ? winRoot + base
-      : /^(?:[a-z]:)?\//i.test(base)
-        ? base
-        : normalize(home + "/" + base, c);
-  if (projectAutorun.test(full)) return true;
+  const home = raw ? normalize(raw, c) : undefined;
+  if (!home || (!win && !home.startsWith("/"))) return true;
+  const full = win
+    ? target
+    : target.startsWith("/")
+      ? target
+      : (normalize(home + "/" + target, c) ?? "");
+  if (!full || projectAutorun.test(full)) return true;
   let bare = false;
   for (const p of full.toLowerCase().split("/")) {
     if (p === ".git" || (bare && /^(?:hooks|config|config\.worktree)$/.test(p)))
@@ -66,9 +52,10 @@ function isAutorunPath(target: string, c: ToolCall) {
     );
   }
   if (!win) return systemAutorun.test(full);
-  const [, drive, rest = ""] = /^([a-z]:)?\/(.*)/i.exec(full) ?? [];
+  const [, drive, rest = ""] = /^([a-z]:)\/(.*)/i.exec(full) ?? [];
   return (
-    (!drive || drive === "c:" || drive === /^[a-z]:/i.exec(home)?.[0]) &&
+    Boolean(drive) &&
+    (drive === "c:" || drive === /^([a-z]:)/i.exec(home)?.[1]) &&
     winAutorun.test(rest)
   );
 }
@@ -82,18 +69,68 @@ function trimSuffix(value: string, chars: string) {
   while (end && chars.includes(value[end - 1]!)) end--;
   return value.slice(0, end);
 }
-const stripWinPrefix = (s: string) =>
-  s.replace(/^\/\/[?.]\/unc\//i, "//").replace(/^\/\/[?.]\//, "");
-function normalize(raw: string, c: ToolCall) {
-  const win = c.platform === "win32";
+const homeToken =
+  /^(?:~|\$(?:\{?(?:env:)?(?:home|userprofile)\}?)|%(?:home|userprofile)%)(?=\/|$)/i;
+const winDevice = /^(?:\/{2,}[?.]|\/\?\?)\//;
+const winRooted = (s: string) =>
+  /^[a-z]:\//i.test(s) || /^\/\/[^/]+\/+[^/]+(?:\/|$)/.test(s);
+function stripWinDevice(s: string): string | undefined {
+  if (!winDevice.test(s)) return s;
+  const rest = s.replace(/^(?:\/{2,}[?.]|\/\?\?)\/+/, "");
+  const unc = /^unc\/+([^/]+)\/+([^/]+)(\/.*)?$/i.exec(rest);
+  if (unc) return `//${unc[1]}/${unc[2]}${unc[3] ?? ""}`;
+  return /^[a-z]:\//i.test(rest) ? rest : undefined;
+}
+function canonicalWin(s: string) {
+  const slashed = s.replaceAll("\\", "/").toLowerCase();
+  const root = slashed.match(/^(?:\/\/[^/]+\/[^/]+\/?|[a-z]:\/)/)?.[0] ?? "";
+  const parts = slashed
+    .slice(root.length)
+    .split("/")
+    .map((part) => {
+      const colon = part.indexOf(":");
+      return trimSuffix(colon < 0 ? part : part.slice(0, colon), ". ");
+    })
+    .filter(Boolean);
+  return (root.endsWith("/") ? root : root + "/") + parts.join("/");
+}
+function expandWinShare(p: string) {
+  return p
+    .replace(/^\/\/[^/]+\/([a-z])\$(?:\/|$)/i, "$1:/")
+    .replace(/^\/\/[^/]+\/admin\$(?:\/|$)/i, "c:/windows/");
+}
+function normalizeWin(raw: string, homeDir: string): string | undefined {
+  const trimmed = homeDir.trim().replaceAll("\\", "/");
+  const rawHome = stripWinDevice(trimmed);
   const home =
-    /^(?:~|\$(?:\{?(?:env:)?(?:home|userprofile)\}?)|%(?:home|userprofile)%)(?=\/|$)/i;
-  const strip = (s: string) =>
-    win ? stripWinPrefix(s) : s.replace(/^\/\/[?.]\//, "");
-  const path = strip(raw.replaceAll("\\", "/"));
-  let value = strip(path.replace(home, () => c.homeDir.replaceAll("\\", "/")));
-  if (win || c.platform === "darwin") value = value.toLowerCase();
-  const root = value.match(win ? /^(?:[a-z]:)?\// : /^\//)?.[0] ?? "";
+    rawHome && winRooted(rawHome) ? win32.resolve(rawHome) : undefined;
+  const slashed = raw.replaceAll("\\", "/");
+  const value = stripWinDevice(
+    winDevice.test(slashed)
+      ? slashed
+      : slashed.replace(homeToken, () => trimmed),
+  );
+  if (value === undefined) return undefined;
+  const relDrive = /^([a-z]):(?!\/)/i.exec(value)?.[1]?.toLowerCase();
+  const homeDrive = home ? /^([a-z]):/i.exec(home)?.[1]?.toLowerCase() : "";
+  if (relDrive && relDrive !== homeDrive) return undefined;
+  const resolved = winRooted(value)
+    ? win32.resolve(value)
+    : home
+      ? win32.resolve(home, value)
+      : undefined;
+  return resolved === undefined
+    ? undefined
+    : expandWinShare(canonicalWin(resolved));
+}
+function normalize(raw: string, c: ToolCall): string | undefined {
+  if (c.platform === "win32") return normalizeWin(raw, c.homeDir);
+  const path = raw.replaceAll("\\", "/").replace(/^\/\/[?.]\//, "");
+  let value = path
+    .replace(homeToken, () => c.homeDir.replaceAll("\\", "/"))
+    .replace(/^\/\/[?.]\//, "");
+  if (c.platform === "darwin") value = value.toLowerCase();
+  const root = value.startsWith("/") ? "/" : "";
   const parts: string[] = [];
   for (const part of value.slice(root.length).split("/")) {
     if (part === "..") {
@@ -101,13 +138,7 @@ function normalize(raw: string, c: ToolCall) {
       else if (!root) parts.push(part);
     } else if (part && part !== ".") parts.push(part);
   }
-  const clean = (part: string, i: number) => {
-    if (part === "..") return part;
-    const start = !root && !i && /^[a-z]:/i.test(part) ? 2 : 0;
-    const colon = part.indexOf(":", start);
-    return trimSuffix(colon < 0 ? part : part.slice(0, colon), ". ");
-  };
-  return root + (win ? parts.map(clean).filter(Boolean) : parts).join("/");
+  return root + parts.join("/");
 }
 function block(rule: string, message = rule): CallDecision {
   return { result: "block", rule, message };
@@ -220,14 +251,16 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
       if (typeof file !== "string") continue;
       files.push(file);
       const p = norm(file);
-      if (within(p, norm(c.forgeDir))) return block("forge-directory");
-      const target =
-        c.platform === "win32" ? p.replace(/^[a-z]:(?!\/)/i, "") : p;
-      if (guard.pathRule(target, c) || privatePath.test(target))
+      if (p === undefined)
+        return block("invalid-path", "could not resolve this path");
+      const forge = norm(c.forgeDir);
+      if (forge === undefined || within(p, forge))
+        return block("forge-directory");
+      if (guard.pathRule(p, c) || privatePath.test(p))
         return block("secret-file");
       if (p === norm("~/.claude-server-commander/config.json"))
         return block("settings");
-      if (write && isAutorunPath(target, c))
+      if (write && isAutorunPath(p, c))
         return block(
           "autorun-path",
           "Cannot create a file or folder the system or shell runs automatically.",
@@ -257,7 +290,13 @@ function judge(c: ToolCall, rules: Rules): CallDecision {
             ),
           ),
         )
-      : pathPrefixes.some((p) => inputs.some((x) => within(norm(x), norm(p))));
+      : pathPrefixes.some((p) => {
+          const np = norm(p);
+          return inputs.some((x) => {
+            const nx = norm(x);
+            return nx === undefined || np === undefined || within(nx, np);
+          });
+        });
     if (match) {
       decision = { result, rule: "user-" + (i + 1), message: clean(message) };
       if (result === "block") break;

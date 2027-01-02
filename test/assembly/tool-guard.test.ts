@@ -1344,3 +1344,208 @@ test("ordinary neighbours stay allowed and autorun case/normalization variants s
   );
   expect(performance.now() - t1).toBeLessThan(2_000);
 });
+
+test("Windows drive-relative, network root, ADMIN$ and unknown device paths are refused across write tools", () => {
+  const winHome = {
+    server: "desktop-commander",
+    homeDir: "C:\\Users\\owner",
+    forgeDir: "C:\\Users\\owner\\.forge",
+    platform: "win32",
+    ordinary: "C:\\Users\\owner\\notes\\out.txt",
+  };
+  const uncHome = {
+    server: "desktop-commander",
+    homeDir: "\\\\srv\\share\\owner",
+    forgeDir: "\\\\srv\\share\\owner\\.forge",
+    platform: "win32",
+    ordinary: "\\\\srv\\share\\owner\\notes\\out.txt",
+  };
+  const writeRequests = (loc: typeof winHome, target: string) => [
+    { ...loc, tool: "write_file", arguments: { path: target } },
+    { ...loc, tool: "create_directory", arguments: { path: target } },
+    {
+      ...loc,
+      tool: "move_file",
+      arguments: { source: loc.ordinary, destination: target },
+    },
+  ];
+  const autorunCases: readonly (readonly [typeof winHome, string])[] = [
+    [winHome, "C:..\\owner\\.bashrc"],
+    [winHome, "C:..\\owner\\AppData\\x"],
+    [winHome, "C:..\\..\\Windows\\System32\\evil.dll"],
+    [winHome, "\\\\localhost\\c$\\..\\Users\\owner\\.bashrc"],
+    [uncHome, "\\\\srv\\share\\..\\owner\\.bashrc"],
+    [uncHome, "\\\\?\\UNC\\srv\\share\\owner\\..\\..\\owner\\.bashrc"],
+    [winHome, "\\\\?\\\\C:\\Users\\owner\\.bashrc"],
+    [winHome, "\\\\.\\\\C:\\Users\\owner\\.bashrc"],
+    [winHome, "\\\\?\\\\UNC\\localhost\\c$\\Users\\owner\\.bashrc"],
+    [uncHome, "\\\\?\\\\UNC\\srv\\share\\owner\\..\\..\\owner\\.bashrc"],
+    [winHome, "\\\\localhost\\ADMIN$\\System32\\evil.dll"],
+    [winHome, "\\\\?\\UNC\\localhost\\ADMIN$\\System32\\evil.dll"],
+    [winHome, "\\??\\C:\\Users\\owner\\.bashrc"],
+    [winHome, "\\??\\UNC\\localhost\\ADMIN$\\System32\\evil.dll"],
+  ];
+  for (const [loc, raw] of autorunCases) {
+    for (const variant of [raw, raw.replaceAll("\\", "/")]) {
+      for (const request of writeRequests(loc, variant)) {
+        expect(checkCall(request)).toMatchObject({
+          result: "block",
+          rule: "autorun-path",
+        });
+      }
+    }
+  }
+  const refusedCases: readonly (readonly [typeof winHome, string])[] = [
+    [
+      winHome,
+      "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\Windows\\System32\\evil.dll",
+    ],
+    [
+      winHome,
+      "\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\Windows\\System32\\evil.dll",
+    ],
+    [winHome, "\\\\.\\pipe\\forge"],
+    [
+      winHome,
+      "\\??\\GLOBALROOT\\Device\\HarddiskVolume1\\Users\\owner\\.bashrc",
+    ],
+    [winHome, "D:notes.txt"],
+    [winHome, "D:..\\work\\a.txt"],
+    [uncHome, "C:notes.txt"],
+    [winHome, "\\\\?\\C:..\\owner\\.bashrc"],
+    [winHome, "\\\\?\\UNC\\srv"],
+  ];
+  for (const [loc, raw] of refusedCases) {
+    for (const variant of [raw, raw.replaceAll("\\", "/")]) {
+      for (const request of [
+        ...writeRequests(loc, variant),
+        { ...loc, tool: "read_file", arguments: { path: variant } },
+      ]) {
+        expect(checkCall(request).result).toBe("block");
+      }
+    }
+  }
+  for (const allowed of [
+    "D:\\work\\a.txt",
+    "\\\\server\\share\\docs\\a.txt",
+    "C:notes.txt",
+    "\\\\?\\\\C:\\work\\a.txt",
+    "\\\\.\\C:\\work\\a.txt",
+    "\\\\?\\\\UNC\\server\\share\\docs\\a.txt",
+  ]) {
+    for (const variant of [allowed, allowed.replaceAll("\\", "/")]) {
+      for (const request of writeRequests(winHome, variant)) {
+        expect(checkCall(request).result).toBe("run");
+      }
+    }
+  }
+  expect(
+    checkCall({
+      ...winHome,
+      tool: "read_file",
+      arguments: { path: "D:.env" },
+    }).result,
+  ).toBe("block");
+  expect(
+    checkCall({
+      ...winHome,
+      tool: "read_file",
+      arguments: { path: "\\\\localhost\\c$\\Users\\owner\\.forge\\config" },
+    }).result,
+  ).toBe("block");
+  expect(
+    checkCall({
+      ...winHome,
+      tool: "read_file",
+      arguments: {
+        path: "\\\\localhost\\c$\\Users\\owner\\.claude-server-commander\\config.json",
+      },
+    }),
+  ).toMatchObject({ result: "block", rule: "settings" });
+  const prefixRules = validateRules([
+    {
+      field: "path",
+      pathPrefixes: ["C:\\private"],
+      result: "block",
+      message: "Private",
+    },
+  ]);
+  for (const target of [
+    "\\\\localhost\\c$\\private\\a.txt",
+    "\\\\?\\\\C:\\private\\a.txt",
+    "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\a.txt",
+    "D:private\\a.txt",
+  ]) {
+    expect(
+      checkCall(
+        { ...winHome, tool: "read_file", arguments: { path: target } },
+        prefixRules,
+      ).result,
+    ).toBe("block");
+  }
+});
+
+test("Windows spellings of the same target get the same decision", () => {
+  const base = {
+    server: "desktop-commander",
+    homeDir: "C:\\Users\\owner",
+    forgeDir: "C:\\Users\\owner\\.forge",
+    platform: "win32",
+    tool: "write_file",
+  };
+  const targets = [
+    ["Users\\owner\\.bashrc", "block"],
+    ["work\\a.txt", "run"],
+  ] as const;
+  const prefixes = ["", "\\\\?\\", "\\\\.\\", "\\??\\"];
+  const roots = ["drive", "share"] as const;
+  const up = ["", "..\\"];
+  const slashRuns = ["\\", "\\\\"];
+  const dots = ["", "."];
+  const cases = ["as-is", "upper", "lower"] as const;
+  const seps = ["\\", "/"] as const;
+  for (const [rel, expected] of targets) {
+    for (const prefix of prefixes) {
+      for (const root of roots) {
+        for (const parent of up) {
+          for (const slash of slashRuns) {
+            for (const dot of dots) {
+              const p = prefix ? prefix.slice(0, -1) + slash : "";
+              const head =
+                root === "drive"
+                  ? p + "C:" + slash
+                  : (prefix ? p + "UNC" + slash : "\\\\") +
+                    "localhost" +
+                    slash +
+                    "c$" +
+                    slash;
+              const raw = head + parent + rel + dot;
+              for (const style of cases) {
+                const cased =
+                  style === "upper"
+                    ? raw.toUpperCase()
+                    : style === "lower"
+                      ? raw.toLowerCase()
+                      : raw;
+                for (const sep of seps) {
+                  const candidate =
+                    sep === "/" ? cased.replaceAll("\\", "/") : cased;
+                  const decision = checkCall({
+                    ...base,
+                    arguments: { path: candidate },
+                  });
+                  if (expected === "block")
+                    expect(decision).toMatchObject({
+                      result: "block",
+                      rule: "autorun-path",
+                    });
+                  else expect(decision.result).toBe("run");
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+});
