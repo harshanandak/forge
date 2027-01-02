@@ -36,6 +36,8 @@ const reasons = new Map([
   ["EEXIST", "exists"],
   ["changed", "changed"],
   ["special", "special"],
+  ["copyPending", "copy-pending"],
+  ["tooMany", "too-many"],
 ]);
 function deny(code = "EACCES"): never {
   throw Object.assign(new Error("File access refused."), { code });
@@ -71,6 +73,7 @@ export async function withFolder<T>(
   folder: string,
   use: (at: string, verify: () => void) => Promise<T>,
   local = true,
+  parentGuard?: ReturnType<typeof windowsPrivateFiles>,
 ): Promise<T> {
   if (process.platform !== "linux") {
     const verify = () => {
@@ -79,11 +82,26 @@ export async function withFolder<T>(
     const locks: { close(): void }[] = [];
     try {
       if (local && process.platform === "win32") {
-        const native = windowsPrivateFiles();
+        const native = parentGuard ?? windowsPrivateFiles();
         const parts = [folder];
         while (dirname(parts[0]!) !== parts[0])
           parts.unshift(dirname(parts[0]!));
-        for (const part of parts) locks.push(native.inspectDirectory!(part));
+        for (const part of parts) {
+          const held = native.inspectDirectory!(part);
+          locks.push(held);
+          if (parentGuard && part === folder) {
+            const descriptor = held.descriptor.replace(
+              /\(A;[A-Z]*;(?:0x1301bf|0x1200af|0x[246]|DCLC|DC|LC);;;(?:AU|BU|S-1-5-11|S-1-5-32-545)\)/gi,
+              "",
+            );
+            const guard = privateFileGuard({
+              ...native,
+              inspectDirectory: () => ({ ...held, descriptor }),
+            });
+            if (!guard.inspectDeviceDirectory!(part).safe(true, true))
+              deny("writableParent");
+          }
+        }
       }
       verify();
       return await use(folder, verify);
@@ -113,6 +131,8 @@ export async function withFolder<T>(
 type Peer = Parameters<MeshAnswer["handle"]>[1];
 type Source = Parameters<typeof io.writeVerified>[1];
 interface Access {
+  probe(path: string, create: boolean): Promise<boolean>;
+  describe(path: string): Promise<number | string[]>;
   read(path: string, limit: number): Promise<Buffer>;
   create(path: string, data: Source, size: number, hash: string): Promise<void>;
 }
@@ -122,6 +142,7 @@ export function meshFiles(
   lifetime?: AbortSignal,
   writes?: Set<Promise<unknown>>,
   operations?: Parameters<typeof io.writeVerified>[7] & {
+    native?: ReturnType<typeof windowsPrivateFiles>;
     report?(message: string): void;
   },
 ): (peer: Peer, signal: AbortSignal) => Access {
@@ -166,17 +187,23 @@ export function meshFiles(
         }
         check();
         if (windows && !io.inspect(dirname(path))) deny("missing");
-        return await withFolder(dirname(path), (at, verify) =>
-          use(join(at, basename(path)), () => {
-            verify();
-            check();
-          }),
+        return await withFolder(
+          dirname(path),
+          (at, verify) =>
+            use(join(at, basename(path)), () => {
+              verify();
+              check();
+            }),
+          true,
+          windows && tool === "create_directory"
+            ? (operations?.native ?? windowsPrivateFiles())
+            : undefined,
         );
       } catch (error) {
         if (error instanceof io.FileCleanupError) {
           if (operations?.report) operations.report(error.message);
           else process.stderr.write(error.message + "\n");
-          deny("failed");
+          deny(error instanceof io.PublishedFileError ? "published" : "failed");
         }
         if (signal.aborted || lifetime?.aborted) deny("cancelled");
         const code =
@@ -186,11 +213,68 @@ export function meshFiles(
         );
       }
     }
+    function checkExisting(path: string, target: string, tool: Action) {
+      const real = windows ? io.canonicalPath(target) : path;
+      if (real !== path) deny();
+      filePolicy(root, tool)(real);
+    }
     const acl =
       process.platform === "win32"
         ? privateFileGuard(windowsPrivateFiles(), { requireOwner: true })
         : undefined;
     return {
+      probe: (path, create) =>
+        access(
+          path,
+          create ? "create_directory" : "write_file",
+          (target, check) => {
+            if (io.inspect(target)) {
+              if (windows)
+                checkExisting(
+                  path,
+                  target,
+                  create ? "create_directory" : "write_file",
+                );
+              return Promise.resolve(false);
+            }
+            check();
+            io.checkCopyParent(target);
+            if (create && windows) io.guardedDirectory(target, acl)(false);
+            else if (create)
+              io.createPrivateDirectory(target, (folder) => {
+                try {
+                  (operations?.syncParent ?? io.syncParentDirectory)(folder);
+                } catch {
+                  throw new io.PublishedFileError(
+                    "Device folder parent sync failed.",
+                  );
+                }
+              });
+            return Promise.resolve(true);
+          },
+        ),
+      describe: (path) =>
+        access(path, "list_directory", async (target, check) => {
+          const info = io.inspect(target);
+          if (info?.isFile() && info.nlink === 1n) {
+            checkExisting(path, target, "read_file");
+            return Number(info.size);
+          }
+          if (!info) deny("missing");
+          if (!info.isDirectory()) deny("special");
+          return withFolder(path, async (at, verify) => {
+            const page = await io.folderPage(at, "", 256, undefined, true);
+            if (page.cursor !== undefined) deny("tooMany");
+            verify();
+            check();
+            const allow = filePolicy(root, "list_directory");
+            return page.entries.map(({ name }) => {
+              if (/^\.mesh-copy-/i.test(name)) deny("copyPending");
+              allow(join(path, name));
+              return name;
+            });
+          });
+        }),
       read: (path, limit) =>
         access(path, "read_file", async (target, check) => {
           const before = io.inspect(target);

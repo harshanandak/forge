@@ -1,3 +1,4 @@
+import { writeGuard } from "../../src/assembly/mesh-config.ts";
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
@@ -79,3 +80,44 @@ test.skipIf(process.platform !== "win32")(
   },
   15000,
 );
+
+for (const name of ["mesh-guard.json", "payroll-private.xlsx"]) {
+  test.skipIf(process.platform !== "win32")(
+    `Windows refuses short names for ${name} during description and probes`,
+    async () => {
+      const folder = realpathSync.native(
+        mkdtempSync(join(tmpdir(), "mesh-alias-")),
+      );
+      try {
+        const { root, dir, open } = setupAccess(folder);
+        const path = join(dir, name);
+        writeFileSync(path, "private");
+        if (name !== "mesh-guard.json")
+          writeGuard(root, [
+            {
+              field: "path",
+              pathPrefixes: [path],
+              result: "block",
+              message: "stop",
+            },
+          ]);
+        const short = execFileSync(
+          "cmd.exe",
+          ["/d", "/c", "for %I in (" + name + ") do @echo %~snxI"],
+          { cwd: dir, encoding: "utf8" },
+        ).trim();
+        expect(short).toBeTruthy();
+        if (short.toLowerCase() === name) return;
+        const alias = join(dir, short);
+        expect(realpathSync.native(alias)).toBe(path);
+        const files = open(true);
+        await expect(files.describe(alias)).rejects.toThrow();
+        for (const create of [false, true])
+          await expect(files.probe(alias, create)).rejects.toThrow();
+      } finally {
+        rmSync(folder, { recursive: true, force: true });
+      }
+    },
+    15000,
+  );
+}

@@ -1,3 +1,5 @@
+import { windowsPrivateFiles } from "../../src/adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../../src/adapters/store-sqlite/private-files.ts";
 import { runInNewContext } from "node:vm";
 import { setupAccess } from "./mesh-file-access.fixture.ts";
 import { expect, test, afterEach } from "bun:test";
@@ -836,3 +838,271 @@ supported(
   },
   3000,
 );
+supported(
+  "failed temporary removal after publication reports the written target",
+  async () => {
+    const { root, peer, path } = setup();
+    const reports: string[] = [];
+    const files = meshFiles(root, true, undefined, undefined, {
+      remove() {
+        throw new Error(path);
+      },
+      report(message) {
+        reports.push(message);
+      },
+    })(peer, new AbortController().signal);
+    await expect(files.create(path, [data], 5, hash)).rejects.toMatchObject({
+      code: "published",
+    });
+    expect(readFileSync(path)).toEqual(data);
+    expect(reports).toEqual(["Device file cleanup failed."]);
+  },
+  15000,
+);
+supported(
+  "copy paths are described and probed without touching what exists",
+  async () => {
+    const { dir, path, open } = setup();
+    const files = open(true);
+    const made = join(dir, "made");
+    const link = join(dir, "link");
+    writeFileSync(path, data);
+    expect(await files.describe(path)).toBe(data.length);
+    expect(await files.probe(path, false)).toBe(false);
+    expect(await files.probe(path, true)).toBe(false);
+    expect(readFileSync(path)).toEqual(data);
+    expect(await files.probe(made, false)).toBe(true);
+    expect(existsSync(made)).toBe(false);
+    expect(await files.probe(made, true)).toBe(true);
+    expect(await files.probe(made, true)).toBe(false);
+    expect(await files.describe(made)).toEqual([]);
+    expect(await files.describe(dir)).toEqual(["data", "made"]);
+    symlinkSync(path, link, "file");
+    await expect(files.describe(link)).rejects.toThrow();
+    await expect(files.describe(join(dir, "gone"))).rejects.toMatchObject({
+      code: "missing",
+    });
+    await expect(open().probe(join(dir, "other"), true)).rejects.toThrow();
+    expect(existsSync(join(dir, "other"))).toBe(false);
+  },
+  15000,
+);
+for (const name of [".forge", "blocked"]) {
+  supported(
+    `copy description refuses the whole folder containing ${name}`,
+    async () => {
+      const { root, dir, path, open } = setup();
+      writeFileSync(path, data);
+      const child = join(dir, name);
+      mkdirSync(child);
+      if (name === "blocked")
+        writeGuard(root, [
+          {
+            field: "path",
+            tool: "list_directory",
+            pathPrefixes: [child],
+            result: "block",
+            message: "stop",
+          },
+        ]);
+      await expect(open(true).describe(dir)).rejects.toMatchObject({
+        code: "policy",
+      });
+    },
+    15000,
+  );
+}
+linux(
+  "both copy probes refuse a group-writable parent",
+  async () => {
+    const { dir, path, open } = setup();
+    chmodSync(dir, 0o720);
+    for (const create of [false, true]) {
+      await expect(open(true).probe(path, create)).rejects.toMatchObject({
+        code: "writable-parent",
+      });
+      expect(existsSync(path)).toBe(false);
+    }
+  },
+  15000,
+);
+supported(
+  "concurrent copy probes preserve the winning folder",
+  async () => {
+    const { path, open } = setup();
+    const files = open(true);
+    const results = await Promise.allSettled([
+      files.probe(path, true),
+      files.probe(path, true),
+    ]);
+    expect(
+      results.filter((r) => r.status === "fulfilled" && r.value),
+    ).toHaveLength(1);
+    const child = join(path, "keep");
+    writeFileSync(child, data);
+    expect(await files.probe(path, true)).toBe(false);
+    expect(readFileSync(child)).toEqual(data);
+  },
+  15000,
+);
+test.skipIf(process.platform !== "win32")(
+  "copy folders have owner-only access",
+  async () => {
+    const { path, open } = setup();
+    expect(await open(true).probe(path, true)).toBe(true);
+    privateFileGuard(windowsPrivateFiles(), {
+      requireOwner: true,
+      verifyOnly: true,
+    }).directory(path);
+  },
+  15000,
+);
+
+supported(
+  "copy descriptions accept 256 entries and refuse 257",
+  async () => {
+    const { dir, open } = setup();
+    const names = Array.from({ length: 256 }, (_, i) => String(i)).sort();
+    for (const name of names) writeFileSync(join(dir, name), data);
+    const files = open(true);
+    expect(await files.describe(dir)).toEqual(names);
+    writeFileSync(join(dir, "extra"), data);
+    await expect(files.describe(dir)).rejects.toMatchObject({
+      code: "too-many",
+    });
+  },
+  15000,
+);
+
+linux(
+  "copy descriptions refuse invalid UTF-8 names",
+  async () => {
+    const { dir, open } = setup();
+    writeFileSync(
+      Buffer.concat([Buffer.from(dir + "/"), Buffer.from([255])]),
+      data,
+    );
+    await expect(open(true).describe(dir)).rejects.toThrow();
+  },
+  15000,
+);
+
+for (const kind of ["file", "folder"]) {
+  test.skipIf(
+    kind === "folder"
+      ? process.platform !== "linux"
+      : !["win32", "linux"].includes(process.platform),
+  )(
+    `failed parent sync after publishing a ${kind} preserves the destination`,
+    async () => {
+      const { root, peer, path } = setup();
+      const reports: string[] = [];
+      const files = meshFiles(root, true, undefined, undefined, {
+        syncParent() {
+          throw new Error("sync failed");
+        },
+        report(message) {
+          reports.push(message);
+        },
+      })(peer, new AbortController().signal);
+      const result =
+        kind === "folder"
+          ? files.probe(path, true)
+          : files.create(path, [data], data.length, hash);
+      await expect(result).rejects.toMatchObject({ code: "published" });
+      expect(reports).toHaveLength(1);
+      if (kind === "folder") expect(readdirSync(path)).toEqual([]);
+      else expect(readFileSync(path)).toEqual(data);
+    },
+    15000,
+  );
+}
+for (const reason of [
+  "ended pairing",
+  "damaged rules",
+  "cancellation",
+  "shutdown",
+]) {
+  supported(
+    `copy probe and describe refuse after ${reason}`,
+    async () => {
+      const { root, peer, dir, path, config } = setup();
+      const request = new AbortController(),
+        lifetime = new AbortController();
+      const files = meshFiles(
+        root,
+        true,
+        lifetime.signal,
+      )(peer, request.signal);
+      if (reason === "ended pairing")
+        writeMeshNodeConfig(root, { ...config, peers: [] });
+      if (reason === "damaged rules")
+        writeFileSync(join(root, "mesh-guard.json"), "{");
+      if (reason === "cancellation") request.abort();
+      if (reason === "shutdown") lifetime.abort();
+      await expect(files.describe(dir)).rejects.toThrow();
+      await expect(files.probe(path, true)).rejects.toThrow();
+      expect(existsSync(path)).toBe(false);
+    },
+    15000,
+  );
+}
+supported(
+  "a staged copy reports copy-pending",
+  async () => {
+    const { dir, open } = setup();
+    writeFileSync(join(dir, ".mesh-copy-leftover"), data);
+    await expect(open(true).describe(dir)).rejects.toMatchObject({
+      code: "copy-pending",
+    });
+  },
+  15000,
+);
+test("copy description stops at 257 of 10000 names", async () => {
+  let reads = 0;
+  function* names() {
+    for (let i = 0; i < 10000; i++) {
+      reads++;
+      yield Buffer.from(String(i));
+    }
+  }
+  const { dir } = setup();
+  const page = await folderPage(dir, "", 256, undefined, true, names);
+  expect(reads).toBe(257);
+  expect(page.cursor).toBeDefined();
+}, 15000);
+for (const [label, owner, descriptor] of [
+  ["foreign owner", "S-1-5-21-42", "D:(A;;FA;;;SY)"],
+  ["Everyone", "", "D:(A;;FW;;;WD)"],
+  ["named account", "", "D:(A;;0x4;;;S-1-5-21-42)"],
+  ["Anonymous", "", "D:(A;;FA;;;AN)"],
+  ["Guests", "", "D:(A;;0x2;;;BG)"],
+  ["unreadable", "", ""],
+  ["normal", "", "D:AI(A;OICIID;0x1301bf;;;AU)(A;;0x6;;;BU)"],
+] as const) {
+  windows(
+    `copy parent permissions: ${label}`,
+    async () => {
+      const { root, peer, path, dir } = setup();
+      const native = windowsPrivateFiles();
+      let reads = 0;
+      const files = meshFiles(root, true, undefined, undefined, {
+        native: {
+          ...native,
+          inspectDirectory(at) {
+            const held = native.inspectDirectory!(at);
+            if (at !== dir) return held;
+            reads++;
+            return { ...held, owner: owner || native.sid, descriptor };
+          },
+        },
+      })(peer, new AbortController().signal);
+      const result = files.probe(path, true);
+      if (label === "normal") expect(await result).toBe(true);
+      else await expect(result).rejects.toThrow();
+      expect(existsSync(path)).toBe(label === "normal");
+      expect(reads).toBe(1);
+    },
+    15000,
+  );
+}

@@ -31,7 +31,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { lstat, readdir, rm } from "node:fs/promises";
+import { lstat, opendir, readdir, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { types } from "node:util";
@@ -59,9 +59,12 @@ export function syncParentDirectory(path: string): void {
   }
 }
 
-export function createPrivateDirectory(path: string): void {
+export function createPrivateDirectory(
+  path: string,
+  sync: typeof syncParentDirectory = syncParentDirectory,
+): void {
   mkdirSync(path, { mode: 0o700 });
-  syncParentDirectory(path);
+  sync(path);
 }
 
 export function createPrivateFile(
@@ -100,10 +103,11 @@ export function publishExclusive(
   from: string,
   to: string,
   onSyncFailure?: () => void,
+  sync: typeof syncParentDirectory = syncParentDirectory,
 ): void {
   linkSync(from, to);
   try {
-    syncParentDirectory(to);
+    sync(to);
   } catch (error) {
     if (!onSyncFailure) throw error;
     onSyncFailure();
@@ -993,17 +997,38 @@ export function folderEntryKind(
         ? "file"
         : "other";
 }
+async function* folderNames(folder: string) {
+  for await (const entry of await opendir(folder, {
+    encoding: "buffer" as BufferEncoding,
+    bufferSize: 1,
+  }))
+    yield Buffer.isBuffer(entry) ? entry : Buffer.from(entry.name);
+}
 export async function folderPage(
   folder: string,
   after: string,
   limit: number,
   allowed?: (name: string) => boolean,
+  requireUtf8: boolean = false,
+  names: (
+    folder: string,
+  ) => AsyncIterable<Buffer> | Iterable<Buffer> = folderNames,
 ): Promise<{ entries: FolderEntry[]; cursor?: string }> {
   let kinds: Promise<import("node:fs").Dirent[]> | undefined;
-  const found = (await readdir(folder, { encoding: "buffer" }))
+  const kept: Buffer[] = [];
+  if (requireUtf8) {
+    for await (const raw of names(folder)) {
+      if (kept.length === limit) return { entries: [], cursor: "" };
+      kept.push(raw);
+    }
+  }
+  const found = (
+    requireUtf8 ? kept : await readdir(folder, { encoding: "buffer" })
+  )
     .map((raw) => {
       const name = raw.toString();
       if (Buffer.from(name).equals(raw)) return { name, valid: true };
+      if (requireUtf8) throw creationRefused();
       const escaped = raw
         .toString("latin1")
         .replace(
@@ -1017,7 +1042,7 @@ export async function folderPage(
   const entries = await Promise.all(
     found.slice(0, limit).map(async (item): Promise<FolderEntry> => {
       const { name } = item;
-      if (!item.valid) return { name, kind: "other" };
+      if (requireUtf8 || !item.valid) return { name, kind: "other" };
       const info = await lstat(join(folder, name)).catch(() => undefined);
       const entry =
         info ??
@@ -1087,6 +1112,7 @@ async function* interruptible(
 }
 
 export class FileCleanupError extends Error {}
+export class PublishedFileError extends FileCleanupError {}
 
 async function* sourceChunks(
   source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
@@ -1106,52 +1132,76 @@ async function* sourceChunks(
   }
 }
 
+type CopyGuard = {
+  directory(path: string, created: boolean): void;
+  file(path: string): void;
+  holdDirectory?(path: string): () => void;
+};
+const creationRefused = () =>
+  Object.assign(new Error("File creation refused."), { code: "policy" });
+export function checkCopyParent(target: string): string {
+  const parent = dirname(target);
+  const info = statSync(parent);
+  if (process.platform !== "win32") {
+    if (info.uid !== process.getuid?.()) throw creationRefused();
+    if (info.mode & 0o022)
+      throw Object.assign(creationRefused(), { code: "writableParent" });
+  }
+  return parent;
+}
+export function guardedDirectory(
+  path: string,
+  guard?: CopyGuard,
+): (remove?: boolean) => void {
+  if (!guard?.holdDirectory) throw creationRefused();
+  createPrivateDirectory(path);
+  const folder = lstatSync(path, { bigint: true });
+  let release: (() => void) | undefined;
+  function close(remove = true) {
+    release?.();
+    if (remove && sameEntry(inspect(path), folder)) rmdirSync(path);
+  }
+  try {
+    release = guard.holdDirectory(path);
+    guard.directory(path, true);
+    if (!sameEntry(inspect(path), folder) || readdirSync(path).length)
+      throw creationRefused();
+    return close;
+  } catch (error) {
+    try {
+      close();
+    } catch {
+      throw new FileCleanupError("Device file cleanup failed.");
+    }
+    throw error;
+  }
+}
 export async function writeVerified(
   target: string,
   source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
   bytes: number,
   sha256: string,
   check: () => void,
-  guard?: {
-    directory(path: string, created: boolean): void;
-    file(path: string): void;
-    holdDirectory?(path: string): () => void;
-  },
+  guard?: CopyGuard,
   signal?: AbortSignal,
   operations?: {
+    syncParent?: typeof syncParentDirectory;
     remove?: typeof removeSameEntry;
     write?: (fd: number, chunk: Uint8Array) => number;
   },
 ): Promise<void> {
-  const parent = dirname(target);
-  const info = statSync(parent);
-  const refused = Object.assign(new Error("File creation refused."), {
-    code: "policy",
-  });
+  const parent = checkCopyParent(target);
   const changed = Object.assign(new Error("File contents changed."), {
     code: "changed",
   });
-  if (process.platform !== "win32") {
-    if (info.uid !== process.getuid?.()) throw refused;
-    if (info.mode & 0o022)
-      throw Object.assign(refused, { code: "writableParent" });
-  }
+  let published = false;
   const stage = join(parent, ".mesh-copy-" + randomUUID());
   const windows = process.platform === "win32";
   const temp = windows ? join(stage, "data") : stage;
-  let folder: BigIntStats | undefined;
-  let release: (() => void) | undefined;
+  let cleanupStage: (() => void) | undefined;
   let fd: number | undefined;
   try {
-    if (windows) {
-      if (!guard?.holdDirectory) throw refused;
-      mkdirSync(stage, 0o700);
-      folder = lstatSync(stage, { bigint: true });
-      release = guard.holdDirectory(stage);
-      guard.directory(stage, true);
-      if (!sameEntry(inspect(stage), folder) || readdirSync(stage).length)
-        throw refused;
-    }
+    if (windows) cleanupStage = guardedDirectory(stage, guard);
     fd = createPrivateFile(temp, false);
     if (windows) guard!.file(temp);
     const hash = createHash("sha256");
@@ -1169,8 +1219,14 @@ export async function writeVerified(
     fsyncSync(fd);
     check();
     const held = linuxDeviceFs.fstat(fd);
-    if (!sameEntry(inspect(temp), held) || held.nlink !== 1n) throw refused;
-    publishExclusive(temp, target);
+    if (!sameEntry(inspect(temp), held) || held.nlink !== 1n)
+      throw creationRefused();
+    const syncFailed = () => {
+      published = true;
+      throw new PublishedFileError("Device file directory sync failed.");
+    };
+    publishExclusive(temp, target, syncFailed, operations?.syncParent);
+    published = true;
   } finally {
     cleanup();
   }
@@ -1182,11 +1238,11 @@ export async function writeVerified(
           syncParentDirectory(target);
       } finally {
         if (fd !== undefined) closeSync(fd);
-        release?.();
-        if (folder && sameEntry(inspect(stage), folder)) rmdirSync(stage);
+        cleanupStage?.();
       }
     } catch {
-      throw new FileCleanupError("Device file cleanup failed.");
+      const Failure = published ? PublishedFileError : FileCleanupError;
+      throw new Failure("Device file cleanup failed.");
     }
   }
 }
