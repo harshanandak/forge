@@ -2,6 +2,7 @@ import {
   watchDirectory,
   watchFolderName,
   folderGone,
+  folderStamp,
 } from "../adapters/fs/index.ts";
 import { nodeRunIsolation } from "../adapters/node-runtime/isolation.ts";
 import { quoteDisplayText } from "../contract/display-text.ts";
@@ -181,6 +182,8 @@ export async function runBlockDev(
   let watcher: ReturnType<typeof watchDirectory> | undefined;
   let parent: typeof watcher;
   let reattach = false;
+  let lastStamp: string | undefined;
+  let cycling = false;
   let presence: ReturnType<typeof setInterval> | undefined;
   let debounce: ReturnType<typeof setTimeout> | undefined;
 
@@ -212,6 +215,7 @@ export async function runBlockDev(
   };
   const runCycle = async (dedupe: boolean): Promise<void> => {
     if (stopped) return;
+    cycling = true;
     const startedAt = Date.now();
     let captured: CapturedBlock | undefined;
     try {
@@ -236,6 +240,7 @@ export async function runBlockDev(
         watcher = watchDirectory(folder, changed).on("error", folderChanged);
         reattach = false;
       }
+      if (watcher) lastStamp = folderStamp(folder);
       if (input.op !== undefined) {
         captured = captureOutsideBlock(root, sourceFor(input.path), folder);
         const { docs, operations } = captured.manifest;
@@ -284,6 +289,8 @@ export async function runBlockDev(
         error: toForgeError(error, folder, input.path),
         elapsedMs: Math.max(0, Date.now() - startedAt),
       });
+    } finally {
+      cycling = false;
     }
     if (maxReloads !== undefined && reloads >= maxReloads) stop();
   };
@@ -309,7 +316,12 @@ export async function runBlockDev(
   try {
     if (input.watch !== false && !stopped) {
       presence = setInterval(() => {
-        if (debounce === undefined && folderGone(folder)) folderChanged();
+        if (debounce !== undefined || cycling) return;
+        if (folderGone(folder)) folderChanged();
+        else if (lastStamp !== undefined) {
+          const current = folderStamp(folder);
+          if (current !== undefined && current !== lastStamp) changed();
+        }
       }, 250);
       parent = watchFolderName(folder, folderChanged).on("error", onStop);
       watcher = watchDirectory(folder, changed).on("error", folderChanged);
