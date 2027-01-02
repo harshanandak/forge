@@ -211,6 +211,25 @@ test("FORGE_HARNESS=local-cli does not hide an agent session from the policy", a
   }
 }, 30_000);
 
+test("ANTIGRAVITY_AGENT and GEMINI_CLI alone refuse unattended block.admit", async () => {
+  for (const marker of ["ANTIGRAVITY_AGENT", "GEMINI_CLI"]) {
+    const h = await open(false);
+    try {
+      h.policy(["block.admit"]);
+      process.env[marker] = "1";
+      const added = await h.call("block.add", { path: "./hello" });
+      const digest = String(record(added.result)?.digest);
+      expect(await h.call("block.admit", { digest })).toMatchObject({
+        ok: false,
+        error: { code: "APPROVAL_REQUIRED" },
+      });
+    } finally {
+      delete process.env[marker];
+      await h.close();
+    }
+  }
+}, 30_000);
+
 test("a malformed owner.json is ignored and says so", async () => {
   const h = await open(false);
   try {

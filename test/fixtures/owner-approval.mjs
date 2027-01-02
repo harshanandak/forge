@@ -106,6 +106,8 @@ const agentMarkers = [
   "CLAUDE_CODE_SESSION_ID",
   "T3CODE_CLI_PATH",
   "T3CODE_THREAD_ID",
+  "ANTIGRAVITY_AGENT",
+  "GEMINI_CLI",
 ];
 /** CI-style fixtures model a script with no agent session, so the markers a harness sets are removed. */
 export function unattendedEnv(env) {
