@@ -130,15 +130,19 @@ export async function withFolder<T>(
 }
 type Peer = Parameters<MeshAnswer["handle"]>[1];
 type Source = Parameters<typeof io.writeVerified>[1];
+type Observe = (version: string) => void;
+function version(info: NonNullable<ReturnType<typeof io.inspect>>) {
+  return [info.dev, info.ino, info.mtimeNs, info.ctimeNs].join(":");
+}
 interface Access {
   probe(path: string, create: boolean): Promise<boolean>;
-  describe(path: string): Promise<number | string[]>;
-  read(path: string, limit: number): Promise<Buffer>;
+  describe(path: string, observe?: Observe): Promise<number | string[]>;
+  read(path: string, limit: number, observe?: Observe): Promise<Buffer>;
   create(path: string, data: Source, size: number, hash: string): Promise<void>;
 }
 export function meshFiles(
   root: string,
-  copy = false,
+  copy: boolean | "local" = false,
   lifetime?: AbortSignal,
   writes?: Set<Promise<unknown>>,
   operations?: Parameters<typeof io.writeVerified>[7] & {
@@ -153,7 +157,7 @@ export function meshFiles(
       use: (target: string, check: () => void) => Promise<T>,
     ) {
       const pending = run(path, tool, use);
-      if (writes && tool === "write_file") {
+      if (writes) {
         writes.add(pending);
         const remove = () => writes.delete(pending);
         void pending.then(remove, remove);
@@ -178,7 +182,7 @@ export function meshFiles(
           if (
             lifetime?.aborted ||
             signal.aborted ||
-            !config.files ||
+            (copy !== "local" && !config.files) ||
             !pinned?.publicKey.equals(peer.publicKey) ||
             pinned.role !== peer.role
           )
@@ -253,11 +257,12 @@ export function meshFiles(
             return Promise.resolve(true);
           },
         ),
-      describe: (path) =>
+      describe: (path, observe) =>
         access(path, "list_directory", async (target, check) => {
           const info = io.inspect(target);
           if (info?.isFile() && info.nlink === 1n) {
             checkExisting(path, target, "read_file");
+            observe?.(version(info));
             return Number(info.size);
           }
           if (!info) deny("missing");
@@ -275,12 +280,13 @@ export function meshFiles(
             });
           });
         }),
-      read: (path, limit) =>
+      read: (path, limit, observe) =>
         access(path, "read_file", async (target, check) => {
           const before = io.inspect(target);
           if (!Number.isSafeInteger(limit) || limit < 0) deny();
           if (!before?.isFile() || before.nlink !== 1n || before.size > limit)
             deny();
+          observe?.(version(before));
           const fd = windows
             ? io.openWindowsRead(target)
             : linux.openChild(target);
@@ -310,6 +316,11 @@ export function meshFiles(
                   deny();
                 filePolicy(root, "read_file")(real);
               }
+              if (
+                now.mtimeNs !== before.mtimeNs ||
+                now.ctimeNs !== before.ctimeNs
+              )
+                deny("changed");
               if (total === bytes.length) return bytes;
               const chunk = bytes.subarray(total, total + 262144);
               const size = linux.readChunk(fd, chunk, chunk.length);
