@@ -5437,7 +5437,10 @@ module.exports = {
             continue;
           }
           const current = currentFact(state, rec);
-          if (current)
+          if (
+            current &&
+            !entries.some((entry) => entry.key === current.row.key)
+          )
             entries.push({
               key: current.row.key,
               value: { ...current.fact, revision: rec.revision + 1 },
