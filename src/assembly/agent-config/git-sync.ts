@@ -602,7 +602,18 @@ export async function isAncestor(
     ancestor,
     descendant,
   ]);
-  return !result.timedOut && result.exitCode === 0;
+  if (result.timedOut || (result.exitCode !== 0 && result.exitCode !== 1)) {
+    const detail = result.timedOut
+      ? "timed out"
+      : result.exitCode === null
+        ? "was killed"
+        : `exited ${result.exitCode}`;
+    refuse(
+      "UNAVAILABLE",
+      `Could not check git history for the accepted commit (${ancestor}): git merge-base ${detail}.`,
+    );
+  }
+  return result.exitCode === 0;
 }
 
 async function optionalBranchSetting(git: GitRunner, args: string[]) {

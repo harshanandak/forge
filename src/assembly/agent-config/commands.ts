@@ -1770,6 +1770,17 @@ async function push(
     "forge setup push",
   );
   const upstream = await fetchUpstream(git, root, deviceRoot, "push");
+  const head = await probeHead(git);
+  if (!head.known) throw headUnavailable("rev-parse HEAD");
+  const before = head.sha;
+  if (
+    upstream.previous &&
+    (before === null || !(await isAncestor(git, upstream.previous, before)))
+  )
+    refuse(
+      "INPUT_CONFLICT",
+      `This commit does not build on the accepted commit (${upstream.previous}). The local folder may have been reset or switched to older history, so pushing was refused. Inspect the history with git log, then run forge setup pull or return to a commit that includes ${upstream.previous} before pushing.`,
+    );
   const paths = await stagePaths(git, root, candidates);
   if (paths.length === 0)
     refuse("INPUT_INVALID", "No configuration paths exist to stage.");
@@ -1797,21 +1808,10 @@ async function push(
   if (staged.timedOut || (staged.exitCode !== 0 && staged.exitCode !== 1))
     stepFailure(diffStep, staged);
   const committed = staged.exitCode === 1;
-  const head = await probeHead(git);
-  if (!head.known) throw headUnavailable("rev-parse HEAD");
-  if (head.sha === null && !committed)
+  if (before === null && !committed)
     refuse(
       "INPUT_CONFLICT",
       "Configuration repository has no commit yet. Add or stage configuration files before pushing.",
-    );
-  const before = head.sha;
-  if (
-    upstream.previous &&
-    (before === null || !(await isAncestor(git, upstream.previous, before)))
-  )
-    refuse(
-      "INPUT_CONFLICT",
-      `This commit does not build on the accepted commit (${upstream.previous}). The local folder may have been reset or switched to older history, so pushing was refused. Inspect the history with git log, then run forge setup pull or return to a commit that includes ${upstream.previous} before pushing.`,
     );
   const probe = probeGit(root);
   const expected: Expected = committed
