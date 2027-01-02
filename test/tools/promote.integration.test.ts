@@ -102,6 +102,18 @@ test("promotion binds full dispatch evidence and fast-forward to the observed ma
     const removed = jobs.splice(index, 1);
     expect(() => check()).toThrow(windows);
     jobs.splice(index, 0, ...removed);
+    const node26Shards = [
+      "Verify Node 26 (windows-latest, tests) 1/3",
+      "Verify Node 26 (windows-latest, tests) 2/3",
+      "Verify Node 26 (windows-latest, tests) 3/3",
+    ];
+    for (const shard of node26Shards) {
+      const shardIndex = jobs.findIndex(({ name }) => name === shard);
+      expect(shardIndex).toBeGreaterThan(-1);
+      const removedShard = jobs.splice(shardIndex, 1);
+      expect(() => check()).toThrow(shard);
+      jobs.splice(shardIndex, 0, ...removedShard);
+    }
     const gate = jobs.pop()!;
     expect(() => check()).toThrow(gate.name);
     jobs.push(gate);

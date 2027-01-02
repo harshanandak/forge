@@ -1078,7 +1078,9 @@ test("Windows admission and the main matrices use their Changes selections", () 
   expect(jobs["ci-gate"]!.needs).toContain("verify-node26");
   const node26 = jobs["verify-node26"]!;
   const mainJobsCondition = "needs.changes.outputs.main_jobs == 'true'";
-  expect(node26.if).toBe(mainJobsCondition);
+  const node26Condition =
+    "needs.changes.outputs.main_jobs == 'true' && github.event_name != 'push' || needs.changes.outputs.main_jobs == 'true' && github.ref != 'refs/heads/dev'";
+  expect(node26.if).toBe(node26Condition);
   expect(node26.needs).toBe("changes");
   expect(node26["timeout-minutes"]).toBe(20);
   expect(node26.steps).toEqual(jobs["verify"]!.steps);

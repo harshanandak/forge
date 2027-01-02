@@ -72,6 +72,8 @@ const quickTier = "needs.changes.outputs.tier == 'quick'";
 const outsideQuick = "needs.changes.outputs.tier != 'quick'";
 const fullScope = "needs.changes.outputs.scope == 'full'";
 const mainJobsSelected = "needs.changes.outputs.main_jobs == 'true'";
+const node26Selected =
+  "needs.changes.outputs.main_jobs == 'true' && github.event_name != 'push' || needs.changes.outputs.main_jobs == 'true' && github.ref != 'refs/heads/dev'";
 const sourceScope = "needs.changes.outputs.scope != 'none'";
 const macSelected =
   "needs.changes.outputs.tier == 'mac' || needs.changes.outputs.tier == 'full'";
@@ -982,11 +984,16 @@ test("CI pins the exact verification matrices and their event policy", () => {
     os: ["windows-latest"],
   });
   for (const id of ["verify-main", "verify-node26", "speed-windows"]) {
-    assert.equal(jobs[id]?.if, mainJobsSelected, id);
+    assert.equal(
+      jobs[id]?.if,
+      id === "verify-node26" ? node26Selected : mainJobsSelected,
+      id,
+    );
     assert.equal(jobs[id]?.needs, "changes", id);
     const key = id.toUpperCase().replace("-", "_");
     assert.equal(gateStep.env?.[key], `\${{ needs.${id}.result }}`);
   }
+  assert.equal(gateStep.env?.REF, "${{ github.ref }}");
 }, 1_000);
 
 const draftMessage =
@@ -1027,7 +1034,12 @@ const full = {
   NATIVE_CHANGED: "true",
   PACKED_CHANGED: "true",
 };
-const push = { ...full, EVENT: "push", TIER: "main" };
+const push = {
+  ...full,
+  EVENT: "push",
+  TIER: "main",
+  REF: "refs/heads/main",
+};
 const nightly = { EVENT: "schedule", DRAFT: "", TIER: "mac", SCOPE: "none" };
 const packageRun = { ...nightly, TIER: "packages" };
 const mainJobs = "SPEED_WINDOWS VERIFY_MAIN VERIFY_NODE26";
@@ -1127,7 +1139,11 @@ const expectedJobs: [string, string, Record<string, string>][] = [
     `${mergeJobs} VERIFY_WINDOWS`,
     { ...mergeGroup, ...windows },
   ],
-  ["dev push", pushJobs, { ...push, REF: "refs/heads/dev" }],
+  [
+    "dev push",
+    pushJobs.replace(" VERIFY_NODE26", ""),
+    { ...push, REF: "refs/heads/dev" },
+  ],
   [
     "clean dev product inputs",
     docs + " VERIFY_PR VERIFY_WINDOWS PACK VERIFY_PACKED_PR NATIVE",
@@ -1154,6 +1170,7 @@ const expectedJobs: [string, string, Record<string, string>][] = [
     { ...push, GUARD_CHANGED: "false" },
   ],
   ["full run", fullJobs, full],
+  ["full run on dev", fullJobs, { ...full, REF: "refs/heads/dev" }],
   ["nightly Mac run", `CHANGES ${macJobs}`, nightly],
   ["package run", `CHANGES ${packageJobs}`, packageRun],
 ];
@@ -1168,6 +1185,7 @@ const conditionInputs: Record<string, string> = {
   "github.event.changes.title": "TITLE",
   "github.event.changes.body": "BODY",
   "github.event_name": "EVENT",
+  "github.ref": "REF",
   "github.event.before": "BEFORE",
   "steps.diff.outputs.fallback_policy": "FALLBACK",
   "needs.changes.outputs.tier": "TIER",
