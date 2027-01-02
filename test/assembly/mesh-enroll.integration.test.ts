@@ -523,6 +523,57 @@ test("write failures after acceptance report exact disk state and repair command
   }
 });
 
+test("write failure repair omits kept key and kept mesh config", async () => {
+  const srv = await startServe();
+  const keptKeyRoot = tempDir("mesh-enroll-kept-key-");
+  await meshIdentity(keptKeyRoot).acquire();
+  const keptKeyTicket = await srv.issue("vm-kept-key");
+  const configErr = await catchFailure(() =>
+    enroll(
+      { root: keptKeyRoot, deviceRoot: keptKeyRoot },
+      undefined,
+      makeDeps(keptKeyRoot, keptKeyTicket.ticket, {
+        beforeWrite: (step) => {
+          if (step === "config") throw new Error("disk full");
+        },
+      }),
+    ),
+  );
+  expect(configErr.error.message).toContain("mesh/node-key.pem kept");
+  expect(configErr.error.repair ?? "").toContain(
+    "forge mesh key --name vm-kept-key",
+  );
+  expect(configErr.error.repair ?? "").not.toContain(
+    "remove mesh/node-key.pem",
+  );
+
+  const keptCfgRoot = tempDir("mesh-enroll-kept-cfg-");
+  writeMeshNodeConfig(keptCfgRoot, {
+    v: 1,
+    enabled: false,
+    role: "hub",
+    nodeId: "existing-vm",
+    peers: [],
+  });
+  const keptCfgTicket = await srv.issue("vm-kept-cfg");
+  const leaseErr = await catchFailure(() =>
+    enroll(
+      { root: keptCfgRoot, deviceRoot: keptCfgRoot },
+      undefined,
+      makeDeps(keptCfgRoot, keptCfgTicket.ticket, {
+        beforeWrite: (step) => {
+          if (step === "lease") throw new Error("disk full");
+        },
+      }),
+    ),
+  );
+  expect(leaseErr.error.message).toContain("mesh-node.json kept");
+  expect(leaseErr.error.repair ?? "").toContain(
+    "Undo: remove mesh/node-key.pem.",
+  );
+  expect(leaseErr.error.repair ?? "").not.toContain("added name/role");
+});
+
 test("rejects tty stdin, oversized tickets and malformed tickets before contacting server", async () => {
   const deviceRoot = tempDir("mesh-enroll-input-");
   const ttyErr = await catchFailure(() =>

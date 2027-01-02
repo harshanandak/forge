@@ -134,18 +134,20 @@ function partial(
   const k = sk ? "mesh/node-key.pem created" : "mesh/node-key.pem kept";
   const c = sc ? "mesh-node.json updated" : "mesh-node.json kept";
   const tail = "then issue a new ticket and run forge mesh enroll again.";
-  const undo = sk
-    ? " Undo: remove mesh/node-key.pem and added name/role in mesh-node.json."
-    : sc
-      ? " Undo: remove added name/role in mesh-node.json."
-      : "";
+  const undoParts = [
+    ...(sk ? ["mesh/node-key.pem"] : []),
+    ...(sc ? ["added name/role in mesh-node.json"] : []),
+  ];
+  const undo = undoParts.length
+    ? ` Undo: remove ${undoParts.join(" and ")}.`
+    : "";
   const st =
     step === "key"
       ? "Nothing was saved."
       : `On disk: ${k}; ${step === "config" ? "" : `${c}; `}cloud/project-credentials.json not updated.`;
   const rep =
     step === "config"
-      ? `${revoke(id)}, run forge mesh key --name ${dev} (or remove mesh/node-key.pem), ${tail}`
+      ? `${revoke(id)}, run forge mesh key --name ${dev}${sk ? " (or remove mesh/node-key.pem)" : ""}, ${tail}`
       : `${revoke(id)}, ${tail}${undo}`;
   refuse("UNAVAILABLE", `Ticket accepted (used); ${step} write failed. ${st}`, {
     repair: rep,
