@@ -625,20 +625,31 @@ test("H2: a code-to-doc rename requires full CI through the real selector", () =
       "src/a.ts",
     ]);
     expect(scopeOf(changedPaths(base, base, work))).toBe("full");
-    for (const event of ["push", "workflow_dispatch"]) {
-      const main = spawnSync(
+    for (const [event, ref, heavy] of [
+      ["push", "refs/heads/main", true],
+      ["workflow_dispatch", "refs/heads/main", true],
+      ["workflow_dispatch", "refs/heads/dev", true],
+      ["push", "refs/heads/dev", false],
+    ] as const) {
+      const result = spawnSync(
         process.execPath,
         [resolve("tools/ci/change-scope.ts")],
         {
           cwd: work,
-          env: { ...process.env, EVENT: event, BASE_SHA: "", HEAD_SHA: "" },
+          env: {
+            ...process.env,
+            EVENT: event,
+            GITHUB_REF: ref,
+            BASE_SHA: "",
+            HEAD_SHA: "",
+          },
           encoding: "utf8",
           timeout: 10_000,
         },
       );
-      expect(main.status, main.stderr).toBe(0);
-      expect(main.stdout.trim()).toBe(
-        "scope=full\nwindows=true\ncomment_guard=true\ncloud=true\nteam=true\nnative=true\nnative_packages=true\npacked=true",
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe(
+        `scope=full\nwindows=${heavy}\ncomment_guard=true\ncloud=true\nteam=true\nnative=${heavy}\nnative_packages=true\npacked=${heavy}`,
       );
     }
     const invalid = spawnSync(
