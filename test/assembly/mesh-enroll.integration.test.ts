@@ -637,12 +637,15 @@ test("lease ForgeFailure keeps its own message and repair while scrubbing secret
       { root: deviceRoot, deviceRoot },
       undefined,
       makeDeps(deviceRoot, issued.ticket, {
-        fetch: async (input, init) => {
-          const response = await fetch(input, init);
-          const body = (await response.clone().json()) as { token?: string };
-          issuedToken = body.token ?? "";
-          return response;
-        },
+        fetch: Object.assign(
+          async (...request: Parameters<typeof fetch>) => {
+            const response = await fetch(...request);
+            const body = (await response.clone().json()) as { token?: string };
+            issuedToken = body.token ?? "";
+            return response;
+          },
+          { preconnect: fetch.preconnect },
+        ),
         beforeWrite: (step) => {
           if (step !== "lease") return;
           const savedKey = meshIdentity(deviceRoot).read()!;
