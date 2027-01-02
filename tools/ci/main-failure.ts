@@ -18,6 +18,26 @@ const unconfiguredNotice =
 const blank = (value: string | undefined) => !value?.trim();
 const day = 86_400_000;
 const rerunSearchDays = 32;
+const sweepSliceDays = 8;
+const isoSecond = (time: number) =>
+  new Date(time).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+function sweepRanges(now: number) {
+  const ranges: string[] = [];
+  for (
+    let from = now - rerunSearchDays * day;
+    from < now;
+    from += sweepSliceDays * day
+  ) {
+    const next = from + sweepSliceDays * day;
+    ranges.push(
+      next < now
+        ? `${isoSecond(from)}..${isoSecond(next - 1_000)}`
+        : `>=${isoSecond(from)}`,
+    );
+  }
+  return ranges;
+}
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 type Job = Pick<Run, "id" | "conclusion"> & { name: string };
 type IssueList = { items: Issue[]; truncated: boolean };
@@ -286,23 +306,33 @@ export async function report(
   }
   if (triggered) return reconcile(triggered);
   const failures: string[] = [];
-  const created = `>=${new Date(now - rerunSearchDays * day).toISOString()}`;
+  const ranges = sweepRanges(now);
   for (const target of targets) {
     const { file, event, branch } = target;
-    const filters = new URLSearchParams({ branch, event, created });
     const path = `workflows/${file}/runs`;
-    const runs = await pages<Run>(path, "workflow_runs", `&${filters}`).catch(
-      (error) => {
+    const runs: Run[] = [];
+    let incomplete = false;
+    for (const created of ranges) {
+      const filters = new URLSearchParams({ branch, event, created });
+      const slice = await pages<Run>(
+        path,
+        "workflow_runs",
+        `&${filters}`,
+      ).catch((error) => {
+        incomplete = true;
         failures.push(diagnostic(error));
         return [];
-      },
-    );
+      });
+      runs.push(...slice);
+    }
     const admittedRuns = runs.filter((run) => targetFor(run) === target);
     for (const run of admittedRuns)
-      if (completion(run) >= cutoff)
-        await reconcile(run, admittedRuns).catch((error) =>
-          failures.push(diagnostic(error)),
-        );
+      try {
+        if (completion(run) >= cutoff)
+          await reconcile(run, incomplete ? undefined : admittedRuns);
+      } catch (error) {
+        failures.push(diagnostic(error));
+      }
   }
   if (failures.length) throw new ReportError(failures.join("\n"));
 }
