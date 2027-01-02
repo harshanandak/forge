@@ -489,3 +489,35 @@ for (const outcome of [
     },
     3000,
   );
+test("numeric codes preserve the underlying failure", () => {
+  expect(
+    commands.homeDetail(
+      Object.assign(
+        new Error("secret", {
+          cause: Object.assign(new Error(), { code: "EACCES" }),
+        }),
+        { code: 14 },
+      ),
+      "root",
+    ),
+  ).toBe(" (EACCES)");
+}, 3000);
+for (const [code, text] of [
+  ["ENOSPC", "disk is full"],
+  ["ELOOP", "loop of links"],
+  ["EROFS", "read-only"],
+  ["EACCES", "lacks permission"],
+  ["EPERM", "lacks permission"],
+] as const)
+  test(
+    "home explains " + code,
+    () => {
+      expect(
+        commands.homeFailure(
+          "disk",
+          Object.assign(new Error("secret"), { code }),
+        ),
+      ).toContain(text);
+    },
+    3000,
+  );

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { writeFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { McpCandidate } from "../../src/contract/mcp.ts";
@@ -510,3 +510,14 @@ test("serve.start passes the process environment to evidence-verified issue clos
     }
   }
 }, 30_000);
+test("start identifies an unreadable lock", async () => {
+  await withTempDir(async (dataDir) => {
+    writeFileSync(
+      join(dataDir, "serve.lock.sqlite"),
+      "invalid database".repeat(30),
+    );
+    await expect(invoke("serve.start", { dataDir, port: 0 })).rejects.toThrow(
+      /serve\.lock\.sqlite.*valid SQLite.*restore/i,
+    );
+  });
+}, 30000);
