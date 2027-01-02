@@ -1,0 +1,91 @@
+name: Runner comparison
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/runner-comparison.yml, tools/ci/runner-comparison.ts, test/tools/runner-comparison.test.ts]
+
+permissions: { contents: read, actions: read }
+concurrency: { group: "runner-comparison-${{ github.event.pull_request.number || github.run_id }}", cancel-in-progress: true }
+
+env:
+  CI_CLOUD: "true"
+  CI_TEAM: "true"
+  COMMENT_GUARD_PATHS: tools/checks tools/lint tools/git-executable.ts tools/bun-builtin.ts tools/bun-lint-version.json test/structure/no-comments.integration.test.ts test/support/project-temp.ts src/registration.ts package.json bun.lock bunfig.toml .forge/config.yaml
+
+defaults: { run: { shell: bash } }
+
+jobs:
+  changes:
+    name: cmp-changes / ${{ matrix.runner }} / #${{ matrix.repeat }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix: { runner: [ubuntu-latest, ubuntu-24.04-arm, ubuntu-slim], repeat: [1, 2, 3] }
+    steps:
+      - &checkout { name: Checkout, uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1, with: { fetch-depth: 0 } }
+      - &node { name: Setup Node, uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce, with: { node-version: "24" } }
+      - &bun { name: Setup Bun, uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6, with: { bun-version: "1.4.4" } }
+      - name: Work
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.base_ref }}
+          CI_BUILD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          bun tools/ci/change-scope.ts
+          if [ "$EVENT" = pull_request ]; then
+            bun tools/ci/change-scope.ts --precheck
+            base_tree="$RUNNER_TEMP/merge-check-base"
+            git worktree add --detach "$base_tree" "$(git show-ref --verify --hash "refs/remotes/origin/$BASE_REF")"
+            bun "$base_tree/tools/ci/merge-from-main.ts"
+          fi
+
+  lint:
+    name: cmp-lint / ${{ matrix.runner }} / #${{ matrix.repeat }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: { runner: [ubuntu-latest, ubuntu-24.04-arm, ubuntu-slim], repeat: [1, 2, 3] }
+    steps:
+      - *checkout
+      - *node
+      - &lint-prep { id: lint-rt, name: Setup lint prepare, run: node tools/ci/preserve-lint-runtime.ts prepare }
+      - &lint-inst { name: Setup lint install, run: 'npm install --prefix "$RUNNER_TEMP/comment-lint" --ignore-scripts --no-save "${{ steps.lint-rt.outputs.package }}"' }
+      - &lint-pres { name: Setup lint preserve, run: node tools/ci/preserve-lint-runtime.ts }
+      - *bun
+      - &install { name: Install, run: "bun install --frozen-lockfile && bun install --frozen-lockfile --ignore-scripts --production --cwd cloud" }
+      - { name: Work, run: "set -euo pipefail\nbun --revision\nbun tools/ci/subsystem-scope.ts lint\nbun run fmt --check\nbun tools/ci/subsystem-scope.ts" }
+
+  verify:
+    name: cmp-verify-1-2 / ${{ matrix.runner }} / #${{ matrix.repeat }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: { runner: [ubuntu-latest, ubuntu-24.04-arm], repeat: [1, 2, 3] }
+    steps:
+      - *checkout
+      - *node
+      - *lint-prep
+      - *lint-inst
+      - *lint-pres
+      - { name: Setup pnpm, run: 'npm install --prefix "$RUNNER_TEMP/ci-tools" --ignore-scripts --no-audit --no-fund pnpm@10.28.2 && echo "FORGE_PNPM_CLI=$RUNNER_TEMP/ci-tools/node_modules/pnpm/bin/pnpm.cjs" >> "$GITHUB_ENV"' }
+      - *bun
+      - *install
+      - { name: Test, run: "set -euo pipefail\nbun tools/ci/subsystem-scope.ts\nbun tools/ci/test-shards.ts test:unit 1/2 --subsystem-scope\nbun tools/ci/test-shards.ts test:integration 1/2 --subsystem-scope" }
+
+  summary:
+    name: Comparison summary
+    needs: [changes, lint, verify]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - { name: Checkout, uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1, with: { fetch-depth: 1 } }
+      - *bun
+      - { name: Summarize, env: { GH_TOKEN: "${{ github.token }}" }, run: bun tools/ci/runner-comparison.ts }
