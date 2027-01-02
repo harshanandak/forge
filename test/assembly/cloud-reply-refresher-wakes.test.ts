@@ -490,8 +490,9 @@ test("the supervisor notices a new binding, a read on an idle project and a sett
   );
 });
 
-const reportState = (state: "complete" | "unavailable" | "sign_in_ended") =>
-  Promise.resolve({ state, sent: 0, blocked: 0, entries: [] });
+const reportState = (
+  state: "complete" | "unavailable" | "sign_in_ended" | "unknown",
+) => Promise.resolve({ state, sent: 0, blocked: 0, entries: [] });
 for (const mode of [
   "missing",
   "empty",
@@ -503,6 +504,8 @@ for (const mode of [
   "ended",
   "alternating",
   "recover",
+  "paused",
+  "unknown",
 ]) {
   test(
     "write-only refresher exits without spinning when " + mode,
@@ -591,6 +594,12 @@ for (const mode of [
             });
           }
           if (mode === "two" && attempts.length === 1) time += 500;
+          if (mode === "unknown") return reportState("unknown" as const);
+          if (mode === "paused")
+            return reportState("unknown" as const).then((report) => ({
+              ...report,
+              paused: true,
+            }));
           if (mode === "ended") return reportState("sign_in_ended" as const);
           if (mode === "recover" && attempts.length === 2) {
             outbox.attempt("Q1", 1, 2);
@@ -625,12 +634,16 @@ for (const mode of [
           expect(existsSync(deviceRoot + "/command-outbox.sqlite")).toBe(false);
         if (mode === "alternating") expect(attempts).toEqual([0, 0, 0]);
         else if (mode === "two") expect(attempts).toHaveLength(30);
-        else if (mode === "offline") {
+        else if (mode === "offline" || mode === "unknown") {
           expect(time - NOW).toBe(CLOUD_REPLY_REFRESH_IDLE_MS);
           expect(attempts.length).toBe(15);
         } else
           expect(attempts).toEqual(
-            mode === "ended" ? [0] : mode === "recover" ? [0, 2000] : [],
+            mode === "ended" || mode === "paused"
+              ? [0]
+              : mode === "recover"
+                ? [0, 2000]
+                : [],
           );
       } finally {
         s.close();

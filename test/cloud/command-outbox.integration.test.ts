@@ -6,7 +6,11 @@ import {
   reserveWake,
 } from "../../src/assembly/command-wake.ts";
 import { present } from "../../src/assembly/comment-views.ts";
-import { admitComment } from "../../src/assembly/comment-admission.ts";
+import {
+  admitEdit,
+  SavedEdit,
+  unresolved,
+} from "../../src/assembly/comment-admission.ts";
 import { Database } from "bun:sqlite";
 import {
   afterEach,
@@ -163,7 +167,7 @@ test("refusals never echo payloads or save secrets, unsupported operations or in
 });
 
 function saveComment(directory = root, body = "comment") {
-  return admitComment(
+  return admitEdit(
     directory,
     { epoch: command.epoch },
     dest,
@@ -290,8 +294,15 @@ test("a newer schema is refused byte for byte", async () => {
   expect(readFileSync(path)).toEqual(before);
 });
 
-function repeatComment(seen?: ReturnType<CommandOutbox["get"]>) {
-  return admitComment(
+function repeatComment(
+  seen?: ReturnType<CommandOutbox["get"]>,
+  item: Pick<
+    NonNullable<ReturnType<CommandOutbox["get"]>>,
+    "op" | "input"
+  > = command,
+  reserve?: () => Promise<boolean>,
+) {
+  return admitEdit(
     root,
     {
       epoch: command.epoch,
@@ -302,15 +313,16 @@ function repeatComment(seen?: ReturnType<CommandOutbox["get"]>) {
     {
       schemaVersion: "forge.invocation/1",
       requestId: "repeat",
-      op: command.op,
+      op: item.op,
       caller: "human",
       context: { actor: command.actor, session: command.session },
-      input: command.input,
+      input: item.input,
     },
     1,
     new AbortController().signal,
     valid,
     seen,
+    reserve,
   );
 }
 
@@ -454,4 +466,177 @@ test("a comment saved under an earlier project prefix appears on the current id"
   expect(comments.local).toEqual([
     { id: "new-1", message: "not sent yet (Q1)", body: "kept" },
   ]);
+}, 10000);
+
+for (const [op, input, check] of [
+  ["issue.create", { title: "saved" }, "forge issue list"],
+] as const) {
+  test(
+    op +
+      " accepts an absent outbox and refuses a delivered repeat before reservation",
+    async () => {
+      const empty = join(root, "empty");
+      mkdirSync(join(empty, ".git"), { recursive: true });
+      const lookup = (dir: string) =>
+        unresolved(dir, dest, {
+          schemaVersion: "forge.invocation/1",
+          requestId: "repeat",
+          op,
+          caller: "human",
+          context: { actor: command.actor, session: command.session },
+          input,
+        });
+      expect(await lookup(empty)).toBeUndefined();
+      const item = { ...command, op, input };
+      const ref = box.enqueue(item, valid);
+      box.attempt(ref, 1, 100);
+      box.sent(ref, "delivered");
+      await expect(lookup(root)).rejects.toThrow(/Q1.*already delivered/);
+      let reserved = false;
+      await expect(
+        repeatComment(undefined, item, () =>
+          Promise.resolve((reserved = true)),
+        ),
+      ).rejects.toThrow(/Q1.*already delivered/);
+      expect(reserved).toBe(false);
+      expect(box.count(dest)).toBe(1);
+    },
+    10000,
+  );
+  test(
+    op + " refuses a changed entry before reserving online",
+    async () => {
+      const item = { ...command, op, input };
+      const ref = box.enqueue(item, valid);
+      const seen = box.get(ref);
+      box.attempt(ref, 1, 100);
+      let reserved = false;
+      await expect(
+        repeatComment(seen, item, () => Promise.resolve((reserved = true))),
+      ).rejects.toThrow(check);
+      expect(reserved).toBe(false);
+    },
+    10000,
+  );
+  test(
+    op + " retains a refused repeat and skips online reservation",
+    async () => {
+      const item = { ...command, op, input };
+      const ref = box.enqueue(item, valid);
+      const edit = await repeatComment(undefined, item, () =>
+        Promise.resolve(true),
+      );
+      try {
+        expect(edit.requestId).toBe(command.requestId);
+        expect(() => edit.finish(false)).toThrow("still saved");
+        expect(box.get(ref)?.state).toBe("blocked");
+      } finally {
+        await edit.close();
+      }
+    },
+    10000,
+  );
+}
+
+test("a fresh creation keeps its operation and request id after a lost reply", async () => {
+  const item = { op: "issue.create", input: { title: "pending" } } as const;
+  const edit = await repeatComment(undefined, item);
+  try {
+    expect(() => edit.finish(true)).toThrow("Saved on this device");
+  } finally {
+    await edit.close();
+  }
+  expect(box.get("Q1")).toMatchObject({
+    ...item,
+    requestId: edit.requestId,
+    state: "attempting",
+  });
+}, 10000);
+
+for (const createFirst of [true, false]) {
+  test(
+    "a connected edit waits behind an earlier offline edit, creation first=" +
+      createFirst,
+    async () => {
+      const creation = {
+        op: "issue.create",
+        input: { title: "waiting" },
+      } as const;
+      box.enqueue({ ...command, ...(createFirst ? creation : {}) }, valid);
+      const later = createFirst ? command : creation;
+      await expect(repeatComment(undefined, later)).rejects.toThrow(
+        "Saved on this device as Q2",
+      );
+      expect(box.get("Q2")).toMatchObject({ op: later.op, state: "waiting" });
+      await expect(repeatComment(box.get("Q2"), later)).rejects.toThrow(
+        "Saved on this device as Q2",
+      );
+      expect(box.count(dest)).toBe(2);
+    },
+    10000,
+  );
+}
+
+for (const [label, earlier] of [
+  ["another sign-in", { tokenId: "other" }],
+  ["another device", { session: { id: "session", device: "other" } }],
+  [
+    "another operation",
+    {
+      op: "memory.add",
+      input: { kind: "note", text: "note", tags: [], links: [] },
+    },
+  ],
+] as const)
+  for (const state of ["waiting", "attempting"])
+    test(
+      "a connected edit stays behind a " + state + " edit of " + label,
+      async () => {
+        const ref = box.enqueue({ ...command, ...earlier }, valid);
+        if (state === "attempting") box.attempt(ref, 1, 100);
+        await expect(
+          repeatComment(undefined, {
+            op: "issue.comment",
+            input: { id: "demo-2", body: "later" },
+          }),
+        ).rejects.toThrow("Saved on this device as Q2");
+        expect(box.get("Q2")?.state).toBe("waiting");
+      },
+      10000,
+    );
+
+test("an uncertain creation and edits behind it never promise automatic delivery", async () => {
+  const automatic = async (run: () => unknown) => {
+    try {
+      await run();
+    } catch (error) {
+      if (error instanceof SavedEdit) return error.automatic().message;
+      throw error;
+    }
+    throw new Error("edit was not saved");
+  };
+  const edit = await repeatComment(undefined, {
+    op: "issue.create",
+    input: { title: "lost" },
+  });
+  try {
+    expect(await automatic(() => edit.finish(true))).toBe(
+      "Saved on this device as Q1. It may have arrived. Run `forge remote edits --send` when Home is reachable.",
+    );
+  } finally {
+    await edit.close();
+  }
+  expect(await automatic(() => repeatComment())).toBe(
+    "Saved on this device as Q2. Run `forge remote edits --send` when Home is reachable.",
+  );
+  box.discard("Q1");
+  box.enqueue({ ...command, input: { id: "demo-3", body: "last" } }, valid);
+  expect(
+    await automatic(() =>
+      repeatComment(undefined, {
+        op: "issue.comment",
+        input: { id: "demo-3", body: "last" },
+      }),
+    ),
+  ).toContain("Forge will send it");
 }, 10000);

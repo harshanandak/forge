@@ -1,7 +1,7 @@
 import { ForgeFailure } from "../contract/failure.ts";
 import { resolveCredential } from "./cloud-credential.ts";
 import { createStoredEditClient } from "./cloud-state-client.ts";
-import { sendable } from "./command-wake.ts";
+import { sendable, uncertainCreation } from "./command-wake.ts";
 import type { CredentialStore } from "./cloud-profile.ts";
 import type { CommandOutbox } from "./command-outbox.ts";
 
@@ -36,6 +36,7 @@ type State =
   | "limit";
 type Row = { ref: Entry["ref"]; state: Entry["state"]; permanentId?: string };
 type Report = {
+  paused?: boolean;
   waiting?: Entry["ref"];
   state: State;
   sent: number;
@@ -144,6 +145,8 @@ export async function drainCommands(options: Options): Promise<Report> {
       if (signal.aborted) return finish(stop());
       const { ref, op, input, requestId, actor, session, epoch } = entry;
       const uncertain = entry.state === "attempting";
+      if (!["issue.create", "issue.comment", "memory.add"].includes(op))
+        return finish("unsupported");
       const row: Row = { ref, state: entry.state };
       function block(reason: string) {
         box.block(ref, reason, uncertain);
@@ -188,6 +191,8 @@ export async function drainCommands(options: Options): Promise<Report> {
         }
         if (waiting) return { ...finish("waiting_for_sign_in"), waiting: ref };
       }
+      if (options.background && uncertainCreation(entry))
+        return { ...finish("unknown"), paused: true };
       if (entries.length >= batch) return finish("limit");
       if (options.background && options.enabled?.() === false)
         return finish("cancelled");
@@ -241,7 +246,7 @@ export async function drainCommands(options: Options): Promise<Report> {
         case "sign_in_ended":
           return await ended();
         case "refused":
-          block("Home refused the command");
+          block(answer.reason ?? "Home refused the command");
           break;
         case "deadline_passed":
           block(
@@ -254,7 +259,12 @@ export async function drainCommands(options: Options): Promise<Report> {
           block("Home was restored, check it before sending again");
           return finish(answer.kind);
         default:
-          return finish(signal.aborted ? stop() : answer.kind);
+          return {
+            ...finish(signal.aborted ? stop() : answer.kind),
+            ...(answer.kind === "unknown" && op === "issue.create"
+              ? { paused: true }
+              : {}),
+          };
       }
     }
     if (unavailable) return finish("unavailable");
