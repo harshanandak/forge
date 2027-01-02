@@ -402,9 +402,16 @@ const verifyMainNames = ciJobs["verify-main"].strategy.matrix.include.map(
   ({ os, node, suite, shard }) =>
     `Verify main (${os}, Node ${node}, ${suite}, shard ${shard})`,
 );
-const verifyPrNames = ["1/2", "2/2"].map(
-  (shard) => `Verify affected (ubuntu-latest, Node 24, shard ${shard})`,
-);
+const verifyPrNames = [
+  "1/8",
+  "2/8",
+  "3/8",
+  "4/8",
+  "5/8",
+  "6/8",
+  "7/8",
+  "8/8",
+].map((shard) => `Verify affected (ubuntu-latest, Node 24, shard ${shard})`);
 const verifyPackedPrName = "Verify packed affected (ubuntu-latest, Node 24)";
 const complete = [
   ...created,
@@ -564,8 +571,8 @@ const output = (jobs: CiJob[], run_attempt = 1) =>
     ciWorkflow,
   ).split("\n");
 const workflowNeeded = neededJobNames(ciWorkflow, true);
-test("counts both affected shards and reruns when either is absent", () => {
-  const size = 2;
+test("counts eight affected shards and reruns when any is absent", () => {
+  const size = 8;
   const legs = Array.from({ length: size }, (_, index) =>
     named(
       `Verify affected (ubuntu-latest, Node 24, shard ${index + 1}/${size})`,
@@ -594,7 +601,7 @@ test("counts both affected shards and reruns when either is absent", () => {
 
 test("rejects a dynamic verify-pr shard axis", () => {
   const workflow = ciWorkflow.replace(
-    'shard: ["1/2", "2/2"]',
+    `shard: \${{ fromJSON(github.base_ref == 'dev' && '["1/8","2/8","3/8","4/8","5/8","6/8","7/8","8/8"]' || '["1/2","2/2"]') }}`,
     "shard: ${{ unknown }}",
   );
   expect(workflow).not.toBe(ciWorkflow);

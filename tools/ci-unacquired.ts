@@ -71,9 +71,9 @@ export async function readHeadWorkflow(
     reader.releaseLock();
   }
 }
-const cleanShards = Array.from({ length: 12 }, (_, i) => `${i + 1}/12`);
+const devShards = Array.from({ length: 8 }, (_, i) => `${i + 1}/8`);
 const otherShards = ["1/2", "2/2"];
-const policyShards = `\${{ fromJSON(needs.changes.outputs.policy == 'clean' && '${JSON.stringify(cleanShards)}' || '${JSON.stringify(otherShards)}') }}`;
+const prShards = `\${{ fromJSON(github.base_ref == 'dev' && '${JSON.stringify(devShards)}' || '${JSON.stringify(otherShards)}') }}`;
 
 function matrixSize(matrix: unknown, verifyShards?: readonly string[]): number {
   if (matrix === undefined) return 1;
@@ -103,7 +103,7 @@ function matrixSize(matrix: unknown, verifyShards?: readonly string[]): number {
   } else {
     count = 1;
     for (const [key, values] of entries) {
-      if (key === "shard" && values === policyShards && verifyShards) {
+      if (key === "shard" && values === prShards && verifyShards) {
         count *= verifyShards.length;
         continue;
       }
@@ -185,13 +185,13 @@ export function neededJobNames(
     const shards =
       id !== "verify-pr"
         ? undefined
-        : cleanShards.some((shard) =>
+        : devShards.some((shard) =>
               observed.some(
                 (job) =>
                   job.name === name.replace("${{ matrix.shard }}", shard),
               ),
             )
-          ? cleanShards
+          ? devShards
           : otherShards;
     return Array<string>(matrixSize(job.strategy?.matrix, shards)).fill(name);
   });

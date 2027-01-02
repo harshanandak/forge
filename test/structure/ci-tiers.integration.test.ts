@@ -921,7 +921,7 @@ test("additive PR verification transfers one manifest to all Linux shards withou
     os: ["ubuntu-latest"],
     node: ["24"],
     suite: ["tests"],
-    shard: ["1/2", "2/2"],
+    shard: `\${{ fromJSON(github.base_ref == 'dev' && '["1/8","2/8","3/8","4/8","5/8","6/8","7/8","8/8"]' || '["1/2","2/2"]') }}`,
   });
   assert.deepEqual(preview.steps, jobs.verify!.steps);
   assert.deepEqual(preview.steps[0]?.with, {
@@ -1035,6 +1035,7 @@ const fixture = {
   TEAM_CHANGED: "true",
   NATIVE_CHANGED: "false",
   PACKED_CHANGED: "false",
+  DEV_SHARDS: "11111111",
   STARTED: "",
 };
 const docs = "CHANGES STRUCTURE STATIC";
@@ -1104,6 +1105,20 @@ function evaluateGate(passedJobs: string, overrides: NodeJS.ProcessEnv) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test("dev requires all eight completed shards and a successful matrix", () => {
+  const run = (VERIFY_PR: string, DEV_SHARDS = "11111111") =>
+    evaluateGate(docs + " VERIFY_PR", {
+      BASE_REF: "dev",
+      POLICY: "clean",
+      VERIFY_PR,
+      DEV_SHARDS,
+    }).exit;
+  assert.equal(run("success"), 0);
+  for (const result of ["failure", "cancelled", ""])
+    assert.equal(run(result), 1);
+  assert.equal(run("success", "1111111"), 1);
+}, 10000);
 
 const expectedJobs: [string, string, Record<string, string>][] = [
   [
