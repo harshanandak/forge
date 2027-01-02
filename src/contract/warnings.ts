@@ -20,3 +20,15 @@ export function boundWarnings(
   for (const { message } of totals) count += Number.parseInt(message, 10);
   return [...kept, { code, message: `${count}${omissionText}` }];
 }
+
+export function boundWarningsWithNotices(
+  rows: readonly Warning[],
+  notices: readonly Warning[],
+): Warning[] {
+  if (notices.length === 0) return boundWarnings(rows);
+  return boundWarnings(
+    rows.length + notices.length > MAX_WARNINGS
+      ? [...notices, ...rows]
+      : [...rows, ...notices],
+  );
+}

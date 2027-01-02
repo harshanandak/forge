@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
-import { boundWarnings } from "../../../src/contract/warnings.ts";
+import {
+  boundWarnings,
+  boundWarningsWithNotices,
+} from "../../../src/contract/warnings.ts";
 import { validateResultEnvelope } from "../../../src/generated/validators.ts";
 import type { ProcessPort } from "../../../src/ports/process.ts";
 import { warnFormer } from "../../../src/surface/catalog.ts";
+import { runCli } from "../../../src/surface/cli.ts";
+import { candidate, fakeCatalog } from "../../surface/fixtures/catalog.ts";
 import { fixture } from "./fixture.ts";
 
 const cleanup = {
@@ -99,4 +104,56 @@ test("the caller's order decides what is kept, and a total without a number stay
   expect(bounded).toHaveLength(32);
   expect(bounded[0]).toEqual(rows[0]);
   expect(bounded.at(-1)).toEqual(omitted(15));
+}, 5000);
+
+const deviceOnly = {
+  code: "MEMORY_THIS_DEVICE_ONLY",
+  message:
+    "This answer covers only project notes kept on this device. They are not the shared notes, which can have the same ids; find shared notes with memory search level=project.",
+};
+
+test("device-only notice survives when earlier warnings reach or pass 32 rows", async () => {
+  const full = await supervised(32);
+  const withFull = boundWarningsWithNotices(full.warnings, [deviceOnly]);
+  expect(withFull).toHaveLength(32);
+  expect(withFull[0]).toEqual(deviceOnly);
+  expect(withFull.at(-1)).toEqual(omitted(2));
+
+  const over = await supervised(33);
+  const withOver = boundWarningsWithNotices(over.warnings, [deviceOnly]);
+  expect(withOver).toHaveLength(32);
+  expect(withOver[0]).toEqual(deviceOnly);
+  expect(withOver.at(-1)).toEqual(omitted(3));
+}, 5000);
+
+test("device-only notice keeps original order at and below 32 total rows", async () => {
+  const thirtyOne = await supervised(31);
+  const exact = boundWarningsWithNotices(thirtyOne.warnings, [deviceOnly]);
+  expect(exact).toHaveLength(32);
+  expect(exact.at(-1)).toEqual(deviceOnly);
+  expect(exact.slice(0, 31)).toEqual([...thirtyOne.warnings]);
+
+  const five = await supervised(5);
+  const below = boundWarningsWithNotices(five.warnings, [deviceOnly]);
+  expect(below).toEqual([...five.warnings, deviceOnly]);
+}, 5000);
+
+test("renamed CLI command keeps the rename notice on stderr with 32 process reports and cleanup failure", async () => {
+  const fullWithCleanup = await supervised(32, 1);
+  const catalog = fakeCatalog(
+    [
+      candidate("sample.new", {
+        cli: "sample.new",
+        formerly: ["sample.old"],
+      }),
+    ],
+    fullWithCleanup,
+  );
+  const answer = await runCli(catalog, ["sample", "old", "hello"]);
+  expect(answer.stderr).toBe("This name is deprecated. Use sample.new.\n");
+  expect(answer.envelope.warnings[0]?.code).toBe("OPERATION_DEPRECATED");
+  expect(answer.envelope.warnings[1]).toEqual(cleanup);
+  expect(answer.envelope.warnings).toHaveLength(32);
+  expect(answer.envelope.warnings.at(-1)).toEqual(omitted(3));
+  expect(validateResultEnvelope(answer.envelope)).toMatchObject({ ok: true });
 }, 5000);
