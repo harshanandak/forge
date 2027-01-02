@@ -34,6 +34,8 @@
             "$ref": "defs.json#/$defs/NoteId"
           },
           "history": { "$ref": "defs.json#/$defs/ExportHistory" },
+          "subject": { "$ref": "defs.json#/$defs/FactName" },
+          "predicate": { "$ref": "defs.json#/$defs/FactName" },
           "revision": {
             "type": "integer",
             "minimum": 1
