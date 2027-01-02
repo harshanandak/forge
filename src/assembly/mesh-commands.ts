@@ -614,6 +614,7 @@ export async function answerDevices(
         port,
         ...(addresses && { addresses, bindings: markListener(deviceRoot) }),
         limits: listenLimits,
+        root: deviceRoot,
         current: () => readLiveMeshNodeConfig(deviceRoot),
       },
       signal,
