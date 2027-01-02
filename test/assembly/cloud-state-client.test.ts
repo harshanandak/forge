@@ -814,9 +814,12 @@ function wired(text: string, status = 200) {
   return { client, bodies };
 }
 const deliveryReason = "receipt.delivery_mismatch";
+const claimTtlReason = "claim.ttl_exceeds_token";
 const storeReason = "store.unregistered_table";
 const deliveryMessage =
   "Add or correct the newest delivers link so it points to the pull request being closed in the admitted repository.";
+const claimTtlMessage =
+  "The claim duration (--ttl-seconds) exceeds the device token expiry. Pass a smaller --ttl-seconds or mint a longer-lived token.";
 const storeMessage =
   "The cloud project contains an unregistered storage table. Ask the project owner to inspect the store.";
 const invalidMessage = "The Forge cloud rejected the command input.";
@@ -831,6 +834,14 @@ for (const [name, op, code, reasonId, message, expectedExit] of [
     "INPUT_INVALID",
     deliveryReason,
     deliveryMessage,
+    6,
+  ],
+  [
+    "claim ttl reason",
+    "issue.claim",
+    "INPUT_INVALID",
+    claimTtlReason,
+    claimTtlMessage,
     6,
   ],
   [

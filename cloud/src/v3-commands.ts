@@ -38,7 +38,7 @@ import { expiredReplay, RETENTION_MS } from "./issue-receipts.ts";
 import { receiptScope, type ReceiptPrincipal } from "./issue-request-id.ts";
 import { checkedUpdateInput, fence } from "./issue-update.ts";
 import { checkFileDeclarationBudget } from "./issue-write.ts";
-import { checkReplayExpiry } from "./lease-ttl.ts";
+import { checkReplayExpiry, TTL_EXCEEDS_TOKEN } from "./lease-ttl.ts";
 import { NAMESPACE, requestConflict } from "./lease-command.ts";
 import { requireLeaseGeneration } from "./mcp-lease.ts";
 import { readMergePolicyEntry } from "./merge-policy.ts";
@@ -1342,7 +1342,9 @@ export function commandV3(
       hosted.workRecords?.refusals.checked(
         error.message === CLOSE_DELIVERY_INVALID
           ? "receipt.delivery_mismatch"
-          : undefined,
+          : error.message === TTL_EXCEEDS_TOKEN
+            ? "claim.ttl_exceeds_token"
+            : undefined,
         error.code,
         op,
       ),

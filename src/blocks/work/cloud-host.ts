@@ -25,6 +25,8 @@ export const reasonMessages: Readonly<Record<CloudRefusalReasonId, string>> =
   Object.freeze({
     ...laneRefusalMessages,
     "claim.reopen_disabled": REOPEN_DISABLED,
+    "claim.ttl_exceeds_token":
+      "The claim duration (--ttl-seconds) exceeds the device token expiry. Pass a smaller --ttl-seconds or mint a longer-lived token.",
     "guard.epoch_changed": "Home epoch changed.",
     "guard.deadline_passed": "Command deadline passed.",
     "intent.conflict": INTENT_CONFLICT_MESSAGE,
