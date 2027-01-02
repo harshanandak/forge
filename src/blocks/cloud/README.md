@@ -54,7 +54,7 @@ With offline edits on, `issue comments` shows waiting text after Home records. `
 counts it and `issue list --text` marks affected rows. Waiting creations appear separately until Home assigns an issue number. JSON and MCP keep device notes in
 `local` beside `result`. If Home is unreachable, show, list and comments return `INCOMPLETE`
 with the last copy for that request when available. Check claims again online.
-The next successful cloud command except `issue.links` or `issue.stale` reports delivery or a decision once.
+The next successful read of `issue.show`, `issue.comments`, `issue.list`, `issue.ready` or `issue.blocked` reports delivery or a decision once. Writes to `issue.create`, `issue.comment`, `issue.checkpoint`, `memory.add` and `decision.propose` also qualify unless they are dry runs or use an explicit intent.
 
 Dump allows 12 days overall. If interrupted, the server is unchanged. Discard any folder marked `.incomplete` and retry in a new folder. Adjust `operationTimeouts["cloud.remote-dump"]` in milliseconds within `runtime.timeoutMs` if needed.
 
