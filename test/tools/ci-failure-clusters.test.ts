@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   clusterPrFailures,
+  live,
   main,
   normalizeFailureSignature,
 } from "../../tools/workflows/ci-failure-clusters.ts";
@@ -76,4 +77,88 @@ test("CLI accepts multiple saved logs", () => {
     ok: true,
     clusters: [{ signature: "saves", prs: [3, 4], status: "shared" }],
   });
+});
+
+test("redacts POSIX, Windows, space-containing, device, and temp paths while keeping safe file and line", () => {
+  expect(
+    normalizeFailureSignature(
+      "Error at /home/alice/checkout/src/alpha.ts:12 expected 1",
+    ),
+  ).toBe("Error at [redacted]/alpha.ts:12 expected 1");
+  expect(
+    normalizeFailureSignature(
+      String.raw`Error at C:\Users\alice\checkout\src\beta.ts:42 expected 2`,
+    ),
+  ).toBe("Error at [redacted]/beta.ts:42 expected 2");
+  expect(
+    normalizeFailureSignature(
+      "Error at /home/alice smith/my repo/src/gamma.ts:8",
+    ),
+  ).toBe("Error at [redacted]/gamma.ts:8");
+  expect(
+    normalizeFailureSignature(
+      String.raw`Error at C:\Users\Alice Smith\my repo\src\delta.ts:9`,
+    ),
+  ).toBe("Error at [redacted]/delta.ts:9");
+  expect(
+    normalizeFailureSignature(
+      String.raw`Error at C:\Users\Alice Smith\my repo\private file.ts:9`,
+    ),
+  ).toBe("Error at [redacted]:9");
+  expect(
+    normalizeFailureSignature(
+      String.raw`Error at \Device\HarddiskVolume3\Users\Alice\repo\eps.ts:7`,
+    ),
+  ).toBe("Error at [redacted]/eps.ts:7");
+  expect(
+    normalizeFailureSignature(
+      String.raw`Error at C:\Users\Alice Smith\AppData\Local\Temp\forge 123\run.ts:5`,
+    ),
+  ).toBe("Error at <tmp>:5");
+  expect(normalizeFailureSignature("Error at /tmp/my dir/sub/run.ts:5")).toBe(
+    "Error at <tmp>:5",
+  );
+  expect(
+    clusterPrFailures([
+      { pr: 1, log: "AssertionError at /home/a/repo/src/one.ts:10" },
+      { pr: 2, log: "AssertionError at /home/b/repo/src/two.ts:10" },
+    ]).map((row) => row.prs),
+  ).toEqual([[1], [2]]);
+});
+
+test("live collects both FAILURE and TIMED_OUT jobs and skips SUCCESS", () => {
+  const calls: string[][] = [];
+  const logs = live("harshanandak/forge", (_program, args) => {
+    calls.push(args);
+    if (args[0] === "pr") {
+      return JSON.stringify([
+        {
+          number: 42,
+          statusCheckRollup: [
+            {
+              conclusion: "FAILURE",
+              detailsUrl:
+                "https://github.com/harshanandak/forge/actions/runs/1/job/101",
+            },
+            {
+              conclusion: "TIMED_OUT",
+              detailsUrl:
+                "https://github.com/harshanandak/forge/actions/runs/1/job/102",
+            },
+            {
+              conclusion: "SUCCESS",
+              detailsUrl:
+                "https://github.com/harshanandak/forge/actions/runs/1/job/103",
+            },
+          ],
+        },
+      ]);
+    }
+    return `(fail) job-${args[args.indexOf("--job") + 1]}`;
+  });
+  expect(logs).toEqual([
+    { pr: 42, log: "(fail) job-101" },
+    { pr: 42, log: "(fail) job-102" },
+  ]);
+  expect(calls.length).toBe(3);
 });

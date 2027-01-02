@@ -1,23 +1,39 @@
 import { readFileSync } from "node:fs";
 import { parseArgs, stripVTControlCharacters } from "node:util";
+import {
+  redactDiagnosticPaths,
+  rootedPaths,
+} from "../../src/contract/rooted-paths.ts";
 import { command } from "./ci-drain.ts";
 import { parse } from "./ci-failures.ts";
 
 type Log = { pr: number; log: string };
 const usage =
   "Usage: bun tools/workflows/ci-failure-clusters.ts [--json] (--input file | pr:log ... | --repo owner/name)";
+const tempSegment =
+  /(?:[\\/]_?temp[\\/]|[\\/](?:private[\\/]|var[\\/])?tmp[\\/])/i;
+const safeBase = /^[A-Za-z0-9._-]+\.[A-Za-z0-9]+$/;
+const failurePathPatterns = rootedPaths(/[^\r\n]*?(?=:\d+\b|[\r\n]|$)/u);
+const failedConclusion = (value: string | undefined) =>
+  ["failure", "timed_out"].includes((value ?? "").toLowerCase());
+
+function redactPath(raw: string): string {
+  if (tempSegment.test(raw)) return "<tmp>";
+  const slash = Math.max(raw.lastIndexOf("/"), raw.lastIndexOf("\\"));
+  const base = slash >= 0 ? raw.slice(slash + 1) : "";
+  return safeBase.test(base) ? `[redacted]/${base}` : "[redacted]";
+}
 
 export function normalizeFailureSignature(line: string): string {
-  return stripVTControlCharacters(line)
+  let normalized = stripVTControlCharacters(line)
     .replace(/^.*?\b\d{4}-\d\d-\d\dT[\d:.]+Z\s+/, "")
     .replace(
       /^\s*(?:\[(?:runner|worker|shard)[^\]]*\]\s*|\[?\d\d:\d\d:\d\d(?:\.\d+)?\]?\s+|##\[error\]\s*)+/i,
       "",
-    )
-    .replace(
-      /(?:[A-Z]:\\[^\s]*?\\Temp\\|\/(?:private\/|var\/)?tmp\/|\/home\/runner\/work\/_temp\/)[^\s'")]+/gi,
-      "<tmp>",
-    )
+    );
+  for (const pattern of failurePathPatterns)
+    normalized = normalized.replace(pattern, redactPath);
+  return redactDiagnosticPaths(normalized)
     .replace(/\bpid[=:\s]+\d+\b/gi, "<pid>")
     .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|seconds?|minutes?)\b/gi, "<duration>")
     .replace(/[\p{Cc}\p{Cf}]/gu, " ")
@@ -87,10 +103,10 @@ function records(value: unknown): Log[] {
   return value;
 }
 
-function live(repo: string) {
+export function live(repo: string, run = command) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error(usage);
   const prs = JSON.parse(
-    command("gh", [
+    run("gh", [
       "pr",
       "list",
       "--repo",
@@ -110,12 +126,12 @@ function live(repo: string) {
   const logs: Log[] = [];
   for (const pr of prs) {
     for (const check of pr.statusCheckRollup) {
-      if (check.conclusion !== "FAILURE") continue;
+      if (!failedConclusion(check.conclusion)) continue;
       const id = /\/actions\/runs\/\d+\/job\/(\d+)/.exec(
         check.detailsUrl ?? "",
       )?.[1];
       if (!id) throw new Error(`Missing Actions job for #${pr.number}`);
-      const log = command("gh", [
+      const log = run("gh", [
         "run",
         "view",
         "--repo",
