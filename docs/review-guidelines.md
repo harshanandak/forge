@@ -23,5 +23,3 @@ These findings recurred on at least 2 PRs; check every diff against them.
 7. Never make a change pass by exempting the artifact, file, or case it introduces; satisfy the invariant, narrow the exception to a pre-existing reviewed case, or change the invariant openly in its own reviewed change.
    Bad: add a new file alongside an exemption for that same file.
    Safe: keep the change within the guard and leave the guard unchanged.
-
-Evidence: see issue forge-1971.

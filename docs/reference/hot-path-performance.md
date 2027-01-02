@@ -2,9 +2,9 @@ Decisions needed: none.
 
 # Hot command performance
 
-Goal (forge-2712): hot local reads (`issue list`, `issue show`, `issue ready`, `memory search`)
+Goal: hot local reads (`issue list`, `issue show`, `issue ready`, `memory search`)
 answer as fast as the raw `git` call a script would make, at most 50–100 ms p50 on Windows and
-under 50 ms on Linux. Cloud and `/mcp` reads have their own audit and plan in forge-2798.
+under 50 ms on Linux. Cloud and `/mcp` reads have their own audit and plan.
 
 ## Reproduce
 
@@ -90,8 +90,8 @@ compose ~4, work 380–420 ms) and warm oneShot calls of 110–140 ms (`issue sh
    overlaps block capture, which hides part of it. A warm host can answer it from memory, keyed on
    the git config files it read.
 5. **Cold load is file-system bound.** One `issue show` in this repository reads 189 module files
-   with 620 `realpath` calls (forge-2712), opens 159 block files with three `stat` each
-   (forge-2713) and makes ~200 `stat` calls in project detection.
+   with 620 `realpath` calls, opens 159 block files with three `stat` each
+   and makes ~200 `stat` calls in project detection.
 
 ## Cloud and `/mcp` reads (in-process audit)
 
@@ -107,7 +107,7 @@ workerd, a multi-bucket store, the live `/mcp` Clerk path.
 | memory.show   |     1.3–1.7 |                                | one keyed read                          |
 
 Warm reads read no SQL rows since the paged image landed; what remains is JavaScript decode work
-that grows with the project. forge-2798 holds the plan: per-image-generation read indexes, an
+that grows with the project. The planned follow-up covers per-image-generation read indexes, an
 inverted index for memory search, a cached `/mcp` token and membership check, and checkpointed cold
 starts.
 
@@ -146,4 +146,4 @@ against 810–910 ms in-process; the daemon's own share is 95–180 ms per call.
    framed named-pipe or Unix-socket messages and refreshes on writes or revision changes.
 4. A thin `bin/forge.js` client, a `forge mcp` bridge to the same daemon, then a native client to
    reach the `git` floor. Every client falls back to the in-process engine.
-5. Cloud and `/mcp` read indexes (forge-2798).
+5. Cloud and `/mcp` read indexes.

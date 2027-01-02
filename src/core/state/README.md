@@ -52,7 +52,7 @@ for recovery. A read never falls back to the legacy ID.
 
 This boundary is specific to reports. The public cloud namespace admission still
 uses block IDs. The report filing operation and its installed-package privacy
-checks are tracked separately in forge-1981.
+checks are tracked separately.
 
 ### Block source identity
 

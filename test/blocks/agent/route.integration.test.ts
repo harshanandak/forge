@@ -259,6 +259,37 @@ test("route output schema accepts the fixture result", () => {
   ).toEqual([]);
 });
 
+test("route.get refuses when FORGE_MODELS_MJS is unset before launch", async () => {
+  const request = call("alpha");
+  for (const platform of ["win32", "linux"] as const) {
+    let launched = false;
+    await expect(
+      operations["route.get"]!({
+        ...request,
+        services: {
+          environment: {
+            ...request.services.environment,
+            platform,
+            isAbsolute:
+              platform === "win32" ? win32.isAbsolute : posix.isAbsolute,
+            select: () => ({}),
+          },
+          process: {
+            run() {
+              launched = true;
+            },
+          },
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "ROUTE_UNAVAILABLE",
+      message:
+        "ROUTE_UNAVAILABLE: Set FORGE_MODELS_MJS to the absolute path of a routing script",
+    });
+    expect(launched).toBe(false);
+  }
+});
+
 test("route.get refuses relative and empty POSIX overrides before launch", async () => {
   for (const models of ["relative/models.mjs", "", "E:/catalog.mjs"]) {
     const request = call("alpha", models);

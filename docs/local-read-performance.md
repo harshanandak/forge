@@ -77,8 +77,8 @@ when finalization exceeds its allowance.
 The focused ACL and provider run passed 15 tests, including real Windows
 ACL changes. Receipt and budget checks passed 29 tests. Type checking and
 the isolated-declarations build check passed. The structure run passed
-107 checks. Canary lint reports three unchanged warnings tracked by
-forge-307; no rule is relaxed.
+107 checks. Canary lint reports three unchanged warnings tracked
+separately; no rule is relaxed.
 
 The initial full unit run finished with 857 passes, two skips and four
 failures (three timeouts and one generated-file rename error). A final
