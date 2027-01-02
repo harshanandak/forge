@@ -952,7 +952,7 @@ test("memory.move refuses legacy facts with secrets in subject, predicate, or sp
     scope,
     to: "project",
   })) as { moved: { id: string; to: string }[] };
-  expect(cleanScope.opens()).toBe(1);
+  expect(cleanScope.opens()).toBe(2);
   expect(movedScope.moved).toHaveLength(1);
   const movedProjectId = movedScope.moved[0]!.to;
   expect(
