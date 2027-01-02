@@ -65,6 +65,17 @@ interface Command {
   };
 }
 
+function inRange(
+  created: string | null,
+  item: { created_at?: string; updated_at: string },
+) {
+  if (!created) return true;
+  const time = Date.parse(item.created_at ?? item.updated_at);
+  if (created.startsWith(">=")) return time >= Date.parse(created.slice(2));
+  const [start, end] = created.split("..");
+  return time >= Date.parse(start ?? "") && time <= Date.parse(end ?? "");
+}
+
 function fake(
   github: (url: URL) => unknown = (url) =>
     url.pathname.endsWith(jobsPath) ? page("jobs", []) : run,
@@ -364,9 +375,17 @@ test("reconciliation covers a failed first attempt under a green rerun and the n
   const green = { ...run, run_attempt: 2, conclusion: "success" };
   const transport = fake((url) => {
     const path = url.pathname;
-    if (path.endsWith("/ci.yml/runs")) return page("workflow_runs", [green]);
+    const created = url.searchParams.get("created");
+    if (path.endsWith("/ci.yml/runs"))
+      return page(
+        "workflow_runs",
+        [green].filter((item) => inRange(created, item)),
+      );
     if (path.endsWith("/ci-macos-nightly.yml/runs"))
-      return page("workflow_runs", [nightly]);
+      return page(
+        "workflow_runs",
+        [nightly].filter((item) => inRange(created, item)),
+      );
     if (path.endsWith("/jobs")) return page("jobs", []);
     if (path.endsWith("/101/attempts/2")) return green;
     if (path.endsWith("/202/attempts/1")) return nightly;
@@ -376,20 +395,37 @@ test("reconciliation covers a failed first attempt under a green rerun and the n
   const sources = transport.paths
     .filter((path) => path.includes("/workflows/"))
     .map((path) => new URL(path, "https://api.github.com").searchParams);
-  expect(sources.map((query) => query.get("event"))).toEqual([
-    "push",
-    "schedule",
-    "push",
-    "workflow_dispatch",
-  ]);
-  expect(sources.map((query) => query.get("branch"))).toEqual([
-    "main",
-    "main",
-    "dev",
-    "dev",
-  ]);
-  for (const query of sources) {
-    expect(query.get("created")).toBe(">=2026-10-31T11:00:00.000Z");
+  const expectedTargets = [
+    ["main", "push"],
+    ["main", "schedule"],
+    ["dev", "push"],
+    ["dev", "workflow_dispatch"],
+  ] as const;
+  expect(sources).toHaveLength(expectedTargets.length * 4);
+  for (const [index, [branch, event]] of expectedTargets.entries()) {
+    const group = sources.slice(index * 4, index * 4 + 4);
+    expect(group.map((query) => query.get("branch"))).toEqual([
+      branch,
+      branch,
+      branch,
+      branch,
+    ]);
+    expect(group.map((query) => query.get("event"))).toEqual([
+      event,
+      event,
+      event,
+      event,
+    ]);
+    const ranges = group.map((query) => query.get("created") ?? "");
+    expect(ranges.at(-1)?.startsWith(">=")).toBe(true);
+    let expectedStart = Date.parse("2026-10-31T11:00:00Z");
+    for (const range of ranges.slice(0, -1)) {
+      const [start = "", end = ""] = range.split("..");
+      expect(Date.parse(start)).toBe(expectedStart);
+      expectedStart = Date.parse(end) + 1_000;
+    }
+    expect(Date.parse(ranges.at(-1)?.slice(2) ?? "")).toBe(expectedStart);
+    expect(expectedStart).toBeLessThan(now);
   }
   expect(transport.store.map(({ labels }) => labels?.at(-1))).toEqual([
     marker,
@@ -528,8 +564,12 @@ test("reconciliation skips a superseded cancelled run", async () => {
   };
   const transport = fake((url) => {
     const path = url.pathname;
+    const created = url.searchParams.get("created");
     if (path.endsWith("/ci.yml/runs"))
-      return page("workflow_runs", [cancelled, newerRun]);
+      return page(
+        "workflow_runs",
+        [cancelled, newerRun].filter((item) => inRange(created, item)),
+      );
     if (path.endsWith("/ci-macos-nightly.yml/runs"))
       return page("workflow_runs", []);
     if (path.endsWith("/101/attempts/1")) return cancelled;
@@ -550,8 +590,12 @@ test("reconciliation files the latest cancelled run", async () => {
   };
   const transport = fake((url) => {
     const path = url.pathname;
+    const created = url.searchParams.get("created");
     if (path.endsWith("/ci.yml/runs"))
-      return page("workflow_runs", [cancelled]);
+      return page(
+        "workflow_runs",
+        [cancelled].filter((item) => inRange(created, item)),
+      );
     if (path.endsWith("/ci-macos-nightly.yml/runs"))
       return page("workflow_runs", []);
     if (path.endsWith("/jobs")) return page("jobs", []);
@@ -572,7 +616,13 @@ const full = {
 
 function sweepRuns(...runs: (typeof run)[]) {
   return fake((url) => {
-    if (url.pathname.endsWith("/runs")) return page("workflow_runs", runs);
+    if (url.pathname.endsWith("/runs")) {
+      const created = url.searchParams.get("created");
+      return page(
+        "workflow_runs",
+        runs.filter((item) => inRange(created, item)),
+      );
+    }
     if (url.pathname.endsWith("/jobs")) return page("jobs", []);
     return runs.find(({ id }) =>
       url.pathname.endsWith(`/runs/${id}/attempts/1`),
@@ -668,4 +718,82 @@ test("the immediate dev push reporter rejects a dispatch attempt and ignores a n
   expect(transport.store.map(({ title }) => title)).toEqual([
     "Dev CI cancelled: run 101, attempt 1",
   ]);
+}, 30_000);
+
+test("a 1,250-run main window split across slices passes and files an old rerun failure", async () => {
+  const rerun = {
+    ...run,
+    id: 500,
+    created_at: "2026-11-01T10:00:00Z",
+    updated_at: completed,
+    conclusion: "failure",
+  };
+  const sliceCounts = [
+    { created_at: "2026-11-01T10:00:00Z", count: 300 },
+    { created_at: "2026-11-10T10:00:00Z", count: 350 },
+    { created_at: "2026-11-18T10:00:00Z", count: 300 },
+    { created_at: "2026-11-28T10:00:00Z", count: 300 },
+  ];
+  let nextId = 1_000;
+  const allMainRuns = sliceCounts.flatMap(({ created_at, count }, slice) =>
+    Array.from({ length: count }, (_, index) =>
+      slice === 0 && index === 0
+        ? rerun
+        : {
+            ...run,
+            id: nextId++,
+            created_at,
+            updated_at: "2026-11-20T10:00:00Z",
+            conclusion: "success",
+          },
+    ),
+  );
+  expect(allMainRuns).toHaveLength(1_250);
+  const transport = fake((url) => {
+    if (url.pathname.endsWith("/runs/500/attempts/1")) return rerun;
+    if (url.pathname.endsWith("/runs/500/attempts/1/jobs"))
+      return page("jobs", []);
+    if (!url.pathname.endsWith("/runs")) return run;
+    if (
+      url.searchParams.get("branch") !== "main" ||
+      url.searchParams.get("event") !== "push"
+    )
+      return page("workflow_runs", []);
+    const created = url.searchParams.get("created");
+    const matching = allMainRuns.filter((item) => inRange(created, item));
+    const pageNumber = Number(url.searchParams.get("page") ?? "1");
+    const start = (pageNumber - 1) * 100;
+    return page(
+      "workflow_runs",
+      matching.slice(start, start + 100),
+      matching.length,
+    );
+  });
+  await report(scheduled, { repository: repo }, transport.fetch, now);
+  expect(transport.store.map(({ labels }) => labels?.at(-1))).toEqual([
+    "ci-main-run:500:1",
+  ]);
+}, 30_000);
+
+test("a cancelled run in an older slice is dropped when a newer run sits in a later slice", async () => {
+  const cancelled = {
+    ...run,
+    conclusion: "cancelled",
+    run_number: 5,
+    created_at: "2026-11-10T10:00:00Z",
+    updated_at: completed,
+  };
+  const newerRun = {
+    ...run,
+    id: 102,
+    conclusion: "success",
+    run_number: 6,
+    created_at: "2026-11-28T10:00:00Z",
+    updated_at: completed,
+    head_sha: "c".repeat(40),
+  };
+  const transport = sweepRuns(cancelled, newerRun);
+  await report(scheduled, { repository: repo }, transport.fetch, now);
+  expect(transport.store).toEqual([]);
+  expect(transport.calls.filter(({ op }) => op === "issue.create")).toEqual([]);
 }, 30_000);
