@@ -83,7 +83,7 @@ async function connectPeer(
 ) {
   const socket = createConnection(port, "127.0.0.1");
   await once(socket, "connect");
-  const channel = createMeshExchange(socket, signal, 1500);
+  const channel = await createMeshExchange(socket, signal, 1500);
   await channel.authenticate(
     { nodeId, role, privateKey: peerKey.privateKey },
     { role: "hub", publicKey: hubPublicKey },

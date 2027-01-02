@@ -46,7 +46,14 @@ function entryStamp(
   return `${info.dev}:${info.ino}:${info.mode}:${info.uid}:${info.gid}:${info.nlink}:${info.size}:${info.mtimeNs}:${info.ctimeNs}:${info.birthtimeNs}:${info.isFile()}:${info.isSymbolicLink()}`;
 }
 
-export function createMeshWatcher(options: WatchOptions = {}) {
+export type WatchFn = <T>(
+  root: string | undefined,
+  files: readonly string[],
+  read: (root: string) => T,
+  listener: (result: WatchResult<T>) => void,
+) => () => void;
+export type MeshWatcher = { watch: WatchFn; activeCount(): number };
+export function createMeshWatcher(options: WatchOptions = {}): MeshWatcher {
   const checkMs = options.checkMs ?? MESH_CHECK_MS;
   const fullReadMs = options.fullReadMs ?? MESH_FULL_READ_MS;
   const stat = options.stat ?? inspect;
@@ -132,4 +139,4 @@ export function createMeshWatcher(options: WatchOptions = {}) {
 }
 
 const sharedWatcher = createMeshWatcher();
-export const watchMeshFolder = sharedWatcher.watch;
+export const watchMeshFolder: WatchFn = sharedWatcher.watch;
