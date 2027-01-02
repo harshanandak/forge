@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
-import { generateKeyPairSync, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, type KeyObject, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import {
   mkdtempSync,
@@ -84,6 +84,7 @@ async function connectPeer(
   const socket = createConnection(port, "127.0.0.1");
   await once(socket, "connect");
   const channel = await createMeshExchange(socket, signal, 1500);
+  await channel.prove(randomBytes(32), signal);
   await channel.authenticate(
     { nodeId, role, privateKey: peerKey.privateKey },
     { role: "hub", publicKey: hubPublicKey },
@@ -441,6 +442,10 @@ test("unchanged stamp forces a full read after fullReadMs and reacts to errors, 
     clock = MESH_FULL_READ_MS + 5;
     timers.ticks[0]!();
     expect(reads).toBe(7);
+
+    clock -= 5000;
+    timers.ticks[0]!();
+    expect(reads).toBe(8);
 
     for (const stop of stops.slice(0, 9)) stop();
     expect(timers.cleared.length).toBe(0);
