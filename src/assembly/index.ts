@@ -80,10 +80,7 @@ import {
   escapeDisplayText,
   quoteDisplayText,
 } from "../contract/display-text.ts";
-import {
-  boundWarnings,
-  boundWarningsWithNotices,
-} from "../contract/warnings.ts";
+import { boundWarnings } from "../contract/warnings.ts";
 import { ForgeFailure, foregroundRequired } from "../contract/failure.ts";
 import {
   proveAttendance,
@@ -6533,7 +6530,7 @@ async function assemble(
           if (noted.length > 0)
             result = {
               ...result,
-              warnings: boundWarningsWithNotices(result.warnings, noted),
+              warnings: boundWarnings([...noted, ...result.warnings]),
             };
         }
         const configured = options.providers;
