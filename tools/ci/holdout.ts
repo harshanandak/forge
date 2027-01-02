@@ -1,5 +1,5 @@
 import { spawnSync as spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -108,7 +108,7 @@ export function runHoldout(opts: {
   );
   const suite = join(work, "s");
   const reporter = join(work, "r.mjs");
-  const reportPath = join(work, "r.json");
+  const reportPath = join(work, `${randomUUID()}.json`);
   try {
     for (const n of ["s", "h", "d"])
       fs.mkdirSync(join(work, n), { recursive: true });
@@ -157,7 +157,7 @@ export function runHoldout(opts: {
       { ...OPTS, cwd: suite, env, encoding: "utf8", timeout: timeoutMs },
     );
     const report = readReport(reportPath, suite);
-    const ran = report?.tests ?? 0;
+    const ran = [...(report?.files.values() ?? [])].reduce((a, n) => a + n, 0);
     const empty = report
       ? tests.filter((f) => (report.files.get(key(suite, f)) ?? 0) <= 0)
       : [];
@@ -170,7 +170,7 @@ export function runHoldout(opts: {
         : (!report.ok && "run failed") ||
           (empty.length > 0 && `no test ran: ${empty.join(", ")}`) ||
           (ran <= 0 && "no test ran") ||
-          (report.passed !== ran && "incomplete pass")) ||
+          (report.passed !== report.tests && "incomplete pass")) ||
       "";
     const output = [...lines, `tests=${String(ran)}`];
     const raw = `${run.stdout ?? ""}\n${run.stderr ?? ""}`.trim();
