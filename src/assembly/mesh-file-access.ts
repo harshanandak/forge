@@ -31,6 +31,7 @@ const reasons = new Map([
   ["EACCES", "permission"],
   ["EPERM", "permission"],
   ["policy", "policy"],
+  ["autorun", "autorun"],
   ["writableParent", "writable-parent"],
   ["ENOSPC", "no-space"],
   ["EEXIST", "exists"],
@@ -63,7 +64,9 @@ export function filePolicy(root: string, tool: Action): (path: string) => void {
     )
       deny("policy");
     const call = { ...location, tool, arguments: { path } };
-    if (checkCall(call, rules).result !== "run") deny("policy");
+    const decision = checkCall(call, rules);
+    if (decision.result !== "run")
+      deny(decision.rule === "autorun-path" ? "autorun" : "policy");
   };
 }
 const isLocal = (fd: number) =>

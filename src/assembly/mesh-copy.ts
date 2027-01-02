@@ -80,6 +80,8 @@ export function answerCopy(
       }
     } catch (error) {
       const code = errorCode(error);
+      if (code === "autorun")
+        return pack({ error: "policy", reason: "autorun" });
       if (code && errors.has(code)) return pack({ error: code });
     }
     return pack({ error: "denied" });
@@ -156,7 +158,9 @@ export async function copyFiles(
           const message =
             reply.error === "missing" && op !== "stat" && op !== "get"
               ? "Target parent folder does not exist."
-              : errors.get(reply.error);
+              : reply.error === "policy" && reply.reason === "autorun"
+                ? "Cannot create a file or folder the system or shell runs automatically."
+                : errors.get(reply.error);
           fail((id || "here") + ": " + message);
         }
         if (

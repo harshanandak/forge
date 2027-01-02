@@ -677,3 +677,61 @@ supported(
   },
   15000,
 );
+
+supported(
+  "copying a folder with a git repository refuses the autorun entry with path and reason",
+  async () => {
+    const { other, configure, copy, signal, a, b, dir } = await setup();
+    const server = await answerDevices(other, 0, signal, undefined, true);
+    try {
+      configure(server.port);
+      mkdirSync(join(a, ".git", "hooks"), { recursive: true, mode: 0o700 });
+      writeFileSync(join(a, "README.md"), "hi");
+      writeFileSync(join(a, ".git", "HEAD"), "ref: refs/heads/main\n");
+      writeFileSync(join(a, ".git", "config"), "[core]\n");
+      writeFileSync(join(a, ".git", "hooks", "pre-commit"), "#!/bin/sh\n");
+      await expect(copy(a, "pc:" + b)).rejects.toThrow(
+        /pc: Cannot create a file or folder the system or shell runs automatically\. Entry: "\.git"/,
+      );
+      expect(existsSync(join(b, ".git", "config"))).toBe(false);
+      expect(existsSync(join(b, ".git", "hooks", "pre-commit"))).toBe(false);
+      const remoteTarget = join(dir, ".mcp.json");
+      const remoteError = await copy(
+        join(a, "README.md"),
+        "pc:" + remoteTarget,
+      ).then(
+        () => "",
+        (error: unknown) =>
+          error instanceof Error ? error.message : String(error),
+      );
+      expect(remoteError).toContain(
+        "pc: Cannot create a file or folder the system or shell runs automatically.",
+      );
+      expect(remoteError).not.toContain("Path:");
+      expect(remoteError).not.toContain(homedir());
+      expect(remoteError).not.toContain(remoteTarget);
+      expect(existsSync(remoteTarget)).toBe(false);
+      const localDir = join(dir, "local");
+      mkdirSync(localDir, { mode: 0o700 });
+      const localTarget = join(localDir, ".mcp.json");
+      const localError = await copy(
+        "pc:" + join(a, "README.md"),
+        localTarget,
+      ).then(
+        () => "",
+        (error: unknown) =>
+          error instanceof Error ? error.message : String(error),
+      );
+      expect(localError).toContain(
+        "here: Cannot create a file or folder the system or shell runs automatically.",
+      );
+      expect(localError).not.toContain("Path:");
+      expect(localError).not.toContain(homedir());
+      expect(localError).not.toContain(localTarget);
+      expect(existsSync(localTarget)).toBe(false);
+    } finally {
+      await server.close();
+    }
+  },
+  30000,
+);

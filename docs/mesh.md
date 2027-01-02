@@ -239,6 +239,17 @@ On Linux and Windows, `forge mesh listen --copy` asks separately for permission 
 and create files. Approval lasts only until that listener stops. Created files are readable only by you. The file
 transfer command is not available yet.
 
+Creating files or folders (and `move_file` destinations, `edit_block` and `write_pdf` outputs via `desktop-commander`) is refused in places the system, shell, Git, or an editor runs automatically.
+
+- Home and profile folders: anything starting with a dot directly inside your home folder, `AppData` (Windows), `Library` (macOS), and `PowerShell` and `WindowsPowerShell` under `Documents` (including OneDrive's `Documents` folder).
+- Git paths: any `.git` file or folder, and `hooks`, `config` and `config.worktree` inside a `*.git` folder.
+- System folders outside home: `/etc`, `/usr`, `/var/spool/cron`, `/Library`, `/System`, and on Windows the system drive's `Windows`, `Program Files`, `Program Files (x86)` and `ProgramData`.
+- Agent or editor project files that run commands when a folder opens: `.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`, `.vscode/tasks.json`, `.cursor/hooks.json`, `.cursor/mcp.json`, `.codex/config.toml`, and `.codex/hooks.json`.
+- Missing home folder: if your home folder is missing, empty, or not rooted, every create is refused.
+- Still allowed: project dotfiles in subfolders below home (such as `projects/app/.gitignore`, `.github/workflows/a.yml`, or `.env.example`), reading, and listing keep today's behaviour.
+- Folder copies with Git: the receiver refuses the first disallowed entry with its path and reason, leaving earlier entries in place.
+- Remaining risk: files you copy into a project can still be run by you later (for example through build scripts, editor configs not listed above, or bare repositories not ending in `.git`), so only pair devices you trust.
+
 ### Extra command rules
 
 For optional Git approvals, run `forge mesh guard set templates/mesh-guard-git.json`

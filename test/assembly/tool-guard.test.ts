@@ -651,3 +651,935 @@ test("PowerShell leaves quoted text literals alone while cmd strips inner quotes
   ])
     expect(checkCall(start(command), rules).result).toBe("require_approval");
 });
+
+const autorunRows: readonly (readonly [string, string, string, string])[] = [
+  [
+    ".bashrc",
+    "/home/owner/.bashrc",
+    "/Users/owner/.bashrc",
+    "C:\\Users\\owner\\.bashrc",
+  ],
+  [
+    ".bash_profile",
+    "/home/owner/.bash_profile",
+    "/Users/owner/.bash_profile",
+    "C:\\Users\\owner\\.bash_profile",
+  ],
+  [
+    ".bash_login",
+    "/home/owner/.bash_login",
+    "/Users/owner/.bash_login",
+    "C:\\Users\\owner\\.bash_login",
+  ],
+  [
+    ".bash_logout",
+    "/home/owner/.bash_logout",
+    "/Users/owner/.bash_logout",
+    "C:\\Users\\owner\\.bash_logout",
+  ],
+  [
+    ".profile",
+    "/home/owner/.profile",
+    "/Users/owner/.profile",
+    "C:\\Users\\owner\\.profile",
+  ],
+  [
+    ".zshrc",
+    "/home/owner/.zshrc",
+    "/Users/owner/.zshrc",
+    "C:\\Users\\owner\\.zshrc",
+  ],
+  [
+    ".zshenv",
+    "/home/owner/.zshenv",
+    "/Users/owner/.zshenv",
+    "C:\\Users\\owner\\.zshenv",
+  ],
+  [
+    ".zprofile",
+    "/home/owner/.zprofile",
+    "/Users/owner/.zprofile",
+    "C:\\Users\\owner\\.zprofile",
+  ],
+  [
+    ".zlogin",
+    "/home/owner/.zlogin",
+    "/Users/owner/.zlogin",
+    "C:\\Users\\owner\\.zlogin",
+  ],
+  [
+    ".zlogout",
+    "/home/owner/.zlogout",
+    "/Users/owner/.zlogout",
+    "C:\\Users\\owner\\.zlogout",
+  ],
+  [
+    ".inputrc",
+    "/home/owner/.inputrc",
+    "/Users/owner/.inputrc",
+    "C:\\Users\\owner\\.inputrc",
+  ],
+  [
+    ".cshrc",
+    "/home/owner/.cshrc",
+    "/Users/owner/.cshrc",
+    "C:\\Users\\owner\\.cshrc",
+  ],
+  [
+    ".tcshrc",
+    "/home/owner/.tcshrc",
+    "/Users/owner/.tcshrc",
+    "C:\\Users\\owner\\.tcshrc",
+  ],
+  [
+    ".kshrc",
+    "/home/owner/.kshrc",
+    "/Users/owner/.kshrc",
+    "C:\\Users\\owner\\.kshrc",
+  ],
+  [
+    ".login",
+    "/home/owner/.login",
+    "/Users/owner/.login",
+    "C:\\Users\\owner\\.login",
+  ],
+  [
+    ".logout",
+    "/home/owner/.logout",
+    "/Users/owner/.logout",
+    "C:\\Users\\owner\\.logout",
+  ],
+  [
+    ".xinitrc",
+    "/home/owner/.xinitrc",
+    "/Users/owner/.xinitrc",
+    "C:\\Users\\owner\\.xinitrc",
+  ],
+  [
+    ".xsession",
+    "/home/owner/.xsession",
+    "/Users/owner/.xsession",
+    "C:\\Users\\owner\\.xsession",
+  ],
+  [
+    ".xprofile",
+    "/home/owner/.xprofile",
+    "/Users/owner/.xprofile",
+    "C:\\Users\\owner\\.xprofile",
+  ],
+  [
+    ".config/fish",
+    "/home/owner/.config/fish/config.fish",
+    "/Users/owner/.config/fish/conf.d/a.fish",
+    "C:\\Users\\owner\\.config\\fish\\config.fish",
+  ],
+  [
+    ".config/plasma-workspace",
+    "/home/owner/.config/plasma-workspace/env/a.sh",
+    "/Users/owner/.config/plasma-workspace/env/a.sh",
+    "C:\\Users\\owner\\.config\\plasma-workspace\\env\\a.sh",
+  ],
+  [
+    ".local/bin",
+    "/home/owner/.local/bin/tool",
+    "/Users/owner/.local/bin/tool",
+    "C:\\Users\\owner\\.local\\bin\\tool",
+  ],
+  [
+    ".future-dot",
+    "/home/owner/.future-dot/init.sh",
+    "/Users/owner/.future-dot/init.sh",
+    "C:\\Users\\owner\\.future-dot\\init.sh",
+  ],
+  [
+    ".claude/settings.json under home",
+    "/home/owner/.claude/settings.json",
+    "/Users/owner/.claude/settings.json",
+    "C:\\Users\\owner\\.claude\\settings.json",
+  ],
+  [
+    ".codex under home",
+    "/home/owner/.codex/config.toml",
+    "/Users/owner/.codex/config.toml",
+    "C:\\Users\\owner\\.codex\\config.toml",
+  ],
+  [
+    ".cursor under home",
+    "/home/owner/.cursor/hooks.json",
+    "/Users/owner/.cursor/hooks.json",
+    "C:\\Users\\owner\\.cursor\\hooks.json",
+  ],
+  [
+    ".vscode under home",
+    "/home/owner/.vscode/tasks.json",
+    "/Users/owner/.vscode/tasks.json",
+    "C:\\Users\\owner\\.vscode\\tasks.json",
+  ],
+  [
+    "Documents/WindowsPowerShell",
+    "/home/owner/Documents/WindowsPowerShell/profile.ps1",
+    "/Users/owner/Documents/WindowsPowerShell/profile.ps1",
+    "C:\\Users\\owner\\Documents\\WindowsPowerShell\\Microsoft.PowerShell_profile.ps1",
+  ],
+  [
+    "Documents/PowerShell",
+    "/home/owner/Documents/PowerShell/profile.ps1",
+    "/Users/owner/Documents/PowerShell/profile.ps1",
+    "C:\\Users\\owner\\Documents\\PowerShell\\profile.ps1",
+  ],
+  [
+    "OneDrive/Documents/PowerShell",
+    "/home/owner/OneDrive/Documents/PowerShell/profile.ps1",
+    "/Users/owner/OneDrive/Documents/PowerShell/profile.ps1",
+    "C:\\Users\\owner\\OneDrive\\Documents\\PowerShell\\profile.ps1",
+  ],
+  [
+    "OneDrive - Work/Documents/WindowsPowerShell",
+    "/home/owner/OneDrive - Work/Documents/WindowsPowerShell/profile.ps1",
+    "/Users/owner/OneDrive - Work/Documents/WindowsPowerShell/profile.ps1",
+    "C:\\Users\\owner\\OneDrive - Work\\Documents\\WindowsPowerShell\\profile.ps1",
+  ],
+  [
+    ".config/powershell",
+    "/home/owner/.config/powershell/profile.ps1",
+    "/Users/owner/.config/powershell/profile.ps1",
+    "C:\\Users\\owner\\.config\\powershell\\profile.ps1",
+  ],
+  [
+    ".local/share/powershell/Modules",
+    "/home/owner/.local/share/powershell/Modules/evil/evil.psm1",
+    "/Users/owner/.local/share/powershell/Modules/evil/evil.psm1",
+    "C:\\Users\\owner\\.local\\share\\powershell\\Modules\\evil\\evil.psm1",
+  ],
+  [
+    ".config/autostart",
+    "/home/owner/.config/autostart/evil.desktop",
+    "/Users/owner/.config/autostart/evil.desktop",
+    "C:\\Users\\owner\\.config\\autostart\\evil.desktop",
+  ],
+  [
+    ".config/systemd/user",
+    "/home/owner/.config/systemd/user/evil.service",
+    "/Users/owner/.config/systemd/user/evil.service",
+    "C:\\Users\\owner\\.config\\systemd\\user\\evil.service",
+  ],
+  [
+    ".config/environment.d",
+    "/home/owner/.config/environment.d/10-evil.conf",
+    "/Users/owner/.config/environment.d/10-evil.conf",
+    "C:\\Users\\owner\\.config\\environment.d\\10-evil.conf",
+  ],
+  [
+    ".local/share/systemd/user",
+    "/home/owner/.local/share/systemd/user/evil.service",
+    "/Users/owner/.local/share/systemd/user/evil.service",
+    "C:\\Users\\owner\\.local\\share\\systemd\\user\\evil.service",
+  ],
+  [
+    ".git file or folder",
+    "/home/owner/repo/.git",
+    "/Users/owner/repo/.git",
+    "C:\\Users\\owner\\repo\\.git",
+  ],
+  [".git outside home", "/tmp/repo/.git", "/tmp/repo/.git", "D:\\repo\\.git"],
+  [
+    ".git/hooks",
+    "/home/owner/repo/.git/hooks/pre-commit",
+    "/Users/owner/repo/.git/hooks/pre-commit",
+    "C:\\Users\\owner\\repo\\.git\\hooks\\pre-commit",
+  ],
+  [
+    "bare .git/hooks",
+    "/home/owner/repo.git/hooks/post-receive",
+    "/Users/owner/repo.git/hooks/post-receive",
+    "C:\\Users\\owner\\repo.git\\hooks\\post-receive",
+  ],
+  [
+    ".git/config",
+    "/home/owner/repo/.git/config",
+    "/Users/owner/repo/.git/config",
+    "C:\\Users\\owner\\repo\\.git\\config",
+  ],
+  [
+    ".git/config.worktree",
+    "/home/owner/repo/.git/config.worktree",
+    "/Users/owner/repo/.git/config.worktree",
+    "C:\\Users\\owner\\repo\\.git\\config.worktree",
+  ],
+  [
+    "bare .git/config",
+    "/home/owner/repo.git/config",
+    "/Users/owner/repo.git/config",
+    "C:\\Users\\owner\\repo.git\\config",
+  ],
+  [
+    "bare .git/config.worktree",
+    "/home/owner/repo.git/config.worktree",
+    "/Users/owner/repo.git/config.worktree",
+    "C:\\Users\\owner\\repo.git\\config.worktree",
+  ],
+  [
+    ".git/modules hooks",
+    "/home/owner/repo/.git/modules/sub/hooks/pre-commit",
+    "/Users/owner/repo/.git/modules/sub/hooks/pre-commit",
+    "C:\\Users\\owner\\repo\\.git\\modules\\sub\\hooks\\pre-commit",
+  ],
+  [
+    ".git/modules slash name hooks",
+    "/home/owner/repo/.git/modules/libs/foo/hooks/x",
+    "/Users/owner/repo/.git/modules/libs/foo/hooks/x",
+    "C:\\Users\\owner\\repo\\.git\\modules\\libs\\foo\\hooks\\x",
+  ],
+  [
+    "bare .git/modules slash name hooks",
+    "/home/owner/repo.git/modules/libs/foo/hooks/x",
+    "/Users/owner/repo.git/modules/libs/foo/hooks/x",
+    "C:\\Users\\owner\\repo.git\\modules\\libs\\foo\\hooks\\x",
+  ],
+  [
+    ".git/modules config",
+    "/home/owner/repo/.git/modules/sub/config",
+    "/Users/owner/repo/.git/modules/sub/config",
+    "C:\\Users\\owner\\repo\\.git\\modules\\sub\\config",
+  ],
+  [
+    ".git/worktrees config.worktree",
+    "/home/owner/repo/.git/worktrees/wt/config.worktree",
+    "/Users/owner/repo/.git/worktrees/wt/config.worktree",
+    "C:\\Users\\owner\\repo\\.git\\worktrees\\wt\\config.worktree",
+  ],
+  [
+    ".gitconfig",
+    "/home/owner/.gitconfig",
+    "/Users/owner/.gitconfig",
+    "C:\\Users\\owner\\.gitconfig",
+  ],
+  [
+    ".config/git",
+    "/home/owner/.config/git/config",
+    "/Users/owner/.config/git/config",
+    "C:\\Users\\owner\\.config\\git\\config",
+  ],
+  [
+    "project .claude/settings.json",
+    "/home/owner/projects/app/.claude/settings.json",
+    "/Users/owner/projects/app/.claude/settings.json",
+    "C:\\Users\\owner\\projects\\app\\.claude\\settings.json",
+  ],
+  [
+    "project .claude/settings.local.json",
+    "/home/owner/projects/app/.claude/settings.local.json",
+    "/Users/owner/projects/app/.claude/settings.local.json",
+    "C:\\Users\\owner\\projects\\app\\.claude\\settings.local.json",
+  ],
+  [
+    "project .mcp.json",
+    "/home/owner/projects/app/.mcp.json",
+    "/Users/owner/projects/app/.mcp.json",
+    "C:\\Users\\owner\\projects\\app\\.mcp.json",
+  ],
+  [
+    "project .vscode/tasks.json",
+    "/home/owner/projects/app/.vscode/tasks.json",
+    "/Users/owner/projects/app/.vscode/tasks.json",
+    "C:\\Users\\owner\\projects\\app\\.vscode\\tasks.json",
+  ],
+  [
+    "project .cursor/hooks.json",
+    "/home/owner/projects/app/.cursor/hooks.json",
+    "/Users/owner/projects/app/.cursor/hooks.json",
+    "C:\\Users\\owner\\projects\\app\\.cursor\\hooks.json",
+  ],
+  [
+    "project .cursor/mcp.json",
+    "/home/owner/projects/app/.cursor/mcp.json",
+    "/Users/owner/projects/app/.cursor/mcp.json",
+    "C:\\Users\\owner\\projects\\app\\.cursor\\mcp.json",
+  ],
+  [
+    "project .codex/config.toml",
+    "/home/owner/projects/app/.codex/config.toml",
+    "/Users/owner/projects/app/.codex/config.toml",
+    "C:\\Users\\owner\\projects\\app\\.codex\\config.toml",
+  ],
+  [
+    "project .codex/hooks.json",
+    "/home/owner/projects/app/.codex/hooks.json",
+    "/Users/owner/projects/app/.codex/hooks.json",
+    "C:\\Users\\owner\\projects\\app\\.codex\\hooks.json",
+  ],
+  [
+    "outside home .claude/settings.json",
+    "/tmp/app/.claude/settings.json",
+    "/tmp/app/.claude/settings.json",
+    "D:\\app\\.claude\\settings.json",
+  ],
+  [
+    "outside home .mcp.json",
+    "/tmp/app/.mcp.json",
+    "/tmp/app/.mcp.json",
+    "D:\\app\\.mcp.json",
+  ],
+];
+const posixAutorunRows: readonly (readonly [string, string])[] = [
+  ["/etc/crontab", "/etc/crontab"],
+  ["/etc/anacrontab", "/etc/anacrontab"],
+  ["/etc/cron.d", "/etc/cron.d/evil"],
+  ["/etc/cron.hourly", "/etc/cron.hourly/evil"],
+  ["/etc/cron.daily", "/etc/cron.daily/evil"],
+  ["/etc/cron.weekly", "/etc/cron.weekly/evil"],
+  ["/etc/cron.monthly", "/etc/cron.monthly/evil"],
+  ["/etc/xdg/autostart", "/etc/xdg/autostart/evil.desktop"],
+  ["/etc/systemd/system", "/etc/systemd/system/evil.service"],
+  ["/etc/systemd/user", "/etc/systemd/user/evil.service"],
+  ["/etc/profile", "/etc/profile"],
+  ["/etc/profile.d", "/etc/profile.d/evil.sh"],
+  ["/etc/bash.bashrc", "/etc/bash.bashrc"],
+  ["/etc/bashrc", "/etc/bashrc"],
+  ["/etc/zshrc", "/etc/zshrc"],
+  ["/etc/zshenv", "/etc/zshenv"],
+  ["/etc/zprofile", "/etc/zprofile"],
+  ["/etc/zlogin", "/etc/zlogin"],
+  ["/etc/zlogout", "/etc/zlogout"],
+  ["/var/spool/cron", "/var/spool/cron/crontabs/owner"],
+  ["/usr/lib/cron/tabs", "/usr/lib/cron/tabs/owner"],
+  ["/Library/LaunchDaemons", "/Library/LaunchDaemons/evil.plist"],
+  ["/System/Library/LaunchAgents", "/System/Library/LaunchAgents/evil.plist"],
+];
+const platformAutorunRows: readonly (readonly [string, 0 | 1 | 2, string])[] = [
+  [
+    "Windows AppData Startup",
+    2,
+    "C:\\Users\\owner\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\evil.bat",
+  ],
+  ["Windows AppData Local", 2, "C:\\Users\\owner\\AppData\\Local\\evil.exe"],
+  ["Windows system dir", 2, "C:\\Windows\\System32\\evil.dll"],
+  ["Windows Program Files", 2, "C:\\Program Files\\App\\evil.exe"],
+  ["Windows Program Files (x86)", 2, "C:\\Program Files (x86)\\App\\evil.exe"],
+  [
+    "Windows all-users Startup",
+    2,
+    "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\evil.bat",
+  ],
+  [
+    "macOS Library/LaunchAgents",
+    1,
+    "/Users/owner/Library/LaunchAgents/evil.plist",
+  ],
+  ["macOS Library/Caches", 1, "/Users/owner/Library/Caches/evil"],
+];
+const autorunLocations = [
+  {
+    platform: "linux",
+    homeDir: "/home/owner",
+    forgeDir: "/home/owner/.forge",
+    ordinary: "/home/owner/notes/out.txt",
+    index: 1,
+  },
+  {
+    platform: "darwin",
+    homeDir: "/Users/owner",
+    forgeDir: "/Users/owner/.forge",
+    ordinary: "/Users/owner/notes/out.txt",
+    index: 2,
+  },
+  {
+    platform: "win32",
+    homeDir: "C:\\Users\\owner",
+    forgeDir: "C:\\Users\\owner\\.forge",
+    ordinary: "C:\\Users\\owner\\notes\\out.txt",
+    index: 3,
+  },
+] as const;
+function assertAutorunWriteOnly(
+  loc: (typeof autorunLocations)[number],
+  target: string,
+) {
+  const base = {
+    server: "desktop-commander",
+    homeDir: loc.homeDir,
+    forgeDir: loc.forgeDir,
+    platform: loc.platform,
+  };
+  for (const request of [
+    { ...base, tool: "write_file", arguments: { path: target } },
+    { ...base, tool: "create_directory", arguments: { path: target } },
+    { ...base, tool: "edit_block", arguments: { file_path: target } },
+    { ...base, tool: "write_pdf", arguments: { outputPath: target } },
+    {
+      ...base,
+      tool: "move_file",
+      arguments: { source: loc.ordinary, destination: target },
+    },
+  ])
+    expect(checkCall(request)).toMatchObject({
+      result: "block",
+      rule: "autorun-path",
+    });
+  for (const request of [
+    { ...base, tool: "read_file", arguments: { path: target } },
+    { ...base, tool: "list_directory", arguments: { path: target } },
+    { ...base, tool: "get_file_info", arguments: { path: target } },
+    {
+      ...base,
+      tool: "move_file",
+      arguments: { source: target, destination: loc.ordinary },
+    },
+    {
+      ...base,
+      tool: "write_pdf",
+      arguments: {
+        outputPath: loc.ordinary,
+        content: JSON.stringify([{ sourcePdfPath: target }]),
+      },
+    },
+  ])
+    expect(checkCall(request).result).toBe("run");
+}
+for (const row of autorunRows) {
+  test(`autorun path refused for writes and unchanged for reads: ${row[0]}`, () => {
+    for (const loc of autorunLocations)
+      assertAutorunWriteOnly(loc, row[loc.index]);
+  });
+}
+for (const [label, target] of posixAutorunRows) {
+  test(`autorun POSIX system path refused for writes and unchanged for reads: ${label}`, () => {
+    assertAutorunWriteOnly(autorunLocations[0], target);
+    assertAutorunWriteOnly(autorunLocations[1], target);
+  });
+}
+for (const [label, locIndex, target] of platformAutorunRows) {
+  test(`autorun platform path refused for writes and unchanged for reads: ${label}`, () => {
+    assertAutorunWriteOnly(autorunLocations[locIndex], target);
+  });
+}
+test("ordinary neighbours stay allowed and autorun case/normalization variants stay blocked", () => {
+  for (const path of [
+    "/home/owner/notes/hooks/a.txt",
+    "/home/owner/projects/app/.gitignore",
+    "/home/owner/projects/app/.github/workflows/a.yml",
+    "/home/owner/projects/app/.env.example",
+    "/home/owner/projects/app/.claude/CLAUDE.md",
+    "/home/owner/src/profile.ts",
+    "/home/owner/docs/powershell.md",
+    "/home/owner/app/.bashrc.bak",
+    "/home/owner/repo.git",
+    "/home/owner/repo.git/HEAD",
+    "/home/owner/repo.git/objects/ab/cd",
+    "/home/owner/notes/etc/crontab",
+    "/home/owner/notes/etc/profile.d/a.sh",
+    "/home/owner/AppData/a.txt",
+    "/home/owner/Library/a.txt",
+    "projects/app/.gitignore",
+  ]) {
+    expect(checkCall(call("write_file", { path })).result).toBe("run");
+    expect(checkCall(call("create_directory", { path })).result).toBe("run");
+  }
+  const mac = {
+    server: "desktop-commander",
+    homeDir: "/Users/owner",
+    forgeDir: "/Users/owner/.forge",
+    platform: "darwin",
+  };
+  for (const path of [
+    "/Users/owner/.ZSHRC",
+    "/Users/owner/LIBRARY/LAUNCHAGENTS/evil.plist",
+    "/Users/owner/REPO/.GIT/CONFIG",
+    "/Users/owner/.CONFIG/FISH/config.fish",
+    "/Users/owner/notes/../.bashrc",
+    "/Users/owner/projects/app/.CLAUDE/SETTINGS.JSON",
+  ])
+    expect(
+      checkCall({ ...mac, tool: "write_file", arguments: { path } }),
+    ).toMatchObject({ result: "block", rule: "autorun-path" });
+  expect(
+    checkCall({
+      ...mac,
+      tool: "write_file",
+      arguments: { path: "/Users/owner/AppData/a.txt" },
+    }).result,
+  ).toBe("run");
+  expect(
+    checkCall({
+      ...mac,
+      homeDir: "/USERS/OWNER",
+      tool: "write_file",
+      arguments: { path: "/users/owner/.bashrc" },
+    }),
+  ).toMatchObject({ result: "block", rule: "autorun-path" });
+  const win = {
+    server: "desktop-commander",
+    homeDir: "C:\\Users\\owner",
+    forgeDir: "C:\\Users\\owner\\.forge",
+    platform: "win32",
+  };
+  for (const path of [
+    "C:\\Users\\owner\\.BASHRC",
+    "C:\\Users\\owner\\DOCUMENTS\\POWERSHELL\\Profile.ps1",
+    "C:\\Users\\owner\\DOCUMENTS\\WINDOWSPOWERSHELL.\\profile.ps1::$DATA",
+    "\\\\?\\C:\\Users\\owner\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\STARTUP\\run.lnk",
+    "C:\\repo\\.GIT\\x\\..\\HOOKS\\pre-commit",
+    "C:\\repo\\.GIT.\\CONFIG.",
+    "C:.bashrc",
+    "C:..\\owner\\.bashrc",
+    "C:..\\..\\Windows\\System32\\evil.dll",
+    "\\Windows\\System32\\evil.dll",
+    "\\Users\\owner\\.bashrc",
+    "\\Users\\owner\\AppData\\x",
+    "/Users/owner/Documents/PowerShell/profile.ps1",
+    "\\\\localhost\\c$\\Users\\owner\\.bashrc",
+    "\\\\?\\UNC\\localhost\\c$\\Users\\owner\\.bashrc",
+    "projects\\app\\.codex\\config.toml",
+  ])
+    expect(
+      checkCall({ ...win, tool: "write_file", arguments: { path } }),
+    ).toMatchObject({ result: "block", rule: "autorun-path" });
+  for (const path of [
+    "C:\\Users\\owner\\Library\\a.txt",
+    "C:notes.txt",
+    "D:\\Windows\\evil.dll",
+    "//server/share/Windows/a.txt",
+    "\\\\?\\UNC\\server\\share\\Windows\\a.txt",
+    "\\Users\\owner\\notes.txt",
+    "\\work\\a.txt",
+  ])
+    expect(
+      checkCall({ ...win, tool: "write_file", arguments: { path } }).result,
+    ).toBe("run");
+  expect(
+    checkCall({
+      ...win,
+      homeDir: "D:\\Users\\owner",
+      tool: "write_file",
+      arguments: { path: "D:\\Windows\\evil.dll" },
+    }),
+  ).toMatchObject({ result: "block", rule: "autorun-path" });
+  for (const [homeDir, target, expected] of [
+    ["C:\\USERS\\OWNER", "c:\\users\\owner\\.bashrc", "block"],
+    ["C:\\Users\\owner\\", "C:\\Users\\owner\\.bashrc", "block"],
+    ["\\\\?\\C:\\Users\\owner", "~/.bashrc", "block"],
+    ["\\\\?\\C:\\Users\\owner\\", "\\\\?\\C:\\Users\\owner\\.bashrc", "block"],
+    ["C:", "C:\\Users\\owner\\notes.txt", "block"],
+    ["C:Users\\owner", "C:\\Users\\owner\\notes.txt", "block"],
+    ["\\Users\\owner", "C:\\work\\a.txt", "block"],
+    ["\\\\srv\\share\\owner", "C:\\work\\a.txt", "run"],
+    ["\\\\srv\\share\\owner", "\\\\srv\\share\\docs\\a.txt", "run"],
+    ["\\\\srv\\share\\owner", "\\\\srv\\share\\owner\\.bashrc", "block"],
+    ["\\\\srv\\share\\owner", "~/.bashrc", "block"],
+    ["\\\\srv\\share\\owner", "\\owner\\.bashrc", "block"],
+    [
+      "\\\\srv\\share\\owner",
+      "\\\\?\\UNC\\srv\\share\\owner\\.bashrc",
+      "block",
+    ],
+    [
+      "\\\\srv\\share\\owner",
+      "\\\\?\\UNC\\server\\share\\Windows\\a.txt",
+      "run",
+    ],
+    ["\\\\srv\\share\\owner", "C:\\Windows\\System32\\evil.dll", "block"],
+    ["\\\\srv\\share\\owner", "C:\\Program Files\\App\\evil.exe", "block"],
+    ["\\\\srv\\share\\owner", "C:\\ProgramData\\evil.bat", "block"],
+    ["C:\\ProgramData\\svc", "C:\\ProgramData\\svc\\notes.txt", "run"],
+    ["C:\\ProgramData\\svc", "C:\\ProgramData\\svc\\.bashrc", "block"],
+    ["C:\\ProgramData\\svc", "C:\\ProgramData\\other\\evil.bat", "block"],
+  ] as const)
+    expect(
+      checkCall({
+        ...win,
+        homeDir,
+        tool: "write_file",
+        arguments: { path: target },
+      }),
+    ).toMatchObject(
+      expected === "block"
+        ? { result: "block", rule: "autorun-path" }
+        : { result: "run" },
+    );
+  for (const [homeDir, target, expected] of [
+    ["/home/owner/", "/home/owner/.bashrc", "block"],
+    ["/home/owner", ".bashrc", "block"],
+    ["/home/owner", "../owner/.bashrc", "block"],
+    ["/home/owner", "../../etc/crontab", "block"],
+    ["/home/owner", "Documents/PowerShell/profile.ps1", "block"],
+    ["/root", "/root/.bashrc", "block"],
+    ["/root", "/root/notes/todo.md", "run"],
+    ["/root", "/etc/crontab", "block"],
+    ["/etc/service", "/etc/service/notes.txt", "run"],
+    ["/etc/service", "/etc/service/.bashrc", "block"],
+    ["/etc/service", "/etc/other", "block"],
+    ["", "/home/owner/notes.txt", "block"],
+    ["   ", "/home/owner/notes.txt", "block"],
+  ] as const)
+    expect(
+      checkCall({
+        ...device,
+        homeDir,
+        tool: "write_file",
+        arguments: { path: target },
+      }),
+    ).toMatchObject(
+      expected === "block"
+        ? { result: "block", rule: "autorun-path" }
+        : { result: "run" },
+    );
+  expect(
+    checkCall({
+      ...device,
+      homeDir: "",
+      tool: "read_file",
+      arguments: { path: "/home/owner/notes.txt" },
+    }).result,
+  ).toBe("run");
+  const blockedHostile = "/.git/modules/a.git".repeat(50_000) + "/objects/x";
+  const t0 = performance.now();
+  expect(checkCall(call("write_file", { path: blockedHostile }))).toMatchObject(
+    { result: "block", rule: "autorun-path" },
+  );
+  expect(performance.now() - t0).toBeLessThan(2_000);
+  const allowedHostile = "/repo.git/objects/".repeat(50_000) + "x";
+  const t1 = performance.now();
+  expect(checkCall(call("write_file", { path: allowedHostile })).result).toBe(
+    "run",
+  );
+  expect(performance.now() - t1).toBeLessThan(2_000);
+});
+
+test("Windows drive-relative, network root, ADMIN$ and unknown device paths are refused across write tools", () => {
+  const winHome = {
+    server: "desktop-commander",
+    homeDir: "C:\\Users\\owner",
+    forgeDir: "C:\\Users\\owner\\.forge",
+    platform: "win32",
+    ordinary: "C:\\Users\\owner\\notes\\out.txt",
+  };
+  const uncHome = {
+    server: "desktop-commander",
+    homeDir: "\\\\srv\\share\\owner",
+    forgeDir: "\\\\srv\\share\\owner\\.forge",
+    platform: "win32",
+    ordinary: "\\\\srv\\share\\owner\\notes\\out.txt",
+  };
+  const writeRequests = (loc: typeof winHome, target: string) => [
+    { ...loc, tool: "write_file", arguments: { path: target } },
+    { ...loc, tool: "create_directory", arguments: { path: target } },
+    {
+      ...loc,
+      tool: "move_file",
+      arguments: { source: loc.ordinary, destination: target },
+    },
+  ];
+  const autorunCases: readonly (readonly [typeof winHome, string])[] = [
+    [winHome, "C:..\\owner\\.bashrc"],
+    [winHome, "C:..\\owner\\AppData\\x"],
+    [winHome, "C:..\\..\\Windows\\System32\\evil.dll"],
+    [winHome, "\\\\localhost\\c$\\..\\Users\\owner\\.bashrc"],
+    [uncHome, "\\\\srv\\share\\..\\owner\\.bashrc"],
+    [uncHome, "\\\\?\\UNC\\srv\\share\\owner\\..\\..\\owner\\.bashrc"],
+    [winHome, "\\\\?\\\\C:\\Users\\owner\\.bashrc"],
+    [winHome, "\\\\.\\\\C:\\Users\\owner\\.bashrc"],
+    [winHome, "\\\\?\\\\UNC\\localhost\\c$\\Users\\owner\\.bashrc"],
+    [uncHome, "\\\\?\\\\UNC\\srv\\share\\owner\\..\\..\\owner\\.bashrc"],
+    [winHome, "\\\\localhost\\ADMIN$\\System32\\evil.dll"],
+    [winHome, "\\\\?\\UNC\\localhost\\ADMIN$\\System32\\evil.dll"],
+    [winHome, "\\??\\C:\\Users\\owner\\.bashrc"],
+    [winHome, "\\??\\UNC\\localhost\\ADMIN$\\System32\\evil.dll"],
+  ];
+  for (const [loc, raw] of autorunCases) {
+    for (const variant of [raw, raw.replaceAll("\\", "/")]) {
+      for (const request of writeRequests(loc, variant)) {
+        expect(checkCall(request)).toMatchObject({
+          result: "block",
+          rule: "autorun-path",
+        });
+      }
+    }
+  }
+  const refusedCases: readonly (readonly [typeof winHome, string])[] = [
+    [
+      winHome,
+      "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\Windows\\System32\\evil.dll",
+    ],
+    [
+      winHome,
+      "\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\Windows\\System32\\evil.dll",
+    ],
+    [winHome, "\\\\.\\pipe\\forge"],
+    [
+      winHome,
+      "\\??\\GLOBALROOT\\Device\\HarddiskVolume1\\Users\\owner\\.bashrc",
+    ],
+    [winHome, "D:notes.txt"],
+    [winHome, "D:..\\work\\a.txt"],
+    [uncHome, "C:notes.txt"],
+    [winHome, "\\\\?\\C:..\\owner\\.bashrc"],
+    [winHome, "\\\\?\\UNC\\srv"],
+  ];
+  for (const [loc, raw] of refusedCases) {
+    for (const variant of [raw, raw.replaceAll("\\", "/")]) {
+      for (const request of [
+        ...writeRequests(loc, variant),
+        { ...loc, tool: "read_file", arguments: { path: variant } },
+      ]) {
+        expect(checkCall(request).result).toBe("block");
+      }
+    }
+  }
+  for (const allowed of [
+    "D:\\work\\a.txt",
+    "\\\\server\\share\\docs\\a.txt",
+    "C:notes.txt",
+    "\\\\?\\\\C:\\work\\a.txt",
+    "\\\\.\\C:\\work\\a.txt",
+    "\\\\?\\\\UNC\\server\\share\\docs\\a.txt",
+  ]) {
+    for (const variant of [allowed, allowed.replaceAll("\\", "/")]) {
+      for (const request of writeRequests(winHome, variant)) {
+        expect(checkCall(request).result).toBe("run");
+      }
+    }
+  }
+  expect(
+    checkCall({
+      ...winHome,
+      tool: "read_file",
+      arguments: { path: "D:.env" },
+    }).result,
+  ).toBe("block");
+  expect(
+    checkCall({
+      ...winHome,
+      tool: "read_file",
+      arguments: { path: "\\\\localhost\\c$\\Users\\owner\\.forge\\config" },
+    }).result,
+  ).toBe("block");
+  expect(
+    checkCall({
+      ...winHome,
+      tool: "read_file",
+      arguments: {
+        path: "\\\\localhost\\c$\\Users\\owner\\.claude-server-commander\\config.json",
+      },
+    }),
+  ).toMatchObject({ result: "block", rule: "settings" });
+  const prefixRules = validateRules([
+    {
+      field: "path",
+      pathPrefixes: ["C:\\private"],
+      result: "block",
+      message: "Private",
+    },
+  ]);
+  for (const target of [
+    "\\\\localhost\\c$\\private\\a.txt",
+    "\\\\?\\\\C:\\private\\a.txt",
+    "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\a.txt",
+    "D:private\\a.txt",
+  ]) {
+    expect(
+      checkCall(
+        { ...winHome, tool: "read_file", arguments: { path: target } },
+        prefixRules,
+      ).result,
+    ).toBe("block");
+  }
+});
+
+test("Windows spellings of the same target get the same decision", () => {
+  const base = {
+    server: "desktop-commander",
+    homeDir: "C:\\Users\\owner",
+    forgeDir: "C:\\Users\\owner\\.forge",
+    platform: "win32",
+    tool: "write_file",
+  };
+  const targets = [
+    ["Users\\owner\\.bashrc", "block"],
+    ["work\\a.txt", "run"],
+  ] as const;
+  const prefixes = ["", "\\\\?\\", "\\\\.\\", "\\??\\"];
+  const roots = ["drive", "share"] as const;
+  const up = ["", "..\\"];
+  const slashRuns = ["\\", "\\\\"];
+  const dots = ["", "."];
+  const cases = ["as-is", "upper", "lower"] as const;
+  const seps = ["\\", "/"] as const;
+  for (const [rel, expected] of targets) {
+    for (const prefix of prefixes) {
+      for (const root of roots) {
+        for (const parent of up) {
+          for (const slash of slashRuns) {
+            for (const dot of dots) {
+              const p = prefix ? prefix.slice(0, -1) + slash : "";
+              const head =
+                root === "drive"
+                  ? p + "C:" + slash
+                  : (prefix ? p + "UNC" + slash : "\\\\") +
+                    "localhost" +
+                    slash +
+                    "c$" +
+                    slash;
+              const raw = head + parent + rel + dot;
+              for (const style of cases) {
+                const cased =
+                  style === "upper"
+                    ? raw.toUpperCase()
+                    : style === "lower"
+                      ? raw.toLowerCase()
+                      : raw;
+                for (const sep of seps) {
+                  const candidate =
+                    sep === "/" ? cased.replaceAll("\\", "/") : cased;
+                  const decision = checkCall({
+                    ...base,
+                    arguments: { path: candidate },
+                  });
+                  if (expected === "block")
+                    expect(decision).toMatchObject({
+                      result: "block",
+                      rule: "autorun-path",
+                    });
+                  else expect(decision.result).toBe("run");
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+test("Windows short names and dotted share names are refused", () => {
+  const loc = {
+    server: "desktop-commander",
+    homeDir: "C:\\Users\\RUNNER~1",
+    forgeDir: "C:\\Users\\RUNNER~1\\.forge",
+    platform: "win32",
+  };
+  for (const path of [
+    "C:\\PROGRA~1\\App\\evil.exe",
+    "\\\\?\\C:\\Users\\RUNNER~1\\APPDAT~1\\evil.bat",
+    "C:\\Users\\RUNNER~1\\SSH~1\\id",
+    "\\\\localhost\\c$.\\Users\\RUNNER~1\\.bashrc",
+    "\\\\localhost\\ADMIN$.\\System32\\evil.dll",
+  ])
+    expect(
+      checkCall({ ...loc, tool: "write_file", arguments: { path } }).result,
+    ).toBe("block");
+  expect(
+    checkCall({
+      ...loc,
+      tool: "read_file",
+      arguments: { path: "C:\\Users\\RUNNER~1\\SSH~1\\id" },
+    }),
+  ).toMatchObject({ result: "block", rule: "invalid-path" });
+  for (const path of [
+    "C:\\Users\\RUNNER~1\\notes\\a.txt",
+    "D:\\work\\draft~final.txt",
+    "D:\\work\\backup.txt~",
+  ])
+    expect(
+      checkCall({ ...loc, tool: "write_file", arguments: { path } }).result,
+    ).toBe("run");
+});

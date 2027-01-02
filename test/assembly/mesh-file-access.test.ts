@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { answerList, gatherList } from "../../src/assembly/mesh-list.ts";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { meshFiles, filePolicy } from "../../src/assembly/mesh-file-access.ts";
 import {
   writeMeshNodeConfig,
@@ -1106,3 +1106,43 @@ for (const [label, owner, descriptor] of [
     15000,
   );
 }
+supported(
+  "paired device file access refuses creating autorun paths while keeping reads",
+  async () => {
+    const { dir, open } = setup();
+    const files = open(true);
+    const bashrc = join(dir, ".bashrc");
+    const hooks = join(dir, "repo", ".git", "hooks");
+    const config = join(dir, "repo", ".git", "config");
+    mkdirSync(join(dir, "repo", ".git"), { recursive: true, mode: 0o700 });
+    writeFileSync(bashrc, data);
+    writeFileSync(config, data);
+    expect(await files.read(bashrc, data.length)).toEqual(data);
+    expect(await files.read(config, data.length)).toEqual(data);
+    const zshrc = join(homedir(), ".autorun-probe-test");
+    await expect(
+      files.create(zshrc, [data], data.length, hash),
+    ).rejects.toMatchObject({ code: "autorun" });
+    await expect(
+      files.create(
+        join(dir, ".claude", "settings.json"),
+        [data],
+        data.length,
+        hash,
+      ),
+    ).rejects.toMatchObject({ code: "autorun" });
+    await expect(files.probe(hooks, true)).rejects.toMatchObject({
+      code: "autorun",
+    });
+    await expect(
+      files.create(join(hooks, "pre-commit"), [data], data.length, hash),
+    ).rejects.toMatchObject({ code: "autorun" });
+    await expect(
+      files.create(config, [data], data.length, hash),
+    ).rejects.toMatchObject({ code: "autorun" });
+    expect(existsSync(zshrc)).toBe(false);
+    expect(existsSync(join(dir, ".claude", "settings.json"))).toBe(false);
+    expect(existsSync(hooks)).toBe(false);
+  },
+  15000,
+);
