@@ -209,18 +209,46 @@ const openPage = (root, pageId, ms) => {
   let origin = "";
   let settled = false;
   let busy = false;
+  let closing = false;
+  let conns = 0;
   let t;
+  let grace;
   return new Promise((done) => {
+    const finish = (o) => (off(), done(ok(o)));
     const stop = (all) => (
       clearTimeout(t),
+      clearTimeout(grace),
       all ? srv.closeAllConnections?.() : srv.closeIdleConnections?.(),
       srv.close()
     );
     const off = () => (process.off("SIGTERM", sig), process.off("SIGINT", sig));
-    const end = (o, all) =>
-      !settled && ((settled = true), off(), stop(all), done(ok(o)));
+    let pendingOut;
+    const drainDone = () => {
+      if (!closing || !pendingOut) return;
+      const out = pendingOut;
+      pendingOut = undefined;
+      stop(false);
+      finish(out);
+    };
+    const end = (o, all) => {
+      if (settled) return;
+      settled = true;
+      if (all || conns === 0) return (stop(all), finish(o));
+      closing = true;
+      pendingOut = o;
+      clearTimeout(t);
+      srv.closeIdleConnections?.();
+      grace = setTimeout(() => {
+        if (!closing || !pendingOut) return;
+        const out = pendingOut;
+        pendingOut = undefined;
+        stop(true);
+        finish(out);
+      }, 500);
+    };
     const sig = () =>
-      !settled && ((settled = true), stop(true), process.exit(0));
+      (!settled || closing) &&
+      ((settled = true), stop(true), process.exit(0));
     const onReq = async (req, res) => {
       if (req.headers.host !== host) return say(res, 421, "Invalid host");
       const m = /^\/p\/([^/]+)(\/answer)?$/.exec((req.url ?? "").split("?")[0]);
@@ -269,6 +297,13 @@ const openPage = (root, pageId, ms) => {
     const srv = createServer((req, res) =>
       onReq(req, res).catch(() => say(res, 500, "Storage error")),
     );
+    srv.on("connection", (sock) => {
+      conns++;
+      sock.once("close", () => {
+        conns--;
+        if (closing && conns === 0) drainDone();
+      });
+    });
     srv.keepAliveTimeout = 1000;
     srv.on(
       "error",
