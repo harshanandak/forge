@@ -94,7 +94,6 @@ test("normalizes path segments before checking credential files", () => {
     "C:\\Users\\owner\\.kube\\config:stream:$DATA",
     "C:\\Users\\owner\\.kube\\config.::$DATA",
     "C:\\Users\\owner\\.kube::$INDEX_ALLOCATION\\config",
-    "C:\\Users\\owner\\.kube\\x\\.. \\config",
   ]) {
     expect(pathRule(file, win)).toBe("secret-file");
     expect(commandRule(`Get-Content '${file}'`, win)).toBe("secret-file");
@@ -154,6 +153,15 @@ test("resolves parent steps on raw segments before Windows segment cleanup", () 
     "C:\\Users\\owner\\.kube\\cache\\..\\..\\project\\config",
     "C:\\Users\\owner\\.ssh\\..\\project\\readme.md",
   ]) {
+    expect(pathRule(file, win)).toBeUndefined();
+    expect(commandRule(`Get-Content '${file}'`, win)).toBeUndefined();
+  }
+}, 5000);
+
+test("dots followed by a space name a folder on Windows, not a parent step", () => {
+  const win = { platform: "win32", homeDir: "C:\\Users\\owner" };
+  for (const seg of [".. ", "..  ", ".. ."]) {
+    const file = `C:\\Users\\owner\\.kube\\x\\${seg}\\config`;
     expect(pathRule(file, win)).toBeUndefined();
     expect(commandRule(`Get-Content '${file}'`, win)).toBeUndefined();
   }
