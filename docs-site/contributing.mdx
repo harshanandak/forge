@@ -19,15 +19,17 @@ For tracked work, start with `forge lane start <issue> --branch <name> --brief <
 
 ## Checks before pushing
 
+Run the pre-push gate:
+
 ```sh
-bun run gen
-bun run build
-bun x tsc -p tsconfig.json
-bun run check
-bun run fmt --check
+bun tools/workflows/pr-preflight.ts
 ```
 
-CI is the test gate: fix the first failure, and prove a behaviour change red then green in CI. Never bypass a failing check.
+It runs typecheck (`bun run check`), lint (`bun run lint`), format check (`bun run fmt --check`), a build (`bun run build`), and source scans. Typecheck covers `cloud/`, so install its dependencies first with `bun install --cwd=cloud --frozen-lockfile --ignore-scripts`.
+
+Lint and format must run on the Bun canary pinned in `tools/bun-lint-version.json`. `pr-preflight` fetches that canary with `bun x` if your Bun revision differs. If you run them directly, use `bun x bun@<package> run lint` or `bun x bun@<package> run fmt --check`.
+
+`bun run check`, `bun run lint`, and `bun run build` each run `bun run gen` first. CI is the test gate: leave test suites to CI unless jobs have queued for over 10 minutes. Fix the first failure, prove a behaviour change red then green in CI, and never bypass a failing check.
 
 ## Pull requests
 
