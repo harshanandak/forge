@@ -594,11 +594,11 @@ test("owner ticket limit explains the cap of 16 and remote refusal stays unchang
   ).toEqual({
     name: "ForgeFailure",
     message:
-      "INPUT_INVALID: 16 join tickets are already open. List them with forge serve device requests, then cancel one with forge serve device ticket cancel or wait for one to expire.",
+      "INPUT_INVALID: 16 join tickets are already open. List them with forge serve device requests, then cancel one with forge serve device ticket-cancel or wait for one to expire.",
     error: {
       code: "INPUT_INVALID",
       message:
-        "16 join tickets are already open. List them with forge serve device requests, then cancel one with forge serve device ticket cancel or wait for one to expire.",
+        "16 join tickets are already open. List them with forge serve device requests, then cancel one with forge serve device ticket-cancel or wait for one to expire.",
       retry: "never",
     },
   });

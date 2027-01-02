@@ -426,7 +426,7 @@ export function addTicket(
     )
       throw fail(
         "INPUT_INVALID",
-        "16 join tickets are already open. List them with forge serve device requests, then cancel one with forge serve device ticket cancel or wait for one to expire.",
+        "16 join tickets are already open. List them with forge serve device requests, then cancel one with forge serve device ticket-cancel or wait for one to expire.",
       );
     if (entries.size >= capacity) refuse();
     db.run(
