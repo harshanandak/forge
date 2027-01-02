@@ -70,8 +70,9 @@ const URL_PASSWORD_SOURCE =
   "\\b[A-Za-z][A-Za-z0-9+.-]*://[^\\s/@:]+:[^\\s/@]+@";
 
 const EMBEDDED_START = String.raw`(?<=\w)`;
+const JWT_START = String.raw`(?<=[\w-])`;
 const JWT_CHAIN =
-  EMBEDDED_START + `(${JWT}(?:\\.${JWT_PART}\\.[A-Za-z0-9_-]{10,})*)`;
+  JWT_START + `(${JWT}(?:\\.${JWT_PART}\\.[A-Za-z0-9_-]{10,})*)`;
 
 const GITHUB_PAT = "github_pat_[a-zA-Z0-9]{22}_[a-zA-Z0-9]{59}";
 const FCT_TOKEN = "fct_[0-9a-f]{16}\\.[A-Za-z0-9_-]{43}";
@@ -349,10 +350,7 @@ const patterns = new Map<
 >();
 patterns.set(EMAIL_SOURCE, EmailPattern);
 patterns.set(JWT_SOURCE, candidatePattern(String.raw`\beyJ[\w-]*`));
-patterns.set(
-  JWT_CHAIN,
-  candidatePattern(EMBEDDED_START + String.raw`eyJ[\w-]*`),
-);
+patterns.set(JWT_CHAIN, candidatePattern(JWT_START + String.raw`eyJ[\w-]*`));
 patterns.set(
   URL_PASSWORD_SOURCE,
   candidatePattern("://", { char: /[A-Za-z0-9+.-]/, start: /\b[A-Za-z]/ }),

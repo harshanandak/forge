@@ -323,6 +323,13 @@ test("every ordered pair of adjacent tokens is completely redacted", () => {
   expect(misses).toEqual([]);
 }, 15_000);
 
+test("a web token after one that ends in a hyphen is completely redacted", () => {
+  const second = [segment, segment, body].join(".");
+  const first = [segment, segment, body.slice(0, 15) + "-"].join(".");
+  for (const lead of ["", "x"])
+    expect(classify(lead + first + second).rendered).toBe(lead + "[redacted]");
+}, 5000);
+
 const fiveInvisibles: ReadonlyArray<readonly [string, string, boolean]> = [
   ["U+200B", "\u200b", true],
   ["U+00AD", "\u00ad", true],
