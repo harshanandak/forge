@@ -78,6 +78,7 @@ export function createMeshWatcher(options: WatchOptions = {}): MeshWatcher {
       stamp !== undefined &&
       entry.lastFullAt !== undefined &&
       entry.lastStamp === stamp &&
+      at >= entry.lastFullAt &&
       at - entry.lastFullAt < fullReadMs
     )
       return;
