@@ -6,7 +6,10 @@ import {
 } from "../../registration.ts";
 import { parseJsonWithUniqueNames } from "../../contract/json-unique-names.ts";
 import { join } from "node:path";
-import { lockDirectory } from "../../adapters/fs/clone-files.ts";
+import {
+  lockDirectory,
+  type CloneFileLock,
+} from "../../adapters/fs/clone-files.ts";
 import {
   entryIdentity,
   errorCode,
@@ -20,7 +23,10 @@ import {
   directoryEntries,
   ensurePrivateDirectory,
 } from "../../adapters/store-sqlite/file-ops.ts";
-import { privateFileGuard } from "../../adapters/store-sqlite/private-files.ts";
+import {
+  privateFileGuard,
+  type PrivateFileGuard,
+} from "../../adapters/store-sqlite/private-files.ts";
 import { ForgeFailure } from "../../contract/failure.ts";
 import { refuse } from "../../core/trust/index.ts";
 
@@ -30,7 +36,7 @@ const JOURNAL_FILE = "agent-config-journal.json";
 const LOCK_DIR = "agent-config.lock";
 const MAX_RECORD_BYTES = 1_048_576;
 
-const windowsGuard = (verifyOnly: boolean) =>
+export const windowsGuard = (verifyOnly: boolean): PrivateFileGuard =>
   privateFileGuard(windowsPrivateFiles(), {
     requireOwner: "device",
     verifyOnly,
@@ -45,7 +51,7 @@ function verifyWindowsFile(deviceRoot: string, filePath: string) {
   return held;
 }
 
-function secureDeviceRoot(deviceRoot: string): void {
+export function secureDeviceRoot(deviceRoot: string): void {
   ensurePrivateDirectory(deviceRoot);
   if (process.platform !== "win32") return;
   try {
@@ -210,8 +216,11 @@ function recordLockStart(lockPath: string): void {
   );
 }
 
-function acquireAgentConfigLock(deviceRoot: string) {
-  const lockPath = join(deviceRoot, LOCK_DIR);
+export function acquireAgentConfigLock(
+  deviceRoot: string,
+  lockDir: string = LOCK_DIR,
+): CloneFileLock {
+  const lockPath = join(deviceRoot, lockDir);
   try {
     const lock = lockDirectory(lockPath);
     try {

@@ -80,6 +80,12 @@ import {
   restoreApplyJournal,
 } from "./rollback.ts";
 import {
+  assertHomeOwner,
+  claimHomeOwner,
+  homeOwnerWarnings,
+  releaseHomeOwner,
+} from "./home-owner.ts";
+import {
   assertPrivateRecordValid,
   readAppliedState,
   readApplyJournal,
@@ -220,6 +226,7 @@ async function check(
         ? { state: "trusted", source: state.source, revision: state.revision }
         : { state: state.code.toLowerCase(), message: state.message },
     },
+    warnings: homeOwnerWarnings(homedir(), deviceRoot),
     configured:
       trust !== undefined || applied !== undefined || pinBytes !== undefined,
   };
@@ -782,6 +789,7 @@ async function apply(
         if (nonInteractive) refuseNonInteractiveTrust();
         refuse(trustErrorCode(verified.code), verified.message);
       }
+      assertHomeOwner(homedir(), deviceRoot);
       const envPresent = environmentPresent();
       const missing = missingHttpVariables(
         mcp.rendered,
@@ -896,6 +904,7 @@ async function apply(
       applied.revision === verified.revision &&
       sameOwnership(applied.files, plan.ownership);
     if (!unchangedState) {
+      claimHomeOwner(home, deviceRoot);
       const now = new Date().toISOString();
       const backup = createApplyBackup(deviceRoot, changedWrites, existing);
       writtenBackupId = backup.backupId;
@@ -1012,12 +1021,14 @@ async function rollback(
     const selected = readApplyJournal(deviceRoot);
     if (!selected || selected.backupId === undefined)
       refuse("CONTEXT_MISSING", "No rollback backup exists on this device.");
+    assertHomeOwner(homedir(), deviceRoot);
     await requireApproval(
       approve,
       `Roll back agent-config backup ${selected.backupId} on this device. The folder commit and trust approval remain in place.`,
       "forge setup rollback",
     );
     signal?.throwIfAborted();
+    assertHomeOwner(homedir(), deviceRoot);
     const saved: Record<string, string> = {};
     if (selected.status === "pending")
       recoverPendingApply(deviceRoot, selected, args.force === true, saved);
@@ -1042,6 +1053,8 @@ async function rollback(
         observed: { backupId: journal.backupId, refused },
       });
     restorePreviousAppliedState(deviceRoot, journal);
+    if (journal.previousApplied === undefined)
+      releaseHomeOwner(home, deviceRoot);
     return {
       kind: "agent-config.rolled-back",
       backupId: journal.backupId,
@@ -1052,7 +1065,7 @@ async function rollback(
 
 function migrate(
   _root: string,
-  _deviceRoot: string,
+  deviceRoot: string,
   args: Record<string, unknown>,
 ) {
   if (args.dryRun !== false) {
@@ -1061,7 +1074,10 @@ function migrate(
           (harness): harness is string => typeof harness === "string",
         )
       : undefined;
-    return auditHarnessMemory(homedir(), harnesses);
+    return {
+      audit: auditHarnessMemory(homedir(), harnesses),
+      warnings: homeOwnerWarnings(homedir(), deviceRoot),
+    };
   }
   refuse(
     "UNAVAILABLE",
@@ -1368,6 +1384,10 @@ async function previewPull(
   const { bundle, instructions, mcp, files } = rendered;
   const profile = bundle.manifest.profile.name;
   requireBoundProfile(profile, device);
+  const home = homedir();
+  const warnings = applying
+    ? (assertHomeOwner(home, device), [])
+    : homeOwnerWarnings(home, device);
   const journal = applying ? readApplyJournal(device) : undefined;
   const pending = journal?.status === "pending" ? journal : undefined;
   const previous = pending ? pending.previousApplied : readAppliedState(device);
@@ -1394,7 +1414,6 @@ async function previewPull(
   const envPresent = environmentPresent();
   const missing = missingHttpVariables(mcp.rendered, mcp.variables, envPresent);
   if (missing.length) refuseMissingHttpVariables(missing);
-  const home = homedir();
   const linkedClaudeSkills = detectLinkedClaudeSkills(
     home,
     claudeSkillNamesFromPaths([
@@ -1517,7 +1536,7 @@ async function previewPull(
     digest,
     preview,
   };
-  return { result, warnings: [], tree, trust, previous };
+  return { result, warnings, tree, trust, previous };
 }
 
 async function pullApply(
@@ -1932,7 +1951,7 @@ const handler =
         op,
         status: problem.status,
         result,
-        warnings: [],
+        warnings,
         error: { code: problem.code, message: problem.message, retry: "never" },
       };
     return { ok: true, op, status: "OK", result, warnings };
@@ -1985,7 +2004,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
                 "Inspect result.trust and result.files. Verify the bundle and restore missing or unreadable files.",
             }
           : undefined,
-      ({ report }) => ({ result: report, warnings: [] }),
+      ({ report, warnings }) => ({ result: report, warnings }),
     ),
   ],
   ["setup.route", handler(route)],
@@ -2016,16 +2035,19 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["setup.rollback", handler(rollback)],
   [
     "setup.migrate",
-    handler(migrate, (audit) =>
-      audit.truncated ||
-      audit.sources.some((source) => source.state === "incomplete")
-        ? {
-            status: "INCOMPLETE",
-            code: "MIGRATION_SCAN_INCOMPLETE",
-            message:
-              "The memory scan was incomplete. Inspect result.sources and result.truncated before importing.",
-          }
-        : undefined,
+    handler(
+      migrate,
+      ({ audit }) =>
+        audit.truncated ||
+        audit.sources.some((source) => source.state === "incomplete")
+          ? {
+              status: "INCOMPLETE",
+              code: "MIGRATION_SCAN_INCOMPLETE",
+              message:
+                "The memory scan was incomplete. Inspect result.sources and result.truncated before importing.",
+            }
+          : undefined,
+      ({ audit, warnings }) => ({ result: audit, warnings }),
     ),
   ],
   ["setup.backup-delete", handler(backupDelete)],
