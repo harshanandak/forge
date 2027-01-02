@@ -677,7 +677,7 @@ export class LocalState {
     const store = this.#path;
     const code = [
       "const{DatabaseSync:D,backup}=require('node:sqlite')",
-      "const check=path=>{const db=new D(path,{readOnly:true});db.prepare('SELECT 1 FROM state_records LIMIT 1').get();",
+      "const check=path=>{const db=new D(path,{readOnly:true});db.exec('PRAGMA trusted_schema=OFF');db.prepare('SELECT 1 FROM state_records LIMIT 1').get();",
       "if(db.prepare('PRAGMA integrity_check').get().integrity_check==='ok')return db;throw Error('SQLite integrity check failed')}",
       "backup(check(process.argv[1]),process.argv[2]).then(()=>{check(process.argv[2]).close();console.log('Restored')})",
     ].join(";");

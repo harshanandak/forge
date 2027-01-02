@@ -899,7 +899,16 @@ export async function loadBinding(): Promise<
       );
   }
   return (path, readOnly) =>
-    trackConnection(path, () => connect(path, readOnly));
+    trackConnection(path, () => {
+      const db = connect(path, readOnly);
+      try {
+        db.exec("PRAGMA trusted_schema=OFF");
+        return db;
+      } catch (error) {
+        db.close();
+        throw error;
+      }
+    });
 }
 
 function assertSameRows(live: SqlDatabase, copy: SqlDatabase): void {
