@@ -39,7 +39,7 @@ test("blocks added credential paths on POSIX and Windows and keeps .pub public k
     "id_ed25519_work.pub.bak",
   ]) {
     expect(pathRule(file)).toBe("secret-file");
-    expect(commandRule(`cat ${file}`)).toBe("secret-file");
+    expect(commandRule(`cat "${file}"`)).toBe("secret-file");
   }
   for (const file of [
     "id_ed25519.pub",
@@ -50,7 +50,7 @@ test("blocks added credential paths on POSIX and Windows and keeps .pub public k
     "C:\\Users\\owner\\id_rsa_prod.pub",
   ]) {
     expect(pathRule(file)).toBeUndefined();
-    expect(commandRule(`cat ${file}`)).toBeUndefined();
+    expect(commandRule(`cat "${file}"`)).toBeUndefined();
   }
 }, 5000);
 
