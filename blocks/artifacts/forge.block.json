@@ -47,6 +47,18 @@
       "callers": ["human", "agent"],
       "stability": "experimental"
     },
+    "artifact.view": {
+      "input": "view.schema.json",
+      "output": "view.output.json",
+      "context": "project",
+      "timeoutMs": 15000,
+      "effects": ["artifact-store:read"],
+      "idempotent": true,
+      "callers": ["human"],
+      "foregroundOnly": true,
+      "stability": "experimental",
+      "args": ["id"]
+    },
     "artifact.get": {
       "input": "get.schema.json",
       "output": "output.schema.json",

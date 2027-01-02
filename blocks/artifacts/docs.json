@@ -1,5 +1,9 @@
 {
   "operations": {
+    "artifact.view": {
+      "title": "Read a local HTML artifact",
+      "summary": "Show simplified text at an attended terminal. HTML must be valid UTF-8 and at most 256 KiB."
+    },
     "artifact.put": {
       "title": "Keep a file",
       "summary": "Store a copy of a project file on this device.",

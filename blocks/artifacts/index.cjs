@@ -224,6 +224,23 @@ module.exports = {
     rows.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
     return { artifacts: rows.slice(0, input.limit ?? 100), total: rows.length };
   },
+  "artifact.view": async ({ input, services: { state, store } }) => {
+    const { value } = verified(state, input.id);
+    if (value.id !== input.id) return notFound();
+    if (value.mediaType !== "text/html")
+      return refusal("INPUT_INVALID", "Only HTML artifacts can be viewed")();
+    if (value.size > 262144)
+      return refusal(
+        "LIMIT_EXCEEDED",
+        `HTML is ${value.size} bytes. The limit is 262144 bytes. Use forge artifact get ${input.id} <output>.`,
+      )();
+    return store.viewHtml(
+      input.id,
+      value.key,
+      value.digest,
+      value.personalData === true,
+    );
+  },
   "artifact.get": async ({ input, services: { state, store } }) => {
     const row = verified(state, input.id);
     const path = local(input.output);

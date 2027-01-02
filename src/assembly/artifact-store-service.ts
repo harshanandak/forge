@@ -6,6 +6,8 @@ import {
   openProjectFileBytes,
   type ProjectFileBytes,
 } from "../adapters/fs/clone-files.ts";
+import { DEFAULT_PARSE_LIMITS } from "../contract/untrusted.ts";
+import { escapeDisplayText } from "../contract/display-text.ts";
 import { classify } from "../core/classify/classify.ts";
 import type { ServiceScope } from "../core/runtime/index.ts";
 import { refuse } from "../core/trust/index.ts";
@@ -57,6 +59,12 @@ export type SharedArtifact = Pick<
   "digest" | "key" | "size" | "devices"
 >;
 export interface ArtifactStoreService {
+  viewHtml(
+    id: string,
+    key: string,
+    expectedDigest: string,
+    personalData: boolean,
+  ): Promise<string>;
   putFile(
     key: string,
     path: string,
@@ -144,13 +152,13 @@ function utf8Text(bytes: Uint8Array): string | undefined {
   }
 }
 
-function classified(text: string) {
+function classified(text: string, action: string) {
   try {
     return classify(text);
   } catch {
     return refuse(
       "UNAVAILABLE",
-      "This file could not be checked for secrets, so it was not stored",
+      `This file could not be checked for secrets, so it was not ${action}`,
     );
   }
 }
@@ -158,20 +166,24 @@ function classified(text: string) {
 export async function refuseSecrets(
   bytes: Uint8Array,
   checkActive: () => void,
+  action = "stored",
 ): Promise<{ scanned: boolean; personalData: boolean }> {
   const text = utf8Text(bytes);
   if (text === undefined) return { scanned: false, personalData: false };
+  return scanText(text, checkActive, action);
+}
+async function scanText(text: string, checkActive: () => void, action: string) {
   let personalData = false;
   const windows: string[] = [];
   scanLong(text, (window) => windows.push(window));
   for (const window of windows) {
     checkActive();
-    const { label, hasNonPiiFinding } = classified(window);
+    const { label, hasNonPiiFinding } = classified(window, action);
     if (label === "secret-denied") {
       if (hasNonPiiFinding)
         refuse(
           "SECRET_FOUND",
-          "This file looks like it contains a secret, so it was not stored",
+          `This file looks like it contains a secret, so it was not ${action}`,
         );
       personalData = true;
     }
@@ -289,6 +301,77 @@ export function createArtifactStoreService(
         };
         return { ...(await store.put(key, bytes, options)), ...checked };
       });
+    },
+    async viewHtml(id, key, expectedDigest, personalData) {
+      if (!scope.attended || scope.op !== "artifact.view")
+        refuse("GRANT_REQUIRED", "Viewing requires a person at a terminal");
+      const store = open("read");
+      if (
+        typeof expectedDigest !== "string" ||
+        !/^sha256:[a-f0-9]{64}$/.test(expectedDigest)
+      )
+        refuse("INPUT_INVALID", "Viewing requires a sha256 digest");
+      const get = `Use forge artifact get ${id} <output>.`;
+      const { body } = await store
+        .get(key, {
+          expectedDigest,
+          maxBytes: 256 * 1024,
+          signal: scope.signal,
+        })
+        .catch((error: unknown) => {
+          if (error instanceof BlobError && error.code === "BLOB_TOO_LARGE")
+            refuse(
+              "LIMIT_EXCEEDED",
+              `HTML is at least 262145 bytes. The limit is 262144 bytes. ${get}`,
+            );
+          return translate(error);
+        });
+      checkActive();
+      const html = utf8Text(body);
+      if (html === undefined)
+        refuse("INPUT_INVALID", "Viewing requires UTF-8 text");
+      const action = `shown. ${get}`;
+      const raw = await refuseSecrets(body, checkActive, action);
+      const { htmlText } = await import("../adapters/html-text/index.ts");
+      checkActive();
+      try {
+        const { text, omitted, stylesIgnored, merged } = htmlText(html);
+        const expanded = text.replaceAll("\t", "    ");
+        const limit = DEFAULT_PARSE_LIMITS.maxStringLength;
+        const bounded = (value: string) => {
+          if (value.length > limit)
+            refuse(
+              "LIMIT_EXCEEDED",
+              `Page text is ${value.length} characters. The limit is ${limit} characters. ${get}`,
+            );
+          return value;
+        };
+        const shown = await scanText(bounded(expanded), checkActive, action);
+        personalData ||= raw.personalData || shown.personalData;
+        const lines = ["Simplified HTML view"];
+        if (personalData)
+          lines.push("Notice: this artifact contains personal data.");
+        if (stylesIgnored)
+          lines.push(
+            "Styles are ignored except for inline hiding rules. Hidden text may be shown.",
+          );
+        if (merged)
+          lines.push("Some table cells are merged. Columns may not line up.");
+        const position = lines.length;
+        lines.push("", "Elements left out: " + omitted);
+        if (omitted)
+          lines.push(
+            "Hidden elements and unsupported content such as scripts, styles, forms and images are skipped.",
+          );
+        checkActive();
+        lines[position] =
+          "| " + escapeDisplayText(expanded).replaceAll("\n", "\n| ");
+        return bounded(lines.join("\n"));
+      } catch (error) {
+        if (error instanceof RangeError)
+          refuse("LIMIT_EXCEEDED", "HTML exceeds the node or depth limit");
+        throw error;
+      }
     },
     async getFile(key, path, limits) {
       const store = open("read");

@@ -198,6 +198,7 @@ test("the comment check adds zero runtime dependencies", () => {
   ) as { dependencies: Record<string, string> };
   expect(Object.keys(current.dependencies).sort()).toEqual([
     "@modelcontextprotocol/server",
+    "htmlparser2",
     "koffi",
     "ws",
     "yaml",

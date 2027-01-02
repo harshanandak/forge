@@ -476,6 +476,14 @@ export async function runCli(
     }
     const output = entry?.outputSchema?.["x-cli-output"];
     if (
+      output === "text" &&
+      entry?.declaration.foregroundOnly &&
+      !json &&
+      envelope.ok &&
+      typeof envelope.result === "string"
+    )
+      return { ...response, stdout: renderText(envelope.result) + "\n" };
+    if (
       !envelope.ok ||
       (output !== "value" && output !== "pretty") ||
       (output === "value" && json)
