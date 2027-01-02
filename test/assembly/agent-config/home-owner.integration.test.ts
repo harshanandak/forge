@@ -268,16 +268,24 @@ test("repeat apply from the owning Forge home succeeds without rewriting the own
 
 test("equivalent resolved paths via link or Windows casing match the owning Forge home", async () => {
   using w = createWorkspace();
-  const a = w.makeClient("a", "personal", "Initial.\n");
+  const realParent = join(w.work, "real-parent");
+  mkdirSync(realParent);
+  const a = w.makeClient(
+    "a",
+    "personal",
+    "Initial.\n",
+    join("real-parent", "device-a"),
+  );
   await a.trustAndInit();
   expect((await a.run("setup.apply")).envelope.ok).toBe(true);
 
-  const link = join(w.work, "device-link");
+  const linkParent = join(w.work, "parent-link");
   symlinkSync(
-    a.deviceRoot,
-    link,
+    realParent,
+    linkParent,
     process.platform === "win32" ? "junction" : "dir",
   );
+  const link = join(linkParent, "device-a");
   a.setInstruction("Via link.\n");
   expect((await a.run("setup.trust", {}, link)).envelope.ok).toBe(true);
   expect((await a.run("setup.apply", {}, link)).envelope.ok).toBe(true);

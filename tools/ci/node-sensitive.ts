@@ -158,6 +158,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for direct agent configuration migrate operation coverage.",
   "test/assembly/agent-config/init.integration.test.ts":
     "Launches selected Node for the built agent configuration init command.",
+  "test/assembly/agent-config/home-owner.integration.test.ts":
+    "Launches selected Node for the built agent configuration home-owner guard.",
   "test/assembly/agent-config/sync.integration.test.ts":
     "Launches selected Node for the built agent configuration apply command and real git for sync coverage.",
   "test/assembly/agent-config/routing-repair.integration.test.ts":
