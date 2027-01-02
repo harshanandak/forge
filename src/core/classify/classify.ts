@@ -315,6 +315,37 @@ function joinFloors(
   return floor;
 }
 
+const prefixRule = SCAN_RULES.find((rule) => rule.id === "forge/token-prefix")!;
+const afterInvisible = new RegExp(
+  prefixRule.source.replace("(?i)\\b", ""),
+  "iy",
+);
+
+function collectSeparatedTokens(
+  text: string,
+  into: RawFinding[],
+  values?: (rule: string, value: string) => void,
+): void {
+  const compact = removeInvisible(text);
+  if (compact === text) return;
+  const offsets = keptOffsets(text);
+  for (let i = 1; i < compact.length; i++) {
+    if (offsets[i] === offsets[i - 1]! + 1) continue;
+    afterInvisible.lastIndex = i;
+    const match = afterInvisible.exec(compact);
+    if (!match) continue;
+    const end = afterInvisible.lastIndex;
+    into.push({
+      rule: prefixRule.id,
+      floor: prefixRule.floor,
+      start: offsets[i]!,
+      end: offsets[end - 1]! + 1,
+    });
+    values?.(prefixRule.id, match[0]);
+    i = end - 1;
+  }
+}
+
 function scanText(
   decoded: string,
   denylist: readonly string[],
@@ -327,10 +358,18 @@ function scanText(
   collectRuleFindings(normalizedDecoded, COMPILED_RULES, inner);
   collectDenylistFindings(normalizedDecoded, denylist, inner);
   capture(normalizedDecoded, inner, values);
+  if (!budget.removals)
+    collectSeparatedTokens(normalizedDecoded, inner, values);
   inner.push(...prior);
   if (budget.remaining >= 0)
     collectEncodedFindings(normalizedDecoded, denylist, inner, budget, values);
   return { normalized: normalizedDecoded, raw: inner };
+}
+
+function keptOffsets(shown: string): number[] {
+  return [...shown.matchAll(KEPT_CHARS)].flatMap(({ 0: kept, index }) =>
+    kept.length === 1 ? [index] : [index, index + 1],
+  );
 }
 
 function locateInShown(
@@ -340,9 +379,7 @@ function locateInShown(
   if (raw.length === 0) return raw;
   if (removeInvisible(shown) !== normalized)
     return raw.map((found) => ({ ...found, start: 0, end: shown.length }));
-  const offsets = [...shown.matchAll(KEPT_CHARS)].flatMap(
-    ({ 0: kept, index }) => (kept.length === 1 ? [index] : [index, index + 1]),
-  );
+  const offsets = keptOffsets(shown);
   return raw.map((found) => ({
     ...found,
     start: offsets[found.start]!,

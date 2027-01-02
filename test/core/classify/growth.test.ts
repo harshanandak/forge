@@ -3,6 +3,7 @@ import {
   classify,
   compileRule,
   DETECTOR_RULES,
+  MAX_CLASSIFY_INPUT_LENGTH,
 } from "../../../src/core/classify/index.ts";
 
 import { SCAN_RULES } from "../../../src/core/classify/rules.ts";
@@ -268,3 +269,19 @@ test("embedded rules stay quiet on seeded base64url, hex and base64", () => {
     }
   }
 }, 30000);
+
+test("classify scans repeated a- at the input limit", () => {
+  const input = "a-".repeat(MAX_CLASSIFY_INPUT_LENGTH / 2);
+  expect(classify(input).rendered).toBe(input);
+}, 5000);
+
+test("an invisible separator still starts a split token", () => {
+  const split = "gh\u034fp_" + body.slice(0, 16);
+  expect(classify("key\u034f" + split).rendered).toBe("key\u034f[redacted]");
+}, 5000);
+
+test("an embedded GitHub token does not hide the next token", () => {
+  const slack = "xoxp-" + [slackId, slackId, slackId, "a".repeat(32)].join("-");
+  for (const next of [github, slack])
+    expect(classify("x" + github + next).rendered).toBe("x[redacted]");
+}, 5000);

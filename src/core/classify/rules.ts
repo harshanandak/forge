@@ -71,7 +71,8 @@ const URL_PASSWORD_SOURCE =
 const EMBEDDED_START = String.raw`(?<=\w)`;
 
 const GITHUB_PAT = "github_pat_[a-zA-Z0-9]{22}_[a-zA-Z0-9]{59}";
-const GITHUB_TOKEN = "gh[psour]_[A-Za-z0-9]{36,}";
+const GITHUB_TOKEN =
+  "gh[psour]_[A-Za-z0-9]{36}(?:(?!(?:gh[psour]_[A-Za-z0-9]{36}|xox[abcprs]-[0-9A-Za-z-]{10}))[A-Za-z0-9])*";
 const PROJECT_KEY = "sk-proj-[A-Za-z0-9_-]{40,}";
 const SLACK_BODY = "[0-9A-Za-z-]{10,48}";
 const STRIPE_BODY = "[0-9A-Za-z]{24,}";
