@@ -98,6 +98,47 @@ export function runSteps(
   return result;
 }
 
+const TARGET_REPO = "harshanandak/forge";
+const TARGET_BRANCHES = new Set(["main", "dev"]);
+
+function githubRepo(url: string): string | undefined {
+  return /^(?:https:\/\/github\.com\/|ssh:\/\/git@(?:ssh\.)?github\.com(?::\d+)?\/|git@(?:ssh\.)?github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/i
+    .exec(url)?.[1]
+    ?.toLowerCase();
+}
+
+export function targetRemote(cwd: string, repo = TARGET_REPO): string {
+  const options = {
+    cwd,
+    encoding: "utf8",
+    timeout: 30000,
+    windowsHide: true,
+  } as const;
+  const listed = runCommand("git", ["remote"], options);
+  if (listed.status !== 0)
+    throw new Error(
+      `Cannot list remotes for ${repo}. Add a remote pointing to ${repo} and fetch its base branch.`,
+    );
+  const want = repo.toLowerCase();
+  const matches = listed.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .filter((name) => {
+      const url = runCommand("git", ["remote", "get-url", "--", name], options);
+      return url.status === 0 && githubRepo(url.stdout.trim()) === want;
+    });
+  if (matches.length === 0)
+    throw new Error(
+      `No remote points to ${repo}. Add a remote for ${repo} and fetch its base branch, or set GITHUB_BASE_REF and GITHUB_BASE_REMOTE by hand.`,
+    );
+  if (matches.length > 1)
+    throw new Error(
+      `Multiple remotes point to ${repo} (${matches.join(", ")}). Set GITHUB_BASE_REMOTE to the one to compare against.`,
+    );
+  return matches[0]!;
+}
+
 function preflightBranch() {
   const options = {
     cwd: repositoryRoot,
@@ -112,14 +153,28 @@ function preflightBranch() {
   const args = upstreamArgs(local);
   const upstream = runCommand("git", args, options);
   if (upstream.status !== 0) throw new Error("Cannot read upstream branch");
-  const [target, pushed] = upstream.stdout.trimEnd().split("\0");
-  const remote = target || "origin";
+  const [pushTarget, pushRef, upstreamTarget, upstreamRef] = upstream.stdout
+    .trimEnd()
+    .split("\0");
+  const remote = pushTarget || upstreamTarget || "origin";
   const git = (...args: string[]) => runCommand("git", args, options);
   const url = git("remote", "get-url", "--push", "--", remote);
-  const prefix = "refs/remotes/" + remote + "/";
-  const branch = pushed?.startsWith(prefix) ? pushed.slice(prefix.length) : "";
-  const tip = git("symbolic-ref", "-q", prefix + "HEAD").stdout.trim();
-  const query = pullRequestArgs(local, branch, tip.slice(prefix.length));
+  const pushPrefix = "refs/remotes/" + (pushTarget || remote) + "/";
+  const upstreamPrefix = "refs/remotes/" + (upstreamTarget || remote) + "/";
+  const pushed = pushRef?.startsWith(pushPrefix)
+    ? pushRef.slice(pushPrefix.length)
+    : "";
+  const tracked = upstreamRef?.startsWith(upstreamPrefix)
+    ? upstreamRef.slice(upstreamPrefix.length)
+    : "";
+  const tip = git("symbolic-ref", "-q", upstreamPrefix + "HEAD").stdout.trim();
+  const defaultBranch = tip.startsWith(upstreamPrefix)
+    ? tip.slice(upstreamPrefix.length)
+    : "main";
+  const query = pullRequestArgs(
+    local,
+    pushHead(local, pushed, tracked, defaultBranch),
+  );
   const prs = runCommand("gh", query, options);
   if (prs.status !== 0)
     throw new Error("Cannot read pull requests for preflight");
@@ -132,27 +187,35 @@ function preflightBranch() {
 export function upstreamArgs(local: string) {
   return [
     "branch",
-    "--format=%(push:remotename)%00%(push)",
+    "--format=%(push:remotename)%00%(push)%00%(upstream:remotename)%00%(upstream)",
     "--list",
     "--",
     local,
   ];
 }
 
-export function pullRequestArgs(
+export function pushHead(
   local: string,
   pushed: string,
+  tracked = "",
   defaultBranch = "main",
 ) {
+  if (pushed) return pushed;
+  if (tracked && !TARGET_BRANCHES.has(tracked) && tracked !== defaultBranch)
+    return tracked;
+  return local;
+}
+
+export function pullRequestArgs(local: string, pushed: string) {
   return [
     "pr",
     "list",
     "--repo",
-    "harshanandak/forge",
+    TARGET_REPO,
     "--state",
     "open",
     "--head",
-    !pushed || pushed === "main" || pushed === defaultBranch ? local : pushed,
+    pushed || local,
     "--json",
     "baseRefName,headRepositoryOwner,headRepository",
     "--limit",
@@ -169,10 +232,7 @@ type Pull = {
 export function pullRequestBase(response: unknown, url: string) {
   if (!Array.isArray(response))
     throw new Error("Invalid pull request response");
-  const repo =
-    /^(?:https:\/\/github\.com\/|ssh:\/\/git@(?:ssh\.)?github\.com(?::\d+)?\/|git@(?:ssh\.)?github\.com:)([^/]+\/[^/]+?)(?:\.git)?\/?$/i
-      .exec(url)?.[1]
-      ?.toLowerCase();
+  const repo = githubRepo(url);
   const bases = new Set<unknown>();
   const ambiguous =
     "Cannot identify pull request base. Set GITHUB_BASE_REF by hand";
@@ -190,19 +250,23 @@ export function pullRequestBase(response: unknown, url: string) {
 if (import.meta.main) {
   let steps: Step[];
   let base: string;
+  let baseRemote: string;
   try {
     steps = preflightSteps(
       process.argv.slice(2),
       bunRevision(process.execPath),
     );
+    baseRemote = process.env.GITHUB_BASE_REMOTE ?? targetRemote(repositoryRoot);
     base = comparisonBase({
       cwd: repositoryRoot,
+      env: { ...process.env, GITHUB_BASE_REMOTE: baseRemote },
       apiBranch: preflightBranch,
     });
   } catch (error) {
     console.error(`${String(error)}\n${USAGE}`);
     process.exit(2);
   }
+  const baseRef = base.slice(`refs/remotes/${baseRemote}/`.length);
   process.exit(
     runSteps(
       steps,
@@ -211,7 +275,8 @@ if (import.meta.main) {
           cwd,
           env: {
             ...process.env,
-            GITHUB_BASE_REF: base.slice("refs/remotes/origin/".length),
+            GITHUB_BASE_REF: baseRef,
+            GITHUB_BASE_REMOTE: baseRemote,
           },
           stdio: "inherit",
           windowsHide: true,

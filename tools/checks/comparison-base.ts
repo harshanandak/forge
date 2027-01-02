@@ -73,9 +73,18 @@ export function comparisonBase({
     !git("check-ref-format", "refs/heads/" + branch)
   )
     throw new Error("Missing or invalid pull request base branch");
-  const ref = "refs/remotes/origin/" + branch;
+  const remote = env.GITHUB_BASE_REMOTE ?? "origin";
+  if (
+    !remote ||
+    remote.startsWith("-") ||
+    remote.includes("/") ||
+    remote.includes("\0") ||
+    !git("check-ref-format", "refs/remotes/" + remote + "/" + branch)
+  )
+    throw new Error("Missing or invalid comparison base remote");
+  const ref = "refs/remotes/" + remote + "/" + branch;
   if (!git("show-ref", "--verify", "--quiet", ref))
-    throw new Error(`Fetch origin/${branch} before comparing changes`);
+    throw new Error(`Fetch ${remote}/${branch} before comparing changes`);
   if (git("symbolic-ref", "-q", ref))
     throw new Error("Symbolic comparison base");
   return ref;
