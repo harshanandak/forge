@@ -1,5 +1,14 @@
 {
   "_comment": "Byte caps (raw UTF-8) for documents agents read. The budget guard fails when a file exceeds its cap: prune the file, or raise the cap here deliberately. Keep caps about 15% above the current size so growth is a decision, not drift.",
   "AGENTS.md": 2700,
-  "CODING_STANDARDS.md": 8300
+  "CODING_STANDARDS.md": 8300,
+  "docs/context/README.md": 3800,
+  "docs/context/start-here.md": 10500,
+  "templates/delivery/skills/forge-agent-config-start/SKILL.md": 4500,
+  "templates/delivery/skills/forge-build/SKILL.md": 4500,
+  "templates/delivery/skills/forge-cut/SKILL.md": 3100,
+  "templates/delivery/skills/forge-intake/SKILL.md": 2700,
+  "templates/delivery/skills/forge-land/SKILL.md": 4300,
+  "templates/delivery/skills/forge-loop/SKILL.md": 2700,
+  "templates/delivery/skills/forge-review/SKILL.md": 4500
 }
