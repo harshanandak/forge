@@ -797,3 +797,41 @@ test("a newer incoming fact records its local predecessor", async () => {
     await target.call("memory.show", { id: "device/note-1" }),
   ).toMatchObject({ note: { replacedBy: ["device/note-2"] } });
 });
+
+test("a retried single move marks the destination fact as replaced", async () => {
+  const project = memoryState();
+  const projectId = "0123456789abcdef";
+  const { add, call } = fixture(
+    memoryState(undefined, {
+      inProject: true,
+      defaultScope: scope,
+      project: () =>
+        Promise.resolve({
+          identity: { id: projectId, name: scope },
+          projectId,
+          state: project,
+        }),
+    }),
+  );
+  const old = await add(first, { level: "project" });
+  await Bun.sleep(5);
+  const source = await add(second);
+  const putMany = project.putMany.bind(project);
+  let attempts = 0;
+  project.putMany = (entries, options) => {
+    if (++attempts === 1)
+      return putMany(entries, {
+        readSet: [{ key: "missing", expectRevision: 1 }],
+      });
+    return putMany(entries, options);
+  };
+  const moved = (await call("memory.move", {
+    id: source.id,
+    to: "project",
+    expectRevision: 1,
+  })) as { to: string };
+  expect(attempts).toBe(2);
+  expect(await call("memory.show", { id: old.id })).toMatchObject({
+    note: { replacedBy: [moved.to] },
+  });
+});

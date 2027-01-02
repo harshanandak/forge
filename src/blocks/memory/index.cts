@@ -1585,15 +1585,24 @@ function freshness(
   return { age: "archived" as const };
 }
 
-function factFields(source: Source, record: StateRecord) {
+function currentFact(state: ExtendedStateClient, record: StateRecord) {
   const number = numberOf(record);
   const key = numberKey("fact-index/", number);
-  if (!source.state.count(key)) return;
-  const pointer = source.state.get(key)?.value;
+  if (!state.count(key)) return;
+  const pointer = state.get(key)?.value;
   if (typeof pointer !== "string" || !pointer.startsWith("fact/")) return;
-  const fact = source.state.get(pointer)?.value as Fact | undefined;
-  if (fact?.number === number && fact.revision === record.revision)
-    return { subject: fact.subject, predicate: fact.predicate };
+  const row = state.get(pointer);
+  const fact = row?.value as Fact | undefined;
+  if (row && fact?.number === number && fact.revision === record.revision)
+    return { row, fact };
+}
+
+function factFields(source: Source, record: StateRecord) {
+  const current = currentFact(source.state, record);
+  if (current) {
+    const { subject, predicate } = current.fact;
+    return { subject, predicate };
+  }
 }
 
 function transferFact(
@@ -1601,7 +1610,7 @@ function transferFact(
   target: Source,
   config: MemoryConfig,
   pair: { subject?: string; predicate?: string },
-  entry: BatchEntry,
+  entry: BatchEntry & { value: unknown },
   entries: BatchEntry[],
   read: { key: string; expectRevision: number }[],
 ) {
@@ -1671,7 +1680,7 @@ function transferFact(
             "INPUT_INVALID",
             "A note can replace at most eight notes",
           );
-        Object.assign(value, { replaces });
+        entry.value = { ...value, replaces };
         entries.push({
           key: numberKey(numberKey(REPLACED_BY, current.number) + "/", number),
           value: number,
@@ -4735,7 +4744,7 @@ module.exports = {
               ]),
           {
             key: noteKey(at),
-            value: deviceRule(target, copy),
+            value: deviceRule(target, { ...copy }),
             expectRevision: current?.revision ?? 0,
           },
           {
@@ -5427,6 +5436,13 @@ module.exports = {
             read.push({ key, expectRevision: rec.revision });
             continue;
           }
+          const current = currentFact(state, rec);
+          if (current)
+            entries.push({
+              key: current.row.key,
+              value: { ...current.fact, revision: rec.revision + 1 },
+              expectRevision: current.row.revision,
+            });
           entries.push({
             key,
             expectRevision: rec.revision,
