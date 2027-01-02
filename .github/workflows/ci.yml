@@ -820,7 +820,7 @@ jobs:
   verify-node26:
     name: Verify Node 26 (windows-latest, tests) ${{ matrix.shard }}
     needs: changes
-    if: *run-main-jobs
+    if: needs.changes.outputs.main_jobs == 'true' && github.event_name != 'push' || needs.changes.outputs.main_jobs == 'true' && github.ref != 'refs/heads/dev'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -1009,6 +1009,7 @@ jobs:
           MAIN_JOBS: ${{ needs.changes.outputs.main_jobs }}
           POLICY: ${{ needs.changes.outputs.policy }}
           BASE_REF: ${{ github.base_ref }}
+          REF: ${{ github.ref }}
           CHANGES: ${{ needs.changes.result }}
           PR_TITLE: ${{ needs.pr-title.result }}
           STRUCTURE: ${{ needs.structure.result }}
@@ -1152,7 +1153,9 @@ jobs:
           require "verify-macos" "$VERIFY_MACOS" "$mac"
           require "verify-packed" "$VERIFY_PACKED" "$packages"
           require "verify-packed-pr" "$VERIFY_PACKED_PR" "$verify_packed_pr"
-          require "verify-node26" "$VERIFY_NODE26" "$main_jobs"
+          verify_node26=$main_jobs
+          if [ "$EVENT:$REF" = push:refs/heads/dev ]; then verify_node26=skipped; fi
+          require "verify-node26" "$VERIFY_NODE26" "$verify_node26"
           native=skipped
           if [ "$heavy" = success ] && [ "$NATIVE_CHANGED" = true ]; then native=success; fi
           require "native" "$NATIVE" "$native"

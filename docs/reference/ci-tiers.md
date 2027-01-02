@@ -1,6 +1,6 @@
 # CI tiers
 
-Pull requests into `dev` and pushes to it use `CI Gate (dev)`. A clean pull request skips Speed but retains all checks selected by its changed paths. Flagged and owner changes require Windows, packed checks and Speed. Each push to `dev` runs independently without packed checks. Before moving `main`, start the full run on `dev` for packed verification and require its green `CI Gate`.
+Pull requests into `dev` and pushes to it use `CI Gate (dev)`. A clean pull request skips Speed but retains all checks selected by its changed paths. Flagged and owner changes require Windows, packed checks and Speed. Each push to `dev` runs independently without packed checks or `Verify Node 26 (windows-latest, tests)`, because the full run on `dev` before moving `main` runs those three shards. The trade-off is that a fault showing only on Windows with Node 26 is found before `main`, not right after the merge. Before moving `main`, start the full run on `dev` for packed verification and require its green `CI Gate`.
 
 Other runs use `CI Gate`. It requires success for each selected job
 and a skip for each unselected job. Missing results, invalid selection flags,
