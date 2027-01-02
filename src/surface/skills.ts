@@ -119,7 +119,12 @@ function inSkill(c: McpCandidate) {
         ((d.idempotent || d.callers.includes("agent")) &&
           d.effects.includes("external:process") &&
           d.effects.includes("external:network") &&
-          d.effects.length === 2)))
+          d.effects.every(
+            (e) =>
+              e === "external:process" ||
+              e === "external:network" ||
+              (d.callers.includes("agent") && e === "files:write"),
+          ))))
   );
 }
 

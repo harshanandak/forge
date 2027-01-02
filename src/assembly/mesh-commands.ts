@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline/promises";
-import { answerCopy, copyPrefix } from "./mesh-copy.ts";
+import { answerCopy, copyFiles, copyPrefix } from "./mesh-copy.ts";
 import { meshFiles } from "./mesh-file-access.ts";
 import type { Overview } from "./mesh-overview.ts";
 import { askTools, toolsPrefix, toolBytes } from "./mesh-tool-request.ts";
@@ -778,6 +778,32 @@ const pairing: Run = async (
   );
 };
 
+const copy: Run = async ({ from, to }, { paths, signal, warnings }) =>
+  untilStopped(signal, async (cancel) => {
+    try {
+      return await copyFiles(
+        paths.deviceRoot,
+        String(from),
+        String(to),
+        cancel,
+        connectTrusted(paths.deviceRoot, warnOnClose(warnings)),
+      );
+    } catch (error) {
+      if (
+        error instanceof ForgeFailure &&
+        error.error.message.includes(
+          "Sharing off. Enable mesh files and restart with --copy.",
+        )
+      )
+        throw new ForgeFailure({
+          ...error.error,
+          repair:
+            "Run forge mesh files on, then forge mesh listen --copy on the other device.",
+        });
+      throw error;
+    }
+  });
+
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["mesh.guard-set", handler(setGuard)],
   ["mesh.guard-check", handler(checkGuard)],
@@ -809,5 +835,6 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
       }),
     ),
   ],
+  ["mesh.copy", handler(copy)],
   ["mesh.status", handler(status)],
 ]);

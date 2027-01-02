@@ -50,6 +50,11 @@
       "summary": "List names, kinds, sizes and modification times. Paths start at the remote home folder.",
       "examples": [{ "input": { "name": "desk" } }]
     },
+    "mesh.copy": {
+      "title": "Copy a file or folder with a trusted device",
+      "summary": "Copy between this device and one trusted device (<device>:<path> on exactly one side). Requires mesh files on and forge mesh listen --copy on the other device (Linux and Windows). Limits: 960 KiB per file, 16 MiB and 256 entries per folder; existing files are never replaced.",
+      "examples": [{ "input": { "from": "desk:notes/a.txt", "to": "./a.txt" } }]
+    },
     "mesh.tools-add": {
       "title": "Choose a local tool server",
       "summary": "Save one local stdio server with tools off. Use --replace to change it.",

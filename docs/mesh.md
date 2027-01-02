@@ -183,7 +183,7 @@ The laptop's own settings stay unchanged.
 
 ## Files
 
-There is no general copy or move command. While `forge mesh listen` runs, a trusted device can
+Use `forge mesh copy <from> <to>` with one `<device>:<path>` side to copy a file or folder (no move command); `--copy` listening is offered on Linux and Windows only, with limits of 960 KiB per file, 16 MiB and 256 entries per folder, and existing files are never replaced. While `forge mesh listen` runs, a trusted device can
 copy a file that a block
 on this device offered to it by name. Nothing else can be copied. Copying needs
 the same block and the same Forge project on both devices, and a file of at
@@ -236,8 +236,7 @@ Confirm `forge mesh files off` on the desk to stop mesh listing and file access.
 run `forge mesh tools off` to stop tool access.
 
 On Linux and Windows, `forge mesh listen --copy` asks separately for permission to read
-and create files. Approval lasts only until that listener stops. Created files are readable only by you. The file
-transfer command is not available yet.
+and create files. Approval lasts only until that listener stops. Created files are readable only by you. Copy with `forge mesh copy <from> <to>` where exactly one side is `<device>:<path>` (for example `forge mesh copy desk:notes/a.txt ./a.txt`). Limits: 960 KiB per file, 16 MiB and 256 entries per folder, existing files are never replaced, and `--copy` listening is offered on Linux and Windows only.
 
 ### Extra command rules
 

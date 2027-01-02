@@ -120,12 +120,12 @@ Bind or unbind a local checkout using the cloud sign-in flow.
 - `forge/cloud` / `cloud.remote-connect` · CLI `forge remote connect` · MCP human-only
 - `forge/cloud` / `cloud.remote-disconnect` · CLI `forge remote disconnect` · MCP human-only
 - `forge/cloud` / `cloud.remote-dump` · CLI `forge remote dump` · MCP human-only
+- `forge/cloud` / `cloud.remote-edits` · CLI `forge remote edits` · MCP human-only
 - `forge/cloud` / `cloud.remote-hold` · CLI `forge remote hold` · MCP human-only
 - `forge/cloud` / `cloud.remote-migrate` · CLI `forge remote migrate` · MCP human-only
 - `forge/cloud` / `cloud.remote-provision` · CLI `forge remote provision` · MCP human-only
 - `forge/cloud` / `cloud.remote-restore` · CLI `forge remote restore` · MCP human-only
 - `forge/cloud` / `cloud.remote-revoke` · CLI `forge remote revoke` · MCP human-only
-- `forge/cloud` / `cloud.remote-edits` · CLI `forge remote edits` · MCP human-only
 - `forge/cloud` / `cloud.remote-status` · CLI `forge remote status` · MCP human-only
 
 ### Project configuration
@@ -248,6 +248,7 @@ Check all trusted devices and sharing with forge mesh status, or name one device
 - Support limitation: The commands require a human caller and are outside the supported release.
 - Main witness `6c7a7bdbac7f5c4f32bd074bb87172ac184f69be` · source `src/assembly/mesh-node.ts` · tests `test/assembly/mesh-node.integration.test.ts`
 - Docs `docs/mesh.md`
+- `forge/mesh` / `mesh.copy` · CLI `forge mesh copy` · MCP human-only
 - `forge/mesh` / `mesh.files` · CLI `forge mesh files` · MCP human-only
 - `forge/mesh` / `mesh.guard-check` · CLI `forge mesh guard check` · MCP human-only
 - `forge/mesh` / `mesh.guard-set` · CLI `forge mesh guard set` · MCP human-only

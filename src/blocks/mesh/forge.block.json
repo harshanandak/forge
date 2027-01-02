@@ -101,6 +101,18 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "mesh.copy": {
+      "args": ["from", "to"],
+      "input": "schemas/copy-input.json",
+      "output": "schemas/copy-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 330000,
+      "effects": ["files:write", "external:network", "external:process"],
+      "idempotent": false,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    },
     "mesh.tools-add": {
       "input": "schemas/tools-add.json",
       "output": "schemas/tools-output.json",
