@@ -93,6 +93,43 @@ export function removeInvisible(text: string): string {
   return text.replace(MATCH_ONLY_REMOVALS, "");
 }
 
+function mapBeforeToAfter(text: string, removals: RegExp): number[] {
+  const map = new Array<number>(text.length + 1);
+  let out = 0;
+  let cursor = 0;
+  removals.lastIndex = 0;
+  for (let match = removals.exec(text); match; match = removals.exec(text)) {
+    while (cursor < match.index) {
+      map[cursor] = out;
+      cursor += 1;
+      out += 1;
+    }
+    const stop = match.index + match[0].length;
+    while (cursor < stop) {
+      map[cursor] = out;
+      cursor += 1;
+    }
+  }
+  while (cursor <= text.length) {
+    map[cursor] = out;
+    cursor += 1;
+    out += 1;
+  }
+  return map;
+}
+
+function stripWithSeparated(
+  input: string,
+  removals: RegExp,
+  separated?: RawFinding[],
+  values?: (rule: string, value: string) => void,
+): string {
+  const before = input.normalize("NFKC");
+  const after = before.replace(removals, "");
+  if (separated) collectSeparatedTokens(before, removals, separated, values);
+  return after;
+}
+
 function normalize(
   text: string,
   budget: Budget,
@@ -100,7 +137,8 @@ function normalize(
   values?: (rule: string, value: string) => void,
 ): string {
   const removals = budget.removals ?? INVISIBLE_CHARS;
-  let result = text.normalize("NFKC").replace(removals, "");
+  const separated = prior ? [] : undefined;
+  let result = stripWithSeparated(text, removals, separated, values);
   while ((budget.remaining -= result.length) >= 0) {
     const decoded = unescapeText(result);
     if (decoded === result) break;
@@ -114,14 +152,17 @@ function normalize(
           (rule === "pii/PHONE_NUMBER" && digitEscapeAt(result, end)),
       );
       capture(result, affected, values);
-      prior.push(...affected);
+      prior.push(...affected, ...separated!);
+      separated!.length = 0;
     }
-    result = decoded.normalize("NFKC").replace(removals, "");
+    result = stripWithSeparated(decoded, removals, separated, values);
   }
   budget.rescan ||= result.search(MATCH_ONLY_REMOVALS) >= 0;
-  if (prior)
+  if (prior) {
     for (const [index, finding] of prior.entries())
       prior[index] = { ...finding, start: 0, end: result.length };
+    if (separated) prior.push(...separated);
+  }
   return result;
 }
 
@@ -315,6 +356,44 @@ function joinFloors(
   return floor;
 }
 
+const prefixRule = SCAN_RULES.find((rule) => rule.id === "forge/token-prefix")!;
+const afterInvisible = new RegExp(
+  prefixRule.source.replace("(?i)\\b", ""),
+  "iy",
+);
+
+function collectSeparatedTokens(
+  before: string,
+  removals: RegExp,
+  into: RawFinding[],
+  values?: (rule: string, value: string) => void,
+): void {
+  const compact = removeInvisible(before);
+  if (compact === before) return;
+  const offsets = keptOffsets(before);
+  const toAfter =
+    removals === MATCH_ONLY_REMOVALS
+      ? undefined
+      : mapBeforeToAfter(before, removals);
+  for (let i = 1; i < compact.length; i++) {
+    if (offsets[i] === offsets[i - 1]! + 1) continue;
+    afterInvisible.lastIndex = i;
+    const match = afterInvisible.exec(compact);
+    if (!match) continue;
+    const end = afterInvisible.lastIndex;
+    const startInBefore = offsets[i]!;
+    const endInBefore = offsets[end - 1]! + 1;
+    into.push({
+      rule: prefixRule.id,
+      floor: prefixRule.floor,
+      start: toAfter ? toAfter[startInBefore]! : i,
+      end: toAfter ? toAfter[endInBefore]! : end,
+    });
+    values?.(prefixRule.id, match[0]);
+    i = end - 1;
+  }
+}
+
 function scanText(
   decoded: string,
   denylist: readonly string[],
@@ -333,6 +412,12 @@ function scanText(
   return { normalized: normalizedDecoded, raw: inner };
 }
 
+function keptOffsets(shown: string): number[] {
+  return [...shown.matchAll(KEPT_CHARS)].flatMap(({ 0: kept, index }) =>
+    kept.length === 1 ? [index] : [index, index + 1],
+  );
+}
+
 function locateInShown(
   { normalized, raw }: ReturnType<typeof scanText>,
   shown: string,
@@ -340,9 +425,7 @@ function locateInShown(
   if (raw.length === 0) return raw;
   if (removeInvisible(shown) !== normalized)
     return raw.map((found) => ({ ...found, start: 0, end: shown.length }));
-  const offsets = [...shown.matchAll(KEPT_CHARS)].flatMap(
-    ({ 0: kept, index }) => (kept.length === 1 ? [index] : [index, index + 1]),
-  );
+  const offsets = keptOffsets(shown);
   return raw.map((found) => ({
     ...found,
     start: offsets[found.start]!,
