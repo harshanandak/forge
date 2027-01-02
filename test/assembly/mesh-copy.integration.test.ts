@@ -691,16 +691,16 @@ supported(
       writeFileSync(join(a, ".git", "config"), "[core]\n");
       writeFileSync(join(a, ".git", "hooks", "pre-commit"), "#!/bin/sh\n");
       await expect(copy(a, "pc:" + b)).rejects.toThrow(
-        /pc: Cannot create a file or folder the system or shell runs automatically\. Entry: "\.git\/(?:config|hooks)/,
+        /pc: Cannot create a file or folder the system or shell runs automatically\. Entry: "\.git"/,
       );
       expect(existsSync(join(b, ".git", "config"))).toBe(false);
       expect(existsSync(join(b, ".git", "hooks", "pre-commit"))).toBe(false);
       await expect(
-        copy(join(a, "README.md"), "pc:" + join(dir, ".bashrc")),
+        copy(join(a, "README.md"), "pc:" + join(dir, ".mcp.json")),
       ).rejects.toThrow(
-        /pc: Cannot create a file or folder the system or shell runs automatically\. Path: ".*\.bashrc"/,
+        /pc: Cannot create a file or folder the system or shell runs automatically\. Path: ".*\.mcp\.json"/,
       );
-      expect(existsSync(join(dir, ".bashrc"))).toBe(false);
+      expect(existsSync(join(dir, ".mcp.json"))).toBe(false);
     } finally {
       await server.close();
     }

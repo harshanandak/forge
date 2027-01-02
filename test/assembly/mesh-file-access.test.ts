@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { answerList, gatherList } from "../../src/assembly/mesh-list.ts";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { meshFiles, filePolicy } from "../../src/assembly/mesh-file-access.ts";
 import {
   writeMeshNodeConfig,
@@ -1119,8 +1119,17 @@ supported(
     writeFileSync(config, data);
     expect(await files.read(bashrc, data.length)).toEqual(data);
     expect(await files.read(config, data.length)).toEqual(data);
+    const zshrc = join(homedir(), ".autorun-probe-test");
     await expect(
-      files.create(join(dir, ".zshrc"), [data], data.length, hash),
+      files.create(zshrc, [data], data.length, hash),
+    ).rejects.toMatchObject({ code: "autorun" });
+    await expect(
+      files.create(
+        join(dir, ".claude", "settings.json"),
+        [data],
+        data.length,
+        hash,
+      ),
     ).rejects.toMatchObject({ code: "autorun" });
     await expect(files.probe(hooks, true)).rejects.toMatchObject({
       code: "autorun",
@@ -1131,7 +1140,8 @@ supported(
     await expect(
       files.create(config, [data], data.length, hash),
     ).rejects.toMatchObject({ code: "autorun" });
-    expect(existsSync(join(dir, ".zshrc"))).toBe(false);
+    expect(existsSync(zshrc)).toBe(false);
+    expect(existsSync(join(dir, ".claude", "settings.json"))).toBe(false);
     expect(existsSync(hooks)).toBe(false);
   },
   15000,
