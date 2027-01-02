@@ -29,6 +29,7 @@ interface Commands {
   ): { args: readonly string[]; stdin: string };
   delete(name: string): readonly string[];
   missing(exitCode: number | null, stderr: string): boolean;
+  readonly writable?: readonly string[];
 }
 
 const MACOS: Commands = {
@@ -39,6 +40,7 @@ const MACOS: Commands = {
   }),
   delete: (name) => ["delete-generic-password", "-s", SERVICE, "-a", name],
   missing: (exitCode) => exitCode === MACOS_NOT_FOUND,
+  writable: ["default-keychain"],
 };
 
 const LINUX: Commands = {
@@ -148,6 +150,11 @@ function cliStore(
       }),
     set: async (name, value) => {
       checkHandle(name, value);
+      if (
+        commands.writable &&
+        (await call(commands.writable, []))?.exitCode !== 0
+      )
+        return refused;
       const encoded = encode(value);
       const { args, stdin } = commands.set(name, encoded);
       const result = await call(args, [encoded, value], stdin);
