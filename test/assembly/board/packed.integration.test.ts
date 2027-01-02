@@ -3,22 +3,28 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { windowsPrivateFiles } from "../../../src/adapters/process/windows-acl.ts";
+import { privateFileGuard } from "../../../src/adapters/store-sqlite/private-files.ts";
 import { packedConsumer } from "../../integration/packed-consumer.ts";
+import { closeChild } from "../../node-fixtures/async-handlers/deadline.mjs";
+import { removeQuietly } from "../../spawn-budget.ts";
 
 const tokenEnv = "TEST_FORGE_PACKED_BOARD_TOKEN";
 const tokenPattern = /^fbt_[A-Za-z0-9_-]{43}$/;
 const embeddedTokenPattern = /fbt_[A-Za-z0-9_-]{43}/;
 const cliTimeout = 20_000;
+const readyTimeout = 10_000;
+const shutdownTimeout = 5_000;
 const testTimeout = 60_000;
 
 function nodeBinary(): string {
@@ -86,8 +92,18 @@ test(
     let closed: Promise<unknown[]> | undefined;
     let lines: ReturnType<typeof createInterface> | undefined;
     let output = "";
+    let bodyFailed = true;
     try {
+      const security =
+        process.platform === "win32"
+          ? privateFileGuard(windowsPrivateFiles(), {
+              requireOwner: true,
+              protectDirectories: false,
+            })
+          : undefined;
+      security?.directory(work, true);
       mkdirSync(join(project, ".forge"), { recursive: true, mode: 0o700 });
+      security?.directory(project, true);
       mkdirSync(home, { recursive: true, mode: 0o700 });
       mkdirSync(forgeHome, { recursive: true, mode: 0o700 });
       writeFileSync(
@@ -103,7 +119,7 @@ test(
         JSON.stringify({ schema: 1, id: randomUUID() }),
         { mode: 0o600 },
       );
-      const cli = (...args: string[]) => {
+      const runCli = (...args: string[]) => {
         const result = spawnSync(node, [bin, ...args], {
           cwd: project,
           env,
@@ -112,57 +128,87 @@ test(
           windowsHide: true,
         });
         expect(result.error).toBeUndefined();
-        expect(result.status, redact(result.stderr, secrets)).toBe(0);
         expect(embeddedTokenPattern.test(result.stdout + result.stderr)).toBe(
           false,
         );
+        return result;
+      };
+      const cli = (...args: string[]) => {
+        const result = runCli(...args);
+        expect(result.status, redact(result.stderr, secrets)).toBe(0);
         return JSON.parse(result.stdout) as {
           ok: boolean;
           result: Record<string, unknown>;
         };
       };
 
-      const created = cli(
-        "board",
-        "token",
-        "create",
-        "--name",
-        "worker",
-        "--kind",
-        "agent",
-        "--out",
-        "worker.token",
-      );
-      expect(created).toMatchObject({
-        ok: true,
-        result: { name: "worker", kind: "agent", revoked: false },
-      });
-      const tokenId = String(created.result.id);
-      const issuedToken = readFileSync(join(project, "worker.token"), "utf8");
-      expect(tokenPattern.test(issuedToken)).toBe(true);
-      secrets.push(issuedToken);
-      expect(created.result.id).toBeTruthy();
+      const tokenFile = join(project, "worker.token");
+      let issuedToken: string | undefined;
+      if (process.platform === "darwin") {
+        const refused = runCli(
+          "board",
+          "token",
+          "create",
+          "--name",
+          "worker",
+          "--kind",
+          "agent",
+          "--out",
+          "worker.token",
+        );
+        expect(refused.status).not.toBe(0);
+        expect(JSON.parse(refused.stdout)).toMatchObject({
+          ok: false,
+          error: { code: "UNAVAILABLE" },
+        });
+        expect(existsSync(tokenFile)).toBe(false);
+        expect(cli("board", "token", "list")).toMatchObject({
+          ok: true,
+          result: { tokens: [] },
+        });
+      } else {
+        const created = cli(
+          "board",
+          "token",
+          "create",
+          "--name",
+          "worker",
+          "--kind",
+          "agent",
+          "--out",
+          "worker.token",
+        );
+        expect(created).toMatchObject({
+          ok: true,
+          result: { name: "worker", kind: "agent", revoked: false },
+        });
+        const tokenId = String(created.result.id);
+        issuedToken = readFileSync(tokenFile, "utf8");
+        expect(tokenPattern.test(issuedToken)).toBe(true);
+        secrets.push(issuedToken);
+        expect(created.result.id).toBeTruthy();
 
-      expect(cli("board", "token", "list")).toMatchObject({
-        ok: true,
-        result: {
-          tokens: [
-            { id: tokenId, name: "worker", kind: "agent", revoked: false },
-          ],
-        },
-      });
-      expect(cli("board", "token", "revoke", "--id", tokenId)).toMatchObject({
-        ok: true,
-        result: { revoked: true },
-      });
-      expect(cli("board", "token", "list")).toMatchObject({
-        ok: true,
-        result: {
-          tokens: [
-            { id: tokenId, name: "worker", kind: "agent", revoked: true },
-          ],
-        },
-      });
+        expect(cli("board", "token", "list")).toMatchObject({
+          ok: true,
+          result: {
+            tokens: [
+              { id: tokenId, name: "worker", kind: "agent", revoked: false },
+            ],
+          },
+        });
+        expect(cli("board", "token", "revoke", "--id", tokenId)).toMatchObject({
+          ok: true,
+          result: { revoked: true },
+        });
+        expect(cli("board", "token", "list")).toMatchObject({
+          ok: true,
+          result: {
+            tokens: [
+              { id: tokenId, name: "worker", kind: "agent", revoked: true },
+            ],
+          },
+        });
+      }
 
       server = spawn(
         node,
@@ -179,8 +225,10 @@ test(
       for (const stream of [server.stdout!, server.stderr!])
         stream.on("data", (chunk: Buffer) => (output += chunk.toString()));
 
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), readyTimeout);
       const ready = await Promise.race([
-        once(lines, "line", { signal: AbortSignal.timeout(10_000) }).then(
+        once(lines, "line", { signal: controller.signal }).then(
           ([line]) =>
             JSON.parse(String(line)) as {
               ok?: boolean;
@@ -188,7 +236,10 @@ test(
             },
         ),
         closed.then(() => undefined),
-      ]);
+      ]).finally(() => {
+        clearTimeout(timer);
+        controller.abort();
+      });
       const origin = ready?.result?.origin;
       expect(origin, redact(output, secrets)).toMatch(
         /^http:\/\/127\.0\.0\.1:\d+$/,
@@ -204,10 +255,13 @@ test(
           can: { "*": ["read", "post", "react", "label"] },
         },
       });
-      expect(await requestJson(origin!, "/me", issuedToken)).toEqual({
-        status: 401,
-        body: { error: { code: "unauthorized", message: "Token required." } },
-      });
+      if (issuedToken !== undefined)
+        expect(await requestJson(origin!, "/me", issuedToken)).toEqual({
+          status: 401,
+          body: {
+            error: { code: "unauthorized", message: "Token required." },
+          },
+        });
       expect(
         await requestJson(
           origin!,
@@ -225,13 +279,30 @@ test(
           },
         },
       });
+      bodyFailed = false;
     } finally {
       lines?.close();
-      if (server && server.exitCode === null && server.signalCode === null)
-        server.kill("SIGTERM");
-      if (closed) await closed;
-      for (const secret of secrets) expect(output.includes(secret)).toBe(false);
-      rmSync(work, { recursive: true, force: true });
+      try {
+        if (server && closed) {
+          if (server.exitCode === null && server.signalCode === null)
+            server.kill("SIGTERM");
+          await closeChild(
+            server,
+            closed,
+            shutdownTimeout,
+            "packed board serve",
+            () => redact(output, secrets),
+          );
+        }
+      } finally {
+        removeQuietly(work);
+      }
+      if (!bodyFailed)
+        for (const secret of secrets)
+          expect(
+            output.includes(secret),
+            "packed board output contained a secret",
+          ).toBe(false);
     }
   },
   testTimeout,
