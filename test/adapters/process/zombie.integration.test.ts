@@ -65,6 +65,7 @@ test.skipIf(process.platform !== "linux")(
         true,
       );
       expect(processStartTime(Number(pid))).toBeUndefined();
+      process.kill(Number(pid), 0);
     } finally {
       await exit;
     }
@@ -96,6 +97,7 @@ test.skipIf(process.platform !== "darwin")(
       process.kill(pid, 0);
       expect(processIsGone(pid, "darwin-lstart-utc-v1:earlier")).toBe(true);
       expect(processStartTime(pid)).toBeUndefined();
+      process.kill(pid, 0);
     } finally {
       await exit;
     }
