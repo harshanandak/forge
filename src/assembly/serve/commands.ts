@@ -427,7 +427,39 @@ export async function waitForServeStop(
 
 type HomeFailureKind = PrivateAccessFailure["kind"] | "unknown";
 
-export function homeFailure(kind: HomeFailureKind): string {
+function diskAdvice(error: unknown): string | undefined {
+  while (error instanceof Error) {
+    const { code, errcode, errno } = error as NodeJS.ErrnoException & {
+      errcode?: number;
+    };
+    const sqlite =
+      (errcode ??
+        (typeof code === "string" && code.startsWith("SQLITE_")
+          ? errno
+          : undefined) ??
+        0) & 255;
+    if (code === "ENOSPC" || code === "SQLITE_FULL" || sqlite === 13)
+      return "The disk is full. Free space and retry.";
+    if (code === "ELOOP")
+      return "The folder path contains a loop of links. Use a direct path to the folder.";
+    if (code === "EROFS" || code === "SQLITE_READONLY" || sqlite === 8)
+      return "The disk is read-only. Make it writable and retry.";
+    if (code === "EACCES" || code === "EPERM" || code === "SQLITE_PERM")
+      return "Your account lacks permission. Grant it read and write access to the folder and its files.";
+    if (
+      code === "SQLITE_NOTADB" ||
+      code === "SQLITE_CORRUPT" ||
+      sqlite === 26 ||
+      sqlite === 11
+    )
+      return "This is not a valid SQLite database. Stop Serve and restore a trusted copy.";
+    error = error.cause;
+  }
+}
+
+export function homeFailure(kind: HomeFailureKind, error?: unknown): string {
+  const advice = diskAdvice(error);
+  if (advice) return advice;
   return (
     "The Serve home folder could not be made private. " +
     {
@@ -437,7 +469,7 @@ export function homeFailure(kind: HomeFailureKind): string {
       shared:
         "The permissions may allow other accounts to read or change the home. Restrict access to your account.",
       link: "Expected a plain folder and regular files without links.",
-      disk: "The disk refused access. Check write access and permission changes.",
+      disk: "Check disk space and your permission to read and write the folder.",
     }[kind]
   );
 }
@@ -528,7 +560,13 @@ export function homeDetail(
     const key = serveHomeEntryName(file);
     if (key === "admin.token" || ADMIN_TOKEN_TEMP_FILE.test(key)) name = file;
     const api = /^Windows security API failed \((\d+)\)$/.exec(error.message);
-    const reason = api ? "Windows " + api[1] : code?.match(/^E[A-Z0-9]+$/)?.[0];
+    const tool =
+      /^Private ACL application or verification failed \(((?:icacls|whoami)\.exe exit -?\d+):/;
+    const system =
+      typeof code === "string" ? code.match(/^E[A-Z0-9]+$/)?.[0] : undefined;
+    const reason = api
+      ? "Windows " + api[1]
+      : (system ?? tool.exec(error.message)?.[1]);
     if (reason)
       return " (" + [step, name, reason].filter(Boolean).join(" ") + ")";
     error = error.cause;
@@ -580,7 +618,7 @@ export function hasServeLock(dataDir: string): boolean {
     }
     return true;
   } catch (error) {
-    const reason = homeFailure(accessKind(error));
+    const reason = homeFailure(accessKind(error), error);
     refuse("UNAVAILABLE", reason + homeDetail(error, dataDir, "lock check"));
   }
 }
@@ -750,7 +788,7 @@ export async function secureServeUpHome(
         "UNAVAILABLE",
         (error instanceof ChangedHomeEntry
           ? "The Home folder or file changed during the check. Run the command again."
-          : homeFailure(accessKind(error))) +
+          : homeFailure(accessKind(error), error)) +
           homeDetail(failure, dataDir, label),
       );
     }
@@ -869,14 +907,24 @@ const handler =
     const openFailure = (error: unknown): never => {
       const detail = homeDetail(error, dataDir);
       if (declaredOp === "serve.start" && detail)
-        refuse("UNAVAILABLE", homeFailure("disk") + detail);
+        refuse("UNAVAILABLE", homeFailure("disk", error) + detail);
       throw error;
     };
     const lock = await (
       declaredOp === "serve.up" || declaredOp === "serve.start"
         ? acquireServeUpLock
         : acquireServeSharedLock
-    )(dataDir).catch(openFailure);
+    )(dataDir).catch((error: unknown) => {
+      if (error instanceof ForgeFailure) throw error;
+      if (declaredOp !== "serve.start") return openFailure(error);
+      const advice = diskAdvice(error);
+      refuse(
+        "UNAVAILABLE",
+        "Could not open serve.lock.sqlite. " +
+          (advice ??
+            "Check that it is a readable, writable SQLite file and retry."),
+      );
+    });
     let meta: OpenMeta;
     try {
       if (lockFirst) await secureServeUpHome(dataDir);
@@ -1535,8 +1583,10 @@ async function up(
     }
     if (call[3]?.aborted && error === call[3].reason)
       reason = "Start cancelled.";
-    else if (step === "open home" || step === "init")
+    else if (step === "open home" || step === "init") {
+      reason = diskAdvice(error) ?? reason;
       reason += homeDetail(error, serveDataDir(args));
+    }
     if ((error as NodeJS.ErrnoException).code === "EADDRINUSE")
       reason = "Port already in use. Stop the other listener.";
     const flags = Object.entries(args)
