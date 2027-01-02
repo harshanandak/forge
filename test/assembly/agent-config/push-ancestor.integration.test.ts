@@ -84,7 +84,6 @@ function fixture() {
   const deviceRoot = join(work, "device");
   mkdirSync(gitHome, { recursive: true });
   mkdirSync(root, { recursive: true });
-  mkdirSync(deviceRoot, { recursive: true });
   git(work, gitHome, ["init", "--bare", "-b", "main", bare]);
   writeText(
     join(root, ".forge/config.yaml"),
