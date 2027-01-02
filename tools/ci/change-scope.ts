@@ -313,7 +313,7 @@ export function testedBaseParent(
   return first;
 }
 
-function testedChanges(
+export function testedChanges(
   base: string,
   head: string,
   tested: string,
@@ -596,6 +596,12 @@ function selfTest(): void {
   console.log("change-scope self-test passed");
 }
 
+export function devHeavyPaths(paths: readonly string[]) {
+  return paths.some((path) =>
+    /^(?:native|src\/adapters\/windows)\//i.test(path),
+  );
+}
+
 export function classifyChange(
   env: NodeJS.ProcessEnv,
   readPaths: (base: string, head: string) => readonly string[] | null,
@@ -605,9 +611,7 @@ export function classifyChange(
   let heavy = env.DEV_WINDOWS === "true" || env.DEV_POLICY === "owner";
   const result = classifyEvent(env, (base, head) => {
     const paths = readPaths(base, head);
-    heavy ||=
-      paths === null ||
-      paths.some((path) => /^(?:native|src\/adapters\/windows)\//i.test(path));
+    heavy ||= paths === null || devHeavyPaths(paths);
     return paths;
   });
   if (env.EVENT === "push" && env.GITHUB_REF === "refs/heads/dev")

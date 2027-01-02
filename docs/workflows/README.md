@@ -61,6 +61,7 @@ Point it at a folder with one saved log per failed job. It prints each failing t
 | ----------------------- | ---------------------------------------------------------------- |
 | CI on a pull request    | cancels the older one (`cancel-in-progress: true`)               |
 | Cloud on a pull request | cancels the older one                                            |
+| CI on a push to `dev`   | cancels the older one                                            |
 | CI on a push to `main`  | waits; the running one finishes, an older waiting one is dropped |
 | Release, deploy         | waits                                                            |
 
@@ -68,7 +69,7 @@ Never rerun CI for an old pull request head: the rerun joins the pull request's 
 
 ## Which OS runs
 
-`.github/workflows/ci.yml` picks jobs from the changed paths. Draft pull requests outside `dev` get the quick tier. Outside `dev`, Windows selection follows `tools/ci/windows-risk.ts`. macOS jobs run nightly from `ci-macos-nightly.yml`, and packages are built twice a day from `ci-packages.yml`. See [CI tiers](../reference/ci-tiers.md).
+`.github/workflows/ci.yml` picks jobs from the changed paths. Draft pull requests, including those into `dev`, get the quick tier. Outside `dev`, Windows selection follows `tools/ci/windows-risk.ts`. macOS jobs run nightly from `ci-macos-nightly.yml`, and packages are built twice a day from `ci-packages.yml`. See [CI tiers](../reference/ci-tiers.md).
 
 On a pull request that changes code and is not a draft, CI Gate requires every configured regression covering the tested head to run in full, including after conflict resolution.
 

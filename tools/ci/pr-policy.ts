@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { gitExecutable } from "../git-executable.ts";
 import { selectAffectedTests } from "./affected-domains.ts";
-import { scopeOf } from "./change-scope.ts";
+import { devHeavyPaths, scopeOf, testedChanges } from "./change-scope.ts";
 import { packedScope } from "./packed-scope.ts";
 
 const config = Bun.YAML.parse(
@@ -97,7 +97,12 @@ function countReduction(path: string, old: string, current: string) {
   }
 }
 
-export function prPolicy(base: string, head: string, cwd = process.cwd()) {
+export function prPolicy(
+  base: string,
+  head: string,
+  cwd = process.cwd(),
+  tested = head,
+) {
   if (![base, head].every((ref) => /^[0-9a-f]{7,64}$/i.test(ref)))
     throw new Error("Expected base and head commit IDs");
   const executable = gitExecutable();
@@ -140,6 +145,8 @@ export function prPolicy(base: string, head: string, cwd = process.cwd()) {
     if (!path || !old || !current) throw new Error("Invalid raw diff");
     blobs.set(path, [old, current]);
   }
+  const diff = testedChanges(base, head, tested, cwd, "pull_request");
+  if (typeof diff === "string") throw new Error("Uncertain PR paths");
   const owners = new Set<string>(),
     flags = new Set<string>(),
     notes = new Set<string>(),
@@ -255,6 +262,8 @@ export function prPolicy(base: string, head: string, cwd = process.cwd()) {
   );
   return {
     class: classification,
+    scope: scopeOf(diff.paths),
+    heavy: devHeavyPaths(diff.paths),
     reasons,
     ...(classification === "clean" ? {} : { files }),
     notes: [...notes].sort(),
@@ -266,5 +275,12 @@ export function prPolicy(base: string, head: string, cwd = process.cwd()) {
 }
 if (import.meta.main)
   console.log(
-    JSON.stringify(prPolicy(process.argv[2] ?? "", process.argv[3] ?? "")),
+    JSON.stringify(
+      prPolicy(
+        process.argv[2] ?? "",
+        process.argv[3] ?? "",
+        process.cwd(),
+        process.argv[4],
+      ),
+    ),
   );
