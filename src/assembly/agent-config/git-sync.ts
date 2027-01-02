@@ -387,10 +387,7 @@ export async function runMutation(
   throw await interruptedHead(probe, mutation, mutation.delivery?.started);
 }
 
-export async function commitSha(
-  git: GitRunner,
-  ref: "HEAD" | "@{upstream}" | "FETCH_HEAD" = "HEAD",
-): Promise<string> {
+export async function commitSha(git: GitRunner, ref = "HEAD"): Promise<string> {
   const step = `rev-parse ${ref}`;
   const result = await git.run(step, ["rev-parse", ref]);
   mustSucceed(step, result);
@@ -581,6 +578,16 @@ function upstreamRoot(root: string): string {
   }
 }
 
+export function upstreamKey(
+  root: string,
+  remote: string,
+  branch: string,
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify([upstreamRoot(root), remote, branch]))
+    .digest("hex");
+}
+
 async function branchSetting(git: GitRunner, args: string[]) {
   const step = args[0]!;
   const result = await git.run(step, args);
@@ -686,9 +693,7 @@ export async function fetchUpstream(
           : "If the remote branch already exists, run git branch --set-upstream-to <remote>/<branch>. Otherwise, publish it with git push -u <remote> HEAD.",
       },
     );
-  const key = createHash("sha256")
-    .update(JSON.stringify([upstreamRoot(root), remote, branch]))
-    .digest("hex");
+  const key = upstreamKey(root, remote, branch);
   const { previous, accept, acceptLocked } = upstreamRecord(deviceRoot, key);
   if (pushing && !previous) {
     const listing = await git.run("ls-remote", [

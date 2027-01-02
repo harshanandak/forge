@@ -12,7 +12,7 @@ import { COMMIT_SHA, gitRunner, type GitRunner } from "./git-sync.ts";
 
 export const settingsPrefix = "forge.mesh-settings/1 ";
 export const SETTINGS_BUNDLE_BYTES: number = 8 * 1024 * 1024;
-const HARDENED = [
+export const HARDENED: readonly string[] = [
   "--no-optional-locks",
   "--no-replace-objects",
   ..."core.fsmonitor=false core.hooksPath=/dev/null core.autocrlf=false core.pager=cat protocol.allow=never submodule.recurse=false gc.auto=0 maintenance.auto=false core.commitGraph=false"
@@ -22,6 +22,12 @@ const HARDENED = [
 const MAX_ENTRIES = 2_097_152;
 const BATCH_SIZE = 4096;
 const LIST_BYTES = 1024 * 1024;
+const FILTER_KEY = /^filter\.[\w.-]+\.(clean|smudge|process|required)$/;
+export type HistoryScanError = "secret" | "unsafe" | "too-large" | "failed";
+export interface HistoryScanFailure {
+  readonly error: HistoryScanError;
+  readonly files: string[];
+}
 export const encodeSettingsRequest = (
   h?: string,
   o = 0,
@@ -111,7 +117,7 @@ function signedCommitBodyLines(lines: string[]): Set<number> {
   return skip;
 }
 
-function stripBundleComments(body: Buffer): Buffer | undefined {
+export function stripBundleComments(body: Buffer): Buffer | undefined {
   const end = body.indexOf("\n\n");
   if (end < 0) return undefined;
   const lines = body.subarray(0, end).toString("latin1").split("\n");
@@ -265,6 +271,284 @@ export async function settingsLocation(
   return output === "true\n\n" ? "root" : "nested";
 }
 
+export async function localFilterOptions(
+  base: GitRunner,
+  extra: readonly string[] = HARDENED,
+): Promise<string[] | undefined> {
+  const result = await base
+    .run("filters", [
+      "config",
+      "--null",
+      "--name-only",
+      "--get-regexp",
+      "^filter\\..*\\.(clean|smudge|process|required)$",
+    ])
+    .catch(() => undefined);
+  if (
+    !result ||
+    result.timedOut ||
+    result.truncated ||
+    ![0, 1].includes(result.exitCode ?? -1)
+  )
+    return undefined;
+  const opts = [...extra];
+  for (const key of result.stdout.split("\0").filter(Boolean)) {
+    if (!FILTER_KEY.test(key)) return undefined;
+    opts.push("-c", key + (key.endsWith(".required") ? "=false" : "="));
+  }
+  return opts;
+}
+
+export async function readGitBytes(
+  dir: string,
+  opts: readonly string[],
+  signal: AbortSignal,
+  args: readonly string[],
+  max: number,
+  stdin?: string,
+): Promise<{ body: Buffer; over: boolean; exitCode: number | null }> {
+  const stop = new AbortController();
+  const git = gitRunner(
+    dir,
+    30_000,
+    AbortSignal.any([signal, stop.signal]),
+    true,
+  );
+  const chunks: Buffer[] = [];
+  let [total, over] = [0, false];
+  const result = await git
+    .run(args[0]!, [...opts, ...args], stdin, {
+      push(stream, chunk) {
+        if (stream !== "stdout" || over) return;
+        if ((total += chunk.byteLength) > max) {
+          over = true;
+          chunks.length = 0;
+          stop.abort();
+        } else chunks.push(Buffer.from(chunk));
+      },
+    })
+    .catch(() => ({ timedOut: true, exitCode: null }));
+  return {
+    body: Buffer.concat(chunks),
+    over,
+    exitCode: result.timedOut ? null : result.exitCode,
+  };
+}
+
+function hasUnsafeChar(name: string): boolean {
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || code === 0xfffd) return true;
+  }
+  return /[\\/:]/.test(name);
+}
+
+function isUnsafeTreeEntry(mode: string, name: string): boolean {
+  if (mode === "120000" || mode === "160000") return true;
+  if (
+    !name ||
+    name === "." ||
+    name === ".." ||
+    hasUnsafeChar(name) ||
+    /[ .]$/.test(name)
+  )
+    return true;
+  const lower = name.toLowerCase();
+  return (
+    lower === ".git" ||
+    lower === ".gitmodules" ||
+    lower === ".gitattributes" ||
+    lower === ".lfsconfig" ||
+    /^\.?git~\d+/.test(lower)
+  );
+}
+
+export async function scanHistory(input: {
+  readonly dir: string;
+  readonly opts: readonly string[];
+  readonly signal: AbortSignal;
+  readonly range: readonly string[];
+  readonly head: string;
+  readonly rejectUnsafe?: boolean;
+}): Promise<HistoryScanFailure | undefined> {
+  const { dir, opts, signal, range, head, rejectUnsafe = false } = input;
+  const list = await readGitBytes(
+    dir,
+    opts,
+    signal,
+    ["rev-list", ...range],
+    SETTINGS_BUNDLE_BYTES,
+  );
+  if (list.over) return { error: "too-large", files: [] };
+  const commits = list.body.toString().trimEnd().split("\n");
+  if (
+    list.exitCode !== 0 ||
+    commits[0] !== head ||
+    commits.some((id) => !COMMIT_SHA.test(id))
+  )
+    return { error: "failed", files: [] };
+  let stopped: HistoryScanError | undefined;
+  const halt = (reason: HistoryScanError) => {
+    stopped = reason;
+    return false;
+  };
+  const readBatch = async (
+    type: "commit" | "tree" | "blob",
+    oids: string[],
+    visit: (oid: string, body: Buffer) => boolean,
+  ): Promise<HistoryScanError | undefined> => {
+    const parser = createBatchParser(oids, type, visit);
+    const blobsOnly = type === "blob";
+    const batchInput = blobsOnly
+      ? oids.join("\n") + "\n"
+      : ["info", "contents"]
+          .map((command) =>
+            oids.map((id) => command + " " + id + "\n").join(""),
+          )
+          .join("");
+    if (blobsOnly) {
+      const chk = await readGitBytes(
+        dir,
+        opts,
+        signal,
+        ["cat-file", "--batch-check"],
+        LIST_BYTES,
+        batchInput,
+      );
+      if (chk.over) return "too-large";
+      if (chk.exitCode !== 0 || !parser.push(chk.body) || !parser.checked())
+        return parser.error();
+    }
+    const stop = new AbortController();
+    const git = gitRunner(
+      dir,
+      30_000,
+      AbortSignal.any([signal, stop.signal]),
+      true,
+    );
+    const result = await git
+      .run(
+        "cat-file",
+        [...opts, "cat-file", blobsOnly ? "--batch" : "--batch-command"],
+        batchInput,
+        {
+          push(stream, chunk) {
+            if (stream === "stdout" && !parser.push(chunk)) stop.abort();
+          },
+        },
+      )
+      .catch(() => undefined);
+    if (!result || result.timedOut || result.exitCode !== 0 || !parser.done())
+      return stopped ?? parser.error();
+    return undefined;
+  };
+  const batch = async (
+    type: "commit" | "tree" | "blob",
+    ids: string[],
+    visit: (oid: string, body: Buffer) => boolean,
+  ): Promise<HistoryScanError | undefined> => {
+    for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+      const failure = await readBatch(
+        type,
+        ids.slice(i, i + BATCH_SIZE),
+        visit,
+      );
+      if (failure) return failure;
+    }
+    return undefined;
+  };
+  const hits = new Set<string>();
+  const blobs = new Map<string, string>();
+  const visited = new Set<string>();
+  let pending = new Map<string, string[]>();
+  const checked = new Map<string, boolean>();
+  let remaining = SETTINGS_BUNDLE_BYTES;
+  let retained = 32 * LIST_BYTES;
+  let entries = 0;
+  const enqueue = (oid: string, path: string) => {
+    const key = oid + ":" + path;
+    if (visited.has(key)) return true;
+    if ((retained -= Buffer.byteLength(key) + 96) < 0) return halt("too-large");
+    visited.add(key);
+    const paths = pending.get(oid) ?? [];
+    paths.push(path);
+    pending.set(oid, paths);
+    return true;
+  };
+  const { PIN_PATH, scanFileBytes } = requireAgentConfig();
+  const commitError = await batch("commit", commits, (oid, body) => {
+    const rand = !body.includes(0);
+    const parts = body.toString().replaceAll("\0", "").split("\n");
+    const skip = rand ? signedCommitBodyLines(parts) : undefined;
+    if (parts.some((text, i) => sec.secretShape(text, rand && !skip?.has(i)))) {
+      if (rejectUnsafe) return halt("secret");
+      if (hits.size < 10) hits.add(oid.slice(0, 7));
+    }
+    const tree = body.toString("latin1", 5, 5 + oid.length);
+    return (
+      body.toString("latin1", 0, 5) === "tree " &&
+      body[5 + oid.length] === 10 &&
+      COMMIT_SHA.test(tree) &&
+      enqueue(tree, "")
+    );
+  });
+  if (commitError) return { error: commitError, files: [] };
+  while (pending.size) {
+    const level = pending;
+    pending = new Map();
+    const treeError = await batch("tree", [...level.keys()], (oid, body) =>
+      parseTreeNames(body, oid.length / 2, (mode, name, id) => {
+        if (rejectUnsafe && isUnsafeTreeEntry(mode, name))
+          return halt("unsafe");
+        for (const folder of level.get(oid)!) {
+          const path = folder + name;
+          if (++entries > MAX_ENTRIES) return halt("too-large");
+          if (!checked.has(path)) {
+            if ((remaining -= Buffer.byteLength(path) + 96) < 0)
+              return halt("too-large");
+            checked.set(
+              path,
+              Boolean(sec.secretShape(path) || sec.secretShape(name)),
+            );
+          }
+          if (checked.get(path)) {
+            if (rejectUnsafe) return halt("secret");
+            hits.add("[redacted]");
+            continue;
+          }
+          if (mode === "40000") {
+            if (!enqueue(id, path + "/")) return false;
+          } else if (
+            mode !== "160000" &&
+            (!blobs.has(id) ||
+              (path !== PIN_PATH && blobs.get(id) === PIN_PATH))
+          ) {
+            if ((retained -= Buffer.byteLength(path) + 128) < 0)
+              return halt("too-large");
+            blobs.set(id, path);
+          }
+        }
+        return true;
+      }),
+    );
+    if (treeError) return { error: treeError, files: [] };
+  }
+  if (hits.has("[redacted]")) return { error: "secret", files: [...hits] };
+  const ordered = [...blobs.keys()].sort((a, b) =>
+    blobs.get(a)!.localeCompare(blobs.get(b)!),
+  );
+  const blobError = await batch("blob", ordered, (oid, body) => {
+    const path = blobs.get(oid)!;
+    if (scanFileBytes(path === PIN_PATH ? PIN_PATH : "/" + path, body).length) {
+      if (rejectUnsafe) return halt("secret");
+      if (hits.size < 10) hits.add(sec.redactPathSecrets(path));
+    }
+    return true;
+  });
+  if (blobError) return { error: blobError, files: [] };
+  return hits.size ? { error: "secret", files: [...hits] } : undefined;
+}
+
 export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
   type Entry = {
     dir: string;
@@ -347,23 +631,8 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
         return err("failed");
       return (cached.clear(), err("not-full"));
     }
-    const f = await base
-      .run("filters", [
-        "config",
-        "--null",
-        "--name-only",
-        "--get-regexp",
-        "^filter\\..*\\.(clean|process|required)$",
-      ])
-      .catch(() => undefined);
-    if (!f || f.timedOut || f.truncated || ![0, 1].includes(f.exitCode ?? -1))
-      return err("failed");
-    const opts = [...HARDENED];
-    for (const k of f.stdout.split("\0").filter(Boolean)) {
-      if (!/^filter\.[\w.-]+\.(clean|process|required)$/.test(k))
-        return err("failed");
-      opts.push("-c", k + (k.endsWith(".required") ? "=false" : "="));
-    }
+    const opts = await localFilterOptions(base);
+    if (!opts) return err("failed");
     const run = (a: string[]) => base.run(a[0]!, [...opts, ...a]);
     const headOf = async () => {
       const branch = (await run(["symbolic-ref", "-q", "HEAD"])).stdout.trim();
@@ -372,30 +641,8 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
         : "";
       return COMMIT_SHA.test(commit) ? { branch, commit } : undefined;
     };
-    const bytes = async (a: string[], max: number, stdin?: string) => {
-      const stop = new AbortController();
-      const g = gitRunner(
-        dir,
-        30_000,
-        AbortSignal.any([signal, stop.signal]),
-        true,
-      );
-      const chunks: Buffer[] = [];
-      let [total, over] = [0, false];
-      const r = await g
-        .run(a[0]!, [...opts, ...a], stdin, {
-          push(s, c) {
-            if (s !== "stdout" || over) return;
-            if ((total += c.byteLength) > max) {
-              over = true;
-              chunks.length = 0;
-              stop.abort();
-            } else chunks.push(Buffer.from(c));
-          },
-        })
-        .catch(() => ({ exitCode: null }));
-      return { body: Buffer.concat(chunks), over, exitCode: r.exitCode };
-    };
+    const bytes = (a: string[], max: number, stdin?: string) =>
+      readGitBytes(dir, opts, signal, a, max, stdin);
     const piece = (c: Entry, off: number) =>
       frame(
         {
@@ -443,174 +690,14 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     const exclude = known && !ahead ? [`^${req.have!}`] : [];
     const scanRange = [head.commit, ...exclude];
     const bundleRange = [head.branch, ...exclude];
-    const list = await bytes(["rev-list", ...scanRange], SETTINGS_BUNDLE_BYTES);
-    if (list.over) return err("too-large");
-    const commits = list.body.toString().trimEnd().split("\n");
-    if (
-      list.exitCode !== 0 ||
-      commits[0] !== head.commit ||
-      commits.some((id) => !COMMIT_SHA.test(id))
-    )
-      return err("failed");
-    let limited = false;
-    const limit = () => {
-      limited = true;
-      return false;
-    };
-    const readBatch = async (
-      type: "commit" | "tree" | "blob",
-      oids: string[],
-      visit: (oid: string, body: Buffer) => boolean,
-    ) => {
-      const parser = createBatchParser(oids, type, visit);
-      const blobsOnly = type === "blob";
-      const input = blobsOnly
-        ? oids.join("\n") + "\n"
-        : ["info", "contents"]
-            .map((command) =>
-              oids.map((id) => command + " " + id + "\n").join(""),
-            )
-            .join("");
-      if (blobsOnly) {
-        const chk = await bytes(
-          ["cat-file", "--batch-check"],
-          LIST_BYTES,
-          input,
-        );
-        if (chk.over) return "too-large";
-        if (chk.exitCode !== 0 || !parser.push(chk.body) || !parser.checked())
-          return parser.error();
-      }
-      const stop = new AbortController();
-      const g = gitRunner(
-        dir,
-        30_000,
-        AbortSignal.any([signal, stop.signal]),
-        true,
-      );
-      const r = await g
-        .run(
-          "cat-file",
-          [...opts, "cat-file", blobsOnly ? "--batch" : "--batch-command"],
-          input,
-          {
-            push(s, c) {
-              if (s === "stdout" && !parser.push(c)) stop.abort();
-            },
-          },
-        )
-        .catch(() => undefined);
-      if (!r || r.timedOut || r.exitCode !== 0 || !parser.done())
-        return limited ? "too-large" : parser.error();
-    };
-    const batch = async (
-      type: Parameters<typeof readBatch>[0],
-      ids: string[],
-      visit: Parameters<typeof readBatch>[2],
-    ) => {
-      for (let i = 0; i < ids.length; i += BATCH_SIZE) {
-        const error = await readBatch(
-          type,
-          ids.slice(i, i + BATCH_SIZE),
-          visit,
-        );
-        if (error) return error;
-      }
-    };
-    const hits = new Set<string>();
-    const blobs = new Map<string, string>();
-    const visited = new Set<string>();
-    let pending = new Map<string, string[]>();
-    const checked = new Map<string, boolean>();
-    let remaining = SETTINGS_BUNDLE_BYTES;
-    let retained = 32 * LIST_BYTES;
-    let entries = 0;
-    const enqueue = (oid: string, path: string) => {
-      const key = oid + ":" + path;
-      if (visited.has(key)) return true;
-      if ((retained -= Buffer.byteLength(key) + 96) < 0) return limit();
-      visited.add(key);
-      const paths = pending.get(oid) ?? [];
-      paths.push(path);
-      pending.set(oid, paths);
-      return true;
-    };
-    const commitError = await batch("commit", commits, (oid, body) => {
-      const rand = !body.includes(0);
-      const parts = body.toString().replaceAll("\0", "").split("\n");
-      const skip = rand ? signedCommitBodyLines(parts) : undefined;
-      if (
-        hits.size < 10 &&
-        parts.some((t, i) => sec.secretShape(t, rand && !skip?.has(i)))
-      )
-        hits.add(oid.slice(0, 7));
-      const tree = body.toString("latin1", 5, 5 + oid.length);
-      return (
-        body.toString("latin1", 0, 5) === "tree " &&
-        body[5 + oid.length] === 10 &&
-        COMMIT_SHA.test(tree) &&
-        enqueue(tree, "")
-      );
+    const scanError = await scanHistory({
+      dir,
+      opts,
+      signal,
+      range: scanRange,
+      head: head.commit,
     });
-    if (commitError) return err(commitError);
-    while (pending.size) {
-      const level = pending;
-      pending = new Map();
-      const treeError = await batch("tree", [...level.keys()], (oid, body) =>
-        parseTreeNames(body, oid.length / 2, (mode, name, id) => {
-          for (const folder of level.get(oid)!) {
-            const path = folder + name;
-            if (++entries > MAX_ENTRIES) return limit();
-            if (!checked.has(path)) {
-              if ((remaining -= Buffer.byteLength(path) + 96) < 0)
-                return limit();
-              checked.set(
-                path,
-                Boolean(sec.secretShape(path) || sec.secretShape(name)),
-              );
-            }
-            if (checked.get(path)) {
-              hits.add("[redacted]");
-              continue;
-            }
-            if (mode === "40000") {
-              if (!enqueue(id, path + "/")) return false;
-            } else if (
-              mode !== "160000" &&
-              (!blobs.has(id) ||
-                (path !== requireAgentConfig().PIN_PATH &&
-                  blobs.get(id) === requireAgentConfig().PIN_PATH))
-            ) {
-              if ((retained -= Buffer.byteLength(path) + 128) < 0)
-                return limit();
-              blobs.set(id, path);
-            }
-          }
-          return true;
-        }),
-      );
-      if (treeError) return err(treeError);
-    }
-    if (hits.has("[redacted]")) return err("secret", [...hits]);
-    const ordered = [...blobs.keys()].sort((a, b) =>
-      blobs.get(a)!.localeCompare(blobs.get(b)!),
-    );
-    const blobError = await batch("blob", ordered, (oid, body) => {
-      const path = blobs.get(oid)!;
-      if (
-        requireAgentConfig().scanFileBytes(
-          path === requireAgentConfig().PIN_PATH
-            ? requireAgentConfig().PIN_PATH
-            : "/" + path,
-          body,
-        ).length &&
-        hits.size < 10
-      )
-        hits.add(sec.redactPathSecrets(path));
-      return true;
-    });
-    if (blobError) return err(blobError);
-    if (hits.size) return err("secret", [...hits]);
+    if (scanError) return err(scanError.error, scanError.files);
     const bundle = await bytes(
       ["bundle", "create", "-", ...bundleRange],
       SETTINGS_BUNDLE_BYTES,
