@@ -42,7 +42,7 @@ import {
 } from "../../src/assembly/cloud-profile.ts";
 import { daemonDeviceRoot } from "../../src/assembly/daemon-protocol.ts";
 import { tunnelEnvironment } from "../../src/assembly/remote-connect.ts";
-import { entry, PROJECT_ID } from "./cloud-fixture.ts";
+import { entry, OTHER_PROJECT_ID, PROJECT_ID } from "./cloud-fixture.ts";
 import { until } from "./remote-ssh-host.fixture.ts";
 
 const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
@@ -898,3 +898,292 @@ test("unset, empty, and whitespace-only FORGE_DEVICE_ROOT fall back to the defau
     }
   }
 }, 10_000);
+
+function observeProject(
+  c: ReturnType<typeof profile>,
+  origin: string,
+  proj: string,
+  identity: string,
+) {
+  const env = cloudReplyRefresherEnvironment(
+    {
+      origin,
+      home: c.home,
+      device: c.env.FORGE_DEVICE_ID,
+      projects: [{ identity, project: proj }],
+    },
+    c.env,
+  );
+  const child = spawn(
+    "node",
+    [resolve(import.meta.dirname, "sync-observer.fixture.ts")],
+    { cwd: c.cwd, env, stdio: "pipe", windowsHide: true },
+  );
+  const closed = once(child, "close");
+  const events: string[] = [];
+  createInterface({ input: child.stdout }).on("line", (l) => events.push(l));
+  return {
+    events,
+    async stop() {
+      child.kill();
+      await closed;
+    },
+  };
+}
+
+test("two distinct projects on one serve isolate issues, memory, claims, sync and revoked offline writes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "forge-two-proj-iso-"));
+  const [projA, projB] = ["proj-a", "proj-b"];
+  let host: ChildProcess | undefined;
+  let hostOutput = "";
+  const clients: ReturnType<typeof profile>[] = [];
+  const observers: ReturnType<typeof observeProject>[] = [];
+  const stop = async () => {
+    if (!host || host.exitCode !== null || host.signalCode !== null) return;
+    const exited = once(host, "close");
+    host.kill("SIGKILL");
+    await exited;
+  };
+  const hasId = (l: string, ids: string[]) =>
+    (l.split(" ")[3]?.split(",") ?? []).some((id) => ids.includes(id));
+  const waitPush = (events: string[], id: string) =>
+    until(
+      "push " + id,
+      () => events.some((l) => l.startsWith("changed push ") && hasId(l, [id])),
+      4500,
+    );
+  const regErr = (fn: () => unknown) => {
+    try {
+      fn();
+    } catch (e) {
+      return e;
+    }
+  };
+  try {
+    const h = profile(dir, "host", ["serve"]);
+    const a = profile(dir, "alpha", ["work", "cloud", "memory"]);
+    const b = profile(dir, "bravo", ["work", "cloud", "memory"]);
+    a.env.FORGE_HOME = join(dir, "alpha-forge");
+    const manifestB = JSON.stringify({ schema: 1, id: OTHER_PROJECT_ID });
+    writeFileSync(join(b.cwd, ".forge", "project.json"), manifestB);
+    clients.push(a, b);
+    const port = await freePort();
+    const origin = "http://127.0.0.1:" + port;
+    const dataDir = join(dir, "data");
+    mkdirSync(dataDir, { mode: 0o700 });
+    const db = makeDatabase(join(dataDir, "serve-meta.sqlite"));
+    let adminToken = "";
+    try {
+      const reg = new Registry(db);
+      adminToken = reg.init();
+      reg.register(projA, join(dataDir, projA + ".sqlite"), Date.now());
+      reg.register(projB, join(dataDir, projB + ".sqlite"), Date.now());
+      const dup = regErr(() =>
+        reg.register(projA, join(dataDir, "dup.sqlite"), Date.now()),
+      );
+      expect(dup).toMatchObject({ error: { code: "INPUT_CONFLICT" } });
+    } finally {
+      db.close();
+    }
+    const start = async () => {
+      hostOutput = "";
+      const args = [
+        bin,
+        "serve",
+        "start",
+        "--data-dir",
+        dataDir,
+        "--port",
+        String(port),
+      ];
+      host = spawn("node", args, {
+        cwd: h.cwd,
+        env: h.env,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      const cap = (c: Buffer) =>
+        (hostOutput = (hostOutput + String(c)).slice(-4000));
+      host.stdout?.on("data", cap);
+      host.stderr?.on("data", cap);
+      const ok = () =>
+        fetch(origin + "/healthz", { signal: AbortSignal.timeout(500) }).then(
+          (r) => r.ok,
+          () => false,
+        );
+      await until("serve health", ok, 4500);
+    };
+    await start();
+    const post = (p: string, route: string, body: object) =>
+      request(
+        { origin, project: p, adminToken },
+        fetch,
+        AbortSignal.timeout(10_000),
+        route,
+        "POST",
+        JSON.stringify(body),
+      ).then(valueOf);
+    const mint = (p: string, d: string) =>
+      post(p, "devices", { device: d, session: d, ttlMs: 7_200_000 });
+    const [credA, credB, readerA] = await settleClients([
+      mint(projA, "alpha"),
+      mint(projB, "bravo"),
+      mint(projA, "reader"),
+    ]);
+    const [tokenA, tokenB] = [String(credA["token"]), String(credB["token"])];
+    const conn = (p: string) => [
+      "remote",
+      "connect",
+      origin,
+      "--token-stdin",
+      "--project",
+      p,
+    ];
+    await settleClients([
+      a.call(conn(projA), tokenA),
+      b.call(conn(projB), tokenB),
+    ]);
+    a.open();
+    b.open();
+    const holder = async (p: string, tok: string, id: string) => {
+      const q = encodeURIComponent("issue:" + id);
+      const r = await fetch(`${origin}/p/${p}/holder?subject=${q}`, {
+        headers: { authorization: `Bearer ${tok}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      expect(r.status).toBe(200);
+      return ((await r.json()) as { value: unknown }).value;
+    };
+    const [cA, cB] = await settleClients([
+      a.issue("create", { title: "Alpha", kind: "task" }),
+      b.issue("create", { title: "Bravo", kind: "task" }),
+    ]);
+    const [idA, idB] = [String(cA["id"]), String(cB["id"])];
+    const pairs = [
+      [a, b, idA, "Alpha", "cobalt-alpha"],
+      [b, a, idB, "Bravo", "crimson-bravo"],
+    ] as const;
+    for (const [own, oth, id, title, note] of pairs) {
+      expect((await own.issue("list"))["items"]).toContainEqual(
+        expect.objectContaining({ id }),
+      );
+      expect((await oth.issue("list"))["items"]).not.toContainEqual(
+        expect.objectContaining({ id }),
+      );
+      expect(await own.issue("show", { id })).toMatchObject({ id, title });
+      expect((await oth.run(["issue", "show", "--id", id])).ok).toBe(false);
+      await own.call([
+        "memory",
+        "add",
+        "--input",
+        JSON.stringify({ level: "project", text: note }),
+      ]);
+      const mem = ["memory", "search", "--level", "project", "--query", note];
+      expect((await own.call(mem))["hits"]).toMatchObject([
+        { text: { kind: "untrusted", text: note } },
+      ]);
+      expect((await oth.call(mem))["hits"]).toEqual([]);
+    }
+    await settleClients([
+      a.issue("claim", { id: idA }),
+      b.issue("claim", { id: idB }),
+    ]);
+    expect(await holder(projA, tokenA, idA)).not.toBeNull();
+    expect(await holder(projB, tokenB, idA)).toBeNull();
+    expect(await holder(projB, tokenB, idB)).not.toBeNull();
+    expect(await holder(projA, tokenA, idB)).toBeNull();
+    for (const [own, oth, id] of pairs) {
+      expect((await oth.run(["issue", "claim", "--id", id])).ok).toBe(false);
+      const cls = JSON.stringify({ id, withoutReceipt: "x" });
+      expect((await oth.run(["issue", "close", "--input", cls])).ok).toBe(
+        false,
+      );
+      expect(await own.issue("show", { id })).toMatchObject({
+        id,
+        status: "open",
+      });
+    }
+    const obsA = observeProject(a, origin, projA, PROJECT_ID);
+    const obsB = observeProject(b, origin, projB, OTHER_PROJECT_ID);
+    observers.push(obsA, obsB);
+    const hello = (o: typeof obsA) =>
+      until("hello", () => o.events.some((l) => l.includes(" hello ")), 4500);
+    await settleClients([hello(obsA), hello(obsB)]);
+    obsA.events.length = obsB.events.length = 0;
+    const mk = (c: typeof a, t: string) =>
+      c
+        .issue("create", { title: t, kind: "task" })
+        .then((r) => String(r["id"]));
+    const sA1 = await mk(a, "S-A1");
+    await waitPush(obsA.events, sA1);
+    const sB1 = await mk(b, "S-B1");
+    await waitPush(obsB.events, sB1);
+    const sA2 = await mk(a, "S-A2");
+    await waitPush(obsA.events, sA2);
+    expect(obsA.events.some((l) => hasId(l, [sB1]))).toBe(false);
+    expect(obsB.events.some((l) => hasId(l, [sA1, sA2]))).toBe(false);
+    await settleClients([obsA.stop(), obsB.stop()]);
+    await a.call(["remote", "edits", "--offline", "on", "--json"]);
+    await a.issue("comment", { id: idA, body: "Online" });
+    await stop();
+    const queued = await a.run([
+      "issue",
+      "comment",
+      "--id",
+      idA,
+      "--body",
+      "Queued",
+    ]);
+    expect(queued.ok ? "ok" : queued.error.observed).toMatchObject({
+      ref: "Q1",
+      state: "waiting",
+    });
+    await start();
+    await post(projA, "revoke", { id: String(credA["id"]) });
+    const drain = await a.call(["remote", "edits", "--send", "--json"]);
+    expect(drain).toMatchObject({
+      delivery: "sign_in_ended",
+      entries: [expect.objectContaining({ ref: "Q1", state: "blocked" })],
+    });
+    for (const args of [
+      ["issue", "comments", "--id", idA],
+      ["issue", "create", "--title", "No"],
+    ]) {
+      const r = await a.run(args);
+      expect(r.ok ? "ok" : r.error.code).toBe("AUTH_REVOKED");
+    }
+    const check = await fetch(`${origin}/p/${projA}/command`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${String(readerA["token"])}`,
+      },
+      body: JSON.stringify({
+        requestId: "v",
+        op: "issue.comments",
+        input: { id: idA },
+        context: { actor: { kind: "human", id: "v" } },
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    expect(check.status).toBe(200);
+    const body = (await check.json()) as {
+      result: { records: { value: { body: string } }[] };
+    };
+    expect(body.result.records.map((r) => r.value.body)).toEqual(["Online"]);
+    const afterB = await mk(b, "Still up");
+    expect(await b.issue("show", { id: afterB })).toMatchObject({
+      title: "Still up",
+    });
+  } catch (error) {
+    process.stderr.write(
+      `two-project-isolation host=${scrubOutput(hostOutput, dir)}\n`,
+    );
+    throw error;
+  } finally {
+    await Promise.allSettled(observers.map((o) => o.stop()));
+    await stop();
+    await settleClients(clients.map((c) => c.close()));
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 55_000);
