@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "pageId": { "type": "string" },
+    "version": { "type": "integer", "minimum": 1 },
+    "status": { "enum": ["active", "answered", "revoked"] },
+    "updatedAt": { "type": "string" }
+  },
+  "required": ["pageId", "version", "status", "updatedAt"],
+  "additionalProperties": false
+}

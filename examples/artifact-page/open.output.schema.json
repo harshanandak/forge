@@ -1,0 +1,26 @@
+{
+  "type": "object",
+  "properties": {
+    "pageId": { "type": "string" },
+    "status": { "enum": ["answered", "expired"] },
+    "version": { "type": "integer", "minimum": 1 },
+    "url": { "type": "string" },
+    "answer": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "properties": {
+            "version": { "type": "integer", "minimum": 1 },
+            "choices": { "type": "object" },
+            "answeredAt": { "type": "string" }
+          },
+          "required": ["version", "choices", "answeredAt"],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "required": ["pageId", "status", "version", "url", "answer"],
+  "additionalProperties": false
+}

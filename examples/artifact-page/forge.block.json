@@ -1,0 +1,71 @@
+{
+  "schemaVersion": "forge.block/1",
+  "id": "org.example/artifact-page",
+  "version": "1.0.0",
+  "profile": "external-process/v1",
+  "external": {
+    "protocol": "mcp-stdio",
+    "program": "server.mjs",
+    "env": ["ARTIFACT_PAGE_DIR"],
+    "tools": {
+      "page.publish": "publish_page",
+      "page.patch": "patch_page",
+      "page.open": "open_page",
+      "page.answer": "answer_page",
+      "page.revoke": "revoke_page"
+    }
+  },
+  "docs": "docs.json",
+  "operations": {
+    "page.publish": {
+      "input": "publish.input.schema.json",
+      "output": "publish.output.schema.json",
+      "context": "stateless",
+      "timeoutMs": 10000,
+      "effects": ["external:process", "environment:read"],
+      "idempotent": false,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    },
+    "page.patch": {
+      "input": "patch.input.schema.json",
+      "output": "patch.output.schema.json",
+      "context": "stateless",
+      "timeoutMs": 10000,
+      "effects": ["external:process", "environment:read"],
+      "idempotent": false,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    },
+    "page.open": {
+      "input": "open.input.schema.json",
+      "output": "open.output.schema.json",
+      "context": "stateless",
+      "timeoutMs": 300000,
+      "effects": ["external:process", "environment:read"],
+      "idempotent": false,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    },
+    "page.answer": {
+      "input": "answer.input.schema.json",
+      "output": "answer.output.schema.json",
+      "context": "stateless",
+      "timeoutMs": 10000,
+      "effects": ["external:process", "environment:read"],
+      "idempotent": false,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    },
+    "page.revoke": {
+      "input": "revoke.input.schema.json",
+      "output": "revoke.output.schema.json",
+      "context": "stateless",
+      "timeoutMs": 10000,
+      "effects": ["external:process", "environment:read"],
+      "idempotent": true,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    }
+  }
+}

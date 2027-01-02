@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "properties": {
+    "pageId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
+    "expectedVersion": { "type": "integer", "minimum": 1 },
+    "choices": {
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+      "additionalProperties": {
+        "oneOf": [
+          { "type": "string", "minLength": 1, "maxLength": 64 },
+          {
+            "type": "array",
+            "maxItems": 24,
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+          }
+        ]
+      }
+    }
+  },
+  "required": ["pageId", "choices"],
+  "additionalProperties": false
+}

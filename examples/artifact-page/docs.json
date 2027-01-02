@@ -1,0 +1,66 @@
+{
+  "operations": {
+    "page.publish": {
+      "title": "Publish artifact page",
+      "summary": "Create a versioned artifact page from title, kind and data blocks.",
+      "description": "Stores page JSON under ARTIFACT_PAGE_DIR using a temporary file and rename.",
+      "examples": [
+        {
+          "input": {
+            "title": "Release plan",
+            "kind": "plan",
+            "data": [{ "type": "heading", "text": "Scope", "level": 2 }]
+          },
+          "output": {
+            "pageId": "pg-0123456789abcdef01234567",
+            "title": "Release plan",
+            "kind": "plan",
+            "version": 1,
+            "status": "active",
+            "createdAt": "2027-01-02T00:00:00.000Z"
+          }
+        }
+      ]
+    },
+    "page.patch": {
+      "title": "Patch artifact page data",
+      "summary": "Replace page data when baseVersion matches the stored version.",
+      "description": "Refuses stale baseVersion values without modifying the stored page.",
+      "examples": [
+        {
+          "command": "forge page patch --page-id <pageId> --base-version 1 --input '{\"data\":[]}'"
+        }
+      ]
+    },
+    "page.open": {
+      "title": "Open artifact page locally",
+      "summary": "Serve one page on 127.0.0.1 with a one-time token until answered or timed out.",
+      "description": "Writes the loopback URL as JSON to stderr while waiting for one answer or timeout.",
+      "examples": [
+        {
+          "command": "forge page open --page-id <pageId>"
+        }
+      ]
+    },
+    "page.answer": {
+      "title": "Record page answer",
+      "summary": "Store one-time choices for the current version of a page.",
+      "description": "Refuses a second answer, unknown choice keys, invalid option values or revoked pages.",
+      "examples": [
+        {
+          "command": "forge page answer --page-id <pageId> --input '{\"choices\":{\"decision\":\"ship\"}}'"
+        }
+      ]
+    },
+    "page.revoke": {
+      "title": "Revoke artifact page",
+      "summary": "Mark a page revoked and clear its stored data and answer.",
+      "description": "Idempotent. Subsequent patch, open and answer calls are refused.",
+      "examples": [
+        {
+          "command": "forge page revoke --page-id <pageId>"
+        }
+      ]
+    }
+  }
+}

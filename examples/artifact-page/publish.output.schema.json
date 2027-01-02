@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "properties": {
+    "pageId": { "type": "string" },
+    "title": { "type": "string" },
+    "kind": { "enum": ["report", "plan", "decisions"] },
+    "version": { "type": "integer", "minimum": 1 },
+    "status": { "enum": ["active", "answered", "revoked"] },
+    "createdAt": { "type": "string" }
+  },
+  "required": ["pageId", "title", "kind", "version", "status", "createdAt"],
+  "additionalProperties": false
+}

@@ -216,6 +216,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches selected Node for stateless coverage.",
   "test/examples/external-hello.integration.test.ts":
     "Launches selected Node to take an external program block through the built CLI.",
+  "test/examples/artifact-page.integration.test.ts":
+    "Launches selected Node to exercise the artifact-page external block over stdio and loopback HTTP.",
   "test/examples/t3-wake.integration.test.ts":
     "Launches selected Node to exercise the T3 handover server with a fake CLI.",
   "test/examples/first-run-demo.integration.test.ts":
