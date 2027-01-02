@@ -2,7 +2,7 @@ import { requireAgentConfig } from "../../registration.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as io from "../../adapters/fs/durable-io.ts";
-import { nodeConfigFiles } from "../../adapters/fs/index.ts";
+import { entryKind, nodeConfigFiles } from "../../adapters/fs/index.ts";
 import * as sec from "../../contract/secrets.ts";
 import { digest } from "../../core/trust/index.ts";
 import { MESSAGE_BYTES } from "../artifact-transfer/format.ts";
@@ -275,14 +275,65 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     at: number;
     readers: number;
   };
+  type Inflight = {
+    control: AbortController;
+    waiters: number;
+    promise: Promise<Uint8Array>;
+  };
   const cached = new Map<string, Entry>();
+  const preparing = new Map<string, Inflight>();
   const keyOf = (d: string, h = "", c = "", s = "") => [d, h, c, s].join("\0");
   const sweep = (dir: string) => {
     for (const [k, v] of cached)
       if (v.dir !== dir || (Date.now() - v.at > 60_000 && !v.readers))
         cached.delete(k);
   };
-  return async (request, _peer, signal) => {
+  const isPresentDirectory = (dir: string) => {
+    try {
+      return entryKind(dir, "") === "directory";
+    } catch (error) {
+      const code = io.errorCode(error);
+      return code !== "ENOENT" && code !== "ENOTDIR";
+    }
+  };
+  const toError = (reason: unknown): Error =>
+    reason instanceof Error ? reason : new Error(String(reason));
+  const waitFor = (
+    key: string,
+    job: Inflight,
+    signal: AbortSignal,
+  ): Promise<Uint8Array> => {
+    if (signal.aborted) return Promise.reject(toError(signal.reason));
+    job.waiters++;
+    return new Promise<Uint8Array>((resolve, reject) => {
+      let done = false;
+      const finish = () => {
+        if (done) return false;
+        done = true;
+        signal.removeEventListener("abort", onAbort);
+        job.waiters--;
+        return true;
+      };
+      const onAbort = () => {
+        if (!finish()) return;
+        if (job.waiters === 0) {
+          if (preparing.get(key) === job) preparing.delete(key);
+          job.control.abort();
+        }
+        reject(toError(signal.reason));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      job.promise.then(
+        (value) => {
+          if (finish()) resolve(value);
+        },
+        (error) => {
+          if (finish()) reject(toError(error));
+        },
+      );
+    });
+  };
+  const handle: MeshAnswer["handle"] = async (request, _peer, signal) => {
     const live = () => readLiveMeshNodeConfig(deviceRoot).settings;
     const dir = live();
     if (!dir) return (cached.clear(), err("off"));
@@ -290,8 +341,12 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     const req = decodeRequest(request);
     if (!req) return err("invalid");
     const base = gitRunner(dir, 30_000, signal, true);
-    if ((await settingsLocation(base)) !== "root")
+    const location = await settingsLocation(base);
+    if (location !== "root") {
+      if (location === "unavailable" && isPresentDirectory(dir))
+        return err("failed");
       return (cached.clear(), err("not-full"));
+    }
     const f = await base
       .run("filters", [
         "config",
@@ -596,5 +651,24 @@ export function answerSettingsBundle(deviceRoot: string): MeshAnswer["handle"] {
     }
     cached.set(k, entry);
     return piece(entry, 0);
+  };
+  return async (request, peer, signal) => {
+    const dir = readLiveMeshNodeConfig(deviceRoot).settings;
+    const req = dir ? decodeRequest(request) : undefined;
+    if (!dir || !req || req.off > 0) return handle(request, peer, signal);
+    if (signal.aborted) throw signal.reason;
+    const key = keyOf(dir, req.have);
+    let job = preparing.get(key);
+    if (!job) {
+      const control = new AbortController();
+      const promise = Promise.resolve(
+        handle(request, peer, control.signal),
+      ).finally(() => {
+        if (preparing.get(key) === job) preparing.delete(key);
+      });
+      job = { control, waiters: 0, promise };
+      preparing.set(key, job);
+    }
+    return waitFor(key, job, signal);
   };
 }
