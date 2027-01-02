@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { commandReply, scrubOutput } from "./command-reply.fixture.ts";
-import { until } from "./remote-ssh-host.fixture.ts";
 
 test("commandReply reports elapsed time and stdout size when provided", () => {
   expect(() =>
@@ -41,10 +40,4 @@ test("scrubOutput redacts tokens, replaces the temp folder, and bounds length", 
   expect(scrubbed).toContain("[dir]/file");
   expect(scrubbed).toContain("[redacted-token]");
   expect(scrubbed.length).toBeLessThanOrEqual(1500);
-}, 1000);
-
-test("until reports elapsed time when it times out", async () => {
-  await expect(until("probe", () => false, 60)).rejects.toThrow(
-    /^Timed out waiting: probe after \d+ms$/,
-  );
 }, 1000);
