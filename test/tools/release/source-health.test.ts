@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { macJobNames } from "../../../tools/ci/full-tier.ts";
 import { runSource, type SourceFetch } from "../../../tools/release/source.ts";
 
 const main = "b".repeat(40);
@@ -30,8 +31,8 @@ const names = [
   "Verify Node 26 (windows-latest, tests) 3/3",
   "Verify packed (ubuntu-latest, Node 24)",
   "Verify packed (ubuntu-latest, Node 26)",
-  "Verify packed (macos-latest, Node 24)",
-  "Verify packed (macos-latest, Node 26)",
+  "Verify packed on macOS (Node 24)",
+  "Verify packed on macOS (Node 26)",
   "Verify packed (windows-latest, Node 24)",
   "Verify packed (windows-latest, Node 26)",
   "Pack artifact",
@@ -47,8 +48,8 @@ const names = [
   "Native client on macOS",
   "Native packages (linux-x64)",
   "Native packages (linux-arm64)",
-  "Native packages (darwin-arm64)",
-  "Native packages (darwin-x64)",
+  "Native packages on macOS (darwin-arm64)",
+  "Native packages on macOS (darwin-x64)",
   "Native packages (win32-x64)",
 ];
 
@@ -74,7 +75,7 @@ const jobs = names.map((name) => ({
   conclusion: "success",
 }));
 const leaf = jobs.find(
-  (job) => job.name === "Verify packed (macos-latest, Node 26)",
+  (job) => job.name === "Verify packed on macOS (Node 26)",
 )!;
 const sourcePath = "/actions/runs/12345";
 const attemptJobs = (id: number, attempt: number) =>
@@ -232,6 +233,39 @@ test.each([
   },
   1000,
 );
+
+test.each(
+  macJobNames.flatMap((name) => [
+    ["missing", name, jobs.filter((job) => job.name !== name)] as const,
+    [
+      "skipped",
+      name,
+      jobs.map((job) =>
+        job.name === name ? { ...job, conclusion: "skipped" } : job,
+      ),
+    ] as const,
+  ]),
+)(
+  "release source refuses %s Mac job %s",
+  async (_state, name, rows) => {
+    const f = fixture();
+    f.jobs((_path, page) => collection("jobs", rows, page));
+    const result = await f.run();
+    expect(result).toMatchObject({ code: 1, writes: [] });
+    expect(result.log).toContain(name);
+  },
+  1000,
+);
+
+test("release source refuses a dev full run even when all jobs look green", async () => {
+  const f = fixture();
+  const devRun = { ...run, head_branch: "dev" };
+  f.source(devRun);
+  f.runs([devRun]);
+  const result = await f.run();
+  expect(result).toMatchObject({ code: 1, writes: [] });
+  expect(result.log).toContain("head_branch");
+}, 1000);
 
 test("release source refuses a dev gate on the same head", async () => {
   const f = fixture();

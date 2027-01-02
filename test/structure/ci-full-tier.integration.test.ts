@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
-import { fullTierJobNames } from "../../tools/ci/full-tier.ts";
+import { fullTierJobNames, macJobNames } from "../../tools/ci/full-tier.ts";
 
 const workflows = new URL("../../.github/workflows/", import.meta.url);
 const nightly: unknown = parse(
@@ -17,6 +17,7 @@ const ci = parse(readFileSync(new URL("ci.yml", workflows), "utf8"), {
     {
       name: string;
       if?: string;
+      "runs-on"?: string;
       strategy?: {
         matrix: { include?: Record<string, string>[]; os?: string[] };
       };
@@ -86,4 +87,30 @@ test("full CI check names match the release proof contract", () => {
     });
   });
   assert.deepEqual(names.sort(), [...fullTierJobNames].sort());
+}, 1_000);
+
+test("macJobNames matches every macos-latest job in ci.yml", () => {
+  const macNames = Object.entries(ci.jobs).flatMap(([id, job]) => {
+    if (["changes", "ci-gate", "verify-pr", "verify-packed-pr"].includes(id))
+      return [];
+    const matrix = job.strategy?.matrix;
+    const rows = matrix?.include ?? matrix?.os?.map((os) => ({ os })) ?? [{}];
+    return rows.flatMap((row: Record<string, string>) => {
+      const runner =
+        job["runs-on"] === "${{ matrix.os }}"
+          ? row.os
+          : job["runs-on"] === "${{ matrix.runner }}"
+            ? row.runner
+            : job["runs-on"];
+      if (runner !== "macos-latest") return [];
+      return [
+        job.name.replace(
+          /\$\{\{ matrix\.(\w+) \}\}/g,
+          (_, key: string) => row[key] ?? "",
+        ),
+      ];
+    });
+  });
+  assert.deepEqual([...macJobNames].sort(), macNames.sort());
+  for (const name of macJobNames) assert.ok(fullTierJobNames.includes(name));
 }, 1_000);

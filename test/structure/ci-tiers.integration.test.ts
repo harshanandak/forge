@@ -78,7 +78,13 @@ const node26Selected =
   "needs.changes.outputs.main_jobs == 'true' && github.event_name != 'push' || needs.changes.outputs.main_jobs == 'true' && github.ref != 'refs/heads/dev'";
 const sourceScope = "needs.changes.outputs.scope != 'none'";
 const macSelected =
-  "needs.changes.outputs.tier == 'mac' || needs.changes.outputs.tier == 'full'";
+  "needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'mac' || needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'full'";
+const macNativeSelected =
+  "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'mac' || !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'full'";
+const macPackagesNativeSelected =
+  "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'packages' || !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'full'";
+const macPackagesPackedSelected =
+  "!cancelled() && needs.changes.result == 'success' && needs.pack.result == 'success' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'packages' || !cancelled() && needs.changes.result == 'success' && needs.pack.result == 'success' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'full'";
 const packagesSelected =
   "needs.changes.outputs.tier == 'packages' || needs.changes.outputs.tier == 'full'";
 const tierExpression =
@@ -230,6 +236,7 @@ test("Changes preserves the diff, outputs and setup steps", () => {
     team: "${{ steps.diff.outputs.team }}",
     native: "${{ steps.diff.outputs.native }}",
     packed: "${{ steps.diff.outputs.packed }}",
+    mac: "${{ github.ref != 'refs/heads/dev' && 'true' || 'false' }}",
     main_jobs:
       "${{ (github.event_name == 'push' && github.ref != 'refs/heads/dev' || github.event_name == 'workflow_dispatch' || github.base_ref == 'main' && github.head_ref == 'dev' && !github.event.pull_request.draft || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}",
     source_manifest: "${{ steps.upload-source-manifest.outputs.artifact-id }}",
@@ -535,6 +542,7 @@ test("packed CI builds and tests share the event commit", () => {
     "verify-main",
     "verify-macos",
     "verify-packed",
+    "verify-packed-macos",
     "verify-packed-pr",
     "verify-node26",
   ]) {
@@ -696,9 +704,19 @@ test("Heavy jobs wait for Changes and skip Quick", () => {
     ["verify-packed-pr", packedPrSelected, ["changes", "pack"]],
     ["serve-conformance", packagesSelected, ["changes", "pack"]],
     ["verify-packed", packagesSelected, ["changes", "pack"]],
+    [
+      "verify-packed-macos",
+      macPackagesPackedSelected,
+      ["changes", "pack", "native-macos", "native-packages-macos"],
+    ],
     ["native-packages", packagesSelected, "changes"],
+    [
+      "native-packages-macos",
+      macPackagesNativeSelected,
+      ["changes", "verify-macos"],
+    ],
     ["verify-macos", macSelected, "changes"],
-    ["native-macos", macSelected, "changes"],
+    ["native-macos", macNativeSelected, ["changes", "verify-macos"]],
   ] as const) {
     assert.equal(jobs[id]?.if, predicate, id);
     assert.deepEqual(jobs[id]?.needs, needs, id);
@@ -803,11 +821,27 @@ test("Native client CI covers Linux, macOS and Windows with the Rust checks", ()
 
 test("Native package CI builds, packs, checks, runs and uploads every table target", () => {
   const job = jobs["native-packages"]!;
+  const macJob = jobs["native-packages-macos"]!;
   assert.equal(job.needs, "changes");
   assert.equal(job.if, packagesSelected);
-  const { include: rows = [] } = job.strategy?.matrix as {
+  assert.deepEqual(macJob.needs, ["changes", "verify-macos"]);
+  assert.equal(macJob.if, macPackagesNativeSelected);
+  assert.deepEqual(macJob.steps, job.steps);
+  const { include: nonMacRows = [] } = job.strategy?.matrix as {
     include?: Record<string, string>[];
   };
+  const { include: macRows = [] } = macJob.strategy?.matrix as {
+    include?: Record<string, string>[];
+  };
+  assert.deepEqual(
+    nonMacRows.map(({ runner }) => runner),
+    ["ubuntu-latest", "ubuntu-24.04-arm", "windows-latest"],
+  );
+  assert.deepEqual(
+    macRows.map(({ runner }) => runner),
+    ["macos-latest", "macos-latest"],
+  );
+  const rows = [...nonMacRows.slice(0, 2), ...macRows, ...nonMacRows.slice(2)];
   assert.deepEqual(
     rows.map(({ key, rust }) => [key, rust]),
     Object.entries(nativeTargets).map(([key, [rust]]) => [key, rust]),
@@ -1001,13 +1035,17 @@ test("CI pins the exact verification matrices and their event policy", () => {
     include: [
       { os: "ubuntu-latest", node: "24", suite: "pack" },
       { os: "ubuntu-latest", node: "26", suite: "pack" },
-      { os: "macos-latest", node: "24", suite: "pack" },
-      { os: "macos-latest", node: "26", suite: "pack" },
       { os: "windows-latest", node: "24", suite: "pack" },
       { os: "windows-latest", node: "26", suite: "pack" },
     ],
   });
-  for (const id of ["verify-macos", "verify-packed"])
+  assert.deepEqual(jobs["verify-packed-macos"]?.strategy?.matrix, {
+    include: [
+      { os: "macos-latest", node: "24", suite: "pack" },
+      { os: "macos-latest", node: "26", suite: "pack" },
+    ],
+  });
+  for (const id of ["verify-macos", "verify-packed", "verify-packed-macos"])
     assert.deepEqual(jobs[id]?.steps, jobs.verify?.steps, id);
   assert.deepEqual(jobs["verify-node26"]?.strategy?.matrix, {
     include: [
@@ -1036,7 +1074,7 @@ test("CI pins the exact verification matrices and their event policy", () => {
 const draftMessage =
   "Draft PR: the quick tier ran. Mark the PR ready for review to run the merge tier.";
 const resultKeys =
-  "CHANGES STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_MACOS VERIFY_PACKED VERIFY_PACKED_PR VERIFY_NODE26 NATIVE NATIVE_MACOS NATIVE_PACKAGES COMMENT_GUARD";
+  "CHANGES STRUCTURE STATIC PACK SERVE_CONFORMANCE SPEED SPEED_WINDOWS VERIFY VERIFY_PR VERIFY_WINDOWS VERIFY_MAIN VERIFY_MACOS VERIFY_PACKED VERIFY_PACKED_MACOS VERIFY_PACKED_PR VERIFY_NODE26 NATIVE NATIVE_MACOS NATIVE_PACKAGES NATIVE_PACKAGES_MACOS COMMENT_GUARD";
 const subsystemFlags = ["CLOUD_CHANGED", "TEAM_CHANGED"] as const;
 const skippedSubsystems = {
   CLOUD_CHANGED: "false",
@@ -1055,6 +1093,7 @@ const fixture = {
   TEAM_CHANGED: "true",
   NATIVE_CHANGED: "false",
   PACKED_CHANGED: "false",
+  MAC_ENABLED: "true",
   BASE_SCOPE: "full",
   BASE_HEAVY: "false",
   DEV_SHARDS: "11111111",
@@ -1086,7 +1125,10 @@ const packageRun = { ...nightly, TIER: "packages" };
 const mainJobs = "SPEED_WINDOWS VERIFY_MAIN VERIFY_NODE26";
 const pushJobs = `CHANGES STRUCTURE STATIC SPEED VERIFY VERIFY_WINDOWS ${mainJobs} NATIVE COMMENT_GUARD`;
 const macJobs = "VERIFY_MACOS NATIVE_MACOS";
-const packageJobs = "PACK SERVE_CONFORMANCE VERIFY_PACKED NATIVE_PACKAGES";
+const nonMacPackageJobs =
+  "PACK SERVE_CONFORMANCE VERIFY_PACKED NATIVE_PACKAGES";
+const macPackageJobs = "VERIFY_PACKED_MACOS NATIVE_PACKAGES_MACOS";
+const packageJobs = `${nonMacPackageJobs} ${macPackageJobs}`;
 const fullJobs = `${pushJobs} ${macJobs} ${packageJobs}`;
 const mergeGroup = { EVENT: "merge_group", DRAFT: "" };
 const mergeJobs = "CHANGES STRUCTURE STATIC SPEED VERIFY";
@@ -1272,6 +1314,7 @@ const expectedJobs: [string, string, Record<string, string>][] = [
       WINDOWS_CHANGED: "false",
       NATIVE_CHANGED: "false",
       PACKED_CHANGED: "false",
+      MAC_ENABLED: "false",
     },
   ],
   [
@@ -1326,6 +1369,7 @@ const expectedJobs: [string, string, Record<string, string>][] = [
       WINDOWS_CHANGED: "false",
       NATIVE_CHANGED: "false",
       PACKED_CHANGED: "false",
+      MAC_ENABLED: "false",
       GUARD_CHANGED: "false",
     },
   ],
@@ -1336,7 +1380,11 @@ const expectedJobs: [string, string, Record<string, string>][] = [
     { ...push, GUARD_CHANGED: "false" },
   ],
   ["full run", fullJobs, full],
-  ["full run on dev", fullJobs, { ...full, REF: "refs/heads/dev" }],
+  [
+    "full run on dev",
+    `${pushJobs} ${nonMacPackageJobs}`,
+    { ...full, REF: "refs/heads/dev", MAC_ENABLED: "false" },
+  ],
   ["nightly Mac run", `CHANGES ${macJobs}`, nightly],
   ["package run", `CHANGES ${packageJobs}`, packageRun],
 ];
@@ -1346,6 +1394,7 @@ const conditionInputs: Record<string, string> = {
   "needs.changes.outputs.reuse": "REUSE",
   "github.event.pull_request.draft": "DRAFT",
   "needs.changes.result": "CHANGES",
+  "needs.pack.result": "PACK",
   "github.event.action": "ACTION",
   "github.event.changes.base": "BASE",
   "github.event.changes.title": "TITLE",
@@ -1362,10 +1411,12 @@ const conditionInputs: Record<string, string> = {
   "needs.changes.outputs.comment_guard": "GUARD_CHANGED",
   "needs.changes.outputs.native": "NATIVE_CHANGED",
   "needs.changes.outputs.packed": "PACKED_CHANGED",
+  "needs.changes.outputs.mac": "MAC_ENABLED",
 };
 function selects(condition: string, env: Record<string, string>) {
   return condition.split(" || ").some((option) =>
     option.split(" && ").every((term) => {
+      if (term === "!cancelled()") return true;
       const [, name = "", operator, wanted] =
         /^(\S+) (==|!=) '([^']*)'$/.exec(term) ?? [];
       const input = conditionInputs[name];
@@ -1379,7 +1430,13 @@ for (const [event, passed, env] of expectedJobs) {
   test(`${event} selects exactly the jobs its CI Gate requires`, () => {
     const selected = Object.entries(jobs).flatMap(([id, job]) =>
       id !== "ci-gate" &&
-      (job.if === undefined || selects(job.if, { ...fixture, ...env }))
+      (job.if === undefined ||
+        selects(job.if, {
+          ...fixture,
+          ...env,
+          CHANGES: "success",
+          PACK: "success",
+        }))
         ? [id.toUpperCase().replaceAll("-", "_")]
         : [],
     );
@@ -1461,9 +1518,13 @@ const failures: [Record<string, string>, string][] = [
   [{ ...push, SCOPE: "none" }, "unexpected scope"],
   [{ ...full, SCOPE: "none" }, "unexpected scope"],
   [{ ...full, WINDOWS_CHANGED: "false" }, "full tier selections"],
+  [{ ...full, REF: "refs/heads/dev", MAC_ENABLED: "true" }, "mac selection"],
+  [{ ...full, REF: "refs/heads/main", MAC_ENABLED: "false" }, "mac selection"],
   [{ ...push, NATIVE_CHANGED: "false" }, "full tier selections"],
   [{ ...nightly, WINDOWS_CHANGED: "true" }, "scheduled run selections"],
+  [{ ...nightly, MAC_ENABLED: "false" }, "scheduled mac selection"],
   [{ ...packageRun, NATIVE_CHANGED: "true" }, "scheduled run selections"],
+  [{ ...packageRun, MAC_ENABLED: "false" }, "scheduled mac selection"],
 ];
 for (const [overrides, diagnostic] of failures) {
   test(`CI Gate rejects ${JSON.stringify(overrides)}`, () => {
@@ -1525,6 +1586,7 @@ for (const flag of [
   "GUARD_CHANGED",
   "NATIVE_CHANGED",
   "PACKED_CHANGED",
+  "MAC_ENABLED",
 ]) {
   for (const [event, passed, env] of expectedJobs) {
     test(`${event} CI Gate rejects a malformed ${flag}`, () => {
@@ -2146,4 +2208,77 @@ test("full dispatch binds all required jobs and installer smoke to the dispatche
         step.if === "matrix.key != 'darwin-x64'",
     ),
   );
+  const devResult = evaluateGate(`${pushJobs} ${nonMacPackageJobs}`, {
+    ...full,
+    REF: "refs/heads/dev",
+    MAC_ENABLED: "false",
+  });
+  assert.equal(devResult.exit, 0, devResult.log);
+  assert.match(devResult.log, /darwin-arm64/);
+  assert.match(devResult.log, /darwin-x64/);
 }, 1000);
+
+test("at most three macOS jobs can run at the same time in any CI run", () => {
+  const macEntries = Object.entries(jobs).flatMap(([id, job]) => {
+    const matrix = job.strategy?.matrix as
+      { include?: Record<string, string>[]; os?: string[] } | undefined;
+    const rows = matrix?.include ?? matrix?.os?.map((os) => ({ os })) ?? [{}];
+    const macCount = rows.filter((row) => {
+      const runner =
+        job["runs-on"] === "${{ matrix.os }}"
+          ? row.os
+          : job["runs-on"] === "${{ matrix.runner }}"
+            ? row.runner
+            : job["runs-on"];
+      return runner === "macos-latest";
+    }).length;
+    return macCount > 0 ? [{ id, job, macCount }] : [];
+  });
+  const macIds = new Set(macEntries.map((entry) => entry.id));
+  for (const [label, env, expectedPeak] of [
+    ["nightly Mac run", nightly, 3],
+    ["package run", packageRun, 2],
+    ["main full run", { ...full, REF: "refs/heads/main" }, 3],
+    [
+      "dev full run",
+      { ...full, REF: "refs/heads/dev", MAC_ENABLED: "false" },
+      0,
+    ],
+  ] as const) {
+    const active = macEntries.filter((entry) =>
+      selects(entry.job.if ?? "", {
+        ...fixture,
+        ...env,
+        CHANGES: "success",
+        PACK: "success",
+      }),
+    );
+    const wave = new Map<string, number>();
+    const waveOf = (id: string): number => {
+      const cached = wave.get(id);
+      if (cached !== undefined) return cached;
+      const entry = macEntries.find((item) => item.id === id)!;
+      const deps = [entry.job.needs ?? []]
+        .flat()
+        .filter((dep) => macIds.has(dep));
+      const level = deps.length === 0 ? 0 : Math.max(...deps.map(waveOf)) + 1;
+      wave.set(id, level);
+      return level;
+    };
+    const byWave = new Map<number, number>();
+    for (const entry of active) {
+      const level = waveOf(entry.id);
+      byWave.set(level, (byWave.get(level) ?? 0) + entry.macCount);
+    }
+    const peak = Math.max(0, ...byWave.values());
+    assert.equal(peak, expectedPeak, label);
+    assert.ok(peak <= 3, `${label}: peak ${peak} exceeds 3`);
+  }
+  for (const id of [
+    "native-macos",
+    "native-packages-macos",
+    "verify-packed-macos",
+  ]) {
+    assert.match(jobs[id]?.if ?? "", /^!cancelled\(\) && /);
+  }
+}, 1_000);

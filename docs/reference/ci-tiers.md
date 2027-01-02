@@ -1,6 +1,6 @@
 # CI tiers
 
-Pull requests into `dev` and pushes to it use `CI Gate (dev)`. Owner changes, the `ci:windows` label, and edits under `native/` or `src/adapters/windows/` require Windows, native, packed checks and Speed. Ready code PRs into `dev` run eight Linux Node 24 shards. Other clean and flagged changes skip those jobs. Text edits use the base revision’s reuse check. On `dev`, the base SHA, policy class and labels must match. Draft PRs into `dev` use the quick tier. Each new push to `dev` cancels the previous run and runs without packed checks or `Verify Node 26 (windows-latest, tests)`, because the full run on `dev` before moving `main` runs those three shards. The trade-off is that a fault showing only on Windows with Node 26 is found before `main`, not right after the merge. Before moving `main`, start the full run on `dev` for packed verification and require its green `CI Gate`.
+Pull requests into `dev` and pushes to it use `CI Gate (dev)`. Owner changes, the `ci:windows` label, and edits under `native/` or `src/adapters/windows/` require Windows, native, packed checks and Speed. Ready code PRs into `dev` run eight Linux Node 24 shards. Other clean and flagged changes skip those jobs. Text edits use the base revision’s reuse check. On `dev`, the base SHA, policy class and labels must match. Draft PRs into `dev` use the quick tier. Each new push to `dev` cancels the previous run and runs without packed checks or `Verify Node 26 (windows-latest, tests)`, because the full run on `dev` before moving `main` runs those three shards. The trade-off is that a fault showing only on Windows with Node 26 is found before `main`, not right after the merge. Before moving `main`, start the full run on `dev` for Linux and Windows packed verification and require its green `CI Gate`. Full runs on `dev` skip all macOS jobs and the two darwin packages (`darwin-arm64`, `darwin-x64`). macOS tests stay in the nightly Mac run and the full run on `main`, and darwin packages stay in the package run and the full run on `main`.
 
 Other runs use `CI Gate`. It requires success for each selected job
 and a skip for each unselected job. Missing results, invalid selection flags,
@@ -13,9 +13,10 @@ and failed or cancelled required jobs fail the gate. The table and edit rules be
 | Ready code pull request          | The documentation checks plus both Linux Node 24 shards and Linux Speed. No macOS job. Packed tests only as described below.         |
 | Merge group                      | The ready code checks except PR title. Changes reads the merge group's base and head.                                                |
 | Push to main                     | All usual main checks, with conditional Windows comment admission.                                                                   |
-| Nightly Mac run (20:30 UTC)      | The three macOS Node 24 source shards and the macOS native client. No package build.                                                 |
+| Nightly Mac run (20:30 UTC)      | The three macOS Node 24 source shards and the macOS native client. No package build. At most 3 macOS jobs run at once.               |
 | Package run (01:00, 13:00 UTC)   | Pack artifact, Serve conformance, six packed test jobs and five native packages. It builds nothing if a run passed on main's commit. |
-| Full run, started by hand        | Every job in `tools/ci/full-tier.ts`: the push checks, the macOS jobs and the packages. A release accepts only this run.             |
+| Full run on `dev` (manual)       | Push checks, Linux and Windows packed tests, and Linux and Windows native packages. No macOS jobs or darwin packages.                |
+| Full run on `main` (manual)      | Every job in `tools/ci/full-tier.ts`: push checks, all macOS jobs and all five native packages. A release accepts only this run.     |
 
 Title and description edits share the pull request concurrency group. CI Gate
 checks the title again and skips the other checks only when the newest other
@@ -57,9 +58,18 @@ removing the label reevaluates the selection.
 
 Before a release, start the full run on `main` with
 `gh workflow run ci.yml --ref main`. It takes no inputs, and it compares Speed
-with the tested commit's first parent. The release workflow and the Cloud deploy
-require every job of the latest full run, from its latest attempt, to be present
-and successful at the approved commit. They take no other run.
+with the tested commit's first parent. At most 3 macOS jobs run at once: the
+three source shards first, then the macOS native client with the two darwin
+packages, then the two macOS packed jobs. The release workflow and the Cloud
+deploy require every job of the latest full run, from its latest attempt, to be
+present and successful at the approved commit. They take no other run.
+
+For a `dev` to `main` promotion, `tools/workflows/promote.ts` checks a full
+`workflow_dispatch` run on `dev` using the latest job results
+(`jobs?filter=latest`), so `gh run rerun --failed` is accepted when every
+required job succeeded for that exact run ID and commit at an attempt no later
+than the run's. It does not require macOS jobs or darwin packages, and allows
+them to be skipped only under their exact known names.
 
 ## Scheduled run reporter
 

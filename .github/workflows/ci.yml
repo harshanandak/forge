@@ -71,6 +71,7 @@ jobs:
       team: ${{ steps.diff.outputs.team }}
       native: ${{ steps.diff.outputs.native }}
       packed: ${{ steps.diff.outputs.packed }}
+      mac: ${{ github.ref != 'refs/heads/dev' && 'true' || 'false' }}
       main_jobs: ${{ (github.event_name == 'push' && github.ref != 'refs/heads/dev' || github.event_name == 'workflow_dispatch' || github.base_ref == 'main' && github.head_ref == 'dev' && !github.event.pull_request.draft || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}
       source_manifest: ${{ steps.upload-source-manifest.outputs.artifact-id }}
       started: ${{ steps.start.outputs.at }}
@@ -690,8 +691,8 @@ jobs:
       - name: Integration tests
         if: matrix.suite != 'pack'
         env:
-          CI_CLOUD: *cloud-scope
-          CI_TEAM: *team-scope
+          CI_CLOUD: ${{ needs.changes.outputs.cloud }}
+          CI_TEAM: ${{ needs.changes.outputs.team }}
           SUITE: test:integration
           SHARD: ${{ matrix.shard }}
           NODE_VERSION: ${{ matrix.node }}
@@ -821,7 +822,7 @@ jobs:
   verify-macos:
     name: Verify main (macos-latest, Node 24, tests, shard ${{ matrix.shard }})
     needs: changes
-    if: &run-mac needs.changes.outputs.tier == 'mac' || needs.changes.outputs.tier == 'full'
+    if: needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'mac' || needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'full'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -845,10 +846,22 @@ jobs:
         include:
           - { os: ubuntu-latest, node: "24", suite: pack }
           - { os: ubuntu-latest, node: "26", suite: pack }
-          - { os: macos-latest, node: "24", suite: pack }
-          - { os: macos-latest, node: "26", suite: pack }
           - { os: windows-latest, node: "24", suite: pack }
           - { os: windows-latest, node: "26", suite: pack }
+    steps: *verify-steps
+
+  verify-packed-macos:
+    name: Verify packed on macOS (Node ${{ matrix.node }})
+    needs: [changes, pack, native-macos, native-packages-macos]
+    if: "!cancelled() && needs.changes.result == 'success' && needs.pack.result == 'success' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'packages' || !cancelled() && needs.changes.result == 'success' && needs.pack.result == 'success' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'full'"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, node: "24", suite: pack }
+          - { os: macos-latest, node: "26", suite: pack }
     steps: *verify-steps
 
   verify-packed-pr:
@@ -930,8 +943,8 @@ jobs:
 
   native-macos:
     name: Native client on macOS
-    needs: changes
-    if: *run-mac
+    needs: [changes, verify-macos]
+    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'mac' || !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'full'"
     runs-on: macos-latest
     timeout-minutes: 10
     steps: *native-steps
@@ -959,17 +972,11 @@ jobs:
               rust: aarch64-unknown-linux-musl,
             }
           - {
-              key: darwin-arm64,
-              runner: macos-latest,
-              rust: aarch64-apple-darwin,
-            }
-          - { key: darwin-x64, runner: macos-latest, rust: x86_64-apple-darwin }
-          - {
               key: win32-x64,
               runner: windows-latest,
               rust: x86_64-pc-windows-msvc,
             }
-    steps:
+    steps: &native-packages-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CI_HEAD }}
@@ -1019,6 +1026,24 @@ jobs:
           path: ${{ runner.temp }}/native-packages/
           if-no-files-found: error
 
+  native-packages-macos:
+    name: Native packages on macOS (${{ matrix.key }})
+    needs: [changes, verify-macos]
+    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'packages' || !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.tier == 'full'"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {
+              key: darwin-arm64,
+              runner: macos-latest,
+              rust: aarch64-apple-darwin,
+            }
+          - { key: darwin-x64, runner: macos-latest, rust: x86_64-apple-darwin }
+    steps: *native-packages-steps
+
   ci-gate:
     name: CI Gate${{ ((github.event_name == 'pull_request' && github.base_ref == 'dev') || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && ' (dev)' || '' }}
     if: always()
@@ -1037,11 +1062,13 @@ jobs:
         verify-main,
         verify-macos,
         verify-packed,
+        verify-packed-macos,
         verify-packed-pr,
         verify-node26,
         native,
         native-macos,
         native-packages,
+        native-packages-macos,
         comment-guard,
       ]
     runs-on: ubuntu-latest
@@ -1075,11 +1102,13 @@ jobs:
           VERIFY_MAIN: ${{ needs.verify-main.result }}
           VERIFY_MACOS: ${{ needs.verify-macos.result }}
           VERIFY_PACKED: ${{ needs.verify-packed.result }}
+          VERIFY_PACKED_MACOS: ${{ needs.verify-packed-macos.result }}
           VERIFY_PACKED_PR: ${{ needs.verify-packed-pr.result }}
           VERIFY_NODE26: ${{ needs.verify-node26.result }}
           NATIVE: ${{ needs.native.result }}
           NATIVE_MACOS: ${{ needs.native-macos.result }}
           NATIVE_PACKAGES: ${{ needs.native-packages.result }}
+          NATIVE_PACKAGES_MACOS: ${{ needs.native-packages-macos.result }}
           COMMENT_GUARD: ${{ needs.comment-guard.result }}
           WINDOWS_CHANGED: ${{ needs.changes.outputs.windows }}
           GUARD_CHANGED: ${{ needs.changes.outputs.comment_guard }}
@@ -1087,6 +1116,7 @@ jobs:
           TEAM_CHANGED: ${{ needs.changes.outputs.team }}
           NATIVE_CHANGED: ${{ needs.changes.outputs.native }}
           PACKED_CHANGED: ${{ needs.changes.outputs.packed }}
+          MAC_ENABLED: ${{ needs.changes.outputs.mac }}
           STARTED: ${{ needs.changes.outputs.started }}
         run: |
           if [ -n "$STARTED" ]; then
@@ -1105,12 +1135,15 @@ jobs:
             fi
           }
           require "changes" "$CHANGES"
-          for flag in WINDOWS_CHANGED GUARD_CHANGED CLOUD_CHANGED TEAM_CHANGED NATIVE_CHANGED PACKED_CHANGED; do
+          for flag in WINDOWS_CHANGED GUARD_CHANGED CLOUD_CHANGED TEAM_CHANGED NATIVE_CHANGED PACKED_CHANGED MAC_ENABLED; do
             case "${!flag}" in
               true|false) ;;
               *) echo "::error::unexpected selection for $flag"; ok=0 ;;
             esac
           done
+          expected_mac=true
+          if [ "$REF" = refs/heads/dev ]; then expected_mac=false; fi
+          require "mac selection" "$MAC_ENABLED" "$expected_mac"
 
           if [ "$EVENT:$BASE_REF" = pull_request:dev ]; then
             case "$BASE_SCOPE:$BASE_HEAVY" in
@@ -1143,6 +1176,7 @@ jobs:
           heavy=success
           mac=skipped
           packages=skipped
+          mac_packages=skipped
           case "$EVENT:$DRAFT:$TIER" in
             pull_request:true:quick)
               static=skipped
@@ -1179,6 +1213,7 @@ jobs:
             schedule::mac|schedule::packages)
               require "scheduled run selections" "$WINDOWS_CHANGED:$GUARD_CHANGED:$NATIVE_CHANGED" "false:false:false"
               require "scheduled run subsystem selections" "$CLOUD_CHANGED:$TEAM_CHANGED" "true:true"
+              require "scheduled mac selection" "$MAC_ENABLED" true
               structure=skipped
               static=skipped
               heavy=skipped
@@ -1188,8 +1223,14 @@ jobs:
               ok=0
               ;;
           esac
-          if [ "$TIER" = mac ] || [ "$TIER" = full ]; then mac=success; fi
-          if [ "$TIER" = packages ] || [ "$TIER" = full ]; then packages=success; fi
+          if [ "$TIER" = mac ] || { [ "$TIER" = full ] && [ "$MAC_ENABLED" = true ]; }; then mac=success; fi
+          if [ "$TIER" = packages ] || [ "$TIER" = full ]; then
+            packages=success
+            if [ "$MAC_ENABLED" = true ]; then mac_packages=success; fi
+          fi
+          if [ "$EVENT:$REF:$TIER" = workflow_dispatch:refs/heads/dev:full ]; then
+            echo "dev full run: macOS tests and darwin packages (darwin-arm64, darwin-x64) are skipped; nightly Mac and main full runs cover them"
+          fi
           case "$EVENT:$SCOPE" in
             pull_request:docs) heavy=skipped ;;
             pull_request:full|merge_group:full|push:full|workflow_dispatch:full|schedule:none) ;;
@@ -1234,6 +1275,7 @@ jobs:
           require "verify-main" "$VERIFY_MAIN" "$main_jobs"
           require "verify-macos" "$VERIFY_MACOS" "$mac"
           require "verify-packed" "$VERIFY_PACKED" "$packages"
+          require "verify-packed-macos" "$VERIFY_PACKED_MACOS" "$mac_packages"
           require "verify-packed-pr" "$VERIFY_PACKED_PR" "$verify_packed_pr"
           verify_node26=$main_jobs
           if [ "$EVENT:$REF" = push:refs/heads/dev ]; then verify_node26=skipped; fi
@@ -1243,6 +1285,7 @@ jobs:
           require "native" "$NATIVE" "$native"
           require "native-macos" "$NATIVE_MACOS" "$mac"
           require "native-packages" "$NATIVE_PACKAGES" "$packages"
+          require "native-packages-macos" "$NATIVE_PACKAGES_MACOS" "$mac_packages"
           require "comment-guard" "$COMMENT_GUARD" "$admission"
           [ "$ok" = "1" ]
       - if: github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null && (github.event.changes.title != null || github.event.changes.body != null) && github.event.pull_request.draft == false && needs.changes.outputs.reuse == 'true' && needs.changes.result == 'success'

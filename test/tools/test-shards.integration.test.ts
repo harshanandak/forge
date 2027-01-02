@@ -1122,9 +1122,14 @@ test("Windows admission and the main matrices use their Changes selections", () 
   expect(packed.needs).toEqual(["changes", "pack"]);
   expect(packed.steps).toEqual(jobs["verify"]!.steps);
   expect(packed.strategy!.matrix.include).toEqual(
-    ["ubuntu-latest", "macos-latest", "windows-latest"].flatMap((os) =>
+    ["ubuntu-latest", "windows-latest"].flatMap((os) =>
       ["24", "26"].map((node) => ({ os, node, suite: "pack" })),
     ),
+  );
+  const packedMacos = jobs["verify-packed-macos"]!;
+  expect(packedMacos.steps).toEqual(packed.steps);
+  expect(packedMacos.strategy!.matrix.include).toEqual(
+    ["24", "26"].map((node) => ({ os: "macos-latest", node, suite: "pack" })),
   );
   expect(
     fullMatrix.some((leg) => leg.os === "macos-latest" && leg.node === "26"),
@@ -1366,6 +1371,8 @@ test.each(
     expect(gate.needs).toContain("speed");
     expect(gate.needs).toContain("native");
     expect(gate.needs).toContain("native-packages");
+    expect(gate.needs).toContain("verify-packed-macos");
+    expect(gate.needs).toContain("native-packages-macos");
     const subsystemChanged = String(
       event !== "pull_request" || scope !== "docs",
     );
@@ -1389,11 +1396,14 @@ test.each(
         VERIFY_MAIN: verifyMain,
         VERIFY_MACOS: fullRun,
         VERIFY_PACKED: fullRun,
+        VERIFY_PACKED_MACOS: fullRun,
         VERIFY_PACKED_PR: "skipped",
         VERIFY_NODE26: node26,
         NATIVE: event === "pull_request" ? "skipped" : "success",
         NATIVE_MACOS: fullRun,
         NATIVE_PACKAGES: fullRun,
+        NATIVE_PACKAGES_MACOS: fullRun,
+        MAC_ENABLED: "true",
         WINDOWS_CHANGED: String(windowsChanged),
         GUARD_CHANGED: guardChanged,
         CLOUD_CHANGED: subsystemChanged,
