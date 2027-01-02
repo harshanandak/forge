@@ -23,7 +23,7 @@ test("main CI and its nightly caller use a completed listener plus scheduled rec
   expect(config.on.workflow_run).toEqual({
     workflows: ["CI", "Nightly Mac run"],
     types: ["completed"],
-    branches: ["main"],
+    branches: ["main", "dev"],
   });
   expect(config.on.schedule).toEqual([{ cron: "13,43 * * * *" }]);
   expect(config.permissions).toEqual({ actions: "read", contents: "read" });

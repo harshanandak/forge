@@ -125,6 +125,14 @@ test("over the ceiling while the base comparison fails: both are failures", () =
   expect(failures[1]).toContain("times the origin/main build");
 }, 1000);
 
+test("first pushes still enforce the absolute speed ceiling", () => {
+  const first = { ...WHERE, firstPush: true };
+  expect(gateDecision(LIMIT, row(300), undefined, first).failures).toEqual([]);
+  expect(gateDecision(LIMIT, row(600), undefined, first).failures).toEqual([
+    "issue show median 600 ms is over the 500 ms ceiling on win32",
+  ]);
+}, 1000);
+
 test("a missing base build fails, even under the ceiling", () => {
   const { failures } = gateDecision(LIMIT, row(300), undefined, WHERE);
   expect(failures).toEqual([WHERE.baseMissing]);

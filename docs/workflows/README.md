@@ -39,7 +39,7 @@ bun tools/workflows/ci-drain.ts --cancel-stale --branch <name> --dry-run
 bun tools/workflows/ci-drain.ts --cancel-stale --branch main
 ```
 
-With no flag it prints one snapshot of open pull requests: `CI Gate` and the Codex review of the exact head. It does not poll or check review threads, so it is not a merge verdict.
+With no flag it prints one snapshot of open pull requests: `CI Gate (dev)` for dev or `CI Gate` otherwise, and the Codex review of the exact head. It does not poll or check review threads, so it is not a merge verdict.
 
 `--cancel-stale` cancels unfinished `ci.yml` and `cloud.yml` runs whose commit is no longer the branch head. The branch defaults to the current one. On the default branch only push runs are cancelled. Release and deploy runs are never touched. Cancelling a run on `main` leaves that commit unverified, so use `--dry-run` first. Undo with `gh run rerun <id>`.
 
@@ -68,7 +68,7 @@ Never rerun CI for an old pull request head: the rerun joins the pull request's 
 
 ## Which OS runs
 
-`.github/workflows/ci.yml` picks jobs from the changed paths. Draft pull requests get the quick tier. The Windows test shards run only when `tools/ci/windows-risk.ts` says the change can affect Windows. The native client jobs (Linux, Windows) run only for native changes. macOS jobs run nightly from `ci-macos-nightly.yml`, and packages are built twice a day from `ci-packages.yml`. See [CI tiers](../reference/ci-tiers.md).
+`.github/workflows/ci.yml` picks jobs from the changed paths. Draft pull requests outside `dev` get the quick tier. Windows shards run for flagged and owner changes into `dev`, or when `tools/ci/windows-risk.ts` says the change can affect Windows. The native client jobs (Linux, Windows) run only for native changes. macOS jobs run nightly from `ci-macos-nightly.yml`, and packages are built twice a day from `ci-packages.yml`. See [CI tiers](../reference/ci-tiers.md).
 
 On a pull request that changes code and is not a draft, CI Gate requires every configured regression covering the tested head to run in full, including after conflict resolution.
 

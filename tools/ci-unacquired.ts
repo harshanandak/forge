@@ -18,11 +18,12 @@ export type CurrentRun = {
   head_sha?: string;
   event?: string;
   head_branch?: string | null;
-  pull_requests?: readonly { base?: { sha?: string } }[];
+  pull_requests?: readonly { base?: { ref?: string; sha?: string } }[];
 };
-const mainRefPath = "git/ref/heads/main";
+const mainRefPath = (run: CurrentRun) => "git/ref/heads/" + run.head_branch;
 const isMainPush = (run: CurrentRun) =>
-  run.event === "push" && run.head_branch === "main";
+  run.event === "push" &&
+  (run.head_branch === "main" || run.head_branch === "dev");
 const workflowByteLimit = 256 * 1024;
 class WorkflowInputError extends Error {}
 
@@ -70,8 +71,11 @@ export async function readHeadWorkflow(
     reader.releaseLock();
   }
 }
-// Only static axes or an include-only matrix have an unambiguous count here.
-function matrixSize(matrix: unknown): number {
+const cleanShards = Array.from({ length: 12 }, (_, i) => `${i + 1}/12`);
+const otherShards = ["1/2", "2/2"];
+const policyShards = `\${{ fromJSON(needs.changes.outputs.policy == 'clean' && '${JSON.stringify(cleanShards)}' || '${JSON.stringify(otherShards)}') }}`;
+
+function matrixSize(matrix: unknown, verifyShards?: readonly string[]): number {
   if (matrix === undefined) return 1;
   if (matrix === null || typeof matrix !== "object" || Array.isArray(matrix))
     throw new Error("Unsupported matrix");
@@ -99,6 +103,10 @@ function matrixSize(matrix: unknown): number {
   } else {
     count = 1;
     for (const [key, values] of entries) {
+      if (key === "shard" && values === policyShards && verifyShards) {
+        count *= verifyShards.length;
+        continue;
+      }
       if (
         key === "include" ||
         key === "exclude" ||
@@ -118,6 +126,7 @@ function matrixSize(matrix: unknown): number {
 export function neededJobNames(
   ciWorkflow: string,
   countLegs = false,
+  observed: readonly CiJob[] = [],
 ): string[] {
   const document = parseDocument(ciWorkflow, {
     schema: "core",
@@ -172,9 +181,19 @@ export function neededJobNames(
       throw new WorkflowInputError(
         "Head CI workflow has ambiguous job name prefixes",
       );
-    return Array<string>(countLegs ? matrixSize(job.strategy?.matrix) : 1).fill(
-      name,
-    );
+    if (!countLegs) return [name];
+    const shards =
+      id !== "verify-pr"
+        ? undefined
+        : cleanShards.some((shard) =>
+              observed.some(
+                (job) =>
+                  job.name === name.replace("${{ matrix.shard }}", shard),
+              ),
+            )
+          ? cleanShards
+          : otherShards;
+    return Array<string>(matrixSize(job.strategy?.matrix, shards)).fill(name);
   });
 }
 // A matrix name is a template; match on the text before its first expression.
@@ -247,7 +266,14 @@ export function decideRerun(
       return false;
     return created.length < needed.filter((name) => name === template).length;
   });
-  const hasGate = run.jobs.some((job) => job.name === "CI Gate");
+  const gate = (
+    current.event === "pull_request"
+      ? current.pull_requests?.[0]?.base?.ref === "dev"
+      : current.event === "push" && current.head_branch === "dev"
+  )
+    ? "CI Gate (dev)"
+    : "CI Gate";
+  const hasGate = run.jobs.some((job) => job.name === gate);
   const rerun =
     (run.jobs.some(unacquired) || (missing.length > 0 && hasGate)) &&
     run.jobs.every(
@@ -255,7 +281,7 @@ export function decideRerun(
         job.conclusion === "success" ||
         job.conclusion === "skipped" ||
         unacquired(job) ||
-        job.name === "CI Gate",
+        job.name === gate,
     );
   if (
     rerun &&
@@ -266,8 +292,8 @@ export function decideRerun(
       rerun: false,
       scope: "failed",
       reason: mainHead
-        ? "A newer main commit exists; keep CI failed"
-        : "Main's head commit could not be read; keep CI failed",
+        ? `A newer ${current.head_branch} commit exists; keep CI failed`
+        : `${current.head_branch === "dev" ? "Dev" : "Main"}'s head commit could not be read; keep CI failed`,
     };
   if (rerun && missing.length > 0)
     return {
@@ -292,19 +318,20 @@ export function decisionOutput(
   ciWorkflow: string,
   mainHead?: string,
 ): string {
+  const jobs = pages.flatMap((page) =>
+    page.jobs.map((job) => ({
+      ...job,
+      name: job.name.replace(scheduledCallerPrefix, ""),
+    })),
+  );
   const decision = decideRerun(
     {
       conclusion: env.RUN_CONCLUSION ?? null,
       run_attempt: Number(env.RUN_ATTEMPT),
-      jobs: pages.flatMap((page) =>
-        page.jobs.map((job) => ({
-          ...job,
-          name: job.name.replace(scheduledCallerPrefix, ""),
-        })),
-      ),
+      jobs,
     },
     current,
-    neededJobNames(ciWorkflow, true),
+    neededJobNames(ciWorkflow, true, jobs),
     mainHead,
   );
   return `rerun=${decision.rerun}\nscope=${decision.scope}\nreason=${decision.reason}`;
@@ -318,7 +345,8 @@ export async function decisionAtHead(
       endpoint,
       env,
       fetch,
-      current.event === "pull_request" || endpoint.endsWith(mainRefPath),
+      current.event === "pull_request" ||
+        endpoint.endsWith(mainRefPath(current)),
     ),
 ): Promise<string> {
   try {
@@ -364,7 +392,7 @@ export async function decisionAtHead(
     if (new TextEncoder().encode(workflow).byteLength > workflowByteLimit)
       throw new WorkflowInputError("Head CI workflow exceeds 256 KB");
     const mainHead = isMainPush(current)
-      ? await read(`repos/${env.GH_REPO}/${mainRefPath}`)
+      ? await read(`repos/${env.GH_REPO}/${mainRefPath(current)}`)
           .then(
             (text) =>
               (JSON.parse(text) as { object?: { sha?: string } }).object?.sha,

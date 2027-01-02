@@ -3,7 +3,7 @@ on:
   workflow_run:
     workflows: [CI, Nightly Mac run]
     types: [completed]
-    branches: [main]
+    branches: [main, dev]
   schedule:
     - cron: "13,43 * * * *"
 permissions:

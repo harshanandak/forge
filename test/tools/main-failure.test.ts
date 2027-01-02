@@ -30,6 +30,20 @@ const env = {
   FORGE_CI_CLOUD_PROJECT: "forge",
 };
 const event = { action: "completed", repository: repo, workflow_run: run };
+test("dev push failures are admitted from the trusted main reporter", () => {
+  const dev = {
+    ...run,
+    head_branch: "dev",
+    path: ".github/workflows/ci.yml@refs/heads/dev",
+  };
+  expect(preflight(env, { ...event, workflow_run: dev })).toEqual(dev);
+  expect(() =>
+    preflight(env, {
+      ...event,
+      workflow_run: { ...dev, event: "pull_request" },
+    }),
+  ).toThrow();
+}, 1000);
 const scheduled = { ...env, GITHUB_EVENT_NAME: "schedule" };
 const jobsPath = "/actions/runs/101/attempts/1/jobs";
 const marker = "ci-main-run:101:1";
@@ -365,9 +379,14 @@ test("reconciliation covers a failed first attempt under a green rerun and the n
   expect(sources.map((query) => query.get("event"))).toEqual([
     "push",
     "schedule",
+    "push",
+  ]);
+  expect(sources.map((query) => query.get("branch"))).toEqual([
+    "main",
+    "main",
+    "dev",
   ]);
   for (const query of sources) {
-    expect(query.get("branch")).toBe("main");
     expect(query.get("created")).toBe(">=2026-10-31T11:00:00.000Z");
   }
   expect(transport.store.map(({ labels }) => labels?.at(-1))).toEqual([

@@ -105,6 +105,7 @@ const currentPull = {
 function fixture(
   headRefName: unknown = "feat/x",
   policy: {
+    branch?: string;
     mergeable?: string;
     laterMergeable?: string;
     laterName?: string;
@@ -117,6 +118,7 @@ function fixture(
   identity = { sha: head, repo: "org/repo", number: 7 },
 ) {
   const { sha: currentHead, repo, number } = identity;
+  const branch = policy.branch ?? "main";
   const history = new Map<string, unknown>([
     [pullPage, [currentPull]],
     [eventPage + "1", []],
@@ -251,7 +253,7 @@ function fixture(
               views === 1 ? headRefName : (policy.laterBranch ?? headRefName),
             headRepositoryOwner: { login: repo.split("/")[0] },
             baseRefOid: views === 1 ? base : laterBase,
-            baseRefName: views === 1 ? "main" : (policy.laterName ?? "main"),
+            baseRefName: views === 1 ? branch : (policy.laterName ?? branch),
             mergeable:
               (views === 1 ? policy.mergeable : policy.laterMergeable) ??
               "MERGEABLE",
@@ -278,7 +280,7 @@ function fixture(
             );
           } else if (
             args[1] ===
-            `repos/${repo}/branches/main/protection/required_status_checks`
+            `repos/${repo}/branches/${branch}/protection/required_status_checks`
           ) {
             if (policy.failRead) throw new Error("unavailable");
             stdout = JSON.stringify({
@@ -287,7 +289,7 @@ function fixture(
                   ? (policy.strict ?? false)
                   : (policy.laterStrict ?? false),
             });
-          } else if (args[1] === `repos/${repo}/rules/branches/main`) {
+          } else if (args[1] === `repos/${repo}/rules/branches/${branch}`) {
             expect(args).toContain("--paginate");
             expect(args).toContain("--slurp");
             stdout = JSON.stringify(policy.rules ?? [[]]);
@@ -575,6 +577,38 @@ test("a passing check from another app cannot supersede a required failure with 
     ...config,
     gate: { requiredChecks: ["build"] },
   });
+}, 1000);
+
+test("dev gate cannot satisfy main", async () => {
+  const f = fixture();
+  await f.receipt();
+  f.alter({
+    checks: [{ name: "CI Gate (dev)", state: "SUCCESS", bucket: "pass" }],
+  });
+  await refuses(f, "REQUIRED_CHECK_MISSING", {
+    ...config,
+    gate: { requiredChecks: ["CI Gate"] },
+  });
+}, 1000);
+
+test("only Forge's own dev branch renames its required gate", async () => {
+  const named = { ...config, gate: { requiredChecks: ["CI Gate"] } };
+  for (const [repo, name, verdict] of [
+    ["org/repo", "CI Gate", "PASS"],
+    ["org/repo", "CI Gate (dev)", "REFUSED"],
+    ["harshanandak/forge", "CI Gate", "REFUSED"],
+    ["harshanandak/forge", "CI Gate (dev)", "PASS"],
+  ] as const) {
+    const f = fixture(
+      "feat/x",
+      { branch: "dev" },
+      { sha: head, repo, number: 7 },
+    );
+    await f.receipt();
+    f.alter({ checks: [{ name, state: "SUCCESS", bucket: "pass" }] });
+    const result = await f.gate(named);
+    expect([repo, name, result.verdict]).toEqual([repo, name, verdict]);
+  }
 }, 1000);
 
 test("named required checks must be present; unrelated failure is not required", async () => {

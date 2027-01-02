@@ -30,6 +30,7 @@ function run(
   opts: {
     quota?: string;
     draft?: boolean;
+    base?: string;
     moved?: boolean;
     old?: boolean;
     thread?: boolean;
@@ -57,6 +58,7 @@ function run(
   ].join("\n");
   const base = {
     state: "OPEN",
+    baseRefName: opts.base ?? "main",
     headRefOid: head,
     isDraft: opts.draft ?? false,
   };
@@ -201,6 +203,14 @@ test("head moved", () =>
 test("draft", () =>
   expect(run(green, { draft: true }).verdict).toBe("NOT_READY"));
 test("docs need gate", () => {
+  expect(run([...green, job("CI Gate")], { base: "dev" }).verdict).toBe(
+    "NOT_READY",
+  );
+  expect(run([...green, job("CI Gate (dev)")]).verdict).toBe("NOT_READY");
+  expect(run([...cheap, job("CI Gate (dev)")]).verdict).toBe("NOT_READY");
+  expect(run([...cheap, job("CI Gate (dev)")], { base: "dev" }).verdict).toBe(
+    "READY",
+  );
   expect(run(cheap).verdict).toBe("NOT_READY");
   expect(run([...cheap, job("CI Gate")]).verdict).toBe("READY");
 });
