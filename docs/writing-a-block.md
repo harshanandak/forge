@@ -232,7 +232,9 @@ the same `digest` (and `grantEffects: true` when you passed `--grant-effects`)
 plus `approval: {request, quote, source: {harness, thread}}`.
 Passing `--grant-effects` approves both running the captured code and granting
 every effect the block declares in one prompt. Without it, admission grants no
-effects and you grant them separately with `config grant`.
+effects and you grant them separately with `config grant`. The prompt states
+that the code runs with your own user rights, not in a sandbox; effects limit
+only Forge's own services, not the block's code.
 Use the request id and the owner's verbatim reply; add a source message id or link
 when available. Requests expire after 24 hours and can be used once for the exact
 operation and arguments. `config grant` and `store reinit` use the same flow.

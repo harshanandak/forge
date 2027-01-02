@@ -290,7 +290,7 @@ test("an attended approval uses the host's configured terminal, not the process'
           expect(
             rows?.map((row) => String(record(row.value)?.ask)).sort(),
           ).toEqual([
-            `Admit block example.org/hello at ${digest} so its captured code can run. Declared effects: none.`,
+            `Admit block example.org/hello at ${digest} so its captured code can run. Declared effects: none. Its code runs with your own user rights, not in a sandbox.`,
             `Grant effects none to block example.org/hello at ${digest}.`,
             "Let scripts and CI with no agent session run block.admit, config.grant without asking, by writing owner.json in the device folder.",
           ]);
@@ -298,7 +298,7 @@ test("an attended approval uses the host's configured terminal, not the process'
           await trust.close();
         }
         expect(asked.map(([, ask]) => ask)).toEqual([
-          `Admit block "example.org/hello" at "${digest}" so its captured code can run. Declared effects: none.`,
+          `Admit block "example.org/hello" at "${digest}" so its captured code can run. Declared effects: none. Its code runs with your own user rights, not in a sandbox.`,
           'Let scripts and CI with no agent session run "block.admit", "config.grant" without asking, by writing owner.json in the device folder.',
           `Grant effects none to block "example.org/hello" at "${digest}".`,
         ]);

@@ -83,10 +83,13 @@ test("an outside tool goes through its whole life with the built command", () =>
     forge("block", "add", "./external-hello");
     expect(refused(greet)).toStartWith("ADMISSION_REQUIRED");
 
-    const asked = JSON.stringify(call(["block", "admit", digest]));
-    expect(asked).toMatch(/It runs \S*server\.mjs\S* as a separate program/);
-    expect(asked).toContain("your own user rights");
-    expect(asked).toContain("GREETER_REGION");
+    const ask = String(
+      record(record(call(["block", "admit", digest]).result)?.request)?.ask,
+    );
+    expect(ask).toMatch(/It runs \S*server\.mjs\S* as a separate program/);
+    expect(ask.split("your own user rights, not in a sandbox")).toHaveLength(2);
+    expect(ask.split("not in a sandbox")).toHaveLength(2);
+    expect(ask).toContain("GREETER_REGION");
 
     writeFileSync(
       join(deviceRoot, "owner.json"),

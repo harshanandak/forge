@@ -4369,19 +4369,27 @@ async function assemble(
                 ? routingScope()
                 : undefined;
             const blockIds = candidates.map((block) => block.manifest.id);
+            const externalBlock = candidates.find(
+              (b) => b.manifest.external !== undefined,
+            );
             const routingNote = (format: (text: string) => string) =>
               routingGrant
                 ? ` Its code runs with your account rights and can read routing settings and quota state for project ${format(basename(root))}.`
                 : "";
+            const admitNotice = (format: (text: string) => string) =>
+              (externalBlock
+                ? externalNotice(externalBlock, format)
+                : " Its code runs with your own user rights, not in a sandbox.") +
+              (routingGrant
+                ? ` It can read routing settings and quota state for project ${format(basename(root))}.`
+                : "");
             const ask = (format: (text: string) => string) =>
               request.op === "block.admit"
                 ? (grantEffects ? admissionGrantAsk : admissionAsk)(
                     blockIds.map(format),
                     format(digest),
                     (grantEffects ? effects : [...declared]).map(format),
-                  ) +
-                  routingNote(format) +
-                  candidates.map((b) => externalNotice(b, format)).join("")
+                  ) + admitNotice(format)
                 : `Grant effects ${effects.map(format).join(", ") || "none"} to block ${blockIds.map(format).join(", ")} at ${format(digest)}.${routingNote(format)}`;
             const verifyUnchanged = () => {
               if (!grantEffects) return;

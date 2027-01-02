@@ -181,12 +181,16 @@ test("admit with grantEffects shows code and effects in one prompt and approves 
     );
     const otherAdded = await h.call("block.add", { path: "./other" });
     const otherDigest = String(record(otherAdded.result)?.digest);
+    const once = (text: string, phrase: string) =>
+      expect(text.split(phrase)).toHaveLength(2);
     const first = pendingRequest(
       await h.call("block.admit", { digest, grantEffects: true }),
     );
     expect(first.ask).toBe(
-      `Admit block example.org/hello at ${digest} so its captured code can run AND grant effects: alpha:read, alpha:write.`,
+      `Admit block example.org/hello at ${digest} so its captured code can run AND grant effects: alpha:read, alpha:write. Its code runs with your own user rights, not in a sandbox.`,
     );
+    once(first.ask, "with your own user rights, not in a sandbox");
+    once(first.ask, "not in a sandbox");
     expect(
       await h.call("block.admit", {
         digest,
@@ -212,8 +216,10 @@ test("admit with grantEffects shows code and effects in one prompt and approves 
       await h.call("block.admit", { digest: otherDigest }),
     );
     expect(legacy.ask).toBe(
-      `Admit block example.org/other at ${otherDigest} so its captured code can run. Declared effects: beta:write.`,
+      `Admit block example.org/other at ${otherDigest} so its captured code can run. Declared effects: beta:write. Its code runs with your own user rights, not in a sandbox.`,
     );
+    once(legacy.ask, "with your own user rights, not in a sandbox");
+    once(legacy.ask, "not in a sandbox");
     const legacyResult = await h.call("block.admit", {
       digest: otherDigest,
       approval: {
@@ -520,10 +526,14 @@ test("a routing block with grantEffects keeps its attended-terminal rule", async
   } finally {
     await unattended.close();
   }
+  const routingPrompts: string[] = [];
   const attended = await open(
     {
       tty: () => ({ stdin: true, stderr: true }),
-      confirm: () => Promise.resolve(true),
+      confirm: (_op, ask) => {
+        routingPrompts.push(ask);
+        return Promise.resolve(true);
+      },
     },
     true,
   );
@@ -545,6 +555,13 @@ test("a routing block with grantEffects keeps its attended-terminal rule", async
       ok: true,
       result: { digest, admitted: true, effects: ["files:read"] },
     });
+    expect(routingPrompts).toEqual([
+      `Admit block "example.org/route-check" at "${digest}" so its captured code can run AND grant effects: "files:read". Its code runs with your own user rights, not in a sandbox. It can read routing settings and quota state for project "project".`,
+    ]);
+    expect(
+      routingPrompts[0]?.split("with your own user rights, not in a sandbox"),
+    ).toHaveLength(2);
+    expect(routingPrompts[0]?.split("not in a sandbox")).toHaveLength(2);
     await attended.closeAssembly();
     const trust = new LocalState(join(attended.deviceRoot, "trust.sqlite"));
     try {
@@ -597,12 +614,48 @@ test("an agent session cannot approve admit with grantEffects and gets the comma
   }
 });
 
+test("external block admit prompts state user rights and no sandbox exactly once", async () => {
+  const h = await open();
+  try {
+    cpSync(
+      resolve(import.meta.dirname, "../../examples/external-hello"),
+      join(h.root, "external-hello"),
+      { recursive: true },
+    );
+    const added = await h.call("block.add", { path: "./external-hello" });
+    const digest = String(record(added.result)?.digest);
+    const withGrant = pendingRequest(
+      await h.call("block.admit", { digest, grantEffects: true }),
+    );
+    const withoutGrant = pendingRequest(
+      await h.call("block.admit", { digest }),
+    );
+    const notice =
+      "It runs server.mjs as a separate program with your own user rights, not in a sandbox. Environment variables it receives: GREETER_REGION. On Windows it also receives SystemRoot.";
+    expect(withGrant.ask).toBe(
+      `Admit block org.example/greeter at ${digest} so its captured code can run AND grant effects: environment:read, external:process. ${notice}`,
+    );
+    expect(withoutGrant.ask).toBe(
+      `Admit block org.example/greeter at ${digest} so its captured code can run. Declared effects: external:process, environment:read. ${notice}`,
+    );
+    for (const prompt of [withGrant.ask, withoutGrant.ask]) {
+      expect(
+        prompt.split("with your own user rights, not in a sandbox"),
+      ).toHaveLength(2);
+      expect(prompt.split("not in a sandbox")).toHaveLength(2);
+    }
+  } finally {
+    await h.close();
+  }
+});
+
 test("approvedAdmissions reads old and new prompts and ignores tampered ones", () => {
   const state = memoryState();
   const dOld = `sha256:${"1".repeat(64)}`;
   const dNew = `sha256:${"2".repeat(64)}`;
   const dEmpty = `sha256:${"3".repeat(64)}`;
   const dTampered = `sha256:${"4".repeat(64)}`;
+  const dNotice = `sha256:${"5".repeat(64)}`;
   const relay = { harness: "cli", id: "tty", pid: 1 };
   let clock = 1000;
   const log = (input: Record<string, unknown>, ask: string) =>
@@ -640,12 +693,17 @@ test("approvedAdmissions reads old and new prompts and ignores tampered ones", (
       "alpha:write",
     ]),
   );
+  log(
+    { digest: dNotice },
+    `${admissionAsk(["example.org/notice"], dNotice, ["alpha:read"])} Its code runs with your own user rights, not in a sandbox.`,
+  );
   const rows = state.list("").map((entry) => ({ value: entry.value }));
   const lookup = approvedAdmissions(rows, "device", ["project"]);
   expect(lookup("example.org/old")).toEqual([dOld]);
   expect(lookup("example.org/new")).toEqual([dNew]);
   expect(lookup("example.org/empty")).toEqual([dEmpty]);
   expect(lookup("example.org/tampered")).toEqual([]);
+  expect(lookup("example.org/notice")).toEqual([dNotice]);
 });
 
 test("TrustStore.check returns shell-safe repair text for missing effects", () => {
