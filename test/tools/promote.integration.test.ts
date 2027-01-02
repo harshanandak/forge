@@ -81,6 +81,17 @@ test("promotion binds full dispatch evidence and fast-forward to the observed ma
     set("main", main);
     check();
     expect(git("rev-parse", "main")).toBe(main);
+    const skippedMatrix =
+      "Verify affected (ubuntu-latest, Node 24, shard ${{ matrix.shard }})";
+    jobs.push({ ...job, name: skippedMatrix, conclusion: "skipped" });
+    check();
+    jobs[jobs.length - 1] = {
+      ...job,
+      name: skippedMatrix,
+      conclusion: "failure",
+    };
+    expect(() => check()).toThrow(skippedMatrix);
+    jobs.pop();
     for (const patch of [
       { head_sha: other },
       { head_branch: "main" },

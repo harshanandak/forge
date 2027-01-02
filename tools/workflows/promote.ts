@@ -80,6 +80,7 @@ function evidence(sha: string, api: Api) {
               "Verify affected",
               "Verify packed affected (ubuntu-latest, Node 24)",
               "Verify affected (ubuntu-latest, Node 24, shard )",
+              "Verify affected (ubuntu-latest, Node 24, shard ${{ matrix.shard }})",
             ].includes(name)
           )
             continue;
