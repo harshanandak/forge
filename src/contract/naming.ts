@@ -105,18 +105,65 @@ export function isReservedPublisher(publisher: string): boolean {
   return skipsNounRules(publisher) || publisher.endsWith(".forge");
 }
 
+export interface OfficialBlock {
+  readonly id: string;
+  readonly package: string;
+  readonly version: string;
+  readonly digest: string;
+}
+
+export const isOfficialBlockId = (id: string): boolean =>
+  id.startsWith("forge/") && validateBlockId(id).ok;
+
+function officialMismatch(
+  blockId: string,
+  pkg: string,
+  digest: string,
+  official: readonly OfficialBlock[],
+): readonly string[] {
+  let best: readonly string[] = ["block id", "package name", "digest"];
+  for (const e of official) {
+    const missing = [
+      ...(e.id !== blockId ? ["block id"] : []),
+      ...(e.package !== pkg ? ["package name"] : []),
+      ...(e.digest !== digest ? ["digest"] : []),
+    ];
+    if (missing.length < best.length) best = missing;
+  }
+  return best;
+}
+
 export function reservedPublisherRefusal(
   blockId: string,
   source: BlockSource,
+  official?: {
+    readonly digest: string;
+    readonly list: readonly OfficialBlock[];
+  },
 ): ForgeError | undefined {
   if (
     !isReservedPublisher(blockId.split("/")[0]!) ||
     ("builtin" in source && source.builtin === blockId)
   )
     return undefined;
+  let mismatch = "";
+  if (
+    official !== undefined &&
+    "package" in source &&
+    isOfficialBlockId(blockId)
+  ) {
+    const missing = officialMismatch(
+      blockId,
+      source.package,
+      official.digest,
+      official.list,
+    );
+    if (missing.length === 0) return undefined;
+    mismatch = `; official package mismatch: ${missing.join(", ")}`;
+  }
   return {
     code: "NAME_RESERVED",
-    message: `the block id "${blockId}" uses a publisher reserved for Forge's shipped blocks; choose your own publisher`,
+    message: `the block id "${blockId}" uses a publisher reserved for Forge's shipped blocks; choose your own publisher${mismatch}`,
     retry: "never",
     repair:
       "change the publisher in the block's id, or use the shipped block as a builtin source",

@@ -4232,9 +4232,9 @@ async function assemble(
                 ],
                 expectRevision: show.revision,
               });
-            let admitted = false;
+            let admitted = block.shipped;
             try {
-              trust.check(block.digest, []);
+              if (!admitted) trust.check(block.digest, []);
               admitted = true;
             } catch (error) {
               if (

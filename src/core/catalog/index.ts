@@ -428,8 +428,16 @@ export function captureInstalledBlock(
   rootPath: string,
   capture: FileCapturePort,
   limits?: CaptureLimits,
+  isTrusted?: (manifest: BlockManifest, digest: string) => boolean,
 ): CapturedBlock {
-  const block = captureBlock(rootPath, capture, limits);
+  const { block } = captureDetailed(
+    rootPath,
+    capture,
+    limits,
+    false,
+    NOTHING_CHECKED,
+    isTrusted,
+  );
   requirePersonOnly(block.manifest);
   return block;
 }
@@ -497,6 +505,7 @@ function captureDetailed(
   limits: CaptureLimits = DEFAULT_CAPTURE_LIMITS,
   shipped = false,
   buildChecked: ReadonlySet<string> = NOTHING_CHECKED,
+  isTrusted?: (manifest: BlockManifest, digest: string) => boolean,
 ): {
   readonly block: CapturedBlock;
   readonly files: ReadonlyMap<string, string>;
@@ -601,12 +610,14 @@ function captureDetailed(
         const result = parseUntrustedJson(read(path), limits.parse);
         if (!result.ok) refuse(result.error.code, result.error.message);
       }
+  const trusted =
+    shipped || (isTrusted !== undefined && isTrusted(manifest, blockDigest));
   return {
     block: new CapturedBlock(
       files,
       manifest,
       blockDigest,
-      shipped,
+      trusted,
       unchanged,
       limits.parse,
       shipped ? undefined : installedVersion(source, limits.parse),

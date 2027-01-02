@@ -11,7 +11,12 @@ import {
 } from "node:path";
 import { nodeFileCapture } from "../adapters/node-runtime/capture.ts";
 import { ForgeFailure } from "../contract/failure.ts";
-import { PACKAGE_NAME, reservedPublisherRefusal } from "../contract/naming.ts";
+import {
+  isOfficialBlockId,
+  type OfficialBlock,
+  PACKAGE_NAME,
+  reservedPublisherRefusal,
+} from "../contract/naming.ts";
 import {
   captureBlock,
   captureInstalledBlock,
@@ -27,6 +32,7 @@ import type {
   ForgeError,
 } from "../generated/types.ts";
 import { refuse } from "../core/trust/index.ts";
+import { validateDigest, validateSemVer } from "../generated/validators.ts";
 import { fileURLToPath } from "node:url";
 import { firstPartyBlocks } from "./first-party.ts";
 
@@ -178,11 +184,72 @@ export function captureShippedBlock(
   return captureBlock(folder, capture, limits, true, buildChecked);
 }
 
+const OFFICIAL_KEYS = ["id", "package", "version", "digest"];
+
+function parseOfficialBlock(value: unknown): OfficialBlock | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const keys = Object.keys(value);
+  if (
+    keys.length !== OFFICIAL_KEYS.length ||
+    !OFFICIAL_KEYS.every((k) => Object.hasOwn(value, k))
+  )
+    return undefined;
+  const { id, package: pkg, version, digest } = value;
+  if (
+    typeof id !== "string" ||
+    !isOfficialBlockId(id) ||
+    typeof pkg !== "string" ||
+    !isPackageName(pkg) ||
+    typeof version !== "string" ||
+    !validateSemVer(version).ok ||
+    typeof digest !== "string" ||
+    !validateDigest(digest).ok
+  )
+    return undefined;
+  return { id, package: pkg, version, digest };
+}
+
+export function readOfficialBlocks(file: URL): readonly OfficialBlock[] {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (!Array.isArray(parsed)) return [];
+    const entries = parsed.map(parseOfficialBlock);
+    return entries.every((entry): entry is OfficialBlock => entry !== undefined)
+      ? entries
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+let officialList: readonly OfficialBlock[] | undefined;
+export function officialBlocks(): readonly OfficialBlock[] {
+  return (officialList ??= readOfficialBlocks(
+    new URL("../blocks/official.json", import.meta.url),
+  ));
+}
+
+function assertInsideDirectory(
+  candidate: string,
+  directory: string,
+  name: string,
+): void {
+  const realDir = realpathSync.native(directory);
+  const realCandidate = realpathSync.native(candidate);
+  const from = relative(realDir, realCandidate);
+  if (from === ".." || from.startsWith(`..${sep}`) || isAbsolute(from))
+    refuse(
+      "INPUT_INVALID",
+      `Package ${shown(name)} resolves outside its node_modules folder`,
+    );
+}
+
 export function resolveConfiguredBlock(
   root: string,
   source: BlockSource,
+  official?: readonly OfficialBlock[],
 ): string {
-  if (!("path" in source)) return resolveBlock(root, source);
+  if (!("path" in source)) return resolveBlock(root, source, official);
   const realRoot = realpathSync.native(root);
   const path = resolve(root, source.path);
   let folder: string;
@@ -211,10 +278,27 @@ export function resolveConfiguredBlock(
 export function captureOutsideBlock(
   root: string,
   source: BlockSource,
-  folder: string = resolveConfiguredBlock(root, source),
+  folder?: string,
+  official: readonly OfficialBlock[] = officialBlocks(),
 ): CapturedBlock {
-  const captured = captureInstalledBlock(folder, projectCapture(root));
-  const error = reservedPublisherRefusal(captured.manifest.id, source);
+  const target = folder ?? resolveConfiguredBlock(root, source, official);
+  let error: ForgeError | undefined;
+  const captured = captureInstalledBlock(
+    target,
+    projectCapture(root),
+    undefined,
+    (manifest, digest) => {
+      error = reservedPublisherRefusal(manifest.id, source, {
+        digest,
+        list: official,
+      });
+      return (
+        error === undefined &&
+        "package" in source &&
+        isOfficialBlockId(manifest.id)
+      );
+    },
+  );
   if (error) throw new ForgeFailure(error);
   return captured;
 }
@@ -251,7 +335,11 @@ export function blockSourceMissing(root: string, source: BlockSource): boolean {
 const packageName = new RegExp(PACKAGE_NAME);
 export const isPackageName = (name: string): boolean => packageName.test(name);
 
-export function resolveBlock(root: string, source: BlockSource): string {
+export function resolveBlock(
+  root: string,
+  source: BlockSource,
+  official: readonly OfficialBlock[] = officialBlocks(),
+): string {
   if ("path" in source) return resolve(root, source.path);
   if ("package" in source) {
     if (!isPackageName(source.package))
@@ -266,7 +354,11 @@ export function resolveBlock(root: string, source: BlockSource): string {
     // or loading the package's entry point. Scoped packages use the same roots.
     for (const directory of require.resolve.paths(source.package) ?? []) {
       const candidate = join(directory, source.package);
-      if (existsSync(candidate)) return candidate;
+      if (existsSync(candidate)) {
+        if (official.some((entry) => entry.package === source.package))
+          assertInsideDirectory(candidate, directory, source.package);
+        return candidate;
+      }
     }
     refuse(
       "PROVIDER_MISSING",
