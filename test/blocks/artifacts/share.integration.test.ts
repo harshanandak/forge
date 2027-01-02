@@ -196,6 +196,7 @@ test("a name that put would refuse is refused before connecting", async () => {
   for (const name of [
     ...["../a.txt", "/a.txt", "a//b", "a/./b", "C:a.txt", "a+5Cb", "+00", "+"],
     ...["nul.txt", "a.", ".git/config", "a/.Forge/x", "./", "a".repeat(4097)],
+    ...["a\u001f.txt", "a\u007f.txt", "a\u009f.txt"],
   ])
     expect(
       await p.refused(
@@ -203,6 +204,38 @@ test("a name that put would refuse is refused before connecting", async () => {
       ),
     ).toStartWith("INPUT_INVALID: Use the device and the name as");
   expect(asked).toEqual([]);
+});
+
+test("put and fetch refuse control characters U+001F, U+007F and U+009F", async () => {
+  const p = await receiver("plain words");
+  for (const name of ["a\u001f.txt", "a\u007f.txt", "a\u009f.txt"]) {
+    expect(await p.refused("artifact", "put", name)).toBe(
+      "INPUT_INVALID: The path must be a path inside the project without control characters or reserved names",
+    );
+    expect(
+      await p.refused(
+        ...["artifact", "fetch", digestOf("plain words"), "desktop", name],
+      ),
+    ).toStartWith("INPUT_INVALID: Use the device and the name as");
+  }
+  expect(p.stored()).toEqual([]);
+  expect(await p.rows()).toEqual([]);
+  expect(asked).toEqual([]);
+});
+
+test("put, offer and fetch accept U+00A0 and non-English letters", async () => {
+  const p = await holder();
+  for (const name of ["a\u00a0b.txt", "café.txt"]) {
+    p.write(name, `body of ${name}`);
+    const { artifact } = await p.ok("artifact", "put", name);
+    const offer = ["artifact", "offer", artifact.id, "--to", "laptop"];
+    const { command } = await p.ok(...offer, "--from", "desktop");
+    const other = await receiver(`body of ${name}`);
+    expect(await other.ok(...printed(command))).toMatchObject({
+      created: true,
+      artifact: { name, mediaType: "text/plain" },
+    });
+  }
 });
 
 test("a fetch reports what the secret check found in the words of put", async () => {
