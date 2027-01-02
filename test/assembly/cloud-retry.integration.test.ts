@@ -18,7 +18,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ResultEnvelope } from "../../src/generated/types.ts";
 import { freePort } from "../serve/support.ts";
-import { commandReply } from "./command-reply.fixture.ts";
+import { commandReply, scrubOutput } from "./command-reply.fixture.ts";
 import { spawnCapture } from "../spawn-capture.ts";
 import { openCloudFiles } from "../../src/assembly/cloud-profile.ts";
 import { PROJECT_ID } from "./cloud-fixture.ts";
@@ -42,7 +42,15 @@ test("diagnostics alone cannot release a replay", async () => {
   ).rejects.toThrow("Replay exited before readiness");
 }, 1000);
 
-function profile(dir: string, name: string, blocks: string[]) {
+function profile(
+  dir: string,
+  name: string,
+  blocks: string[],
+  track?: {
+    start(label: string): () => void;
+    finish(label: string, failed?: boolean): void;
+  },
+) {
   const cwd = join(dir, name);
   const home = join(dir, name + "-home");
   mkdirSync(home, { mode: 0o700 });
@@ -75,12 +83,22 @@ function profile(dir: string, name: string, blocks: string[]) {
     FORGE_CLOUD_REPLY_REFRESH_DISABLE: "1",
   };
   async function run(args: string[], input?: string) {
-    const out = await spawnCapture("node", [bin, ...args], {
-      cwd,
-      env,
-      ...(input === undefined ? {} : { input }),
-    });
-    return commandReply(args, out);
+    const label = `${name}:${args.slice(0, 2).join(" ")}`;
+    const stop = track?.start(label);
+    const started = Date.now();
+    try {
+      const out = await spawnCapture("node", [bin, ...args], {
+        cwd,
+        env,
+        ...(input === undefined ? {} : { input }),
+      });
+      const reply = commandReply(args, out, Date.now() - started);
+      stop?.();
+      return reply;
+    } catch (error) {
+      track?.finish(label, true);
+      throw error;
+    }
   }
   async function call(args: string[], input?: string) {
     const reply = await run(args, input);
@@ -131,6 +149,28 @@ for (const scenario of [
       const dir = mkdtempSync(join(homedir(), "forge-sync-"));
       let host: ChildProcess | undefined;
       let refresher = "";
+      let hostOutput = "";
+      let failed = false;
+      const active = new Map<string, number>();
+      const trace: string[] = [];
+      const track = {
+        start(label: string) {
+          const started = Date.now();
+          active.set(label, started);
+          return () => {
+            active.delete(label);
+            trace.push(`${label}:${Date.now() - started}ms`);
+          };
+        },
+        finish(label: string, isFailure = false) {
+          const started = active.get(label);
+          active.delete(label);
+          if (started !== undefined)
+            trace.push(
+              `${label}:${Date.now() - started}ms${isFailure ? ":err" : ""}`,
+            );
+        },
+      };
       async function stop() {
         if (!host || host.exitCode !== null || host.signalCode !== null) return;
         const exited = once(host, "close");
@@ -138,8 +178,8 @@ for (const scenario of [
         await exited;
       }
       try {
-        const h = profile(dir, "host", ["serve"]);
-        const a = profile(dir, "alpha", ["work", "cloud"]);
+        const h = profile(dir, "host", ["serve"], track);
+        const a = profile(dir, "alpha", ["work", "cloud"], track);
         const port = await freePort();
         const origin = "http://127.0.0.1:" + port;
         refresher = replyCacheOriginRefresherLockPath(a, origin);
@@ -149,22 +189,43 @@ for (const scenario of [
         await admin("init");
         await admin("register", "--project", project);
         async function start() {
+          const stopStart = track.start("host:serve start");
+          hostOutput = "";
           host = spawn(
             "node",
             [bin, "serve", "start", ...data, "--port", String(port)],
-            { cwd: h.cwd, env: h.env, stdio: "ignore", windowsHide: true },
+            {
+              cwd: h.cwd,
+              env: h.env,
+              stdio: ["ignore", "pipe", "pipe"],
+              windowsHide: true,
+            },
           );
-          await until(
-            "serve health",
-            () =>
-              fetch(origin + "/healthz", {
-                signal: AbortSignal.timeout(500),
-              }).then(
-                (r) => r.ok,
-                () => false,
-              ),
-            4500,
-          );
+          const capture = (chunk: Buffer) => {
+            hostOutput = (hostOutput + String(chunk)).slice(-4000);
+          };
+          host.stdout?.on("data", capture);
+          host.stderr?.on("data", capture);
+          try {
+            await until(
+              "serve health",
+              () =>
+                fetch(origin + "/healthz", {
+                  signal: AbortSignal.timeout(500),
+                }).then(
+                  (r) => r.ok,
+                  () => false,
+                ),
+              4500,
+            );
+            stopStart();
+          } catch (error) {
+            track.finish("host:serve start", true);
+            throw new Error(
+              `${String(error)} (exit ${host.exitCode}, signal ${host.signalCode})\n${scrubOutput(hostOutput, dir)}`,
+              { cause: error },
+            );
+          }
         }
         await start();
         const automatic = ["automatic", "send-race", "next-command"].includes(
@@ -215,6 +276,7 @@ for (const scenario of [
           JSON.stringify(input),
         ];
         const fault = async (argv: string[], mode: string) => {
+          const stopFault = track.start(`fault:${mode}`);
           const script = `
         import {Readable} from "node:stream";
         import {ClientRequest} from "node:http";
@@ -245,6 +307,7 @@ for (const scenario of [
             child.stderr.resume();
             child.stdout.destroy();
             await once(child, "close");
+            stopFault();
             expect(child.exitCode).not.toBe(0);
             return;
           }
@@ -252,6 +315,7 @@ for (const scenario of [
             cwd: a.cwd,
             env: a.env,
           });
+          stopFault();
           expect(out.error).toBeNull();
           if (mode === "temporary") {
             expect(out.stdout).toContain("It may have arrived");
@@ -706,7 +770,19 @@ for (const scenario of [
             1,
           );
         }
+      } catch (error) {
+        failed = true;
+        throw error;
       } finally {
+        if (failed || active.size > 0) {
+          const now = Date.now();
+          const running = [...active.entries()].map(
+            ([label, started]) => `${label}:${now - started}ms`,
+          );
+          process.stderr.write(
+            `cloud-retry ${scenario} diagnostic: active=[${running.join(", ")}] trace=[${trace.join(", ")}] host=(exit ${host?.exitCode}, signal ${host?.signalCode}) output=${scrubOutput(hostOutput, dir)}\n`,
+          );
+        }
         try {
           if (refresher) await stopRefresher(refresher);
         } finally {

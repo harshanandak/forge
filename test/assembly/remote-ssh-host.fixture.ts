@@ -37,9 +37,13 @@ export async function until(
   done: () => boolean | Promise<boolean>,
   timeoutMs = 20_000,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
+  const started = Date.now();
+  const deadline = started + timeoutMs;
   while (!(await done())) {
-    if (Date.now() >= deadline) throw new Error(`Timed out waiting: ${what}`);
+    if (Date.now() >= deadline)
+      throw new Error(
+        `Timed out waiting: ${what} after ${Date.now() - started}ms`,
+      );
     await Bun.sleep(50);
   }
 }
