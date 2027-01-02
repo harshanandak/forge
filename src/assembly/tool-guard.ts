@@ -23,10 +23,27 @@ function isAutorunPath(target: string, c: ToolCall) {
   const win = c.platform === "win32";
   const raw = typeof c.homeDir === "string" ? c.homeDir.trim() : "";
   const home = raw ? normalize(raw, c) : "";
-  if (!home || !(win ? /^[a-z]:\//i : /^\//).test(home)) return true;
-  const full = /^(?:[a-z]:)?\//i.test(target)
-    ? target
-    : normalize(home + "/" + target, c);
+  const rawWin = win ? stripWinPrefix(raw.replaceAll("\\", "/")) : "";
+  const winRoot = win
+    ? ((/^[a-z]:\//i.test(rawWin)
+        ? /^[a-z]:/i.exec(home)?.[0]
+        : /^\/\/[^/]+\/[^/]+/.test(rawWin)
+          ? /^\/[^/]+\/[^/]+/.exec(home)?.[0]
+          : "") ?? "")
+    : "";
+  if (!home || (win ? !winRoot : !home.startsWith("/"))) return true;
+  const base = win
+    ? target.replace(/^\/[^/]+\/([a-z])\$(?:\/|$)/i, "$1:/")
+    : target;
+  const full =
+    win &&
+    base.startsWith("/") &&
+    base !== winRoot &&
+    !base.startsWith(winRoot + "/")
+      ? winRoot + base
+      : /^(?:[a-z]:)?\//i.test(base)
+        ? base
+        : normalize(home + "/" + base, c);
   if (projectAutorun.test(full)) return true;
   let bare = false;
   for (const p of full.toLowerCase().split("/")) {
@@ -65,14 +82,16 @@ function trimSuffix(value: string, chars: string) {
   while (end && chars.includes(value[end - 1]!)) end--;
   return value.slice(0, end);
 }
+const stripWinPrefix = (s: string) =>
+  s.replace(/^\/\/[?.]\/unc\//i, "//").replace(/^\/\/[?.]\//, "");
 function normalize(raw: string, c: ToolCall) {
   const win = c.platform === "win32";
   const home =
     /^(?:~|\$(?:\{?(?:env:)?(?:home|userprofile)\}?)|%(?:home|userprofile)%)(?=\/|$)/i;
-  const path = raw.replaceAll("\\", "/").replace(/^\/\/[?.]\//, "");
-  let value = path
-    .replace(home, () => c.homeDir.replaceAll("\\", "/"))
-    .replace(/^\/\/[?.]\//, "");
+  const strip = (s: string) =>
+    win ? stripWinPrefix(s) : s.replace(/^\/\/[?.]\//, "");
+  const path = strip(raw.replaceAll("\\", "/"));
+  let value = strip(path.replace(home, () => c.homeDir.replaceAll("\\", "/")));
   if (win || c.platform === "darwin") value = value.toLowerCase();
   const root = value.match(win ? /^(?:[a-z]:)?\// : /^\//)?.[0] ?? "";
   const parts: string[] = [];

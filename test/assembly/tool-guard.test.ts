@@ -1224,6 +1224,11 @@ test("ordinary neighbours stay allowed and autorun case/normalization variants s
     "C:..\\owner\\.bashrc",
     "C:..\\..\\Windows\\System32\\evil.dll",
     "\\Windows\\System32\\evil.dll",
+    "\\Users\\owner\\.bashrc",
+    "\\Users\\owner\\AppData\\x",
+    "/Users/owner/Documents/PowerShell/profile.ps1",
+    "\\\\localhost\\c$\\Users\\owner\\.bashrc",
+    "\\\\?\\UNC\\localhost\\c$\\Users\\owner\\.bashrc",
     "projects\\app\\.codex\\config.toml",
   ])
     expect(
@@ -1234,6 +1239,9 @@ test("ordinary neighbours stay allowed and autorun case/normalization variants s
     "C:notes.txt",
     "D:\\Windows\\evil.dll",
     "//server/share/Windows/a.txt",
+    "\\\\?\\UNC\\server\\share\\Windows\\a.txt",
+    "\\Users\\owner\\notes.txt",
+    "\\work\\a.txt",
   ])
     expect(
       checkCall({ ...win, tool: "write_file", arguments: { path } }).result,
@@ -1253,6 +1261,25 @@ test("ordinary neighbours stay allowed and autorun case/normalization variants s
     ["\\\\?\\C:\\Users\\owner\\", "\\\\?\\C:\\Users\\owner\\.bashrc", "block"],
     ["C:", "C:\\Users\\owner\\notes.txt", "block"],
     ["C:Users\\owner", "C:\\Users\\owner\\notes.txt", "block"],
+    ["\\Users\\owner", "C:\\work\\a.txt", "block"],
+    ["\\\\srv\\share\\owner", "C:\\work\\a.txt", "run"],
+    ["\\\\srv\\share\\owner", "\\\\srv\\share\\docs\\a.txt", "run"],
+    ["\\\\srv\\share\\owner", "\\\\srv\\share\\owner\\.bashrc", "block"],
+    ["\\\\srv\\share\\owner", "~/.bashrc", "block"],
+    ["\\\\srv\\share\\owner", "\\owner\\.bashrc", "block"],
+    [
+      "\\\\srv\\share\\owner",
+      "\\\\?\\UNC\\srv\\share\\owner\\.bashrc",
+      "block",
+    ],
+    [
+      "\\\\srv\\share\\owner",
+      "\\\\?\\UNC\\server\\share\\Windows\\a.txt",
+      "run",
+    ],
+    ["\\\\srv\\share\\owner", "C:\\Windows\\System32\\evil.dll", "block"],
+    ["\\\\srv\\share\\owner", "C:\\Program Files\\App\\evil.exe", "block"],
+    ["\\\\srv\\share\\owner", "C:\\ProgramData\\evil.bat", "block"],
     ["C:\\ProgramData\\svc", "C:\\ProgramData\\svc\\notes.txt", "run"],
     ["C:\\ProgramData\\svc", "C:\\ProgramData\\svc\\.bashrc", "block"],
     ["C:\\ProgramData\\svc", "C:\\ProgramData\\other\\evil.bat", "block"],
