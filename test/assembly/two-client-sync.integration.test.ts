@@ -1145,7 +1145,9 @@ test("two distinct projects on one serve isolate issues, memory, claims, sync an
       "Queued",
     ]);
     const ref =
-      queued.ok || typeof queued.error.observed !== "object" || !queued.error.observed
+      queued.ok ||
+      typeof queued.error.observed !== "object" ||
+      !queued.error.observed
         ? undefined
         : String((queued.error.observed as { ref?: unknown }).ref);
     expect(queued.ok ? "ok" : queued.error.observed).toMatchObject({
