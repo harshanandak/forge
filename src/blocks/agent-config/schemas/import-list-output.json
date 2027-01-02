@@ -1,0 +1,60 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "dryRun",
+    "items",
+    "limits",
+    "limitsReached",
+    "truncated"
+  ],
+  "properties": {
+    "kind": { "const": "agent-config.import-list" },
+    "dryRun": { "const": true },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tool", "kind", "scope", "path", "size", "duplicate"],
+        "properties": {
+          "tool": { "type": "string", "minLength": 1 },
+          "kind": { "enum": ["instructions", "skill", "memory"] },
+          "scope": { "enum": ["project", "home"] },
+          "path": { "type": "string" },
+          "size": { "type": ["integer", "null"], "minimum": 0 },
+          "duplicate": { "type": "boolean" },
+          "reason": {
+            "enum": [
+              "credential_name",
+              "symlink_refused",
+              "not_regular_file",
+              "too_large",
+              "unreadable",
+              "traversal_failed"
+            ]
+          }
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["maxFiles", "maxDepth", "maxFileBytes", "maxProjects"],
+      "properties": {
+        "maxFiles": { "type": "integer", "minimum": 1 },
+        "maxDepth": { "type": "integer", "minimum": 1 },
+        "maxFileBytes": { "type": "integer", "minimum": 1 },
+        "maxProjects": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "limitsReached": {
+      "type": "array",
+      "items": {
+        "enum": ["max_files", "max_depth", "max_file_bytes", "max_projects"]
+      }
+    },
+    "truncated": { "type": "boolean" }
+  }
+}

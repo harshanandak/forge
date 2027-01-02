@@ -8,12 +8,12 @@ import {
 import { entryIdentity } from "../../adapters/fs/durable-io.ts";
 import { redactPathSecrets, scanText } from "../../contract/secrets.ts";
 
-const MAX_SCAN_DEPTH = 5;
-const MAX_PROJECTS = 128;
-const MAX_SOURCE_ENTRIES = 128;
-const MAX_SOURCE_FILE_BYTES = 65_536;
+export const MAX_SCAN_DEPTH = 5;
+export const MAX_PROJECTS = 128;
+export const MAX_SOURCE_ENTRIES = 128;
+export const MAX_SOURCE_FILE_BYTES = 65_536;
 
-const MEMORY_LAYOUTS = [
+export const MEMORY_LAYOUTS = [
   {
     harness: "claude",
     projects: ".claude/projects",
@@ -64,7 +64,7 @@ function fileSize(home: string, path: string): number | undefined {
   }
 }
 
-function nodeMemoryAccess(home: string): MigrateFileAccess {
+export function nodeMemoryAccess(home: string): MigrateFileAccess {
   const files = nodeConfigFiles(home, { strict: true });
   return {
     kind: (path) => entryKind(home, path, true),

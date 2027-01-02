@@ -62,6 +62,17 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "setup.import-list": {
+      "input": "schemas/import-list-input.json",
+      "output": "schemas/import-list-output.json",
+      "context": "stateless",
+      "foregroundOnly": true,
+      "timeoutMs": 15000,
+      "effects": ["files:read"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "setup.migrate": {
       "input": "schemas/migrate-input.json",
       "output": "schemas/migrate-output.json",

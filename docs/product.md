@@ -52,6 +52,7 @@ Check one folder of agent instructions, skills and MCP servers, and compare it w
 - `forge/agent-config` / `setup.apply` · CLI `forge setup apply` · MCP human-only
 - `forge/agent-config` / `setup.backup-delete` · CLI `forge setup backup-delete` · MCP human-only
 - `forge/agent-config` / `setup.check` · CLI `forge setup check` · MCP human-only
+- `forge/agent-config` / `setup.import-list` · CLI `forge setup import-list` · MCP human-only
 - `forge/agent-config` / `setup.init` · CLI `forge setup init` · MCP human-only
 - `forge/agent-config` / `setup.migrate` · CLI `forge setup migrate` · MCP human-only
 - `forge/agent-config` / `setup.pull` · CLI `forge setup pull` · MCP human-only
@@ -120,12 +121,12 @@ Bind or unbind a local checkout using the cloud sign-in flow.
 - `forge/cloud` / `cloud.remote-connect` · CLI `forge remote connect` · MCP human-only
 - `forge/cloud` / `cloud.remote-disconnect` · CLI `forge remote disconnect` · MCP human-only
 - `forge/cloud` / `cloud.remote-dump` · CLI `forge remote dump` · MCP human-only
+- `forge/cloud` / `cloud.remote-edits` · CLI `forge remote edits` · MCP human-only
 - `forge/cloud` / `cloud.remote-hold` · CLI `forge remote hold` · MCP human-only
 - `forge/cloud` / `cloud.remote-migrate` · CLI `forge remote migrate` · MCP human-only
 - `forge/cloud` / `cloud.remote-provision` · CLI `forge remote provision` · MCP human-only
 - `forge/cloud` / `cloud.remote-restore` · CLI `forge remote restore` · MCP human-only
 - `forge/cloud` / `cloud.remote-revoke` · CLI `forge remote revoke` · MCP human-only
-- `forge/cloud` / `cloud.remote-edits` · CLI `forge remote edits` · MCP human-only
 - `forge/cloud` / `cloud.remote-status` · CLI `forge remote status` · MCP human-only
 
 ### Project configuration

@@ -73,6 +73,7 @@ import {
   type Settle,
 } from "./git-sync.ts";
 import type { OpenBlockTrust } from "./listed-blocks.ts";
+import { listImportCandidates } from "./import-list.ts";
 import { auditHarnessMemory } from "./migrate.ts";
 import {
   createApplyBackup,
@@ -1050,6 +1051,19 @@ async function rollback(
   });
 }
 
+function importList(
+  root: string,
+  _deviceRoot: string,
+  args: Record<string, unknown>,
+) {
+  const harnesses = Array.isArray(args.harnesses)
+    ? args.harnesses.filter(
+        (harness): harness is string => typeof harness === "string",
+      )
+    : undefined;
+  return listImportCandidates(root, homedir(), harnesses);
+}
+
 function migrate(
   _root: string,
   _deviceRoot: string,
@@ -2014,6 +2028,19 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ],
   ["setup.push", handler(push, undefined, (value) => value)],
   ["setup.rollback", handler(rollback)],
+  [
+    "setup.import-list",
+    handler(importList, (listing) =>
+      listing.truncated || listing.limitsReached.length > 0
+        ? {
+            status: "INCOMPLETE",
+            code: "IMPORT_LIST_INCOMPLETE",
+            message:
+              "The import list reached a scan limit. Inspect result.limitsReached and result.limits.",
+          }
+        : undefined,
+    ),
+  ],
   [
     "setup.migrate",
     handler(migrate, (audit) =>
