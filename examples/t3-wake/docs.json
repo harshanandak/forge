@@ -1,0 +1,27 @@
+{
+  "operations": {
+    "t3.wake": {
+      "title": "Start a T3 thread",
+      "summary": "Give an issue and a named check to a new T3 Code thread.",
+      "description": "Starts once without waiting for completion. If the outcome is unknown, check T3 before trying again.",
+      "examples": [
+        {
+          "input": {
+            "issueId": "forge-3413",
+            "checkName": "lint",
+            "projectId": "project:42"
+          },
+          "output": {
+            "schemaVersion": "t3.handover/1",
+            "issueId": "forge-3413",
+            "checkName": "lint",
+            "status": "started",
+            "reason": "started",
+            "threadId": "mcp:42",
+            "recordedAt": "2026-12-01T10:00:00Z"
+          }
+        }
+      ]
+    }
+  }
+}
