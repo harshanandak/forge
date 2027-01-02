@@ -111,6 +111,7 @@ function cliStore(
   commands: Commands,
   env: Readonly<Record<string, string>>,
   home: string,
+  attended = true,
 ): ForgeHandleStore {
   const call = (
     args: readonly string[],
@@ -131,6 +132,18 @@ function cliStore(
         (result) => (result.timedOut || result.truncated ? undefined : result),
         () => undefined,
       );
+  let probe: Promise<boolean> | undefined;
+  const noDefault = () =>
+    (probe ??= call(["default-keychain"], []).then(
+      (r) =>
+        r?.exitCode === 1 &&
+        r.signal === null &&
+        r.supervision?.confirmed !== false &&
+        r.stdout.trim() === "" &&
+        r.stderr.trim() ===
+          "security: SecKeychainCopyDefault: A default keychain could not be found.",
+      () => false,
+    ));
   const read = async (name: string) => {
     const result = await call(commands.get(name), []);
     if (result === undefined) return refused;
@@ -148,6 +161,8 @@ function cliStore(
       }),
     set: async (name, value) => {
       checkHandle(name, value);
+      if (commands === MACOS && !attended && (await noDefault()))
+        return refused;
       const encoded = encode(value);
       const { args, stdin } = commands.set(name, encoded);
       const result = await call(args, [encoded, value], stdin);
@@ -168,6 +183,7 @@ type OsInput = {
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly home: string;
   readonly projectRoot: string;
+  readonly attended?: boolean;
   readonly windows?: () => WindowsCredentials;
 };
 
@@ -195,6 +211,7 @@ export function osHandleStore(input: OsInput): ForgeHandleStore | Unavailable {
       MACOS,
       env,
       home,
+      input.attended,
     );
   const secretTool = settledSync(() =>
     resolveOutside(processes, "secret-tool", env, input.projectRoot, {
