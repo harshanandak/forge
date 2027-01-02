@@ -111,6 +111,7 @@ export async function owned<T>(
     pending = finish();
   };
   stop.signal.addEventListener("abort", cancel, { once: true });
+  if (stop.signal.aborted) cancel();
   try {
     return await result;
   } finally {

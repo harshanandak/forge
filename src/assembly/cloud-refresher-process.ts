@@ -181,6 +181,7 @@ const sleep: CloudReplyRefreshWait = (ms, signal) =>
     signal?.addEventListener("abort", () => clearTimeout(timer), {
       once: true,
     });
+    if (signal?.aborted) clearTimeout(timer);
   });
 const swallow = (): void => {};
 const closeQuietly = (cache: ReplyCache): void => {

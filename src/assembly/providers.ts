@@ -1088,6 +1088,7 @@ export function createAssemblyProviders(
             };
             const timer = setTimeout(finish, 1000);
             scope.signal.addEventListener("abort", finish, { once: true });
+            if (scope.signal.aborted) finish();
           });
           active(scope);
           const after = times();
