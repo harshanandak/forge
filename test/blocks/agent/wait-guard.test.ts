@@ -247,7 +247,7 @@ for (const harness of ["claude", "codex"])
   test(`shipped ${harness} adapter leaves output hooks opt-in`, () => {
     const decoded = yamlConfigCodec.decode(
       readFileSync(
-        resolve(root, `../../../templates/delivery/agents/${harness}.yaml`),
+        resolve(root, `../../templates/delivery/agents/${harness}.yaml`),
         "utf8",
       ),
       DEFAULT_PARSE_LIMITS,
