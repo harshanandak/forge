@@ -525,6 +525,7 @@ export class LocalState {
         kind === "project" ? verifyStoreSecurity() : deviceStoreSecurity(true),
         exit,
         kind,
+        kind === "project" && write ? storeSecurity() : undefined,
       );
     } catch (error) {
       throw new StateUnavailable({

@@ -5,7 +5,9 @@ import {
   existsSync,
   linkSync,
   lstatSync,
+  mkdirSync,
   readdirSync,
+  readFileSync,
   writeFileSync,
   mkdtempSync,
   rmSync,
@@ -372,5 +374,114 @@ test("two project writers recovering at once end with one good store", async () 
   } finally {
     await reader.close();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === "win32")(
+  "project store recovers interrupted publication inside a 0755 .forge folder",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-project-cloned-"));
+    const folder = join(root, ".forge");
+    const path = join(folder, "state.sqlite");
+    const config = join(folder, "config.yaml");
+    const reader = projectState(root);
+    const writer = projectState(root);
+    try {
+      mkdirSync(folder, { mode: 0o755 });
+      chmodSync(folder, 0o755);
+      writeFileSync(config, "name: demo\n");
+      const child = spawnSync("node", [projectScript, "kill-linked"], {
+        cwd: root,
+        encoding: "utf8",
+      });
+      expect(child.status, child.stderr).not.toBe(0);
+      expect(statSync(path).nlink).toBe(2);
+      expect(statSync(folder).mode & 0o777).toBe(0o755);
+      const before = snapshotFolder(folder);
+      await expect(reader.open(false)).rejects.toThrow(/write access/);
+      expect(snapshotFolder(folder)).toEqual(before);
+      expect(statSync(folder).mode & 0o777).toBe(0o755);
+      const owner = await writer.open(true);
+      expect(owner?.get("forge/test", "saved")?.value).toBe(true);
+      await writer.close();
+      expect(statSync(path).nlink).toBe(1);
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+      expect(statSync(folder).mode & 0o777).toBe(0o755);
+      expect(readFileSync(config, "utf8")).toBe("name: demo\n");
+    } finally {
+      await writer.close();
+      await reader.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "project store refuses recovery inside a group-writable .forge folder",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "forge-project-group-write-"));
+    const folder = join(root, ".forge");
+    const path = join(folder, "state.sqlite");
+    const reader = projectState(root);
+    const writer = projectState(root);
+    try {
+      const child = spawnSync("node", [projectScript, "kill-linked"], {
+        cwd: root,
+        encoding: "utf8",
+      });
+      expect(child.status, child.stderr).not.toBe(0);
+      expect(statSync(path).nlink).toBe(2);
+      chmodSync(folder, 0o775);
+      await expect(reader.open(false)).rejects.toThrow(/could not be verified/);
+      await expect(writer.open(true)).rejects.toThrow(/could not be verified/);
+      expect(statSync(path).nlink).toBe(2);
+    } finally {
+      await writer.close();
+      await reader.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test("recovered project .forge permissions match normal creation", async () => {
+  const normal = mkdtempSync(join(tmpdir(), "forge-project-normal-acl-"));
+  const recovered = mkdtempSync(join(tmpdir(), "forge-project-recover-acl-"));
+  const creator = projectState(normal);
+  const reader = projectState(recovered);
+  const writer = projectState(recovered);
+  try {
+    await creator.open(true);
+    await creator.close();
+    const normalFolder = join(normal, ".forge");
+    const recoveredFolder = join(recovered, ".forge");
+    const child = spawnSync("node", [projectScript, "kill-linked"], {
+      cwd: recovered,
+      encoding: "utf8",
+    });
+    expect(child.status, child.stderr).not.toBe(0);
+    if (process.platform === "win32") {
+      const native = windowsPrivateFiles();
+      const beforeAcl = native.read(recoveredFolder);
+      expect(beforeAcl).toContain("ID;");
+      await expect(reader.open(false)).rejects.toThrow(/write access/);
+      expect(native.read(recoveredFolder)).toBe(beforeAcl);
+      await writer.open(true);
+      await writer.close();
+      expect(native.read(recoveredFolder)).toBe(native.read(normalFolder));
+      expect(native.read(recoveredFolder)).toMatch(/^D:P(?:AI)?\(A;OICI;FA;;;/);
+    } else {
+      await expect(reader.open(false)).rejects.toThrow(/write access/);
+      await writer.open(true);
+      await writer.close();
+      expect(statSync(recoveredFolder).mode & 0o777).toBe(
+        statSync(normalFolder).mode & 0o777,
+      );
+    }
+  } finally {
+    await creator.close();
+    await reader.close();
+    await writer.close();
+    rmSync(normal, { recursive: true, force: true });
+    rmSync(recovered, { recursive: true, force: true });
   }
 });
