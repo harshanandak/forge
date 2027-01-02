@@ -1968,7 +1968,8 @@ test("device pairing limits each remote address so another address can still pai
     deviceRequests: {
       project: "proj",
       isPrivateOriginHost: () => true,
-      handle: () => Promise.resolve({ accepted: true }),
+      handle: () =>
+        Promise.resolve({ id: "req-1", expiresAt: 1, fingerprint: "fp" }),
     },
   });
   const sendDevice = (payload: string, hold: boolean) => {
@@ -2021,14 +2022,22 @@ test("device pairing limits each remote address so another address can still pai
     expect(refused.status).toBe(404);
     const other = await sendDevice("{}", false).response;
     expect(other.status).toBe(200);
-    expect(JSON.parse(other.body)).toEqual({ accepted: true });
+    expect(JSON.parse(other.body)).toEqual({
+      id: "req-1",
+      expiresAt: 1,
+      fingerprint: "fp",
+    });
     first.finish();
     second.finish();
     expect((await first.response).status).toBe(200);
     expect((await second.response).status).toBe(200);
     const after = await sendDevice("{}", false).response;
     expect(after.status).toBe(200);
-    expect(JSON.parse(after.body)).toEqual({ accepted: true });
+    expect(JSON.parse(after.body)).toEqual({
+      id: "req-1",
+      expiresAt: 1,
+      fingerprint: "fp",
+    });
   } finally {
     first.finish();
     second.finish();
