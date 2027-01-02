@@ -547,3 +547,26 @@ for (const [name, raw, repository = "7", project = "forge"] of policyRows)
     },
     1000,
   );
+
+test("abort during clock check skips deadline and fetch", async () => {
+  const caller = new AbortController();
+  let calls = 0;
+  let deadlines = 0;
+  const credential = createGithubAppCredential(env, {
+    now: () => {
+      caller.abort();
+      return 1_000_000;
+    },
+    deadline: () => {
+      deadlines++;
+      return () => {};
+    },
+    fetch: () => {
+      calls++;
+      return Promise.reject(new Error("unexpected fetch"));
+    },
+  });
+  expect(await credential(7, caller.signal)).toBeNull();
+  expect(deadlines).toBe(0);
+  expect(calls).toBe(0);
+});

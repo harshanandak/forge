@@ -1,3 +1,4 @@
+import { onAbort } from "../../src/contract/abort.ts";
 import { isPlainJson } from "./plain-json.ts";
 
 const BODY_BYTES = 256 * 1024,
@@ -58,12 +59,10 @@ export async function parseGithubJson(
     if (!state || state.refusal || signal.aborted)
       throw new Error(refuse().reason);
     const interrupted = new Promise<null>((resolve) => {
-      const abort = () => {
+      detach = onAbort(signal, () => {
         resolve(null);
         cancel();
-      };
-      signal.addEventListener("abort", abort, { once: true });
-      detach = () => signal.removeEventListener("abort", abort);
+      });
     });
     const reading = async (): Promise<{ ok: true; value: unknown }> => {
       const media = response.headers.get("Content-Type") ?? "";

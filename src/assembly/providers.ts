@@ -38,6 +38,7 @@ import type {
 } from "../ports/process.ts";
 import type { OwnedHandle } from "../ports/lifetime.ts";
 import type { ServiceScope } from "../core/runtime/index.ts";
+import { onAbort } from "../contract/abort.ts";
 import { ForgeFailure } from "../contract/failure.ts";
 import { inputError } from "../contract/input-error.ts";
 import { type JsonSchema, validateWithSchema } from "../contract/schema.ts";
@@ -1081,13 +1082,14 @@ export function createAssemblyProviders(
             );
           const before = times();
           await new Promise<void>((done) => {
+            let offAbort = () => {};
             const finish = () => {
               clearTimeout(timer);
-              scope.signal.removeEventListener("abort", finish);
+              offAbort();
               done();
             };
             const timer = setTimeout(finish, 1000);
-            scope.signal.addEventListener("abort", finish, { once: true });
+            offAbort = onAbort(scope.signal, finish);
           });
           active(scope);
           const after = times();

@@ -88,6 +88,7 @@ import {
 } from "../core/runtime/attendance.ts";
 import { invocationDeadline } from "../core/runtime/deadline.ts";
 import { interfaceSatisfies } from "../contract/version.ts";
+import { onAbort } from "../contract/abort.ts";
 import { decideLease } from "../contract/lease.ts";
 import { bindContext } from "../contract/context.ts";
 import { isIntentRequest, withIntentField } from "../contract/retry-key.ts";
@@ -5455,16 +5456,15 @@ async function assemble(
                 ownContext(context);
                 if (reportConfiguration && binding.slot === "state") {
                   const { host, cancellation } = reportConfiguration;
-                  const cancel = () => cancellation.abort(scope.signal.reason);
                   scope.signal.throwIfAborted();
-                  scope.signal.addEventListener("abort", cancel, {
-                    once: true,
-                  });
+                  const offAbort = onAbort(scope.signal, () =>
+                    cancellation.abort(scope.signal.reason),
+                  );
                   leases.push({
                     ownership: "owned",
                     value: undefined,
                     close() {
-                      scope.signal.removeEventListener("abort", cancel);
+                      offAbort();
                       return Promise.resolve();
                     },
                   });
@@ -6622,7 +6622,7 @@ async function assemble(
                 } else if (cleanupFailure) unconfirmed = true;
               }
             };
-            signal?.addEventListener("abort", cancel, { once: true });
+            const offAbort = signal ? onAbort(signal, cancel) : () => {};
             try {
               const openAdvisoryProviders = () => {
                 const port = createProcessPort({ supervision });
@@ -6715,7 +6715,7 @@ async function assemble(
               );
             } finally {
               cancel();
-              signal?.removeEventListener("abort", cancel);
+              offAbort();
               await cleanup;
               if (unconfirmed && call.workMap) {
                 const evidence = pids.size
@@ -6945,8 +6945,9 @@ function terminalPrompt<T>(
     return run();
   }
   return new Promise((resolve) => {
+    let offAbort = () => {};
     const start = () => {
-      signal?.removeEventListener("abort", cancel);
+      offAbort();
       resolve(run());
     };
     const cancel = () => {
@@ -6956,7 +6957,7 @@ function terminalPrompt<T>(
       resolve(undefined);
     };
     promptQueue.push(start);
-    signal?.addEventListener("abort", cancel, { once: true });
+    if (signal) offAbort = onAbort(signal, cancel);
   });
 }
 function awaitPrompt<T>(
@@ -6970,10 +6971,11 @@ function awaitPrompt<T>(
   if (ended()) return Promise.resolve(undefined);
   return new Promise((resolve) => {
     let settled = false;
+    let offAbort = () => {};
     let timer: ReturnType<typeof setTimeout> | undefined;
     const cleanup = () => {
       settled = true;
-      signal?.removeEventListener("abort", stop);
+      offAbort();
       if (timer !== undefined) clearTimeout(timer);
     };
     const stop = () => {
@@ -6987,7 +6989,8 @@ function awaitPrompt<T>(
       if (!(remaining > 0)) stop();
       else timer = setTimeout(arm, Math.ceil(remaining)).unref();
     };
-    signal?.addEventListener("abort", stop, { once: true });
+    if (signal) offAbort = onAbort(signal, stop);
+    if (settled) return;
     arm();
     const answer = Promise.try(start);
     answer.then(
@@ -7050,13 +7053,14 @@ function terminalReply(
   return new Promise((resolve) => {
     let line = "";
     let settled = false;
+    let offAbort = () => {};
     const cleanup = () => {
       settled = true;
       stdin.off("data", answer);
       stdin.off("end", refused);
       stdin.off("close", refused);
       stdin.off("error", refused);
-      signal?.removeEventListener("abort", refused);
+      offAbort();
       stdin.pause();
     };
     const finish = (reply?: string) => {
@@ -7074,7 +7078,8 @@ function terminalReply(
     stdin.once("end", refused);
     stdin.once("close", refused);
     stdin.once("error", refused);
-    signal?.addEventListener("abort", refused, { once: true });
+    if (signal) offAbort = onAbort(signal, refused);
+    if (settled) return;
     try {
       process.stderr.write(prompt);
       if (!settled) stdin.resume();

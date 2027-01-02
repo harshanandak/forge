@@ -1,3 +1,4 @@
+import { onAbort } from "../../src/contract/abort.ts";
 import { createGithubJsonBudget, parseGithubJson } from "./github-json.ts";
 import { isPlainJson } from "./plain-json.ts";
 import { GITHUB_HEADERS } from "./github-headers.ts";
@@ -38,6 +39,8 @@ export async function withGithubHttp<T>(
   let refusal: Refusal["code"] | undefined,
     reason = "GitHub unavailable",
     clear = () => {},
+    offInterrupted = () => {},
+    offAbort = () => {},
     requests = 0,
     active = 0;
   function fail(code: Refusal["code"] = "UNAVAILABLE"): never {
@@ -82,11 +85,10 @@ export async function withGithubHttp<T>(
       if (expired()) fail();
     };
     const interrupted = new Promise<null>((resolve) => {
-      controller.signal.addEventListener("abort", () => resolve(null), {
-        once: true,
-      });
+      offInterrupted = onAbort(controller.signal, () => resolve(null));
     });
-    ports.signal.addEventListener("abort", abort, { once: true });
+    offAbort = onAbort(ports.signal, abort);
+    if (controller.signal.aborted) fail();
     clear = ports.deadline(abort, DEADLINE);
     const work = async () => {
       check();
@@ -228,7 +230,8 @@ export async function withGithubHttp<T>(
       reason: refusal === "INPUT_INVALID" ? "Invalid GitHub request" : reason,
     };
   } finally {
-    ports.signal.removeEventListener("abort", abort);
+    offAbort();
+    offInterrupted();
     controller.abort();
     try {
       clear();

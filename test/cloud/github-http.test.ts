@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { withGithubHttp } from "../../cloud/src/github-http.ts";
 import { exitCode, failure } from "../../src/surface/result.ts";
 setDefaultTimeout(1000);
 const locator = Object.freeze({
@@ -222,3 +223,39 @@ for (const name of cases) {
       expect(cancelled).toBe(1);
   });
 }
+
+test("abort during clock check skips deadline and credential", async () => {
+  const caller = new AbortController();
+  let credentials = 0;
+  let deadlines = 0;
+  const result = await withGithubHttp(
+    locator,
+    {
+      signal: caller.signal,
+      now: () => {
+        caller.abort();
+        return 0;
+      },
+      deadline: () => {
+        deadlines++;
+        return () => {};
+      },
+      credential: () => {
+        credentials++;
+        return Promise.resolve({
+          token: "fixture-token",
+          expiresAt: 20_000,
+        });
+      },
+      fetch: () => Promise.reject(new Error("unexpected fetch")),
+    },
+    () => Promise.resolve("unexpected"),
+  );
+  expect(result).toEqual({
+    ok: false,
+    code: "UNAVAILABLE",
+    reason: "GitHub unavailable",
+  });
+  expect(deadlines).toBe(0);
+  expect(credentials).toBe(0);
+});

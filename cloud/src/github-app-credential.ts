@@ -1,3 +1,4 @@
+import { onAbort } from "../../src/contract/abort.ts";
 import { createGithubJsonBudget, parseGithubJson } from "./github-json.ts";
 import { isPlainJson } from "./plain-json.ts";
 import { GITHUB_HEADERS } from "./github-headers.ts";
@@ -26,7 +27,9 @@ export function createGithubAppCredential(
   return async (repositoryId, signal) => {
     const controller = new AbortController();
     const abort = () => controller.abort();
-    let clear = () => {};
+    let clear = () => {},
+      offInterrupted = () => {},
+      offAbort = () => {};
     try {
       if (
         signal.aborted ||
@@ -60,11 +63,10 @@ export function createGithubAppCredential(
         if (expired()) throw new Error("GitHub credential unavailable");
       };
       const interrupted = new Promise<null>((resolve) => {
-        controller.signal.addEventListener("abort", () => resolve(null), {
-          once: true,
-        });
+        offInterrupted = onAbort(controller.signal, () => resolve(null));
       });
-      signal.addEventListener("abort", abort, { once: true });
+      offAbort = onAbort(signal, abort);
+      if (controller.signal.aborted) return null;
       clear = ports.deadline(abort, 10_000);
       const mint = async (): Promise<Credential | null> => {
         check();
@@ -127,7 +129,8 @@ export function createGithubAppCredential(
     } catch {
       return null;
     } finally {
-      signal.removeEventListener("abort", abort);
+      offAbort();
+      offInterrupted();
       controller.abort();
       try {
         clear();
