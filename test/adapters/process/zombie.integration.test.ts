@@ -71,3 +71,34 @@ test.skipIf(process.platform !== "linux")(
   },
   5000,
 );
+
+test.skipIf(process.platform !== "darwin")(
+  "an exited Mac child is gone before its parent reaps it",
+  async () => {
+    const parent = spawn("node", [
+      "-e",
+      `
+    const { spawn, spawnSync } = require("node:child_process");
+    const child = spawn("/usr/bin/true");
+    for (let i = 0; i < 100; i++) {
+      const args = ["-p", String(child.pid), "-o", "state="];
+      if (spawnSync("/bin/ps", args, { encoding: "utf8" }).stdout.trim().startsWith("Z")) {
+        require("node:fs").writeSync(1, String(child.pid));
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+        break;
+      }
+    }
+  `,
+    ]);
+    const exit = once(parent, "exit");
+    try {
+      const pid = Number((await once(parent.stdout, "data"))[0]);
+      process.kill(pid, 0);
+      expect(processIsGone(pid, "darwin-lstart-utc-v1:earlier")).toBe(true);
+      expect(processStartTime(pid)).toBeUndefined();
+    } finally {
+      await exit;
+    }
+  },
+  5000,
+);

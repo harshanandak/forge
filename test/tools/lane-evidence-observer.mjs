@@ -22,7 +22,8 @@ function observe(file, args) {
   if (
     file === "/bin/ps" &&
     /^[1-9][0-9]*$/.test(pid) &&
-    JSON.stringify(args) === JSON.stringify(["-p", pid, "-o", "lstart="])
+    JSON.stringify(args) ===
+      JSON.stringify(["-p", pid, "-o", "state=", "-o", "lstart="])
   )
     return;
   appendFileSync(log, exe + "\n");
