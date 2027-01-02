@@ -877,18 +877,25 @@ export function folderStamp(root: string): string | undefined {
       overLimit = true;
       return false;
     }
-    let names: string[];
+    const names: string[] = [];
     try {
-      names = readdirSync(dir).sort();
+      const open = opendirSync(dir);
+      try {
+        for (let item = open.readSync(); item; item = open.readSync()) {
+          count += 1;
+          if (count > MAX_STAMP_ENTRIES) {
+            overLimit = true;
+            return false;
+          }
+          names.push(item.name);
+        }
+      } finally {
+        open.closeSync();
+      }
     } catch {
       return false;
     }
-    for (const name of names) {
-      count += 1;
-      if (count > MAX_STAMP_ENTRIES) {
-        overLimit = true;
-        return false;
-      }
+    for (const name of names.sort()) {
       const full = join(dir, name);
       const childRel = rel === "" ? name : `${rel}/${name}`;
       let info: BigIntStats;
