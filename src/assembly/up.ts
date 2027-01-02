@@ -1,7 +1,7 @@
 import { entryKind } from "../adapters/fs/index.ts";
 import { quoteDisplayText } from "../contract/display-text.ts";
 import { ForgeFailure } from "../contract/failure.ts";
-import type { ResultEnvelope } from "../generated/types.ts";
+import type { ForgeError, ResultEnvelope } from "../generated/types.ts";
 import {
   PROJECT_MANIFEST,
   initProjectManifest,
@@ -10,6 +10,24 @@ import {
 } from "./project-manifest.ts";
 
 export const DEFAULT_UP_TEMPLATE = "delivery";
+const CHECK_COMMANDS_POINTER = "/blocks/check/config/commands";
+const DELIVERY_COMMANDS_REPAIR =
+  "If this is a Node project, finding Node scripts needs a recognized packageManager field in package.json or a lockfile. After updating config with config apply, run forge template import delivery --expect-revision <revision> using the new revision returned by config apply, because forge up keeps an existing config.";
+
+function deliveryImportRepair(
+  template: string,
+  error: ForgeError,
+): string | undefined {
+  if (
+    template !== DEFAULT_UP_TEMPLATE ||
+    error.code !== "INPUT_INVALID" ||
+    error.pointer !== CHECK_COMMANDS_POINTER
+  )
+    return error.repair;
+  return error.repair
+    ? `${error.repair}\n${DELIVERY_COMMANDS_REPAIR}`
+    : DELIVERY_COMMANDS_REPAIR;
+}
 export type UpStepStatus = "done" | "skipped" | "needs_action" | "planned";
 export interface UpStep {
   readonly id: string;
@@ -213,11 +231,14 @@ export function buildUpDeps(host: UpHost): UpDeps {
     },
     importTemplate: async (template) => {
       const res = await host.runOp("template.import", { template });
-      if (!res.ok)
+      if (!res.ok) {
+        const repair = deliveryImportRepair(template, res.error);
         throw new ForgeFailure({
           ...res.error,
           message: hide(res.error.message),
+          ...(repair === undefined ? {} : { repair }),
         });
+      }
     },
     manifestExists: () => projectManifestExists(manifestRoot),
     readManifest: () => readProjectManifest(manifestRoot),
