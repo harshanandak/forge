@@ -120,6 +120,34 @@ test("a PR close without a delivers link gives a stable wire reason", async () =
   });
 }, 10_000);
 
+test("a claim longer than the device token expiry gives a stable wire reason", async () => {
+  await withProject(async ({ command }) => {
+    const id = "forge-1";
+    expect(
+      (await command("create", "issue.create", { title: "First" })).status,
+    ).toBe(200);
+    const response = await command(
+      "claim-too-long",
+      "issue.claim",
+      { id, ttlSeconds: 3600 },
+      { actor, session },
+    );
+    expect(response.status).toBe(400);
+    const body = await response.json();
+    expect(body).toMatchObject({
+      ok: false,
+      status: "FAIL",
+      error: {
+        code: "INPUT_INVALID",
+        message: "ttlMs would exceed the token expiry",
+        retry: "never",
+      },
+      warnings: [],
+    });
+    expect(body).toHaveProperty("error.reasonId", "claim.ttl_exceeds_token");
+  });
+}, 10_000);
+
 test("an unregistered user table gives a stable wire reason", async () => {
   await withProject(async ({ db, restart, command }) => {
     db.run("CREATE TABLE xcf_METADATA (key TEXT PRIMARY KEY)");

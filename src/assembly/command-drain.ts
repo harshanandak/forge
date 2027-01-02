@@ -2,13 +2,18 @@ import { ForgeFailure } from "../contract/failure.ts";
 import { resolveCredential } from "./cloud-credential.ts";
 import { createStoredEditClient } from "./cloud-state-client.ts";
 import { sendable, uncertainCreation } from "./command-wake.ts";
+import type { CredentialStore } from "./cloud-profile.ts";
 import type { CommandOutbox } from "./command-outbox.ts";
 
 type Entry = ReturnType<CommandOutbox["list"]>[number];
 type Options = Parameters<typeof createStoredEditClient>[0] & {
+  credentials: Pick<CredentialStore, "renewalMayRecover">;
   background?: boolean;
   enabled?: () => boolean;
-  saved?: (id: string) => boolean | Promise<boolean>;
+  saved?: (
+    id: string,
+    signal?: AbortSignal,
+  ) => boolean | Promise<boolean | "defer">;
   box: CommandOutbox;
   validate: (
     op: Entry["op"],
@@ -62,17 +67,31 @@ export async function drainCommands(options: Options): Promise<Report> {
   });
   type Credential = Awaited<ReturnType<typeof resolveCredential>>;
   let refused: Credential | undefined;
-  const refusedCredential = (value: Credential) => {
+  let invalid = false;
+  const refusedCredential = (value: Credential, code: string) => {
+    invalid = code === "AUTH_INVALID";
     refused = value;
   };
   async function ended(): Promise<Report> {
     if (!refused) return finish("sign_in_ended");
+    if (invalid && credentials.renewalMayRecover) {
+      const recoverable = await Promise.race([
+        expired,
+        credentials
+          .renewalMayRecover(key, refused.id, options.http, signal)
+          .catch(() => true),
+      ]);
+      if (signal.aborted) return finish(stop());
+      if (recoverable) return finish("unavailable");
+    }
     const current = await Promise.race([
       expired,
       resolveCredential(credentials, key, now()).catch(() => undefined),
     ]);
     if (signal.aborted) return finish(stop());
     if (!current) return finish("unavailable");
+    if (current.id === refused.id && current.token !== refused.token)
+      return finish("unavailable");
     if (
       current.id === refused.id &&
       current.device === refused.device &&
@@ -116,7 +135,12 @@ export async function drainCommands(options: Options): Promise<Report> {
     if (probe.kind === "sign_in_ended") return await ended();
     if (probe.kind !== "supported") return finish(probe.kind);
     const home = probe.value;
-    for (const entry of box.list(key)) {
+    const rows = box.list(key);
+    const deferred = new Set<string>();
+    let waitingRef: Entry["ref"] | undefined;
+    let unavailable = false;
+    for (const entry of rows) {
+      if (deferred.has(entry.tokenId)) continue;
       if (entry.state === "sent" || entry.state === "blocked") continue;
       if (signal.aborted) return finish(stop());
       const { ref, op, input, requestId, actor, session, epoch } = entry;
@@ -147,10 +171,26 @@ export async function drainCommands(options: Options): Promise<Report> {
       if (entry.tokenId !== current.id && options.saved) {
         const waiting = await Promise.race([
           expired,
-          Promise.resolve(options.saved(entry.tokenId)).catch(() => undefined),
+          Promise.resolve()
+            .then(() =>
+              options.saved!(
+                entry.tokenId,
+                rows.some(
+                  (item) => item.tokenId === current.id && sendable(item),
+                )
+                  ? signal
+                  : undefined,
+              ),
+            )
+            .catch(() => undefined),
         ]);
         if (signal.aborted) return finish(stop());
-        if (waiting === undefined) return finish("unavailable");
+        if (waiting === undefined || waiting === "defer") {
+          deferred.add(entry.tokenId);
+          unavailable ||= waiting === undefined;
+          waitingRef ??= ref;
+          continue;
+        }
         if (waiting) return { ...finish("waiting_for_sign_in"), waiting: ref };
       }
       if (entries.length >= batch) return finish("limit");
@@ -227,6 +267,9 @@ export async function drainCommands(options: Options): Promise<Report> {
           };
       }
     }
+    if (unavailable) return finish("unavailable");
+    if (waitingRef)
+      return { ...finish("waiting_for_sign_in"), waiting: waitingRef };
     return finish("complete");
   } catch {
     return finish("storage_error");

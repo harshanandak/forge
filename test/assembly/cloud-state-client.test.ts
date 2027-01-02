@@ -817,9 +817,12 @@ function wired(text: string, status = 200) {
   return { client, bodies };
 }
 const deliveryReason = "receipt.delivery_mismatch";
+const claimTtlReason = "claim.ttl_exceeds_token";
 const storeReason = "store.unregistered_table";
 const deliveryMessage =
   "Add or correct the newest delivers link so it points to the pull request being closed in the admitted repository.";
+const claimTtlMessage =
+  "The claim duration (--ttl-seconds) exceeds the device token expiry. Pass a smaller --ttl-seconds or mint a longer-lived token.";
 const storeMessage =
   "The cloud project contains an unregistered storage table. Ask the project owner to inspect the store.";
 const invalidMessage = "The Forge cloud rejected the command input.";
@@ -834,6 +837,14 @@ for (const [name, op, code, reasonId, message, expectedExit] of [
     "INPUT_INVALID",
     deliveryReason,
     deliveryMessage,
+    6,
+  ],
+  [
+    "claim ttl reason",
+    "issue.claim",
+    "INPUT_INVALID",
+    claimTtlReason,
+    claimTtlMessage,
     6,
   ],
   [
@@ -2286,3 +2297,72 @@ test("ended sign-in respects cancellation and resumes in batches", async () => {
   expect(await run()).toMatchObject({ state: "limit", blocked: 25 });
   expect(await run()).toMatchObject({ state: "sign_in_ended", blocked: 2 });
 }, 30000);
+
+for (const fault of ["forbidden", "damaged"])
+  test(
+    "another sign-in sends past a " + fault + " saved sign-in",
+    async () => {
+      const other = referencedEntry();
+      const { store } = memoryHandles();
+      await store.set(
+        cloudTokenHandle(other.id),
+        fault === "damaged" ? "[" : other.token,
+      );
+      const credentials = credentialStore(
+        filesWith([entry(NOW), { ...other.entry, identity: OTHER_PROJECT_ID }]),
+        { handles: store },
+      );
+      const posted: string[] = [];
+      const { options } = edits((_, init) => {
+        if (init.method === "POST") {
+          if (init.headers.authorization !== "Bearer " + TOKEN)
+            throw new Error("wrong sign-in");
+          posted.push(
+            (JSON.parse(init.body!) as { requestId: string }).requestId,
+          );
+          return Response.json({
+            ...success,
+            result: { commentId: "comment" },
+          });
+        }
+        return init.headers.authorization === "Bearer " + TOKEN
+          ? Response.json({ ok: true, value: capabilities })
+          : Response.json(
+              { ok: false, error: { code: "AUTH_FORBIDDEN" } },
+              { status: 403 },
+            );
+      });
+      const box = queue(other.id, 4);
+      const rows = box.list(KEY);
+      for (const i of [1, 3])
+        rows[i] = {
+          ...rows[i]!,
+          tokenId: entry(NOW).id,
+          requestId: "request-" + i,
+        };
+      box.attempt = () => {};
+      box.sent = (ref, permanentId) => {
+        const i = rows.findIndex((row) => row.ref === ref);
+        rows[i] = { ...rows[i]!, state: "sent", permanentId };
+      };
+      const run = () =>
+        drainCommands({
+          ...options,
+          credentials,
+          box,
+          validate: () => true,
+          saved: (id, signal) =>
+            saved(credentials, KEY, id, NOW, options.http, signal),
+        });
+      expect((await run()).sent).toBe(2);
+      expect((await run()).sent).toBe(0);
+      expect(posted).toEqual(["request-1", "request-3"]);
+      expect(rows.map((row) => row.state)).toEqual([
+        "waiting",
+        "sent",
+        "waiting",
+        "sent",
+      ]);
+    },
+    15000,
+  );

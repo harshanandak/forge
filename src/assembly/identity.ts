@@ -45,6 +45,8 @@ export const AGENT_MARKERS: readonly string[] = [
   "CODEX_SESSION_ID",
   "T3CODE_CLI_PATH",
   "T3CODE_THREAD_ID",
+  "ANTIGRAVITY_AGENT",
+  "GEMINI_CLI",
   "FORGE_AGENT",
   "FORGE_SESSION",
 ];

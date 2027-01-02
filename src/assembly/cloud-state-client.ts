@@ -531,7 +531,7 @@ const terminal = new Set(["AUTH_INVALID", "AUTH_REVOKED", "AUTH_EXPIRED"]);
 export function createStoredEditClient(
   options: CloudLeaseOptions & {
     http: Pick<CloudHttp, "capabilities">;
-    refusedCredential?: (credential: DeviceCredential) => void;
+    refusedCredential?: (credential: DeviceCredential, code: string) => void;
   },
 ): StoredEditClient {
   const { stored, retryRead, contextFor } = cloudExchange(options);
@@ -547,7 +547,7 @@ export function createStoredEditClient(
         );
         if (answer.kind === "refused") {
           if (terminal.has(answer.code))
-            options.refusedCredential?.(credential);
+            options.refusedCredential?.(credential, answer.code);
           return {
             kind: answer.code.startsWith("AUTH_")
               ? "sign_in_ended"
@@ -620,7 +620,7 @@ export function createStoredEditClient(
           )
             return refused();
           if (terminal.has(answer.code))
-            options.refusedCredential?.(credential);
+            options.refusedCredential?.(credential, answer.code);
           if (answer.code.startsWith("AUTH_")) return { kind: "sign_in_ended" };
           return ["INTERNAL", "UNAVAILABLE", "RATE_LIMITED"].includes(code)
             ? { kind: "unknown" }

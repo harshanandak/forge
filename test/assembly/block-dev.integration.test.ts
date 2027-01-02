@@ -564,3 +564,42 @@ test("block.dev follows a folder replaced within the debounce window", async () 
     expect(result.events.map((event) => event.ok)).toEqual([true, true, true]);
   });
 }, 10000);
+
+test("block.dev reloads an edited file even when both watchers are silent", async () => {
+  await withTempProject(async (root) => {
+    createBlockScaffold(root, { path: "./silent-edit" });
+    const entry = join(root, "silent-edit", "index.cjs");
+    const events: BlockDevEvent[] = [];
+    const result = await runBlockDev(
+      root,
+      {
+        path: "./silent-edit",
+        op: "silent-edit.run",
+        input: { name: "Ada" },
+        debounceMs: 20,
+        maxReloads: 2,
+      },
+      {
+        approve: allowApproval,
+        onEvent: (event) => {
+          events.push(event);
+        },
+        onWatcher: (watcher, parent) => {
+          watcher.close();
+          parent.close();
+          writeFileSync(
+            entry + ".tmp",
+            'module.exports = { "silent-edit.run": ({ input }) => ({ message: `Hi again, ${input.name}!` }) };\n',
+          );
+          renameSync(entry + ".tmp", entry);
+        },
+      },
+    );
+    expect(result.reloads).toBe(2);
+    expect(events[0]?.ok).toBe(true);
+    expect(events[0]?.result).toEqual({ message: "Hello, Ada!" });
+    expect(events[1]?.ok).toBe(true);
+    expect(events[1]?.result).toEqual({ message: "Hi again, Ada!" });
+    expect(events[1]?.digest).not.toBe(events[0]?.digest);
+  });
+}, 3000);

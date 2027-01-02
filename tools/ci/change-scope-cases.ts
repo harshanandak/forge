@@ -37,6 +37,12 @@ export const changeScopeCases: readonly {
     requiredRisks: ["windows", "comment_guard"],
   },
   {
+    name: "node-dependent test",
+    paths: ["test/assembly/registration.integration.test.ts"],
+    scope: "full",
+    requiredRisks: ["windows"],
+  },
+  {
     name: "empty diff",
     paths: [],
     scope: "full",

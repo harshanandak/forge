@@ -1,3 +1,5 @@
+import { drainCommands } from "../../src/assembly/command-drain.ts";
+import { openCommandOutbox } from "../../src/assembly/command-outbox.ts";
 import { selectCloud } from "../../src/assembly/cloud-authority.ts";
 import { createCloudLogin } from "../../src/assembly/cloud-login.ts";
 import { createRemote } from "../../src/assembly/remote-connect.ts";
@@ -2618,6 +2620,120 @@ for (const operation of ["save", "saveProjects"] as const) {
   );
 }
 
+for (const mode of ["single", "shared", "revoked", "unknown", "promoted"])
+  test("lost renewal leaves saved comments recoverable: " + mode, async () => {
+    const f = await fixture();
+    const box = await openCommandOutbox(f.deviceRoot);
+    try {
+      f.state.fault = "lost";
+      await f.resolve();
+      expect(!!f.saved().renewal?.pending).toBe(true);
+      const { origin, project, identity, device, id } = f.initial;
+      const key = { origin, project, identity };
+      const other = entry(start, {
+        id: "bbbbbbbbbbbbbbbb",
+        token: tokenFor("bbbbbbbbbbbbbbbb", "B".repeat(43)),
+      });
+      const epoch = "sha256:" + "a".repeat(64);
+      const sent: string[] = [];
+      const enqueue = (tokenId: string, requestId: string) =>
+        box.enqueue(
+          {
+            ...key,
+            epoch,
+            tokenId,
+            requestId,
+            savedAt: half,
+            actor: { kind: "agent", id: "agent-1" },
+            session: { id: "s1", device },
+            op: "issue.comment",
+            input: { id: "issue-1", body: requestId },
+          },
+          () => true,
+        );
+      const first = enqueue(id, "request-1");
+      if (mode !== "single") enqueue(other.id, "request-2");
+      const http = createCloudHttp({ origin, project, fetch: f.fetch });
+      const run = (second = false) =>
+        drainCommands({
+          key,
+          box,
+          now: () => half,
+          saved: () => true,
+          validate: () => true,
+          credentials: second
+            ? { lookup: () => other }
+            : credentialStore(f.files),
+          http: {
+            ...http,
+            capabilities(token) {
+              if (token !== other.token) {
+                if (
+                  mode === "unknown" ||
+                  (mode !== "promoted" && hash(token) !== f.state.live)
+                )
+                  return Promise.resolve({
+                    kind: "refused",
+                    code: "AUTH_INVALID",
+                  } as const);
+                if (mode === "revoked")
+                  return Promise.resolve({
+                    kind: "refused",
+                    code: "AUTH_REVOKED",
+                  } as const);
+              }
+              return Promise.resolve({
+                kind: "supported",
+                value: { epoch, now: half, expiresAt: half + DAY },
+              } as const);
+            },
+            async command(token, body) {
+              if (token !== other.token && hash(token) !== f.state.live) {
+                if (mode === "promoted") {
+                  f.state.fault = "";
+                  await f.resolve();
+                }
+                return { kind: "refused", code: "AUTH_INVALID" } as const;
+              }
+              sent.push(body.requestId);
+              return {
+                kind: "ok",
+                result: { commentId: body.requestId },
+              } as const;
+            },
+          },
+        });
+      if (mode === "revoked" || mode === "unknown") {
+        expect(await run()).toMatchObject({
+          state: "sign_in_ended",
+          blocked: 1,
+        });
+        expect(await run(true)).toMatchObject({ sent: 1 });
+        expect(sent).toEqual(["request-2"]);
+        return;
+      }
+      expect(await run()).toMatchObject({ state: "unavailable", blocked: 0 });
+      expect(box.get(first)?.state).toBe(
+        mode === "promoted" ? "attempting" : "waiting",
+      );
+      if (mode === "shared")
+        expect(await run(true)).toMatchObject({
+          state: "waiting_for_sign_in",
+          sent: 0,
+        });
+      f.state.fault = "";
+      await f.resolve();
+      expect(await run()).toMatchObject({ sent: 1 });
+      if (mode === "shared") expect(await run(true)).toMatchObject({ sent: 1 });
+      expect(await run()).toMatchObject({ sent: 0 });
+      expect(sent).toEqual(
+        mode === "shared" ? ["request-1", "request-2"] : ["request-1"],
+      );
+    } finally {
+      await box.close();
+      f.close();
+    }
+  });
 for (const mode of ["file", "handles", "refused"]) {
   test(
     "offline issue.show recovers " +

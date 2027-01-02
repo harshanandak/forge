@@ -112,12 +112,12 @@ urgent fix through the same path and dispatch immediately. Never skip a gate.
 
 ### Owner switch and rollback (POSIX shell)
 
-Keep main protection unchanged. Create dev from main, then require CI Gate
+Keep main protection unchanged. Create dev from main, then require `CI Gate (dev)`
 and resolved conversations before retargeting. Leave force pushes disabled.
 
 ```sh
 gh api -X POST repos/{owner}/{repo}/git/refs -f ref=refs/heads/dev -f sha="$(gh api repos/{owner}/{repo}/commits/main --jq .sha)"
-echo '{"required_status_checks":{"strict":false,"contexts":["CI Gate"]},"enforce_admins":true,"required_pull_request_reviews":null,"restrictions":null,"required_linear_history":true,"required_conversation_resolution":true}' | gh api -X PUT repos/{owner}/{repo}/branches/dev/protection --input -
+echo '{"required_status_checks":{"strict":false,"checks":[{"context":"CI Gate (dev)","app_id":15368}]},"enforce_admins":true,"required_pull_request_reviews":null,"restrictions":null,"required_linear_history":true,"required_conversation_resolution":true}' | gh api -X PUT repos/{owner}/{repo}/branches/dev/protection --input -
 gh pr list --base main --limit 1000 --json number --jq '.[].number' | while read -r n; do gh pr edit "$n" --base dev; done
 ```
 

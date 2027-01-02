@@ -10,6 +10,7 @@ export const reasonOperations = {
   "guard.epoch_changed": [],
   "guard.deadline_passed": [],
   "claim.reopen_disabled": ["issue.claim"],
+  "claim.ttl_exceeds_token": ["issue.claim", "issue.renew"],
   "intent.conflict": intentOperations as readonly string[],
   "intent.expired": intentOperations as readonly string[],
   "lane.stop_unsupported": ["lane.stop"],
