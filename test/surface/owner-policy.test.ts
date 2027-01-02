@@ -456,7 +456,7 @@ test("missing policy is silent and a throwing guard gives a path-free warning", 
     const result = await ownerPolicy(root, guard);
     expect(result.ops.size).toBe(0);
     expect(result.problem).toMatch(
-      /^owner.json was ignored: .+\. Write it again with forge owner policy\.$/u,
+      /^owner.json was ignored: .+\. Make the device folder private to you \(mode 700\), then write the file again with forge owner policy\.$/u,
     );
     expect(result.problem).not.toContain(root);
   } finally {
@@ -519,6 +519,7 @@ test.skipIf(process.platform === "win32")(
       const openDir = await ownerPolicy(h.deviceRoot);
       expect(openDir.ops.size).toBe(0);
       expect(openDir.problem).toContain("owner.json was ignored");
+      expect(openDir.problem).toContain("mode 700");
       expect(openDir.problem).toContain("forge owner policy");
     } finally {
       chmodSync(h.deviceRoot, 0o700);

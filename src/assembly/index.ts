@@ -6897,7 +6897,7 @@ export async function ownerPolicy(
   }
   return {
     ops: new Set(),
-    problem: `owner.json was ignored: ${reason}. Write it again with forge owner policy.`,
+    problem: `owner.json was ignored: ${reason}. Make the device folder private to you (mode 700), then write the file again with forge owner policy.`,
   };
 }
 let promptBusy = false;
