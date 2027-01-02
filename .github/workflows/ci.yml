@@ -691,8 +691,8 @@ jobs:
       - name: Integration tests
         if: matrix.suite != 'pack'
         env:
-          CI_CLOUD: *cloud-scope
-          CI_TEAM: *team-scope
+          CI_CLOUD: ${{ needs.changes.outputs.cloud }}
+          CI_TEAM: ${{ needs.changes.outputs.team }}
           SUITE: test:integration
           SHARD: ${{ matrix.shard }}
           NODE_VERSION: ${{ matrix.node }}
