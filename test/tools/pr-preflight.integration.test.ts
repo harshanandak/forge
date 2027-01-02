@@ -5,9 +5,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gitExecutable } from "../../tools/git-executable.ts";
 import { changedTestGroups } from "../../tools/test-changed.ts";
+import { comparisonBase } from "../../tools/checks/comparison-base.ts";
 import {
   pullRequestArgs,
   pullRequestBase,
+  pushHead,
+  targetRemote,
   upstreamArgs,
   preflightSteps,
   runSteps,
@@ -152,7 +155,7 @@ test("the pull request lookup names the repository even for a fork or GH_REPO", 
   expect(args[args.indexOf("--repo") + 1]).toBe("harshanandak/forge");
 }, 10000);
 test("tracking the starting branch leaves the local PR head intact", () => {
-  expect(pullRequestArgs("topic", "dev", "dev")).toContain("topic");
+  expect(pushHead("topic", "", "dev", "dev")).toBe("topic");
   const cwd = mkdtempSync(join(tmpdir(), "push-target-"));
   try {
     const git = (...args: string[]) =>
@@ -172,22 +175,129 @@ test("tracking the starting branch leaves the local PR head intact", () => {
     git("config", "branch.topic.remote", "origin");
     git("config", "branch.topic.merge", "refs/heads/dev");
     expect(git("-c", "push.default=simple", ...upstreamArgs("topic"))).toBe(
-      "origin\0",
+      "origin\0\0origin\0refs/remotes/origin/dev",
     );
     expect(git("-c", "push.default=upstream", ...upstreamArgs("topic"))).toBe(
-      "origin\0refs/remotes/origin/dev",
+      "origin\0refs/remotes/origin/dev\0origin\0refs/remotes/origin/dev",
     );
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
   for (const [upstream, expected] of [
     ["", "topic"],
-    ["main", "topic"],
+    ["main", "main"],
     ["remote", "remote"],
   ] as const) {
     const args = pullRequestArgs("topic", upstream);
     expect(args[args.indexOf("--head") + 1]).toBe(expected);
     expect(args[args.indexOf("--json") + 1]).toContain("headRepositoryOwner");
     expect(Number(args[args.indexOf("--limit") + 1])).toBeGreaterThan(2);
+  }
+}, 10000);
+
+function initTempRepo(branch: string) {
+  const cwd = mkdtempSync(join(tmpdir(), "preflight-base-"));
+  const git = (...args: string[]) =>
+    execFileSync(gitExecutable(), args, { cwd, encoding: "utf8" }).trimEnd();
+  git("init", "-q", "-b", branch);
+  git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.com",
+    "commit",
+    "--allow-empty",
+    "-qm",
+    "base",
+  );
+  return { cwd, git };
+}
+
+test("fork checkouts resolve the comparison base against the real target remote", () => {
+  const { cwd, git } = initTempRepo("topic");
+  try {
+    git("remote", "add", "origin", "https://github.com/alice/forge.git");
+    git(
+      "remote",
+      "add",
+      "upstream",
+      "https://github.com/harshanandak/forge.git",
+    );
+    git("update-ref", "refs/remotes/origin/dev", "HEAD");
+    git("update-ref", "refs/remotes/upstream/dev", "HEAD");
+    const remote = targetRemote(cwd);
+    expect(remote).toBe("upstream");
+    expect(
+      comparisonBase({
+        cwd,
+        env: { GITHUB_BASE_REMOTE: remote },
+        apiBranch: () => "dev",
+      }),
+    ).toBe("refs/remotes/upstream/dev");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 10000);
+
+test("an explicit push destination named main is kept as the pull request head", () => {
+  const { cwd, git } = initTempRepo("topic");
+  try {
+    git("remote", "add", "origin", "https://github.com/alice/forge.git");
+    git("config", "branch.topic.remote", "origin");
+    git("config", "branch.topic.merge", "refs/heads/main");
+    const [pushTarget, pushRef, upstreamTarget, upstreamRef] = git(
+      "-c",
+      "push.default=upstream",
+      ...upstreamArgs("topic"),
+    ).split("\0");
+    const pushed = pushRef!.slice(`refs/remotes/${pushTarget}/`.length);
+    const tracked = upstreamRef!.slice(
+      `refs/remotes/${upstreamTarget}/`.length,
+    );
+    const head = pushHead("topic", pushed, tracked, "main");
+    expect(head).toBe("main");
+    const args = pullRequestArgs("topic", head);
+    expect(args[args.indexOf("--head") + 1]).toBe("main");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 10000);
+
+test("a renamed local branch tracking origin/topic queries topic as the pull request head", () => {
+  const { cwd, git } = initTempRepo("renamed");
+  try {
+    git("remote", "add", "origin", "https://github.com/alice/forge.git");
+    git("update-ref", "refs/remotes/origin/dev", "HEAD");
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev");
+    git("config", "branch.renamed.remote", "origin");
+    git("config", "branch.renamed.merge", "refs/heads/topic");
+    const [, pushRef, upstreamTarget, upstreamRef] = git(
+      "-c",
+      "push.default=simple",
+      ...upstreamArgs("renamed"),
+    ).split("\0");
+    expect(pushRef).toBe("");
+    const tracked = upstreamRef!.slice(
+      `refs/remotes/${upstreamTarget}/`.length,
+    );
+    const head = pushHead("renamed", "", tracked, "dev");
+    expect(head).toBe("topic");
+    const args = pullRequestArgs("renamed", head);
+    expect(args[args.indexOf("--head") + 1]).toBe("topic");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 10000);
+
+test("targetRemote refuses when the real target repository cannot be identified uniquely", () => {
+  const { cwd, git } = initTempRepo("topic");
+  try {
+    git("remote", "add", "origin", "https://github.com/alice/forge.git");
+    expect(() => targetRemote(cwd)).toThrow("GITHUB_BASE_REMOTE");
+    git("remote", "add", "real", "https://github.com/harshanandak/forge.git");
+    git("remote", "add", "upstream", "git@github.com:harshanandak/forge.git");
+    expect(() => targetRemote(cwd)).toThrow("GITHUB_BASE_REMOTE");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
   }
 }, 10000);
