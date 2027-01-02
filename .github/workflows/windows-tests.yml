@@ -90,7 +90,8 @@ jobs:
             if [[ ( "$entry" != 100644' '* && "$entry" != 100755' '* ) || "$entry" != *$'\t'"$path" || ! -f "$path" || -L "$path" ]]; then
               refuse "Not a tracked test file: $path"
             fi
-            if [[ "$path" == */packed.integration.test.ts || "$path" == */debug-packed.integration.test.ts ]] || grep -q 'FORGE_PACKED_CONSUMER' -- "$path"; then
+            packed_pattern='(^|[^"'"'"'`A-Za-z0-9_])process\.env(\.FORGE_PACKED_CONSUMER([^A-Za-z0-9_]|$)|\[["'"'"']FORGE_PACKED_CONSUMER["'"'"']\])'
+            if [[ "$path" == */packed.integration.test.ts || "$path" == */debug-packed.integration.test.ts ]] || grep -Eq "$packed_pattern" -- "$path"; then
               refuse "Packed journey: $path. This workflow does not build the package; use bun run test:pack."
             fi
             if [[ "$path" == test/cloud/* ]]; then

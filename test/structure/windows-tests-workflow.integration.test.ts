@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { parse } from "yaml";
 import { gitExecutable } from "../../tools/git-executable.ts";
 
@@ -37,6 +37,7 @@ type Workflow = {
   jobs: Record<string, Job>;
 };
 
+const repoRoot = resolve(import.meta.dirname, "../..");
 const workflowPath = new URL(
   "../../.github/workflows/windows-tests.yml",
   import.meta.url,
@@ -155,6 +156,10 @@ test("windows-tests validator accepts tracked test paths and rejects unsafe inpu
       join(dir, "test/unit/consumer-suite.test.ts"),
       "process.env.FORGE_PACKED_CONSUMER\n",
     );
+    writeFileSync(
+      join(dir, "test/unit/string-mention.test.ts"),
+      'const label = "FORGE_PACKED_CONSUMER";\n',
+    );
     writeFileSync(join(dir, "test/cloud/worker.test.ts"), "");
     writeFileSync(join(dir, "test/not-a-test.ts"), "");
     git("add", ".");
@@ -169,7 +174,8 @@ test("windows-tests validator accepts tracked test paths and rejects unsafe inpu
     );
 
     const ok = runValidator(dir, {
-      TEST_PATHS: "test/unit/alpha.test.ts test/unit/beta-1.test.ts",
+      TEST_PATHS:
+        "test/unit/alpha.test.ts test/unit/beta-1.test.ts test/unit/string-mention.test.ts",
     });
     expect(ok.status, ok.stdout + ok.stderr).toBe(0);
 
@@ -247,3 +253,98 @@ test("windows-tests validator accepts tracked test paths and rejects unsafe inpu
     rmSync(dir, { recursive: true, force: true });
   }
 }, 30_000);
+
+function discoverPackedTests(): string[] {
+  const tracked = execFileSync(gitExecutable(), ["ls-files", "-z", "test/"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  })
+    .split("\0")
+    .filter((file) => /\.(?:ts|tsx|js|mjs|cjs)$/.test(file));
+  const files = new Set(tracked);
+  const direct = new Set<string>();
+  const imports = new Map<string, { target: string; clause: string }[]>();
+  const importRe =
+    /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g;
+  const envRe =
+    /\bprocess\.env(?:\.FORGE_PACKED_CONSUMER\b|\[["']FORGE_PACKED_CONSUMER["']\])/;
+
+  const resolveRelative = (from: string, spec: string): string | null => {
+    if (!spec.startsWith(".")) return null;
+    const base = posix.normalize(posix.join(dirname(from), spec));
+    for (const candidate of [
+      base,
+      `${base}.ts`,
+      `${base}.js`,
+      `${base}.mjs`,
+      `${base}/index.ts`,
+    ]) {
+      if (files.has(candidate)) return candidate;
+    }
+    return null;
+  };
+
+  for (const file of tracked) {
+    const source = readFileSync(join(repoRoot, file), "utf8");
+    if (envRe.test(source)) direct.add(file);
+    const deps: { target: string; clause: string }[] = [];
+    for (const match of source.matchAll(importRe)) {
+      const target = resolveRelative(file, match[1]!);
+      if (target) deps.push({ target, clause: match[0] });
+    }
+    imports.set(file, deps);
+  }
+
+  const packed = new Set(direct);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [file, deps] of imports) {
+      if (packed.has(file)) continue;
+      for (const dep of deps) {
+        if (!packed.has(dep.target)) continue;
+        if (
+          dep.target === "test/integration/packed-consumer.ts" &&
+          !/\bpackedConsumer\b/.test(dep.clause)
+        ) {
+          continue;
+        }
+        packed.add(file);
+        changed = true;
+        break;
+      }
+    }
+  }
+
+  return [...packed].filter((file) => file.endsWith(".test.ts")).sort();
+}
+
+test("windows-tests validator accepts its own structure test and rejects every repository packed test", () => {
+  const selfPath = "test/structure/windows-tests-workflow.integration.test.ts";
+  const selfResult = runValidator(repoRoot, { TEST_PATHS: selfPath });
+  expect(selfResult.status, selfResult.stdout + selfResult.stderr).toBe(0);
+
+  const packedTests = discoverPackedTests();
+  expect(packedTests.length).toBeGreaterThan(0);
+  expect(packedTests).toContain(
+    "test/assembly/session-identity/packed.integration.test.ts",
+  );
+  expect(packedTests).toContain(
+    "test/blocks/report/debug-packed.integration.test.ts",
+  );
+  expect(packedTests).toContain(
+    "test/blocks/report/sender/packed.integration.test.ts",
+  );
+
+  for (const packedTest of packedTests) {
+    const result = runValidator(repoRoot, { TEST_PATHS: packedTest });
+    expect(result.status, packedTest).not.toBe(0);
+    expect(result.stdout, packedTest).toContain("Packed journey");
+  }
+
+  const mixed = runValidator(repoRoot, {
+    TEST_PATHS: `${selfPath} ${packedTests[0]!}`,
+  });
+  expect(mixed.status, mixed.stdout + mixed.stderr).not.toBe(0);
+  expect(mixed.stdout).toContain("Packed journey");
+}, 60_000);
