@@ -11,16 +11,17 @@ import {
 import {
   adoptPrivateFile,
   canonicalPath,
-  copyPrivateFile,
   directoryEntries,
   ensurePrivateDirectory,
   makePrivateTempDirectory,
   pathExists,
   pathIsDirectory,
   readFileBytes,
+  readRegularFile,
   removeDurable,
   removeEmptyDirectory,
   renameDurable,
+  writePrivateFile,
   writePrivateFolder,
 } from "../../adapters/store-sqlite/file-ops.ts";
 import { acquireSqliteLock } from "../../adapters/store-sqlite/index.ts";
@@ -54,6 +55,18 @@ interface ManifestEntry {
 
 const REGISTRY_FILE = "serve-meta.sqlite";
 const RESTORE_PREFIX = ".serve-restore-";
+const MANIFEST_ERRORS = {
+  size: "Backup manifest exceeds 1 MiB",
+  hostile: "Backup manifest is not a regular file",
+  missing: "Backup manifest is invalid",
+  unreadable: "Backup manifest cannot be read",
+} as const;
+const COPY_ERRORS = {
+  missing: "Backup file is missing",
+  hostile: "Backup file is not a regular file",
+  size: "Backup file size does not match manifest",
+  unreadable: "Backup file cannot be read",
+} as const;
 
 export function requireCompleteRestore(entries: readonly string[]): void {
   if (entries.some((name) => name.startsWith(RESTORE_PREFIX)))
@@ -335,13 +348,12 @@ export async function restoreServeData(input: {
       "INPUT_INVALID",
       "Restore destination must be outside the backup directory",
     );
+  const raw = readRegularFile(join(fromDir, "manifest.json"), 1024 * 1024);
+  if (typeof raw === "string")
+    throw fail("INPUT_INVALID", MANIFEST_ERRORS[raw]);
   let manifest: ReturnType<typeof parseManifest>;
   try {
-    manifest = parseManifest(
-      JSON.parse(
-        readFileBytes(join(fromDir, "manifest.json")).toString("utf8"),
-      ) as unknown,
-    );
+    manifest = parseManifest(JSON.parse(raw.toString("utf8")) as unknown);
   } catch (error) {
     if ((error as { code?: unknown }).code === "INPUT_INVALID") throw error;
     throw fail("INPUT_INVALID", "Backup manifest is invalid");
@@ -365,17 +377,19 @@ export async function restoreServeData(input: {
       throw fail("INPUT_CONFLICT", "Restore data directory must be empty");
     staging = makePrivateTempDirectory(join(dataDir, RESTORE_PREFIX));
     for (const entry of files) {
-      try {
-        copyPrivateFile(join(fromDir, entry.name), join(staging, entry.name));
-      } catch {
-        throw fail("INPUT_INVALID", `Backup file is missing: ${entry.name}`);
-      }
-      const bytes = readFileBytes(join(staging, entry.name));
-      if (bytes.length !== entry.bytes || sha256Of(bytes) !== entry.sha256)
+      const bytes = readRegularFile(
+        join(fromDir, entry.name),
+        entry.bytes,
+        true,
+      );
+      if (typeof bytes === "string")
+        throw fail("INPUT_INVALID", `${COPY_ERRORS[bytes]}: ${entry.name}`);
+      if (sha256Of(bytes) !== entry.sha256)
         throw fail(
           "INPUT_INVALID",
           `Backup file failed verification: ${entry.name}`,
         );
+      writePrivateFile(join(staging, entry.name), bytes);
     }
     for (const entry of files) {
       const handle = await input.openDatabase(join(staging, entry.name));
