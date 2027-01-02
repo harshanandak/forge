@@ -166,8 +166,9 @@ export async function receiveBundle(
     if (!r) throw new Reject(INVALID);
     if ("error" in r)
       throw new Reject(
-        SETTINGS_ERRORS[r.error]! +
-          (r.files.length ? `: ${r.files.join(", ")}` : ""),
+        r.files.length
+          ? `${SETTINGS_ERRORS[r.error]!.replace(/\.$/, "")}: ${r.files.join(", ")}`
+          : SETTINGS_ERRORS[r.error]!,
       );
     if ("same" in r) {
       if (have === undefined || r.commit !== have) throw new Reject(MISMATCH);
