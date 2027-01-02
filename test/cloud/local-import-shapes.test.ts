@@ -1,5 +1,8 @@
-import { test, setDefaultTimeout } from "bun:test";
+import { afterAll, beforeAll, test, setDefaultTimeout } from "bun:test";
 import { deepStrictEqual as eq } from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { Database } from "bun:sqlite";
+import type { SqlDatabase, SqlRow } from "../../src/ports/store.ts";
 import { limitsFrom, restorePage } from "../../cloud/src/dump.ts";
 import { domain } from "../../cloud/src/project.ts";
 import * as impl from "../../tools/import-source.ts";
@@ -219,26 +222,106 @@ malformed.push(
     { ...workShapes[3][1], metrics: { invalid: [] } },
   ],
 );
+let baseSourceBytes: Uint8Array;
+let sharedScratchRaw: Database;
+let sharedScratch: SqlDatabase;
+let sharedScratchBefore: ReturnType<typeof f.snapshot>;
+
+function wrapDatabase(db: Database): SqlDatabase {
+  return {
+    exec: (sql) => {
+      db.exec(sql);
+    },
+    run: (sql, p = []) => db.query(sql).run(...p),
+    all: (sql, p = []) => db.query(sql).all(...p) as SqlRow[],
+    get: (sql, p = []) =>
+      (db.query(sql).get(...p) ?? undefined) as SqlRow | undefined,
+    transaction: (body) => db.transaction(body)(),
+  };
+}
+
+function malformedSource(key: string, value: unknown, historical: boolean) {
+  const raw = Database.deserialize(baseSourceBytes);
+  const db = wrapDatabase(raw);
+  const state = f.owner(db);
+  db.transaction(() => {
+    state.put(f.ns, key, value, f.actor, { expectRevision: 0 });
+    if (historical) state.delete(f.ns, key, f.actor, { expectRevision: 1 });
+  });
+  const sha = () => createHash("sha256").update(raw.serialize()).digest("hex");
+  const manifest = {
+    sha256: sha(),
+    eventHighWaterMark: Number(
+      db.get("SELECT COALESCE(MAX(sequence),0) AS n FROM state_events")!.n,
+    ),
+    records: Number(db.get("SELECT COUNT(*) AS n FROM state_records")!.n),
+    at: new Date(f.at).toISOString(),
+  };
+  return { db, manifest, bytes: sha, close: () => raw.close() };
+}
+
+beforeAll(() => {
+  const raw = new Database(":memory:", { safeIntegers: true });
+  const db = wrapDatabase(raw);
+  const state = f.owner(db);
+  state.initialize();
+  db.transaction(() => {
+    for (let n = 1; n <= 3; n++)
+      state.put(
+        f.ns,
+        `issue:work-${n}`,
+        {
+          ...f.issueValue(`work-${n}`, `Synthetic ${n}`),
+          body: 'exact\nλ\\"',
+          parent: "work-1",
+        },
+        f.actor,
+        { expectRevision: 0 },
+      );
+    for (const [prefix, number] of [
+      ["issue:work-", 6],
+      ["comment:work-1:", 0],
+      ["link:work-1:", 0],
+    ] as const)
+      state.put(f.ns, `allocation:${prefix}`, { prefix, number }, f.actor, {
+        expectRevision: 0,
+      });
+  });
+  baseSourceBytes = raw.serialize();
+  raw.close();
+  sharedScratchRaw = new Database(":memory:", { safeIntegers: true });
+  sharedScratch = wrapDatabase(sharedScratchRaw);
+  f.owner(sharedScratch).initialize();
+  sharedScratchBefore = f.snapshot(sharedScratch);
+});
+
+afterAll(() => {
+  sharedScratchRaw.close();
+});
+
 test.each(malformed)(
   "malformed work value or full key refuses: %s",
   (key, value) => {
     for (const historical of [false, true]) {
-      const source = f.source(6, false, false, (_db, state) => {
-        state.put(f.ns, key, value, f.actor, { expectRevision: 0 });
-        if (historical) state.delete(f.ns, key, f.actor, { expectRevision: 1 });
-      });
-      const scratch = f.database();
-      f.owner(scratch).initialize();
-      const before = f.snapshot(source.db),
-        scratchBefore = f.snapshot(scratch);
-      const reply = f.result(() =>
-        impl.currentState(source.db, scratch, source.manifest, limitsFrom({})),
-      );
-      eq(reply.envelope.ok, false);
-      if (!reply.envelope.ok) eq(reply.envelope.error.code, "INPUT_INVALID");
-      eq(f.snapshot(source.db), before);
-      eq(source.bytes(), source.manifest.sha256);
-      eq(f.snapshot(scratch), scratchBefore);
+      const source = malformedSource(key, value, historical);
+      try {
+        const before = f.snapshot(source.db);
+        const reply = f.result(() =>
+          impl.currentState(
+            source.db,
+            sharedScratch,
+            source.manifest,
+            limitsFrom({}),
+          ),
+        );
+        eq(reply.envelope.ok, false);
+        if (!reply.envelope.ok) eq(reply.envelope.error.code, "INPUT_INVALID");
+        eq(f.snapshot(source.db), before);
+        eq(source.bytes(), source.manifest.sha256);
+        eq(f.snapshot(sharedScratch), sharedScratchBefore);
+      } finally {
+        source.close();
+      }
     }
   },
 );
