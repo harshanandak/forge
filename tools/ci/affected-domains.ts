@@ -48,6 +48,7 @@ const testRoots = [
   "test/ci",
   "test/core",
   "test/sandbox",
+  "test/serve",
   "test/structure",
   "test/team",
   "test/tools",
@@ -130,50 +131,103 @@ export function selectAffectedTests(
   return { tests, linuxPacked };
 }
 
-export function slowFiles(times: Record<string, number>) {
+export const SLOW_FILE_LIMIT = 50;
+
+export function slowFiles(
+  times: Record<string, number>,
+  limit = SLOW_FILE_LIMIT,
+) {
   return Object.keys(times)
     .sort((a, b) => times[b]! - times[a]! || (a < b ? -1 : a > b ? 1 : 0))
-    .slice(0, 50);
+    .slice(0, limit);
 }
+
+const runtime = ["core", "surface", "assembly"];
+const broadRoots = [
+  "src/core",
+  "src/contract",
+  "src/ports",
+  "schemas",
+  "src/generated",
+];
+const extraBlocks = new Set([
+  "agent-config",
+  "device",
+  "mesh",
+  "policy",
+  "routing",
+  "serve",
+]);
 
 export function slowAreas(file: string): string[] {
   for (const [name, roots] of blocks)
-    if (roots.some((root) => under(file, root))) return [name];
+    if (roots.some((root) => under(file, root)))
+      return name === "cloud"
+        ? [name, ...runtime, "work", "hosted"]
+        : [name, ...runtime];
   if (under(file, "test/assembly/agent-config"))
-    return ["agent-config", "agent", "routing", "assembly"];
+    return ["agent-config", "agent", "routing", ...runtime, "work"];
   if (under(file, "test/assembly")) {
-    if (/\/cloud-/.test(file)) return ["assembly", "cloud", "memory", "work"];
-    if (/\/report-/.test(file)) return ["assembly", "report"];
+    if (/\/cloud-/.test(file))
+      return [...runtime, "cloud", "memory", "work", "serve"];
+    if (/\/report-/.test(file)) return [...runtime, "report"];
     if (/\/(mirror-source|issue-|authority-)/.test(file))
-      return ["assembly", "work", "cloud"];
-    return ["assembly"];
+      return [...runtime, "work", "cloud"];
+    if (/\/mesh-/.test(file)) return [...runtime, "mesh", "device"];
+    if (/\/memory-/.test(file)) return [...runtime, "memory"];
+    if (/\/board/.test(file)) return [...runtime, "board", "serve"];
+    if (/\/check-/.test(file)) return [...runtime, "check"];
+    if (/\/device-/.test(file)) return [...runtime, "device"];
+    if (/\/project-/.test(file)) return [...runtime, "project", "routing"];
+    if (/\/(serve|daemon)/.test(file)) return [...runtime, "serve"];
+    if (/\/first-run\//.test(file)) return [...runtime, "memory"];
+    return runtime;
   }
+  if (under(file, "test/serve")) return [...runtime, "serve"];
+  if (under(file, "test/adapters") || under(file, "test/core"))
+    return ["adapters", ...runtime];
+  if (under(file, "test/integration/pr-state")) return ["check", ...runtime];
+  if (under(file, "test/integration/agent"))
+    return ["agent", "agent-config", ...runtime];
   if (under(file, "test/templates") || under(file, "test/surface"))
-    return ["templates", "surface", "agent-config"];
-  if (under(file, "test/parity")) return ["cloud", "surface", "assembly"];
+    return ["templates", "agent-config", ...runtime];
+  if (under(file, "test/parity"))
+    return ["cloud", "memory", "work", "hosted", ...runtime];
   if (under(file, "test/tear")) return ["core", "assembly", "cloud"];
-  if (under(file, "test/e2e")) return ["assembly", "work", "serve"];
+  if (under(file, "test/e2e")) return [...runtime, "work", "serve", "cloud"];
   if (under(file, "test/structure")) return ["ci"];
-  if (file.startsWith("test/tools/lane-")) return ["work", "check"];
+  if (file.startsWith("test/tools/lane-")) return ["work", "check", ...runtime];
   if (file.startsWith("test/tools/check-")) return ["check"];
-  if (under(file, "test/tools")) return ["assembly", "surface"];
+  if (under(file, "test/tools")) return runtime;
   return [];
 }
 
-function changedArea(path: string) {
+function changedAreas(path: string): string[] {
   const [root, layer, name, file] = path.split("/");
   if (
     root === "src" &&
     layer === "blocks" &&
     name &&
     file &&
-    (blocks.has(name) || ["agent-config", "routing", "serve"].includes(name))
+    (blocks.has(name) || extraBlocks.has(name))
   )
-    return name;
-  if (/^src\/(assembly|surface|core)\/.+\.ts$/.test(path)) return layer;
-  if (path.startsWith("cloud/src/")) return "cloud";
-  if (domain(path)) return root === "templates" ? root : layer;
-  if (testPath(path)) return "test";
+    return [name];
+  if (under(path, "src/serve")) return ["serve"];
+  if (/^src\/(assembly|surface)\/.+\.ts$/.test(path)) return [layer!];
+  if (path === "src/hosted/refusal-reasons.ts")
+    return ["cloud", "work", "serve"];
+  if (path.startsWith("cloud/src/")) return ["cloud"];
+  if (/^test\/assembly\/help-fingerprints\/[^/]+\.txt$/.test(path))
+    return ["assembly"];
+  if (/^test\/.+\.fixture\.[cm]?[jt]s$/.test(path)) {
+    if (under(path, "test/assembly")) return ["assembly"];
+    if (under(path, "test/cloud")) return ["cloud"];
+    for (const [block, roots] of blocks)
+      if (roots.some((prefix) => under(path, prefix))) return [block];
+  }
+  if (domain(path)) return [root === "templates" ? root : layer!];
+  if (testPath(path)) return ["test"];
+  return [];
 }
 
 export function omittedSlowTests(
@@ -182,18 +236,23 @@ export function omittedSlowTests(
   times: Record<string, number>,
   read: (file: string) => string,
   docs: (path: string) => boolean,
+  limit = SLOW_FILE_LIMIT,
 ) {
   const areas = new Set<string>();
   for (const path of paths) {
-    if (isSharedCiInput(path) || fixtureRoots.some((root) => under(path, root)))
+    if (
+      isSharedCiInput(path) ||
+      fixtureRoots.some((root) => under(path, root)) ||
+      broadRoots.some((root) => under(path, root))
+    )
       return [];
     if (docs(path)) continue;
-    const area = changedArea(path);
-    if (!area) return [];
-    areas.add(area);
+    const matched = changedAreas(path);
+    if (!matched.length) return [];
+    for (const area of matched) areas.add(area);
   }
   if (!areas.size) return [];
-  return slowFiles(times).filter((file) => {
+  return slowFiles(times, limit).filter((file) => {
     const owners = slowAreas(file);
     return (
       tests.includes(file) &&

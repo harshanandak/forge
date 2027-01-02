@@ -122,8 +122,13 @@ test("only a ready dev PR without ci:windows can omit slow tests", () => {
     { base: "main", head: "dev" },
     { draft: true },
     { windows: true },
+    { policy: "owner" },
   ])
     expect(filterSlow({ ...input, dev: { ...dev, ...override } })).toBe(false);
+  expect(filterSlow({ ...input, dev: { ...dev, policy: "clean" } })).toBe(true);
+  expect(filterSlow({ ...input, dev: { ...dev, policy: "flagged" } })).toBe(
+    true,
+  );
 }, 30_000);
 
 test("slow tests keep direct imports, area changes, fixtures, helpers and shared inputs", () => {
@@ -157,6 +162,52 @@ test("slow tests keep direct imports, area changes, fixtures, helpers and shared
     "bunfig.toml",
     "tools/ci/test-shards.ts",
     ".github/other.yml",
+    "schemas/other.json",
+    "src/hosted/other.ts",
   ])
     expect(omit(unrelated, path), path).toEqual([]);
+}, 30_000);
+
+test("mapped serve tests, adjacent fixtures, help fingerprints, schemas, ports and refusal reasons scope slow tests", () => {
+  const workSlow = work[0]!;
+  const reportSlow = reporter;
+  const checkSlow = "test/tools/check-admit.integration.test.ts";
+  const assemblySlow = "test/assembly/config-errors.integration.test.ts";
+  const cloudSlow = "test/cloud/v3-import.test.ts";
+  const all = [workSlow, reportSlow, checkSlow, assemblySlow, cloudSlow];
+  const times = Object.fromEntries(all.map((file, i) => [file, 100 - i]));
+  const omit = (paths: string[], source = "") =>
+    omittedSlowTests(
+      all,
+      paths,
+      times,
+      () => source,
+      () => false,
+    );
+  expect(omit(["test/serve/http.test.ts"])).toEqual(all);
+  expect(omit(["test/assembly/help-fingerprints/cli.txt"])).toEqual([
+    checkSlow,
+  ]);
+  expect(omit(["test/assembly/command-reply.fixture.ts"])).toEqual([checkSlow]);
+  expect(
+    omit(
+      ["test/assembly/remote-ssh-host.fixture.ts"],
+      'import "../assembly/remote-ssh-host.fixture.ts";',
+    ),
+  ).toEqual([]);
+  expect(omit(["schemas/error.json"])).toEqual([]);
+  expect(omit(["schemas/result.json"])).toEqual([]);
+  expect(omit(["src/ports/reply-cache.ts"])).toEqual([]);
+  expect(omit(["src/core/state/index.ts"])).toEqual([]);
+  expect(omit(["src/contract/author.ts"])).toEqual([]);
+  expect(omit(["src/generated/index.ts"])).toEqual([]);
+  expect(omit(["src/blocks/mesh/index.ts"])).toEqual(all);
+  expect(omit(["src/blocks/device/index.ts"])).toEqual(all);
+  expect(omit(["src/blocks/policy/index.ts"])).toEqual(all);
+  expect(omit(["src/serve/http.ts"])).toEqual(all);
+  expect(omit(["src/hosted/refusal-reasons.ts"])).toEqual([
+    reportSlow,
+    checkSlow,
+    assemblySlow,
+  ]);
 }, 30_000);

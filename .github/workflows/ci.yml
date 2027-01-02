@@ -69,10 +69,10 @@ jobs:
       team: ${{ steps.diff.outputs.team }}
       native: ${{ steps.diff.outputs.native }}
       packed: ${{ steps.diff.outputs.packed }}
-      main_jobs: ${{ (github.event_name == 'push' && github.ref != 'refs/heads/dev' || github.event_name == 'workflow_dispatch' || github.base_ref == 'main' && github.head_ref == 'dev' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}
+      main_jobs: ${{ (github.event_name == 'push' && github.ref != 'refs/heads/dev' || github.event_name == 'workflow_dispatch' || github.base_ref == 'main' && github.head_ref == 'dev' && !github.event.pull_request.draft || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}
       source_manifest: ${{ steps.upload-source-manifest.outputs.artifact-id }}
       started: ${{ steps.start.outputs.at }}
-      tier: ${{ inputs.run || (github.event_name == 'push' && 'main') || (github.event_name == 'workflow_dispatch' && 'full') || (github.base_ref == 'main' && github.head_ref == 'dev' && 'full') || (github.event.pull_request.draft && 'quick') || 'merge' }}
+      tier: ${{ inputs.run || (github.event_name == 'push' && 'main') || (github.event_name == 'workflow_dispatch' && 'full') || (github.event.pull_request.draft && 'quick') || (github.base_ref == 'main' && github.head_ref == 'dev' && 'full') || 'merge' }}
     steps:
       - id: start
         run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
@@ -114,14 +114,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.id }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           POLICY_KEY: ${{ steps.policy.outputs.key }}
           PR: ${{ github.event.pull_request.number }}
-        run: bun tools/ci/reuse-gate.ts >> "$GITHUB_OUTPUT"
+        run: |
+          tree="$RUNNER_TEMP/policy-base"
+          if [[ "$GITHUB_BASE_REF" != dev ]]; then
+            git worktree add --detach "$tree" "$BASE_SHA" || exit 0
+          fi
+          [[ -f "$tree/tools/ci/reuse-gate.ts" ]] || exit 0
+          cd "$tree"
+          [[ "$(git rev-parse HEAD)" == "$BASE_SHA" ]] || exit 0
+          if [[ "$GITHUB_BASE_REF" == dev ]]; then
+            [[ -n "$POLICY_KEY" ]] && grep -Fq 'env.POLICY_KEY' tools/ci/reuse-gate.ts || exit 0
+          fi
+          bun tools/ci/reuse-gate.ts >> "$GITHUB_OUTPUT"
       - id: diff
         name: Scope ${{ steps.policy.outputs.key }}
         env:
           DEV_WINDOWS: ${{ contains(github.event.pull_request.labels.*.name, 'ci:windows') }}
-          PROMOTION: ${{ github.base_ref == 'main' && github.head_ref == 'dev' }}
+          PROMOTION: ${{ github.base_ref == 'main' && github.head_ref == 'dev' && !github.event.pull_request.draft }}
           DEV_POLICY: ${{ steps.policy.outputs.policy }}
           REUSE: ${{ steps.previous.outputs.reuse }}
           VERIFIED_BEFORE: ${{ steps.predecessor.outputs.verified }}
@@ -175,12 +187,13 @@ jobs:
             echo 'selected=true' >> "$GITHUB_OUTPUT"
           fi
       - id: manifest-cache
-        if: &ready-code-pr-diff github.event_name == 'pull_request' && (!github.event.pull_request.draft || github.base_ref == 'main' && github.head_ref == 'dev') && steps.diff.outputs.scope == 'full'
+        if: &ready-code-pr-diff github.event_name == 'pull_request' && !github.event.pull_request.draft && steps.diff.outputs.scope == 'full'
         uses: ./.github/actions/bun-cache
       - id: source-manifest
         if: *ready-code-pr-diff
         env:
           DEV_WINDOWS: ${{ contains(github.event.pull_request.labels.*.name, 'ci:windows') }}
+          DEV_POLICY: ${{ steps.diff.outputs.fallback_policy == 'owner' && 'owner' || steps.policy.outputs.policy || 'owner' }}
           CI_CLOUD: ${{ steps.diff.outputs.cloud }}
           CI_TEAM: ${{ steps.diff.outputs.team }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -198,7 +211,7 @@ jobs:
               headSha: HEAD_SHA,
               commentGuardPaths: COMMENT_GUARD_PATHS.trim().split(/\s+/),
               selectAffected: true,
-              dev: {base: process.env.GITHUB_BASE_REF, draft: false, windows: process.env.DEV_WINDOWS !== "false", cloud: process.env.CI_CLOUD, team: process.env.CI_TEAM},
+              dev: {base: process.env.GITHUB_BASE_REF, draft: false, windows: process.env.DEV_WINDOWS !== "false", policy: process.env.DEV_POLICY, cloud: process.env.CI_CLOUD, team: process.env.CI_TEAM},
               requireSource: true,
             }, process.cwd());
             for (const reason of manifest.reasons) if (reason.startsWith("slow-unrelated ")) console.log(reason);
@@ -1085,6 +1098,13 @@ jobs:
           done
 
           if [ "$EVENT:$BASE_REF" = pull_request:dev ]; then
+            case "$DIFF_SCOPE" in
+              docs|full) ;;
+              *) echo "::error::Invalid dev diff scope"; ok=0 ;;
+            esac
+            if [ "$POLICY" = owner ]; then
+              require "owner dev scope" "$SCOPE:$PACKED_CHANGED" "full:true"
+            fi
             case "$POLICY" in
               clean|flagged|owner)
                 require "dev selection" "$WINDOWS_CHANGED:$NATIVE_CHANGED:$MAIN_JOBS" "$PACKED_CHANGED:$PACKED_CHANGED:false"
@@ -1093,7 +1113,7 @@ jobs:
               *) echo "::error::Missing dev policy"; ok=0 ;;
             esac
           fi
-          if [ "$EVENT:$BASE_REF:$HEAD_REF" = pull_request:main:dev ]; then
+          if [ "$EVENT:$BASE_REF:$HEAD_REF:$DRAFT" = pull_request:main:dev:false ]; then
             require "promotion" "$TIER:$SCOPE:$MAIN_JOBS:$PACKED_CHANGED" "full:full:true:true"
           fi
           title=skipped

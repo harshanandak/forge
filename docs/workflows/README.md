@@ -68,7 +68,7 @@ Never rerun CI for an old pull request head: the rerun joins the pull request's 
 
 ## Which OS runs
 
-`.github/workflows/ci.yml` picks jobs from the changed paths. Draft pull requests outside `dev` get the quick tier. Windows shards run for flagged and owner changes into `dev`, or when `tools/ci/windows-risk.ts` says the change can affect Windows. The native client jobs (Linux, Windows) run only for native changes. macOS jobs run nightly from `ci-macos-nightly.yml`, and packages are built twice a day from `ci-packages.yml`. See [CI tiers](../reference/ci-tiers.md).
+`.github/workflows/ci.yml` picks jobs from the changed paths. Draft pull requests outside `dev` get the quick tier. Outside `dev`, Windows selection follows `tools/ci/windows-risk.ts`. macOS jobs run nightly from `ci-macos-nightly.yml`, and packages are built twice a day from `ci-packages.yml`. See [CI tiers](../reference/ci-tiers.md).
 
 On a pull request that changes code and is not a draft, CI Gate requires every configured regression covering the tested head to run in full, including after conflict resolution.
 
@@ -90,10 +90,10 @@ changes land, base normal and urgent pull requests on dev. Squash each once.
 The base commit's policy classifies ready pull requests.
 
 - Clean changes run PR title, lint, format, types, structure and affected Ubuntu tests.
-- Flagged changes (such as broad or platform edits) run the usual PR suite plus Windows and packed tests.
-- Owner changes (workflow, signing, release, guards or auth) require human approval and the flagged suite. Treat unknown classifications as owner.
+- Flagged changes run the usual PR suite.
+- Owner changes require human approval. They add Windows, native, packed tests and Speed, as do `ci:windows` and edits under `native/` or `src/adapters/windows/`. Unknown classifications default to owner.
 
-Each dev push gets the main push suite. The owner starts the complete Linux,
+Each dev push skips Windows, native, packed tests and Speed. The owner starts the complete Linux,
 Windows, macOS, packed, installer and native package run from a trusted checkout.
 Set sha to the dispatch's 40-character head SHA even if dev has moved since.
 
