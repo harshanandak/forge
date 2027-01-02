@@ -4378,6 +4378,7 @@ module.exports = {
             services.levels.memoryProblem?.({
               ...note.value,
               links: qualifiedLinks(note.value.links),
+              ...factFields(source, note.record),
             })
           ) {
             refused.push(note.id);
@@ -4681,7 +4682,10 @@ module.exports = {
         `${qualified(input.id)} is at revision ${existing.revision}; read it again and move that revision`,
       );
     const copy = moveCopy(source, existing, value, input.id);
-    const problem = services.levels.memoryProblem?.(copy);
+    const problem = services.levels.memoryProblem?.({
+      ...copy,
+      ...factFields(source, existing),
+    });
     if (problem) fail("INPUT_INVALID", qualified(input.id) + ": " + problem);
     if (value.tags.includes("rule"))
       await confirmRule(
