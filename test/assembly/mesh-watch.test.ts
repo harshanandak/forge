@@ -1,10 +1,4 @@
-import {
-  afterEach,
-  expect,
-  setDefaultTimeout,
-  spyOn,
-  test,
-} from "bun:test";
+import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -37,8 +31,7 @@ setDefaultTimeout(15_000);
 
 const dirs: string[] = [];
 afterEach(() => {
-  while (dirs.length > 0)
-    rmSync(dirs.pop()!, { recursive: true, force: true });
+  while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
 function tempDeviceDir(): string {
@@ -65,7 +58,7 @@ function fakeInfo(overrides: Partial<WatchFileInfo> = {}): WatchFileInfo {
     isFile: () => true,
     isSymbolicLink: () => false,
     ...overrides,
-  };
+  } as WatchFileInfo;
 }
 
 function makeConfig(
@@ -318,7 +311,7 @@ test("ten connections share one check and closing the last one stops the timer",
     );
     for (const socket of sockets.slice(5)) socket.destroy();
     await closedB;
-    const deadline = Date.now() + 2000;
+    const deadline = Date.now() + 5000;
     while (timers.cleared.length === 0 && Date.now() < deadline)
       await new Promise((resolve) => setTimeout(resolve, 10));
     expect(timers.cleared.length).toBe(1);

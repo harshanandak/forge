@@ -141,6 +141,7 @@ export async function listenMesh(
     const { timeoutMs = 1500, limits } = deps;
     let pinned: ReturnType<typeof activePeer>;
     let stopWatch: (() => void) | undefined;
+    if (deps.current) socket.once("close", () => stopWatch?.());
     function verifyPeer(latest: MeshNodeConfig) {
       if (!pinned) throw refused("Unknown device");
       const peer = activePeer(latest, pinned.nodeId);
@@ -158,7 +159,7 @@ export async function listenMesh(
       stopWatch = undefined;
       pinned = activePeer(current(), nodeId);
       if (pinned && deps.current && !socket.destroyed) {
-        const stop = watchMeshFolder(
+        stopWatch = watchMeshFolder(
           deps.root,
           NODE_FILES,
           readCurrent,
@@ -171,8 +172,6 @@ export async function listenMesh(
             }
           },
         );
-        stopWatch = stop;
-        socket.once("close", stop);
       }
       return pinned;
     }
