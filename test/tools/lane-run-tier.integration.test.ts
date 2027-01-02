@@ -1,5 +1,11 @@
 import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 
 import { laneRunFixtures, template } from "./lane-run-fixture.ts";
@@ -16,6 +22,44 @@ const {
 } = laneRunFixtures();
 afterEach(cleanupEach);
 afterAll(cleanupAll);
+const shared = laneRunFixtures();
+afterAll(async () => {
+  await shared.cleanupEach();
+  shared.cleanupAll();
+});
+type GroupState = {
+  f: ReturnType<typeof fixture>;
+  lane: string;
+  mainHead: string;
+  laneHead: string;
+  registry: string;
+};
+function createGroup(): GroupState {
+  const f = shared.fixture();
+  const lane = f.start();
+  const mainHead = f.git(["rev-parse", "HEAD"], f.main);
+  const laneHead = f.git(["rev-parse", "HEAD"], lane);
+  const registry = readFileSync(
+    join(f.main, ".git", "forge-lanes.json"),
+    "utf8",
+  );
+  return { f, lane, mainHead, laneHead, registry };
+}
+function resetGroup(state: GroupState, resetMain: boolean) {
+  const { f, lane, mainHead, laneHead, registry } = state;
+  if (resetMain) {
+    f.git(["reset", "--hard", mainHead], f.main);
+    f.git(["clean", "-fdx", "-e", ".worktrees"], f.main);
+    f.git(["push", "--force", "origin", "main"], f.main);
+    f.git(["update-ref", "refs/remotes/origin/main", mainHead], f.main);
+  }
+  f.git(["reset", "--hard", laneHead], lane);
+  f.git(["clean", "-fdx"], lane);
+  writeFileSync(join(f.main, ".git", "forge-lanes.json"), registry);
+  rmSync(join(f.root, "attempts.jsonl"), { force: true });
+}
+let classificationGroup: GroupState | undefined;
+let invalidPolicyGroup: GroupState | undefined;
 for (const [files, tier, because, reviews] of [
   [[], "light", "no changes", ["tester", "github-codex"]],
   [["docs/guide.md"], "light", "docs/guide.md", ["tester", "github-codex"]],
@@ -40,8 +84,9 @@ for (const [files, tier, because, reviews] of [
   ],
 ] as const)
   test(`tier CLI classifies ${files.join(", ") || "no changes"} from the existing lane registry`, () => {
-    const f = fixture();
-    f.start();
+    classificationGroup ??= createGroup();
+    resetGroup(classificationGroup, false);
+    const { f } = classificationGroup;
     if (files.length) change(f, [...files]);
     const registry = JSON.parse(
       readFileSync(join(f.main, ".git", "forge-lanes.json"), "utf8"),
@@ -97,8 +142,9 @@ for (const policy of [
   "    tiers: {security: [''], code: []}\n",
 ])
   test(`tier policy refusal prevents launch: ${policy.trim() || "missing tiers"}`, () => {
-    const f = fixture();
-    f.start();
+    invalidPolicyGroup ??= createGroup();
+    resetGroup(invalidPolicyGroup, true);
+    const { f } = invalidPolicyGroup;
     f.trust(`values:\n  lanes:\n${policy}`);
     const result = f.run(["run", "one", "--role", "builder"]);
     expect(result.output.verdict).toBe("refused");
