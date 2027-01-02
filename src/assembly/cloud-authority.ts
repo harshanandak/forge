@@ -53,7 +53,7 @@ import {
 import type { ReplyCacheKey } from "../ports/reply-cache.ts";
 import type { ReplyCacheSession } from "./cloud-replica.ts";
 import type { InvokeOptions } from "../surface/catalog.ts";
-import { openCloudFiles } from "./cloud-profile.ts";
+import { offlineViews, openCloudFiles } from "./cloud-profile.ts";
 import { checkingAuthority } from "../adapters/store-sqlite/authority-lock.ts";
 import { lazy } from "./lazy.ts";
 import { wireDeviceId } from "./wire-device.ts";
@@ -513,18 +513,34 @@ export async function selectCloud(
   const continuation =
     declared === "issue.list" &&
     (request.input as { after?: unknown })?.after !== undefined;
+  const cacheWarnings: Warning[] = [];
+  const views = invoked.cacheReplies
+    ? offlineViews(openCloudFiles(location, security, {}))
+    : undefined;
+  let viewer: { id: string; device: string } | undefined;
+  const present = async (answer: ResultEnvelope) =>
+    viewer && !isIntentRequest(request.requestId)
+      ? (await import("./comment-views.ts")).present(
+          deps.deviceRoot,
+          { ...bound, tokenId: viewer.id, device: viewer.device },
+          declared,
+          request.input,
+          answer,
+        )
+      : answer;
+  const fallback =
+    views && (declared === "issue.show" || declared === "issue.comments");
   const cacheable =
     !continuation &&
-    CACHED_READS.has(declared) &&
+    (fallback || CACHED_READS.has(declared)) &&
     invoked.cacheReplies === true;
   const legacyCut = (value: unknown) =>
     declared === "issue.list" &&
     (value as { truncated?: boolean })?.truncated === true &&
     !(value as { next?: string }).next;
   const invalidates = INVALIDATING_WRITES.has(declared);
-  const cacheWarnings: Warning[] = [];
   const cacheUnavailable = () => {
-    if (cacheWarnings.length === 0)
+    if (!cacheWarnings.some((w) => w.code === "CLOUD_REPLY_CACHE_UNAVAILABLE"))
       cacheWarnings.push({
         code: "CLOUD_REPLY_CACHE_UNAVAILABLE",
         message:
@@ -533,20 +549,17 @@ export async function selectCloud(
   };
   deps.signal?.throwIfAborted();
   let session: ReplyCacheSession | undefined;
+  const openSession = async (create: boolean) =>
+    (await loadReplyCache()).replyCacheSession(
+      location,
+      { origin, identity, project },
+      security,
+      create,
+      cacheUnavailable,
+    );
   let wakeSaved: (() => Promise<boolean>) | undefined;
   try {
-    session =
-      cacheable || invalidates
-        ? await (
-            await loadReplyCache()
-          ).replyCacheSession(
-            location,
-            { origin, identity, project },
-            security,
-            cacheable,
-            cacheUnavailable,
-          )
-        : undefined;
+    if (cacheable || invalidates) session = await openSession(cacheable);
     const valid = (value: unknown) =>
       block.validate(
         operation.declaration.output,
@@ -619,10 +632,35 @@ export async function selectCloud(
       return launchRefresher(options);
     };
     wakeSaved = () => startRefresher(true) ?? Promise.resolve(false);
-    await restore(deps.deviceRoot).catch(() => undefined);
-    const waking = commandsPending(deps.deviceRoot, { origin, project });
+    if (views) await restore(deps.deviceRoot).catch(() => undefined);
+    const waking =
+      views && commandsPending(deps.deviceRoot, { origin, project });
     if (waking) void startRefresher(true);
-    if (cacheable && session !== undefined) {
+    const key = { origin, identity, project };
+    if (views && (cacheable || continuation)) {
+      try {
+        viewer = await resolveCredential(credentials, key, clockNow());
+      } catch (error) {
+        if (!(
+          error instanceof ForgeFailure && error.error.code === "AUTH_EXPIRED"
+        ))
+          throw error;
+        const saved = credentials.lookup(key, -Infinity);
+        if (!saved || !(saved.renewal?.pending ?? credentials.pending?.(key)))
+          throw error;
+        viewer = saved;
+      }
+    }
+    const checkViewer = (entry = credentials.lookup(key, -Infinity)) => {
+      if (viewer && (entry?.id !== viewer.id || entry.device !== viewer.device))
+        throw fail("AUTH_REQUIRED", "The sign-in changed. Retry the read.");
+      return entry;
+    };
+    const copyKey =
+      fallback && viewer
+        ? canonicalJson([viewer.id, viewer.device, declared, cacheInput])
+        : undefined;
+    if (cacheable && !fallback && session !== undefined) {
       const readAt = clockNow();
       const hit = session.hit(
         declared,
@@ -637,13 +675,9 @@ export async function selectCloud(
         age >= 0 &&
         age < CLOUD_REPLY_FRESH_MS
       ) {
-        await resolveCredential(
-          credentials,
-          { origin, identity, project },
-          clockNow(),
-        );
+        if (!viewer) await resolveCredential(credentials, key, clockNow());
         if (!waking) void startRefresher();
-        return {
+        return present({
           ok: true,
           op: request.op,
           status: "OK",
@@ -660,7 +694,7 @@ export async function selectCloud(
                 "The local reply cache is unavailable for background refresh, so this answer came from the local cache.",
             })),
           ],
-        };
+        });
       }
     }
     deps.signal?.throwIfAborted();
@@ -680,7 +714,6 @@ export async function selectCloud(
       ...(fetch ? { fetch } : {}),
       ...(deps.localFallback ? { timeoutMs: CLOUD_REPLY_FRESH_MS } : {}),
     });
-    const key = { origin, identity, project };
     const issueWrite =
       checkpoint || declared === "issue.create" || declared === "issue.comment";
     const { leaseGeneration: _generation, ...withoutGeneration } =
@@ -734,7 +767,8 @@ export async function selectCloud(
           : undefined;
       const files = credential ? openCloudFiles(location, security) : undefined;
       const command = { ...request, op: declared };
-      const enabled = admission?.enabled(files!, cacheWarnings);
+      const enabled =
+        admission && (views || admission.enabled(files!, cacheWarnings));
       const seen = await saving?.unresolved(
         deps.deviceRoot,
         http,
@@ -744,7 +778,7 @@ export async function selectCloud(
         enabled ? undefined : cursor,
       );
       const target = enabled
-        ? await admission!.destination(files!, http, credential!, signal)
+        ? await admission.destination(files!, http, credential!, signal)
         : undefined;
       const reserve = async (enqueue?: () => void) => {
         pending = credential
@@ -800,9 +834,26 @@ export async function selectCloud(
           message: `Forge couldn't read or update its recovery record, or the record is full. Nothing was sent. If an earlier attempt may have succeeded, check ${deps.commandsFor?.("issue.list")[0] ?? "forge issue list"} or ${deps.commandsFor?.("issue.comments")[0] ?? "forge issue comments"} --id <id>. A new intent_id in --input runs the command without the recovery record.`,
         });
       }
+      if (views && credential) viewer = credential;
+      const readStore: typeof credentials =
+        viewer && !credential
+          ? {
+              ...credentials,
+              lookup: (key, now) => {
+                const entry = credentials.lookup(key, now);
+                return entry && checkViewer(entry);
+              },
+              async renew(key, now) {
+                const entry = await credentials.renew?.(key, now);
+                return entry && checkViewer(entry);
+              },
+              pending: () =>
+                checkViewer()?.renewal?.pending ?? credentials.pending?.(key),
+            }
+          : credentials;
       const client = createCloudLeaseClient({
-        key: { origin, identity, project },
-        credentials: credential ? { lookup: () => credential } : credentials,
+        key,
+        credentials: credential ? { lookup: () => credential } : readStore,
         now: clockNow,
         http: {
           ...http,
@@ -934,6 +985,24 @@ export async function selectCloud(
       if (!result)
         edit?.finish((sent || connection === "refused") && !refused, error);
       if (
+        fallback &&
+        !deps.signal?.aborted &&
+        (connection || (sent && deadline.aborted))
+      ) {
+        const { unavailableCopy } = await import("./comment-views.ts");
+        checkViewer();
+        const now = clockNow();
+        const copy = copyKey && session?.hit("offline", copyKey, valid, now);
+        return present(
+          unavailableCopy(
+            request.op,
+            copy && copy.fetchedAt <= now ? copy : undefined,
+            now,
+            cacheWarnings,
+          ),
+        );
+      }
+      if (
         prefixHint &&
         error instanceof ForgeFailure &&
         error.error.code === "INPUT_INVALID" &&
@@ -1063,6 +1132,7 @@ export async function selectCloud(
             ? "Recovered an earlier unconfirmed write."
             : "Returned the earlier unconfirmed write. No new write was made. For a deliberate second copy, include a new intent_id with the original fields in --input JSON.",
       });
+    if (viewer && (cacheable || continuation)) checkViewer();
     if (cacheable && session !== undefined) {
       session.store(
         declared,
@@ -1072,9 +1142,11 @@ export async function selectCloud(
         clockNow(),
         invalidations,
       );
+      if (copyKey)
+        session.store("offline", copyKey, result, startedAt, 0, invalidations);
       if (!waking) void startRefresher();
     }
-    return {
+    return present({
       ok: true,
       op: request.op,
       status: "OK",
@@ -1103,8 +1175,12 @@ export async function selectCloud(
                 )),
               ]
           : cacheWarnings,
-    };
+    });
   } catch (error) {
+    if (error instanceof ForgeFailure && error.error.code.startsWith("AUTH_")) {
+      if (views) session ??= await openSession(false);
+      session?.revoke();
+    }
     if (
       error instanceof ForgeFailure &&
       error.error.observed &&

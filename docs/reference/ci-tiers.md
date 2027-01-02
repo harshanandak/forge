@@ -1,8 +1,10 @@
 # CI tiers
 
-CI Gate is the required GitHub check. It requires success for each selected job
+Pull requests into `dev` and pushes to it use `CI Gate (dev)`. A clean pull request skips Speed but retains all checks selected by its changed paths. Flagged and owner changes require Windows, packed checks and Speed. Each push to `dev` runs independently without packed checks. Before moving `main`, start the full run on `dev` for packed verification and require its green `CI Gate`.
+
+Other runs use `CI Gate`. It requires success for each selected job
 and a skip for each unselected job. Missing results, invalid selection flags,
-and failed or cancelled required jobs fail the gate.
+and failed or cancelled required jobs fail the gate. The table and edit rules below describe pull requests outside `dev`.
 
 | Event                            | Checks selected                                                                                                                      |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -17,7 +19,7 @@ and failed or cancelled required jobs fail the gate.
 
 Title and description edits share the pull request concurrency group. CI Gate
 checks the title again and skips the other checks only when the newest other
-CI run for this PR, head repository and commit completed successfully with a
+CI run for this PR, base branch, head repository and commit completed successfully with a
 green CI Gate. Missing or ambiguous results, including an unfinished run,
 trigger normal checks. Base changes always run normal checks. Drafts keep
 the quick tier and cannot pass CI Gate.
@@ -67,7 +69,7 @@ there is one. It uses the built-in token and fails if GitHub does not confirm th
 issue. Close the issue once a later run passes. GitHub sometimes drops a
 scheduled run; no run then exists, so nothing is reported.
 
-## Main failure reporter
+## Main and dev failure reporter
 
 The owner or lead first confirms the reporter can create and read back one issue on the approved test authority and that a repeat creates no second issue. For production, issue a dedicated sessionless CI device credential on the existing tracker project via the admin `devices` route in [Cloud routes](cloud.md#routes). Set the Actions variables `FORGE_CI_CLOUD_URL` to the HTTPS authority origin and `FORGE_CI_CLOUD_PROJECT` to the project name. Add the issued bearer value as the Actions secret `FORGE_CI_DEVICE_TOKEN` last. Remove that secret and revoke the device by ID to deactivate.
 

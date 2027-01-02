@@ -16,7 +16,7 @@ on:
   merge_group:
     types: [checks_requested]
   push:
-    branches: [main]
+    branches: [main, dev]
   # The full run a release needs. It takes no inputs, so nobody can start it without some of its jobs.
   workflow_dispatch:
   workflow_call:
@@ -30,8 +30,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'ci-main' || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}
-  cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && format('ci-dev-{0}', github.run_id) || github.event_name == 'push' && format('ci-{0}', github.ref_name) || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
   # Pinned Bun for check, test, build and pack smoke. `bun fmt` is stable in 1.4.4;
@@ -42,7 +42,7 @@ env:
   COMMENT_GUARD_PATHS: >-
     tools/checks tools/lint tools/git-executable.ts tools/bun-builtin.ts
     tools/bun-lint-version.json test/structure/no-comments.integration.test.ts
-    test/support/project-temp.ts
+    test/support/project-temp.ts src/registration.ts
     package.json bun.lock bunfig.toml .forge/config.yaml
 
 defaults:
@@ -58,6 +58,7 @@ jobs:
       actions: read
     runs-on: ubuntu-latest
     outputs:
+      policy: ${{ steps.diff.outputs.fallback_policy == 'owner' && 'owner' || steps.policy.outputs.policy || 'owner' }}
       reuse: ${{ steps.previous.outputs.reuse }}
       scope: ${{ steps.diff.outputs.scope }}
       windows: ${{ steps.diff.outputs.windows }}
@@ -69,7 +70,7 @@ jobs:
       main_jobs: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}
       source_manifest: ${{ steps.upload-source-manifest.outputs.artifact-id }}
       started: ${{ steps.start.outputs.at }}
-      tier: ${{ inputs.run || (github.event_name == 'push' && 'main') || (github.event_name == 'workflow_dispatch' && 'full') || (github.event.pull_request.draft && 'quick') || 'merge' }}
+      tier: ${{ inputs.run || (github.event_name == 'push' && 'main') || (github.event_name == 'workflow_dispatch' && 'full') || (github.base_ref != 'dev' && github.event.pull_request.draft && 'quick') || 'merge' }}
     steps:
       - id: start
         run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
@@ -86,14 +87,29 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: bun tools/ci/green-base.ts >> "$GITHUB_OUTPUT"
       - id: previous
-        if: github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null && (github.event.changes.title != null || github.event.changes.body != null) && github.event.pull_request.draft == false
+        if: github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null && (github.event.changes.title != null || github.event.changes.body != null) && github.event.pull_request.draft == false && github.base_ref != 'dev'
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.id }}
           PR: ${{ github.event.pull_request.number }}
         run: bun tools/ci/reuse-gate.ts >> "$GITHUB_OUTPUT"
+      - id: policy
+        if: github.event_name == 'pull_request' && github.base_ref == 'dev'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          policy=owner
+          tree="$RUNNER_TEMP/policy-base"
+          if git worktree add --detach "$tree" "$BASE_SHA" &&
+             decision=$(cd "$tree" && bun tools/ci/pr-policy.ts "$BASE_SHA" "$HEAD_SHA" |
+               bun -e 'const {class: value} = await Bun.stdin.json(); if (["clean","flagged","owner"].includes(value)) console.log(value)'); then
+            case "$decision" in clean|flagged|owner) policy=$decision ;; esac
+          fi
+          echo "policy=$policy" >> "$GITHUB_OUTPUT"
       - id: diff
         env:
+          DEV_POLICY: ${{ steps.policy.outputs.policy }}
           REUSE: ${{ steps.previous.outputs.reuse }}
           VERIFIED_BEFORE: ${{ steps.predecessor.outputs.verified }}
           EVENT: ${{ github.event_name }}
@@ -146,7 +162,7 @@ jobs:
             echo 'selected=true' >> "$GITHUB_OUTPUT"
           fi
       - id: manifest-cache
-        if: &ready-code-pr-diff github.event_name == 'pull_request' && !github.event.pull_request.draft && steps.diff.outputs.scope == 'full'
+        if: &ready-code-pr-diff github.event_name == 'pull_request' && (!github.event.pull_request.draft || github.base_ref == 'dev') && steps.diff.outputs.scope == 'full'
         uses: ./.github/actions/bun-cache
       - id: source-manifest
         if: *ready-code-pr-diff
@@ -166,6 +182,7 @@ jobs:
               headSha: HEAD_SHA,
               commentGuardPaths: COMMENT_GUARD_PATHS.trim().split(/\s+/),
               selectAffected: true,
+              requireSource: true,
             }, process.cwd());
             await Bun.write(join(RUNNER_TEMP, "pr-source-manifest.json"), JSON.stringify(manifest));
             console.log(`PR source manifest: ${manifest.linuxMode}, ${manifest.tests.length} listed files`);
@@ -315,7 +332,7 @@ jobs:
         with:
           ref: ${{ env.CI_BUILD_SHA }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -356,7 +373,7 @@ jobs:
         with:
           ref: ${{ env.CI_BUILD_SHA }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -382,7 +399,7 @@ jobs:
   speed:
     name: Speed (${{ matrix.os }}, Node 24)
     needs: changes
-    if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
+    if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.policy != 'clean' && needs.changes.outputs.tier != 'quick'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -413,7 +430,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: ${{ github.event_name == 'workflow_dispatch' && 2 || 1 }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -428,6 +445,7 @@ jobs:
       # The speed gate compares this build with the base branch's, built here and run on the same runner.
       - name: Check out the base branch
         id: speed-base-checkout
+        if: github.event_name != 'push' || github.event.before != '0000000000000000000000000000000000000000'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || steps.speed-parent.outputs.sha }}
@@ -443,6 +461,7 @@ jobs:
         run: bun run build:team
       - name: Build the base branch
         id: speed-base-build
+        if: github.event_name != 'push' || github.event.before != '0000000000000000000000000000000000000000'
         working-directory: base
         run: |
           bun install --frozen-lockfile
@@ -452,7 +471,7 @@ jobs:
         shell: bash
         run: echo 'Speed memory comparison incomplete. The base checkout or build failed.' >> "$GITHUB_STEP_SUMMARY"
       - name: CLI speed
-        run: node tools/bench/cli-speed.ts --gate --base base/dist
+        run: node tools/bench/cli-speed.ts --gate ${{ github.event_name == 'push' && github.event.before == '0000000000000000000000000000000000000000' && '--first-push' || '--base base/dist' }}
       # A report, not a gate: a failure here must not fail the required Speed check.
       - name: CLI footprint
         if: always()
@@ -494,7 +513,7 @@ jobs:
         with:
           ref: ${{ env.CI_HEAD }}
           fetch-depth: 0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24"
       - *lint-runtime
@@ -541,7 +560,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: ${{ github.job == 'verify-pr' && '0' || '1' }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: ${{ runner.os == 'Windows' && 'npm' || '' }}
@@ -716,9 +735,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, node: "24", suite: tests, shard: "1/2" }
-          - { os: ubuntu-latest, node: "24", suite: tests, shard: "2/2" }
+        os: [ubuntu-latest]
+        node: ["24"]
+        suite: [tests]
+        shard: ${{ fromJSON(needs.changes.outputs.policy == 'clean' && '["1/12","2/12","3/12","4/12","5/12","6/12","7/12","8/12","9/12","10/12","11/12","12/12"]' || '["1/2","2/2"]') }}
     steps: *verify-steps
 
   verify-windows:
@@ -826,7 +846,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CI_HEAD }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -906,7 +926,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CI_HEAD }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -953,7 +973,7 @@ jobs:
           if-no-files-found: error
 
   ci-gate:
-    name: CI Gate
+    name: CI Gate${{ ((github.event_name == 'pull_request' && github.base_ref == 'dev') || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && ' (dev)' || '' }}
     if: always()
     needs:
       [
@@ -987,6 +1007,8 @@ jobs:
           TIER: ${{ needs.changes.outputs.tier }}
           SCOPE: ${{ needs.changes.outputs.scope }}
           MAIN_JOBS: ${{ needs.changes.outputs.main_jobs }}
+          POLICY: ${{ needs.changes.outputs.policy }}
+          BASE_REF: ${{ github.base_ref }}
           CHANGES: ${{ needs.changes.result }}
           PR_TITLE: ${{ needs.pr-title.result }}
           STRUCTURE: ${{ needs.structure.result }}
@@ -1038,6 +1060,13 @@ jobs:
             esac
           done
 
+          if [ "$EVENT:$BASE_REF" = pull_request:dev ]; then
+            case "$POLICY" in
+              clean) ;;
+              flagged|owner) require "dev selection" "$SCOPE:$WINDOWS_CHANGED:$PACKED_CHANGED" "full:true:true" ;;
+              *) echo "::error::Missing dev policy"; ok=0 ;;
+            esac
+          fi
           title=skipped
           structure=success
           static=success
@@ -1051,6 +1080,11 @@ jobs:
               draft_message="Draft PR: the quick tier ran. Mark the PR ready for review to run the merge tier."
               echo "::error::$draft_message"
               echo "$draft_message" >> "$GITHUB_STEP_SUMMARY"
+              ok=0
+              ;;
+            pull_request:true:merge)
+              title=success
+              echo "::error::Mark the PR ready for review."
               ok=0
               ;;
             pull_request:false:merge)
@@ -1097,7 +1131,7 @@ jobs:
           verify_packed_pr=skipped
           admission=skipped
           if [ "$EVENT" = pull_request ]; then verify=skipped; fi
-          if [ "$EVENT:$DRAFT:$SCOPE" = pull_request:false:full ]; then verify_pr=success; fi
+          if [ "$EVENT:$TIER:$SCOPE" = pull_request:merge:full ]; then verify_pr=success; fi
           if [ "$verify_pr" = success ] && [ "$PACKED_CHANGED" = true ]; then pack=success; verify_packed_pr=success; fi
           if [ "$heavy" = success ] && [ "$WINDOWS_CHANGED" = true ]; then windows=success; fi
           if [ "$static" = success ] && [ "$GUARD_CHANGED" = true ]; then admission=success; fi
@@ -1107,7 +1141,9 @@ jobs:
           require "static" "$STATIC" "$static"
           require "pack" "$PACK" "$pack"
           require "serve-conformance" "$SERVE_CONFORMANCE" "$packages"
-          require "speed" "$SPEED" "$heavy"
+          speed=$heavy
+          if [ "$POLICY" = clean ]; then speed=skipped; fi
+          require "speed" "$SPEED" "$speed"
           require "speed-windows" "$SPEED_WINDOWS" "$main_jobs"
           require "verify" "$VERIFY" "$verify"
           require "verify-pr" "$VERIFY_PR" "$verify_pr"

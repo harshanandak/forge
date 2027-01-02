@@ -165,7 +165,7 @@ if (import.meta.main) {
     timings,
     count,
     serial,
-    firstShardPackSmokeMs[process.platform],
+    manifest && count === 12 ? 0 : firstShardPackSmokeMs[process.platform],
   )[index - 1]!;
   if (!affected) requireShardFiles(assigned, shard!);
   console.log(

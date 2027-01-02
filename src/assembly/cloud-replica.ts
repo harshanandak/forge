@@ -31,6 +31,7 @@ export interface ReplyCacheSession {
     readAt: number,
     invalidations: number,
   ): void;
+  revoke(): void;
   invalidate(): void;
   invalidations(): number;
   readMeta(name: string): number | undefined;
@@ -94,6 +95,13 @@ export async function replyCacheSession(
           readAt,
           invalidations,
         );
+      } catch {
+        unavailable();
+      }
+    },
+    revoke() {
+      try {
+        cache?.clear("revoked");
       } catch {
         unavailable();
       }

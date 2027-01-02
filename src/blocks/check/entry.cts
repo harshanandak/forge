@@ -1190,9 +1190,17 @@ async function gate(
       );
     };
     if (!hostedHead && !github && !receipt && !rejected) missingReceipt();
-    const required = hostedHead
+    const configured = hostedHead
       ? ["CI Gate"]
       : (config.gate?.requiredChecks ?? "github-required");
+    const required =
+      pr.baseRefName === "dev" &&
+      pr.url === `https://${repo}/pull/${input.pr}` &&
+      typeof configured !== "string"
+        ? configured.map((name) =>
+            name === "CI Gate" ? "CI Gate (dev)" : name,
+          )
+        : configured;
     const repository =
       /^https:\/\/([^/]+)\/([^/]+)\/([^/]+)\/pull\/(\d+)$/.exec(pr.url);
     if (!repository || Number(repository[4]) !== input.pr) invalid();
@@ -1825,7 +1833,7 @@ async function gate(
       );
     if (
       after.baseRefOid !== pr.baseRefOid ||
-      ((nonStrictStatus || runUrl) && after.baseRefName !== pr.baseRefName)
+      after.baseRefName !== pr.baseRefName
     )
       refuse(
         "BASE_MOVED",

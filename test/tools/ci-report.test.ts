@@ -6,6 +6,31 @@ setDefaultTimeout(1000);
 test("record includes new files and attempt without double-counting failure summaries", () => {
   expect(jobRecord(f.log, f.env, f.timings, 60000)).toEqual(f.record);
 });
+test("dev timing is separate from main on the same head", () => {
+  const run = {
+    id: 1,
+    run_attempt: 1,
+    event: "pull_request",
+    head_sha: "x",
+    conclusion: "success",
+    records: [],
+    jobs: [
+      {
+        name: "CI Gate (dev)",
+        conclusion: "success",
+        runner_name: "runner",
+        started_at: "2026-01-01T00:00:00Z",
+        completed_at: "2026-01-01T00:01:00Z",
+      },
+    ],
+  };
+  expect(
+    report([{ ...run, pull_requests: [{ base: { ref: "main" } }] }]),
+  ).toContain("(n=0)");
+  expect(
+    report([{ ...run, pull_requests: [{ base: { ref: "dev" } }] }]),
+  ).toContain("(n=1)");
+}, 1000);
 test("nearest rank percentiles and empty samples", () => {
   expect(percentile([10, 1, 9, 2, 8, 3, 7, 4, 6, 5], 0.5)).toBe(5);
   expect(percentile([10, 1, 9, 2, 8, 3, 7, 4, 6, 5], 0.9)).toBe(9);

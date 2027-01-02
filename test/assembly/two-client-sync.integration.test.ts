@@ -400,7 +400,11 @@ async function observeDelivery(
       const refused = events.slice(count);
       expect(refused[0]).toBe("close 4401");
       expect(refused.join("\n")).not.toMatch(/^changed /m);
-      expect(cached("Away sapphire")).toBe(true);
+      await until(
+        "revoked copy removed",
+        () => !cached("Away sapphire") && !cached("Revoked sapphire"),
+        3000,
+      );
     } finally {
       db.close();
     }

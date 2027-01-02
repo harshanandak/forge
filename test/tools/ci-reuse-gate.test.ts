@@ -7,7 +7,7 @@ const green = {
   run_number: 10,
   head_sha: head,
   head_repository: { id: 7 },
-  pull_requests: [{ number: 42 }],
+  pull_requests: [{ number: 42, base: { ref: "main" } }],
   status: "completed",
   conclusion: "success",
 };
@@ -16,6 +16,13 @@ const latest = { ...green, id: 2, run_number: 11 };
 const gate = { name: "CI Gate", status: "completed", conclusion: "success" };
 
 for (const [label, runs, jobs, expected] of [
+  ["dev gate", [green], [{ ...gate, name: "CI Gate (dev)" }], false],
+  [
+    "dev base",
+    [{ ...green, pull_requests: [{ number: 42, base: { ref: "dev" } }] }],
+    [gate],
+    false,
+  ],
   ["green", [green], [gate], true],
   ["red", [green, { ...latest, conclusion: "failure" }], [gate], false],
   ["cancelled", [{ ...latest, conclusion: "cancelled" }, green], [gate], false],

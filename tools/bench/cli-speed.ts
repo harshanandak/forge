@@ -364,10 +364,13 @@ if (gate) {
       command: GATE_COMMAND,
       platform,
       baseMissing,
+      firstPush: argv.includes("--first-push"),
     });
     const trend = memory
       ? `speed-memory ${JSON.stringify({ platform, command: GATE_COMMAND, ...memory })}`
-      : baseMissing;
+      : argv.includes("--first-push")
+        ? "Speed comparison skipped on first push."
+        : baseMissing;
     appendSummary(trend);
     if (memory) console.log(trend);
     for (const message of warnings) console.log(`::warning::${message}`);

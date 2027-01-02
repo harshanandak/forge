@@ -135,9 +135,26 @@ export function respond(
   text = false,
 ): SurfaceResponse {
   envelope = displayEnvelope(envelope);
+  let plain = envelope;
+  if (text && envelope.local && envelope.ok) {
+    const result = envelope.result as { items?: { id: string }[] };
+    if (Array.isArray(result?.items)) {
+      const items = result.items.map((item) => {
+        const note = envelope.local?.find((n) => n.id === item.id);
+        return note ? { ...item, local: note.message } : item;
+      });
+      const { local, ...rest } = envelope;
+      const remaining = local.filter((n) => !n.id);
+      plain = {
+        ...rest,
+        result: { ...result, items },
+        ...(remaining.length ? { local: remaining } : {}),
+      };
+    }
+  }
   return {
     envelope,
-    stdout: `${text ? renderText(envelope) : JSON.stringify(envelope)}\n`,
+    stdout: `${text ? renderText(plain) : JSON.stringify(envelope)}\n`,
     exitCode: exitCode(envelope),
   };
 }

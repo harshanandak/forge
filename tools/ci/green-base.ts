@@ -43,7 +43,7 @@ if (import.meta.main) {
       "gh",
       [
         "api",
-        `repos/${process.env.GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=30`,
+        `repos/${process.env.GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=${process.env.GITHUB_REF_NAME === "dev" ? "dev" : "main"}&event=push&status=success&per_page=30`,
         "--jq",
         ".workflow_runs[].head_sha",
       ],

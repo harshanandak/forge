@@ -1,3 +1,4 @@
+import { selectCloud } from "../../src/assembly/cloud-authority.ts";
 import { createCloudLogin } from "../../src/assembly/cloud-login.ts";
 import { createRemote } from "../../src/assembly/remote-connect.ts";
 import { meshIdentity } from "../../src/assembly/mesh-identity.ts";
@@ -20,6 +21,7 @@ import { createCloudLeaseClient } from "../../src/assembly/cloud-state-client.ts
 import { createCloudHttp } from "../../src/adapters/http/index.ts";
 import type { CloudFetch } from "../../src/ports/cloud-http.ts";
 import {
+  bindingFor,
   entry,
   sandbox,
   DAY,
@@ -2609,6 +2611,97 @@ for (const operation of ["save", "saveProjects"] as const) {
               "Restore read access to ~/.forge/cloud/renewals.json and retry.",
           },
         });
+      } finally {
+        f.close();
+      }
+    },
+  );
+}
+
+for (const mode of ["file", "handles", "refused"]) {
+  test(
+    "offline issue.show recovers " +
+      (mode === "refused"
+        ? "a refused token during renewal"
+        : "after expiry in " + mode),
+    async () => {
+      const f = await fixture({}, mode === "handles" ? new Map() : undefined);
+      try {
+        f.state.fault = "lost";
+        if (mode !== "refused") await f.resolve();
+        f.files.write("settings.json", '{"offlineEdits":"on"}');
+        writeFileSync(
+          join(f.root, ".forge", "cloud.json"),
+          JSON.stringify(bindingFor()),
+        );
+        const sent: string[] = [];
+        const fetch: CloudFetch = async (_, init) => {
+          const digest = hash(init.headers.authorization!.slice(7));
+          sent.push(digest);
+          if (mode === "refused" && sent.length === 1) await f.resolve();
+          return digest === f.state.live
+            ? Response.json({
+                ok: true,
+                op: "issue.show",
+                status: "OK",
+                result: { id: "forge-1" },
+                warnings: [],
+              })
+            : denied();
+        };
+        const handles = f.store(false).handles;
+        const request = {
+          schemaVersion: "forge.invocation/1" as const,
+          requestId: randomUUID(),
+          op: "issue.show",
+          input: { id: "forge-1" },
+          caller: "agent" as const,
+          context: {},
+        };
+        const result = await selectCloud(
+          {
+            root: f.root,
+            deviceRoot: f.deviceRoot,
+            scope: () => {},
+            env: { HOME: f.home, FORGE_DEVICE_ID: f.initial.device },
+            cloud: {
+              fetch,
+              now: () => (mode === "refused" ? half : start + 4 * DAY),
+              ...(handles ? { handles } : {}),
+            },
+            refresher: false,
+          },
+          {
+            deadline: () => ({ remaining: () => 5000 }),
+            preflight: () => ({
+              request,
+              context: { variant: "project" },
+              config: {},
+              block: {
+                manifest: { id: "forge/work" },
+                shipped: true,
+                validate: () => true,
+              },
+              operation: {
+                declaredOp: request.op,
+                declaration: {
+                  output: "schemas/TrackerItem.json",
+                  effects: [],
+                },
+              },
+            }),
+          } as never,
+          request,
+          undefined,
+          undefined,
+          { cacheReplies: true },
+        );
+        expect(result).toMatchObject({ ok: true, result: { id: "forge-1" } });
+        expect(sent).toEqual(
+          mode === "refused"
+            ? [hash(f.initial.token), f.state.live]
+            : [f.state.live],
+        );
       } finally {
         f.close();
       }

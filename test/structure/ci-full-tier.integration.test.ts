@@ -65,7 +65,10 @@ test("full CI check names match the release proof contract", () => {
       return [];
     }
     if (id === "ci-gate") {
-      assert.equal(job.name, "CI Gate");
+      assert.equal(
+        job.name,
+        "CI Gate${{ ((github.event_name == 'pull_request' && github.base_ref == 'dev') || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && ' (dev)' || '' }}",
+      );
       return ["CI Gate"];
     }
     const matrix = job.strategy?.matrix;

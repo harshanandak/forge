@@ -5,6 +5,7 @@ import {
   restore,
   reserveWake,
 } from "../../src/assembly/command-wake.ts";
+import { present } from "../../src/assembly/comment-views.ts";
 import { admitComment } from "../../src/assembly/comment-admission.ts";
 import { Database } from "bun:sqlite";
 import {
@@ -397,18 +398,20 @@ test("pending commands throttle helpers across calls per Home including consecut
   expect(reserveWake(root, dest, now + 10300)).toBe(true);
 });
 
-test("marker recovery skips absent stores and scans all destinations just once", async () => {
+test("marker recovery skips absent stores and rescans only after a change", async () => {
   const absent = join(root, "absent");
   await restore(absent);
   expect(existsSync(absent)).toBe(false);
+  await restore(root);
+  expect(commandsPending(root, dest)).toBe(false);
   const other = { ...command, project: "other", requestId: "second" };
   box.enqueue(command, valid);
   box.attempt(box.enqueue(other, valid), 1, 2);
+  pendingMarker(root, { ...dest, project: "leftover" }).mark();
   for (const key of [dest, other]) pendingMarker(root, key).clear();
   await restore(root);
   for (const key of [dest, other])
     expect(commandsPending(root, key)).toBe(true);
-  pendingMarker(root, dest).clear();
   const store = await import("../../src/adapters/store-sqlite/index.ts");
   const open = spyOn(store, "openDeviceRecordStore");
   try {
@@ -417,5 +420,38 @@ test("marker recovery skips absent stores and scans all destinations just once",
   } finally {
     open.mockRestore();
   }
-  expect(commandsPending(root, dest)).toBe(false);
+  pendingMarker(root, dest).clear();
+  await restore(root);
+  expect(commandsPending(root, dest)).toBe(true);
 }, 30000);
+test("announcing a blocked comment does not imply delivery", async () => {
+  const ref = box.enqueue(command, valid);
+  box.block(ref, "expired");
+  const seen = box.get(ref);
+  box.notify(ref, "blocked");
+  await expect(repeatComment(seen)).rejects.toThrow(/still saved/);
+}, 10000);
+
+test("a comment saved under an earlier project prefix appears on the current id", async () => {
+  box.enqueue({ ...command, input: { id: "old-1", body: "kept" } }, valid);
+  const home = { ...dest, tokenId: "credential-id", device: "device" };
+  const view = (op: string, input: object, result: object) =>
+    present(root, home, op, input, {
+      ok: true,
+      op,
+      status: "OK",
+      warnings: [],
+      result,
+    });
+  const listed = await view(
+    "issue.list",
+    {},
+    { items: [{ id: "new-1" }, { id: "new-11" }] },
+  );
+  const waits = "1 comment waits on this device";
+  expect(listed.local).toEqual([{ id: "new-1", message: waits }]);
+  const comments = await view("issue.comments", { id: "new-1" }, { items: [] });
+  expect(comments.local).toEqual([
+    { id: "new-1", message: "not sent yet (Q1)", body: "kept" },
+  ]);
+}, 10000);

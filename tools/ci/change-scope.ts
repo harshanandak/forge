@@ -113,6 +113,7 @@ export type ChangeManifestInput = {
   baseSha?: string;
   headSha?: string;
   commentGuardPaths?: readonly string[];
+  requireSource?: boolean;
 };
 
 type ChangeIdentity = {
@@ -422,6 +423,10 @@ function prepareManifest(input: ChangeManifestInput, cwd: string) {
         reasons: [fallback],
       }
     : pathSelection(event, paths, commentGuardPaths ?? []);
+  if (input.requireSource && selection.scope === "docs") {
+    selection.scope = "full";
+    selection.linuxPacked = "all";
+  }
   const files = selection.scope === "full" ? allTests(testedSha, cwd) : [];
   const tests = files.filter(
     (path) =>
@@ -592,9 +597,20 @@ function selfTest(): void {
 }
 
 export function classifyChange(
+  env: NodeJS.ProcessEnv,
+  readPaths: (base: string, head: string) => readonly string[] | null,
+) {
+  const result = classifyEvent(env, readPaths);
+  if (env.EVENT !== "pull_request" || !env.DEV_POLICY) return result;
+  if (env.DEV_POLICY === "clean") return result;
+  return { ...result, scope: "full", windows: true, packed: true };
+}
+
+function classifyEvent(
   {
     EVENT,
     SCHEDULED_RUN,
+    DEV_POLICY,
     VERIFIED_BEFORE,
     BASE_SHA,
     HEAD_SHA,
@@ -663,6 +679,9 @@ export function classifyChange(
     return {
       scope: "full",
       ...fullRisks,
+      ...(EVENT === "pull_request" && DEV_POLICY === "clean"
+        ? { fallback_policy: "owner" }
+        : {}),
       ...subsystems,
       native: true,
       native_packages: true,
@@ -744,9 +763,10 @@ if (import.meta.main) {
         cwd,
         allTests(tested, cwd),
       ).flat();
-      result.packed ||= members.some((file) =>
-        file.endsWith("packed.integration.test.ts"),
-      );
+      if (process.env.DEV_POLICY !== "clean")
+        result.packed ||= members.some((file) =>
+          file.endsWith("packed.integration.test.ts"),
+        );
       for (const job of ["cloud", "team"] as const) {
         const roots = inactiveSubsystemRoots(
           job === "cloud" ? { CI_CLOUD: "false" } : { CI_TEAM: "false" },

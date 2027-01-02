@@ -28,6 +28,7 @@ import type { ForgeHandleStore } from "../ports/secret-provider.ts";
 import type { Unavailable } from "../generated/types.ts";
 import {
   MAX_BOUND_PROJECTS,
+  offlineViews,
   openCloudFiles,
   type CredentialStore,
 } from "./cloud-profile.ts";
@@ -394,8 +395,8 @@ export async function runCloudReplyRefresherProcess(
         wait,
         fatal: authRefresherFailure,
         capacity,
-        fetch: async (row, input) =>
-          client.command(
+        fetch: async (row, input) => {
+          const request = client.command(
             {
               requestId: `refresh-${randomUUID()}`,
               op: row.op,
@@ -408,7 +409,12 @@ export async function runCloudReplyRefresherProcess(
               },
             },
             (value) => validCloudReplyResult(row.op, value),
-          ),
+          );
+          return request.catch((error: unknown) => {
+            if (authRefresherFailure(error)) cache.clear("revoked");
+            throw error;
+          });
+        },
       });
       sync = hub.acquire({
         origin: config.origin,
@@ -460,7 +466,9 @@ export async function runCloudReplyRefresherProcess(
           void refresher.refreshNow(targets, "resync").catch(swallow);
         },
         reselect: swallow,
-        onStop: swallow,
+        onStop: (stop) => {
+          if (stop.kind === "relogin") cache.clear("revoked");
+        },
       });
       const running = (async (): Promise<WorkerOutcome> => {
         try {
@@ -589,10 +597,14 @@ export async function runCloudReplyRefresherProcess(
     string,
     { stamp: number; next: number; until: number }
   >();
+  const deferred = new Set<string>();
   async function sendWaiting(key: ReplyCacheKey) {
     const name = projectName(key),
       stamp = pending(key);
-    if (!stamp) return void sending.delete(name);
+    if (!stamp) {
+      deferred.delete(name);
+      return void sending.delete(name);
+    }
     let attempt = sending.get(name);
     if (attempt?.stamp !== stamp) {
       attempt = {
@@ -602,12 +614,11 @@ export async function runCloudReplyRefresherProcess(
       };
       sending.set(name, attempt);
     }
-    if (now() < attempt.next) return;
+    if (!deferred.delete(name) && now() < attempt.next) return;
     attempt.next = Infinity;
     if (now() >= attempt.until) return;
     try {
-      const { enabled } = await import("./comment-admission.ts");
-      if (!enabled(openCloudFiles(location))) return;
+      if (!offlineViews(openCloudFiles(location))) return;
       const { send } = await import("./remote-edits.ts");
       const commands = await import("./command-outbox.ts");
       if (!directoryMarker(deviceRoot, "command-outbox.sqlite").exists())
@@ -624,7 +635,7 @@ export async function runCloudReplyRefresherProcess(
           }
           return;
         }
-        const { state } = await send(
+        const { state, sent, blocked } = await send(
           {
             root: process.cwd(),
             home: config.home,
@@ -640,6 +651,15 @@ export async function runCloudReplyRefresherProcess(
           box,
           true,
         );
+        if (
+          (state === "complete" ||
+            state === "waiting_for_sign_in" ||
+            (state === "sign_in_ended" && blocked > 0)) &&
+          pending(key)
+        ) {
+          deferred.add(name);
+          return sent + blocked > 0;
+        }
         if (
           ["busy", "unavailable", "unknown", "not_reached", "limit"].includes(
             state,
@@ -664,7 +684,11 @@ export async function runCloudReplyRefresherProcess(
     );
     for (const name of sending.keys())
       if (!wanted.has(name)) sending.delete(name);
-    for (const key of desired) await sendWaiting(key);
+    let progress;
+    do {
+      progress = false;
+      for (const key of desired) if (await sendWaiting(key)) progress = true;
+    } while (progress);
     for (const runtime of [...runtimes.values()]) {
       if (!wanted.has(projectName(runtime.key))) {
         await retireRuntime(runtime);

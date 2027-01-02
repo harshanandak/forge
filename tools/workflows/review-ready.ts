@@ -3,6 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { parseArgs } from "node:util";
 import {
   command,
+  gateName,
   gateState,
   reviewState,
   type PullRequest,
@@ -17,7 +18,7 @@ pageInfo{hasNextPage endCursor} ${contextFields}
 }}}}}}`;
 const query = `query($owner:String!,$repo:String!,$pr:Int!,$endCursor:String){
 repository(owner:$owner,name:$repo){pullRequest(number:$pr){
-state isDraft headRefOid
+state isDraft baseRefName headRefOid
 comments(last:100){totalCount nodes{author{login} body createdAt}}
 reviews(last:100){totalCount nodes{author{login} commit{oid} createdAt}}
 reviewThreads(first:100,after:$endCursor){totalCount nodes{isResolved} pageInfo{hasNextPage endCursor}}
@@ -37,7 +38,12 @@ type Job = {
   completedAt: string | null;
 };
 type Context = Job | { context: string; state: string; createdAt: string };
-type Live = { state: string; isDraft: boolean; headRefOid: string };
+type Live = {
+  baseRefName: string;
+  state: string;
+  isDraft: boolean;
+  headRefOid: string;
+};
 type Dated<T> = T & { createdAt: string };
 type Snapshot = Live & {
   comments: Connection<Dated<PullRequest["comments"][number]>>;
@@ -276,7 +282,7 @@ export function readiness(
         "--repo",
         "harshanandak/forge",
         "--json",
-        "state,isDraft,headRefOid",
+        "state,isDraft,baseRefName,headRefOid",
       ]),
     ) as Live;
     const reads = [snapshot, live];
@@ -288,6 +294,8 @@ export function readiness(
       )
         throw Error();
     }
+    if (live.baseRefName !== snapshot.baseRefName)
+      block("base_changed", "Base branch changed");
     if (reads.some((item) => item.headRefOid !== head))
       block("head_changed", "Head changed");
     if (reads.some((item) => item.state !== "OPEN" || item.isDraft))
@@ -347,8 +355,13 @@ export function readiness(
           ))
       )
         required.add(job.name);
-    if (required.size === 2 && gateState(pull) !== "success")
-      required.add("CI Gate");
+    if (
+      (required.size === 2 ||
+        snapshot.baseRefName === "dev" ||
+        jobs.some((job) => job.name === "CI Gate (dev)")) &&
+      gateState(pull) !== "success"
+    )
+      required.add(gateName(snapshot.baseRefName));
     for (const job of jobs) {
       const { name, startedAt, completedAt } = job,
         state = stateOf(job);

@@ -201,6 +201,12 @@ test("the latest CI Gate run wins", () => {
       ],
     }),
   ).toBe("pending");
+  const dev = {
+    ...pr(""),
+    statusCheckRollup: [{ name: "CI Gate (dev)", conclusion: "SUCCESS" }],
+  };
+  expect(gateState({ ...dev, baseRefName: "main" })).toBe("missing");
+  expect(gateState({ ...dev, baseRefName: "dev" })).toBe("success");
   expect(gateState(pr(""))).toBe("missing");
   expect(
     gateState({

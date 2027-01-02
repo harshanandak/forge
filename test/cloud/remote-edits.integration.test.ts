@@ -219,3 +219,180 @@ test("listing and sending explain damaged and oversized settings", async () => {
   await expect(run({ offline: "on" })).rejects.toThrow(/integrity|private/);
   expect(statSync(path).size).toBe(1048577);
 }, 30_000);
+import { present, unavailableCopy } from "../../src/assembly/comment-views.ts";
+import { respond } from "../../src/surface/result.ts";
+
+test("only matching comments follow Home records and delivery notices appear once", async () => {
+  const { root } = fixture();
+  const home = {
+    origin: "https://home.example",
+    project: "one",
+    tokenId: "token",
+    device: "device",
+  };
+  const box = await openCommandOutbox(root);
+  try {
+    for (const [id, body, project] of [
+      ["demo-1", "first", "one"],
+      ["demo-1", "second", "one"],
+      ["demo-1", "third", "one"],
+      ["demo-2", "other issue", "one"],
+      ["demo-1", "other Home", "two"],
+      ["demo-1", "delivered", "one"],
+    ] as const)
+      box.enqueue(
+        {
+          ...home,
+          project,
+          epoch: "epoch",
+          tokenId: "token",
+          requestId: "request",
+          savedAt: 1000,
+          actor: { id: "agent", kind: "agent" },
+          session: { id: "session", device: "device" },
+          op: "issue.comment",
+          input: { id, body },
+        },
+        () => true,
+      );
+    box.attempt("Q2", 10, 20);
+    box.block("Q3", "expired");
+    box.attempt("Q6", 10, 20);
+    box.sent("Q6", "C1");
+  } finally {
+    await box.close();
+  }
+  const id = "demo-1";
+  const answer = {
+    ok: true,
+    op: "issue.comments",
+    status: "OK",
+    result: { records: [{ revision: 7 }], next: "cursor" },
+    warnings: [],
+  } as const;
+  const read = () => present(root, home, answer.op, { id }, answer);
+  for (const other of [
+    { tokenId: "other", device: "device" },
+    { tokenId: "token", device: "other" },
+  ]) {
+    const foreign = await present(
+      root,
+      { ...home, ...other },
+      answer.op,
+      { id },
+      answer,
+    );
+    expect(JSON.stringify(foreign)).not.toContain("first");
+    expect(JSON.stringify(foreign)).toContain("Q1 needs a decision");
+    expect(JSON.stringify(foreign)).not.toContain("Q6 sent");
+  }
+  const first = await read();
+  expect(first.result).toEqual(answer.result);
+  const text = respond(first, true).stdout;
+  for (const mark of [
+    "not sent yet (Q1)",
+    "may have arrived (Q2)",
+    "needs a decision (Q3)",
+    "first",
+    "second",
+    "third",
+    "Q6 sent.",
+    "Q3 needs a decision.",
+  ])
+    expect(text).toContain(mark);
+  for (const hidden of ["other issue", "other Home", "delivered"])
+    expect(text).not.toContain(hidden);
+  expect(JSON.stringify(await read())).not.toContain("Q6 sent.");
+  const list = {
+    ...answer,
+    result: { items: [{ id, revision: 8 }, { id: "demo-3" }], next: "cursor" },
+  };
+  const page = await present(root, home, "issue.list", {}, list);
+  expect(page.result).toEqual(list.result);
+  expect(respond(page, true).stdout).toContain(
+    "3 comments wait on this device",
+  );
+  expect(
+    JSON.stringify(
+      await present(root, home, "issue.show", { id: "demo-2" }, answer),
+    ),
+  ).toContain("1 comment waits on this device");
+  for (const copy of [
+    undefined,
+    {
+      result: {
+        lease: { live: true },
+        attempts: [{ live: true }],
+        participants: [{ live: true }],
+        revision: 7,
+      },
+      fetchedAt: 1,
+    },
+  ]) {
+    const warnings = [{ code: "UNAVAILABLE", message: "cache warning" }];
+    expect(unavailableCopy(answer.op, copy, 720001, warnings).warnings).toEqual(
+      warnings,
+    );
+    const offline = await present(
+      root,
+      home,
+      answer.op,
+      { id },
+      unavailableCopy(answer.op, copy, 720001),
+    );
+    expect(offline.status).toBe("INCOMPLETE");
+    expect(JSON.stringify(offline)).toContain(
+      copy ? "12 minutes ago" : "no copy",
+    );
+    expect(JSON.stringify(offline)).not.toContain("live");
+    expect(JSON.stringify(offline)).toContain("first");
+  }
+});
+test("missing copies retain cache warnings", () => {
+  const warnings = [{ code: "UNAVAILABLE", message: "cache warning" }];
+  expect(
+    unavailableCopy("issue.show", undefined, 0, warnings).warnings,
+  ).toEqual(warnings);
+}, 10000);
+test("disabled views bypass a broken outbox while enabled views retain the answer", async () => {
+  const { root } = fixture();
+  writeFileSync(join(root, "command-outbox.sqlite"), "broken", { mode: 0o600 });
+  const answer = {
+    ok: true,
+    op: "issue.show",
+    status: "OK",
+    result: { revision: 2 },
+    warnings: [],
+  } as const;
+  expect(await present(root, undefined, answer.op, {}, answer)).toBe(answer);
+  const view = await present(
+    root,
+    { origin: "home", project: "one" },
+    answer.op,
+    {},
+    answer,
+  );
+  expect(view.result).toEqual(answer.result);
+  expect(view.warnings[0]?.message).toContain("waiting");
+});
+
+test("views leave a missing outbox untouched and report orphaned journals", async () => {
+  const { root } = fixture();
+  const home = { origin: "home", project: "one" };
+  const answer = {
+    ok: true,
+    op: "issue.show",
+    status: "OK",
+    result: { revision: 2 },
+    warnings: [],
+  } as const;
+  const view = () => present(root, home, answer.op, {}, answer);
+  expect(await view()).toBe(answer);
+  for (const suffix of ["-wal", "-journal"]) {
+    const path = join(root, "command-outbox.sqlite" + suffix);
+    writeFileSync(path, "orphan");
+    expect((await view()).warnings[0]?.message).toContain("waiting");
+    rmSync(path);
+  }
+  expect(() => statSync(join(root, "command-outbox.sqlite"))).toThrow();
+}, 30000);

@@ -23,6 +23,8 @@ import { spawnCapture } from "../spawn-capture.ts";
 import { openCloudFiles } from "../../src/assembly/cloud-profile.ts";
 import { PROJECT_ID } from "./cloud-fixture.ts";
 import { until } from "./remote-ssh-host.fixture.ts";
+import { stopRefresher } from "./refresher-stop.fixture.ts";
+import { replyCacheOriginRefresherLockPath } from "../../src/adapters/store-sqlite/reply-cache.ts";
 
 const bin = resolve(import.meta.dirname, "../../dist/bin/forge.js");
 const project = "loopback";
@@ -146,6 +148,7 @@ for (const scenario of [
     async () => {
       const dir = mkdtempSync(join(homedir(), "forge-sync-"));
       let host: ChildProcess | undefined;
+      let refresher = "";
       let hostOutput = "";
       let failed = false;
       const active = new Map<string, number>();
@@ -179,6 +182,7 @@ for (const scenario of [
         const a = profile(dir, "alpha", ["work", "cloud"], track);
         const port = await freePort();
         const origin = "http://127.0.0.1:" + port;
+        refresher = replyCacheOriginRefresherLockPath(a, origin);
         const data = ["--data-dir", join(dir, "data")];
         const admin = (...args: string[]) =>
           h.call(["serve", ...args, ...data]);
@@ -470,6 +474,16 @@ for (const scenario of [
             ).toBe(true);
             expect((await edits()).entries).toEqual([]);
           } else {
+            if (scenario === "next-command") {
+              a.env.FORGE_CLOUD_REPLY_REFRESH_DISABLE = "0";
+              await a.issue("comment", { id, body: "online" });
+              a.env.FORGE_CLOUD_REPLY_REFRESH_DISABLE = "1";
+              expect(
+                readdirSync(a.deviceRoot).filter((name) =>
+                  name.startsWith("command-wake-"),
+                ),
+              ).toEqual([]);
+            }
             if (!offline) {
               await a.issue("comment", { id, body: "online" });
               const signedOut = profile(dir, "signed-out", ["work", "cloud"]);
@@ -503,6 +517,7 @@ for (const scenario of [
             ).toBe(false);
             expect((await edits()).entries).toEqual([]);
             if (offline) {
+              await comments();
               await stop();
               expect(
                 (
@@ -537,10 +552,32 @@ for (const scenario of [
                 await Bun.sleep(650);
                 a.env.FORGE_CLOUD_REPLY_REFRESH_DISABLE = "1";
               }
+              expect(await a.run(args("comments", { id }))).toMatchObject({
+                ok: false,
+                status: "INCOMPLETE",
+                result: { records: [] },
+                local: [
+                  {
+                    id,
+                    body: scenario,
+                  },
+                ],
+              });
+              expect(await a.run(args("show", { id }))).toMatchObject({
+                ok: false,
+                status: "INCOMPLETE",
+                error: { code: "UNAVAILABLE" },
+              });
               await start();
             } else await fault(argv, "drop");
             if (automatic) {
               if (scenario === "next-command") {
+                const { restore } =
+                  await import("../../src/assembly/command-wake.ts");
+                await restore(a.deviceRoot);
+                for (const name of readdirSync(a.deviceRoot))
+                  if (name.startsWith("command-pending-"))
+                    rmSync(join(a.deviceRoot, name), { recursive: true });
                 a.env.FORGE_CLOUD_REPLY_REFRESH_DISABLE = "0";
                 await a.issue("comments", { id });
                 a.env.FORGE_CLOUD_REPLY_REFRESH_DISABLE = "1";
@@ -741,8 +778,12 @@ for (const scenario of [
             `cloud-retry ${scenario} diagnostic: active=[${running.join(", ")}] trace=[${trace.join(", ")}] host=(exit ${host?.exitCode}, signal ${host?.signalCode}) output=${scrubOutput(hostOutput, dir)}\n`,
           );
         }
-        await stop();
-        rmSync(dir, { recursive: true, force: true });
+        try {
+          if (refresher) await stopRefresher(refresher);
+        } finally {
+          await stop();
+          rmSync(dir, { recursive: true, force: true });
+        }
       }
     },
     30000,

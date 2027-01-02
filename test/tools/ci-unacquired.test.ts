@@ -343,6 +343,20 @@ test("does not rerun missing jobs on the third attempt or later", () => {
 
 test("does not rerun missing jobs when the CI Gate job is absent", () => {
   expect(decide(created).rerun).toBe(false);
+  const jobs = [...created, { ...gate, name: "CI Gate (dev)" }];
+  expect(decide(jobs).rerun).toBe(false);
+  expect(
+    decideRerun(
+      { conclusion: "failure", run_attempt: 1, jobs },
+      {
+        ...current,
+        run_attempt: 1,
+        event: "pull_request",
+        pull_requests: [{ base: { ref: "dev" } }],
+      },
+      needed,
+    ).rerun,
+  ).toBe(true);
 }, 1000);
 
 test("does not rerun missing jobs when the run did not fail", () => {
@@ -551,6 +565,49 @@ const output = (jobs: CiJob[], run_attempt = 1) =>
     ciWorkflow,
   ).split("\n");
 const workflowNeeded = neededJobNames(ciWorkflow, true);
+test.each([2, 12])(
+  "counts all %i affected shards and reruns when any one is absent",
+  (size) => {
+    const legs = Array.from({ length: size }, (_, index) =>
+      named(
+        `Verify affected (ubuntu-latest, Node 24, shard ${index + 1}/${size})`,
+      ),
+    );
+    const jobs = [
+      ...complete.filter((job) => !verifyPrNames.includes(job.name)),
+      ...legs,
+      gate,
+    ];
+    const detected = neededJobNames(ciWorkflow, true, jobs);
+    expect(
+      detected.filter((name) => name === ciJobs["verify-pr"].name),
+    ).toHaveLength(size);
+    expect(output(jobs)).toContain("rerun=false");
+    expect(output(jobs.filter((job) => job !== legs[0]))).toContain(
+      "scope=all",
+    );
+    for (const leg of legs)
+      expect(
+        decideRerun(
+          { ...run, jobs: jobs.filter((job) => job !== leg) },
+          current,
+          detected,
+        ),
+      ).toMatchObject({ rerun: true, scope: "all" });
+  },
+  1000,
+);
+
+test.each(["12/12", "2/2"])(
+  "rejects an unknown verify-pr list replacing %s",
+  (shard) => {
+    const workflow = ciWorkflow.replace(`,"${shard}"]`, `,"99/99"]`);
+    expect(() => neededJobNames(workflow, true)).toThrow(
+      "Unsupported matrix axis",
+    );
+  },
+  1000,
+);
 const decideOutput = (jobs: CiJob[], run_attempt = 1) =>
   decideRerun(
     { conclusion: "failure", run_attempt, jobs },
@@ -568,7 +625,7 @@ const ciJobTemplates = Object.values(
 const reusedGateJobs: CiJob[] = [
   named("Changes"),
   ...ciJobTemplates
-    .filter((name) => name !== "Changes" && name !== "CI Gate")
+    .filter((name) => name !== "Changes" && !name.startsWith("CI Gate"))
     .map((name) => ({ ...skipped, name })),
   gate,
 ];
@@ -729,7 +786,7 @@ test("rejects an unknown conditional job name expression as ambiguous", () => {
   const unknown =
     "${{ github.event.action == 'edited' && github.event.changes.base.ref.from == '' && 'Other title' || 'CI Gate' }}";
   const workflow = ciWorkflow.replace(
-    "    name: CI Gate",
+    /^ {4}name: CI Gate.*$/m,
     `    name: ${unknown}`,
   );
   expect(workflow).not.toBe(ciWorkflow);
@@ -1075,7 +1132,11 @@ const judgeRun = async (
     headEnv,
     (endpoint) => {
       endpoints.push(endpoint);
-      if (endpoint === mainRefEndpoint) return readMain();
+      if (
+        endpoint === mainRefEndpoint ||
+        endpoint === mainRefEndpoint.replace(/main$/, "dev")
+      )
+        return readMain();
       const workflow = workflowAtHead("24, 26");
       return Promise.resolve(
         latest.event === "pull_request"
@@ -1090,6 +1151,16 @@ const judgeRun = async (
   );
   return { endpoints, lines: decision.split("\n") };
 };
+test("dev pushes compare against dev and reject an older head", async () => {
+  const { endpoints, lines } = await judgeRun(
+    [...neverAcquiredLeg.slice(0, -1), { ...gate, name: "CI Gate (dev)" }],
+    { ...headRun, event: "push", head_branch: "dev" },
+    () => Promise.resolve(mainRef("d".repeat(40))),
+  );
+  expect(endpoints.at(-1)).toBe(mainRefEndpoint.replace(/main$/, "dev"));
+  expect(lines).toContain("rerun=false");
+}, 1000);
+
 const mainPush = { ...headRun, event: "push", head_branch: "main" };
 
 test("refuses to rerun an old main commit so the newest main run keeps its place", async () => {

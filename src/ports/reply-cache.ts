@@ -36,7 +36,7 @@ export interface ReplyCache {
   hot(since: number, limit: number, ops: readonly string[]): ReplyCacheRow[];
   lastRead(): number;
   invalidate(ops: readonly string[]): void;
-  clear(): void;
+  clear(reason?: "revoked"): void;
   invalidations(): number;
   readMeta(name: string): number | undefined;
   writeMeta(name: string, value: number): void;
