@@ -1,0 +1,25 @@
+{
+  "schemaVersion": "forge.block/1",
+  "id": "org.example/t3",
+  "version": "1.0.0",
+  "profile": "external-process/v1",
+  "external": {
+    "protocol": "mcp-stdio",
+    "program": "server.mjs",
+    "env": ["T3_CLI"],
+    "tools": { "t3.wake": "start_thread" }
+  },
+  "docs": "docs.json",
+  "operations": {
+    "t3.wake": {
+      "input": "input.schema.json",
+      "output": "output.schema.json",
+      "context": "stateless",
+      "timeoutMs": 15000,
+      "effects": ["external:process", "environment:read"],
+      "idempotent": false,
+      "callers": ["human", "agent"],
+      "stability": "experimental"
+    }
+  }
+}
