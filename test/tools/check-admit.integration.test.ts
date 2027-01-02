@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -14,6 +14,33 @@ import { tmpdir } from "node:os";
 import { join, relative, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NO_BACKGROUND_WORKTREE_PRUNE } from "../support/git-history.ts";
+import { copySeededRoot } from "../seed-copy.ts";
+
+let baselineRoot: string | undefined;
+function admitBaseline(): string {
+  if (baselineRoot !== undefined) return baselineRoot;
+  const root = mkdtempSync(join(tmpdir(), "forge-admit-baseline-"));
+  try {
+    for (const args of [
+      ["init", "--initial-branch=main"],
+      ["config", "user.name", "Admission fixture"],
+      ["config", "user.email", "fixture@example.invalid"],
+    ])
+      execFileSync("git", args, {
+        cwd: root,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+  } catch (cause) {
+    rmSync(root, { recursive: true, force: true });
+    throw new Error("check-admit fixture baseline failed", { cause });
+  }
+  baselineRoot = root;
+  return root;
+}
+afterAll(() => {
+  if (baselineRoot !== undefined)
+    rmSync(baselineRoot, { recursive: true, force: true });
+});
 
 setDefaultTimeout(120000);
 interface Row {
@@ -66,9 +93,7 @@ function fixture(mode = "pass") {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
-  git("init", "--initial-branch=main");
-  git("config", "user.name", "Admission fixture");
-  git("config", "user.email", "fixture@example.invalid");
+  copySeededRoot(admitBaseline(), root);
   mkdirSync(join(root, ".forge"));
   writeFileSync(join(root, ".gitignore"), "cache/\nnode_modules/\n");
   writeFileSync(
@@ -286,9 +311,7 @@ function dependencyFixture() {
         stdio: "pipe",
         timeout: 30000,
       });
-    git("init", "--initial-branch=main");
-    git("config", "user.name", "Dependency fixture");
-    git("config", "user.email", "fixture@example.invalid");
+    copySeededRoot(admitBaseline(), root);
     const packageSource = join(base, "package-src", "package"),
       trace = join(base, "trace.jsonl");
     mkdirSync(packageSource, { recursive: true });
@@ -1004,9 +1027,7 @@ test("identical registry dependency manifests reuse node_modules while still wip
         encoding: "utf8",
         stdio: "pipe",
       }).trim();
-    git("init", "--initial-branch=main");
-    git("config", "user.name", "Reuse fixture");
-    git("config", "user.email", "fixture@example.invalid");
+    copySeededRoot(admitBaseline(), root);
     mkdirSync(join(root, ".forge"));
     writeFileSync(
       join(root, ".forge/config.yaml"),
@@ -1135,9 +1156,7 @@ fs.writeFileSync(path.join(pkgDir, 'marker.txt'), 'clean-install\\n');
         encoding: "utf8",
         stdio: "pipe",
       }).trim();
-    git("init", "--initial-branch=main");
-    git("config", "user.name", "Break mutate fixture");
-    git("config", "user.email", "fixture@example.invalid");
+    copySeededRoot(admitBaseline(), root);
     mkdirSync(join(root, ".forge"));
     writeFileSync(
       join(root, ".forge/config.yaml"),
@@ -1284,9 +1303,7 @@ fs.writeFileSync(path.join(pkgDir, 'index.js'), 'module.exports = 1;\\n');
         encoding: "utf8",
         stdio: "pipe",
       }).trim();
-    git("init", "--initial-branch=main");
-    git("config", "user.name", "Nested cache fixture");
-    git("config", "user.email", "fixture@example.invalid");
+    copySeededRoot(admitBaseline(), root);
     mkdirSync(join(root, ".forge"));
     writeFileSync(
       join(root, ".forge/config.yaml"),
