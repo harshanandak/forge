@@ -1483,6 +1483,12 @@
       "operations": [
         {
           "blockId": "forge/mesh",
+          "declaredOp": "mesh.enroll",
+          "cli": "forge mesh enroll",
+          "mcp": { "exposure": "human-only" }
+        },
+        {
+          "blockId": "forge/mesh",
           "declaredOp": "mesh.guard-check",
           "cli": "forge mesh guard check",
           "mcp": { "exposure": "human-only" }

@@ -52,6 +52,8 @@ export const nodeSensitive: Readonly<Record<string, string>> = {
     "Launches two Node CLIs to pair temporary devices.",
   "test/assembly/mesh-copy.integration.test.ts":
     "Loads mesh commands and real listeners.",
+  "test/assembly/mesh-enroll.integration.test.ts":
+    "Runs local serve and HTTP servers and loads serve commands.",
   "test/assembly/mesh-list.test.ts":
     "Loads the mesh commands that launch Node.",
   "test/assembly/mesh-overview.integration.test.ts":

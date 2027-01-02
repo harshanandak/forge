@@ -99,7 +99,7 @@
     },
     "serve.device-ticket": {
       "title": "Issue a single-use join ticket",
-      "summary": "Create a single-use worker join ticket valid for at most 10 minutes. Only a hash of its secret is stored.",
+      "summary": "Create a single-use worker join ticket valid for at most 10 minutes. Only a hash of its secret is stored. Treat the printed ticket like a password and pipe it; do not save it in a log.",
       "examples": [
         {
           "input": {

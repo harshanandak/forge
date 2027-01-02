@@ -64,6 +64,7 @@ function decode(text: string): MeshKey {
 export interface MeshIdentity {
   read(): MeshKey | undefined;
   acquire(): Promise<MeshKey>;
+  write(key: MeshKey): void;
 }
 
 const openFiles = (deviceRoot: string, verifyOnly = false) =>
@@ -117,5 +118,9 @@ export function meshIdentity(deviceRoot: string): MeshIdentity {
     acquire: async () =>
       read() ??
       withMeshLock(deviceRoot, () => guarded(() => read() ?? create())),
+    write: (key: MeshKey) =>
+      guarded(() => {
+        openFiles(deviceRoot).write(file, encode(key.privateKey));
+      }),
   };
 }

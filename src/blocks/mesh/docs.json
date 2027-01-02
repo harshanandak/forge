@@ -85,6 +85,11 @@
       "summary": "Paste privately and confirm the LAN fingerprint. Select a local interface with --address. Use --port to set this computer's LAN service port or a local SSH forward.",
       "examples": [{ "input": {} }]
     },
+    "mesh.enroll": {
+      "title": "Enroll this machine with a join ticket",
+      "summary": "Read a single-use join ticket from standard input, redeem it for a 7-day device lease, and save the mesh identity and login. Existing mesh settings and other project logins are kept.",
+      "examples": [{ "input": {} }]
+    },
     "mesh.tools-list": {
       "title": "List tools on a paired device",
       "summary": "Start the enabled server if needed and show its tools and input schemas.",

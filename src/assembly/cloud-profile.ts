@@ -135,7 +135,11 @@ export interface CredentialStore {
     key: { readonly origin: string; readonly project: string },
     nowMs: number,
   ): DeviceCredential | undefined;
-  saveProjects(origin: string, grants: readonly ProjectGrant[]): Promise<void>;
+  saveProjects(
+    origin: string,
+    grants: readonly ProjectGrant[],
+    merge?: boolean,
+  ): Promise<void>;
   save(entry: CredentialEntry): Promise<void>;
   save(
     entry: CredentialEntry,
@@ -1493,7 +1497,7 @@ export function credentialStore(
       const { origin: _origin, project: _project, ...credential } = found;
       return credential;
     },
-    async saveProjects(origin, grants) {
+    async saveProjects(origin, grants, merge = false) {
       return underLock("saved", async () => {
         const previous = files.read(PROJECT_CREDENTIAL_FILE);
         if (previous === undefined && grants.length === 0) return;
@@ -1502,7 +1506,7 @@ export function credentialStore(
         );
         const next: Record<string, ProjectEntry> = {};
         for (const [name, entry] of Object.entries(previousProjects))
-          if (entry.origin !== origin) next[name] = entry;
+          if (merge || entry.origin !== origin) next[name] = entry;
         for (const grant of grants) {
           const key = projectKey(origin, grant.project);
           next[key] = parseProjectEntry(key, { origin, ...grant });

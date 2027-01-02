@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "origin": { "type": "string" },
+    "project": { "type": "string" },
+    "device": { "type": "string" },
+    "role": { "type": "string" },
+    "expiresAt": { "type": "string" }
+  },
+  "required": ["origin", "project", "device", "role", "expiresAt"]
+}

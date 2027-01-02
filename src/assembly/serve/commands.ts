@@ -54,6 +54,7 @@ import { refuse } from "../../core/trust/index.ts";
 import type { Warning } from "../../generated/types.ts";
 import type { SqlDatabase, SqlRow, SqlValue } from "../../ports/store.ts";
 import { agentSession } from "../identity.ts";
+import { attendedSession } from "../approval.ts";
 import { ProjectStore, type ProjectHandle } from "../../serve/project-store.ts";
 import {
   randomToken,
@@ -402,6 +403,14 @@ const ownerHandler = (
       refuse(
         "HUMAN_REQUIRED",
         "Only the owner can decide a device request. Run this command yourself, outside an agent session.",
+      );
+    if (
+      (call[1].declaredOp ?? call[0].op) === "serve.device-ticket" &&
+      !attendedSession({ env: process.env })
+    )
+      refuse(
+        "HUMAN_REQUIRED",
+        "Run forge serve device ticket yourself in a terminal.",
       );
     return run(...call);
   };

@@ -248,6 +248,7 @@ Check all trusted devices and sharing with forge mesh status, or name one device
 - Support limitation: The commands require a human caller and are outside the supported release.
 - Main witness `6c7a7bdbac7f5c4f32bd074bb87172ac184f69be` · source `src/assembly/mesh-node.ts` · tests `test/assembly/mesh-node.integration.test.ts`
 - Docs `docs/mesh.md`
+- `forge/mesh` / `mesh.enroll` · CLI `forge mesh enroll` · MCP human-only
 - `forge/mesh` / `mesh.files` · CLI `forge mesh files` · MCP human-only
 - `forge/mesh` / `mesh.guard-check` · CLI `forge mesh guard check` · MCP human-only
 - `forge/mesh` / `mesh.guard-set` · CLI `forge mesh guard set` · MCP human-only

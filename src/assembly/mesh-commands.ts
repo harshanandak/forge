@@ -788,6 +788,14 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["mesh.tools-off", handler(changeTools)],
   ["mesh.invite", handler(pairing)],
   ["mesh.join", handler(pairing)],
+  [
+    "mesh.enroll",
+    handler((_args, call) =>
+      import("./mesh-enroll.ts").then(({ enroll }) =>
+        enroll(call.paths, call.signal),
+      ),
+    ),
+  ],
   ["mesh.key", handler(showKey)],
   ["mesh.trust", handler(trust)],
   ["mesh.untrust", handler(untrust)],

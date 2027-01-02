@@ -186,6 +186,17 @@
       "stability": "experimental",
       "cli": "join"
     },
+    "mesh.enroll": {
+      "input": "schemas/enroll-input.json",
+      "output": "schemas/enroll-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 60000,
+      "effects": ["files:write", "external:network"],
+      "idempotent": false,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "mesh.tools-list": {
       "args": ["name"],
       "input": "schemas/status-input.json",
