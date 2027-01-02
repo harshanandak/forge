@@ -106,15 +106,6 @@ function fixture(incident = false) {
     window: [f.at - 1, f.at + 1] as const,
   };
 }
-let sharedSmall:
-  Pick<ReturnType<typeof fixture>, "before" | "actual" | "window"> | undefined;
-function smallFixture() {
-  sharedSmall ??= (() => {
-    const { before, actual, window } = fixture(false);
-    return { before, actual, window };
-  })();
-  return structuredClone(sharedSmall);
-}
 function refusal(
   source: Tables,
   actual: Tables,
@@ -156,7 +147,7 @@ test("incident counts, floors, inventory and 154 repairs compare with the two-ro
   ).toBe(true);
 });
 test("a stop-clock refusal retains its check, table, key and all per-table actual digests", () => {
-  const sample = smallFixture();
+  const sample = fixture();
   const result = refusal(sample.before, sample.actual, [
     f.at + 1000,
     f.at + 2000,
@@ -178,7 +169,7 @@ test("a stop-clock refusal retains its check, table, key and all per-table actua
 test.each(["content", "missing", "unexpected"] as const)(
   "the first %s mismatch names its table and key without record values",
   (kind) => {
-    const f = smallFixture(),
+    const f = fixture(),
       rows = f.actual.state_records!;
     const index = rows.findIndex((row) => row.key === "issue:work-1");
     if (kind === "content") {
@@ -202,7 +193,7 @@ test.each(["content", "missing", "unexpected"] as const)(
   },
 );
 test("a stop audit refusal identifies the first offending event sequence", () => {
-  const f = smallFixture(),
+  const f = fixture(),
     last = f.actual.state_events!.at(-1)!;
   last.key = "issue:work-1";
   const result = refusal(f.before, f.actual, f.window);
@@ -215,7 +206,7 @@ test("a stop audit refusal identifies the first offending event sequence", () =>
 test.each(["all", "audit"] as const)(
   "missing %s events identify the first expected event, never a surviving neighbor",
   (kind) => {
-    const sample = smallFixture();
+    const sample = fixture();
     const events = sample.actual.state_events!;
     const expected = String(
       events[kind === "all" ? 0 : events.length - 1]!.sequence,
@@ -234,7 +225,7 @@ test.each(["all", "audit"] as const)(
   },
 );
 test("a divergent global update is named before a missing audit", () => {
-  const sample = smallFixture();
+  const sample = fixture();
   sample.actual.state_events!.pop();
   const update = sample.actual.state_events!.at(-1)!;
   update.key = "issue:work-1";
@@ -246,7 +237,7 @@ test("a divergent global update is named before a missing audit", () => {
   });
 });
 test("an extra event after the audit is compared as an extra event", () => {
-  const sample = smallFixture();
+  const sample = fixture();
   const audit = sample.actual.state_events!.at(-1)!;
   const sequence = Number(audit.sequence) + 1;
   sample.actual.state_events!.push({ ...audit, sequence, key: "issue:work-1" });
@@ -272,7 +263,7 @@ test("foreign exceptions are refused without their message", () => {
 });
 
 test("a malformed stop timestamp keeps a named check and every table digest", () => {
-  const f = smallFixture();
+  const f = fixture();
   const global = f.actual.state_records!.find(
     (row) => row.key === "lane-control:global",
   )!;
@@ -290,7 +281,7 @@ test("a malformed stop timestamp keeps a named check and every table digest", ()
 test.each(["missing", "null row"] as const)(
   "a %s table is refused as that table with the others digested",
   (kind) => {
-    const f = smallFixture();
+    const f = fixture();
     if (kind === "missing") delete f.actual.state_leases;
     else f.actual.state_leases!.push(null as never);
     const result = refusal(f.before, f.actual, f.window);
@@ -311,7 +302,7 @@ test.each(["missing", "null row"] as const)(
 );
 
 test("a generic exception inside a check becomes an unexpected refusal", () => {
-  const f = smallFixture();
+  const f = fixture();
   Object.defineProperty(f.before.state_events!, "at", {
     value: () => {
       throw new RangeError("fixture-private-value-must-not-leak");
@@ -331,7 +322,7 @@ test("a generic exception inside a check becomes an unexpected refusal", () => {
 test.each(["incarnation", "audit", "JSON"] as const)(
   "stop %s failures retain their named check without values",
   (kind) => {
-    const f = smallFixture();
+    const f = fixture();
     const global = f.actual.state_records!.find(
       (row) => row.key === "lane-control:global",
     )!;
@@ -358,7 +349,7 @@ test.each(["incarnation", "audit", "JSON"] as const)(
 test.each(TABLES)(
   "a mismatch in %s retains its first key and the other table results",
   (table) => {
-    const f = smallFixture();
+    const f = fixture();
     if (table === "state_records") {
       f.actual[table]!.find((row) => row.key === "issue:work-1")!.body += " ";
     } else if (table === "state_events") f.actual[table]![0]!.body += " ";
