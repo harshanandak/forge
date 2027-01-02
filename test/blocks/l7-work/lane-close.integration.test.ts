@@ -932,7 +932,7 @@ test.each(["direct", "retry", "edit"])(
       if (mode === "direct") {
         const commands = readFileSync(count, "utf8").trim().split("\n");
         expect(commands).toContain("worktree remove");
-        expect(commands.length).toBeLessThanOrEqual(71);
+        expect(commands.length).toBeLessThanOrEqual(66);
       }
       expect(result.ok, JSON.stringify(result)).toBe(true);
       expect(existsSync(dir)).toBe(false);

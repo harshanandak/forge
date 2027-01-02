@@ -2026,19 +2026,21 @@ async function bestEffortGit(
   cwd: string,
   env: Readonly<Record<string, string>>,
   args: string[],
-): Promise<string> {
+  stdin?: string,
+): Promise<string | undefined> {
   try {
     const result = await executor.run(git, args, {
       cwd,
       env,
       timeoutMs: 5000,
       maxOutputBytes: 65536,
+      ...(stdin === undefined ? {} : { stdin }),
     });
     return result.exitCode === 0 && !result.timedOut
       ? result.stdout.trim()
-      : "";
+      : undefined;
   } catch {
-    return "";
+    return undefined;
   }
 }
 // Runs after the ref is deleted. A failing release never replaces the call's own error.
@@ -2055,7 +2057,21 @@ async function dropPrivateRefs(
   cwd: string,
   env: Readonly<Record<string, string>>,
   refs: string[],
+  batch = false,
 ): Promise<void> {
+  if (
+    batch &&
+    refs.length > 1 &&
+    (await bestEffortGit(
+      executor,
+      git,
+      cwd,
+      env,
+      ["update-ref", "--no-deref", "-z", "--stdin"],
+      refs.map((ref) => `delete ${ref}\0\0`).join(""),
+    )) !== undefined
+  )
+    return;
   for (const ref of refs)
     // --no-deref: a symbolic ref must be removed itself, never its target.
     await bestEffortGit(executor, git, cwd, env, [
@@ -2079,12 +2095,13 @@ async function sweepPrivateRefs(
   files: FilesService,
   randomId: string,
 ): Promise<void> {
-  const listed = await bestEffortGit(executor, git, cwd, env, [
-    "for-each-ref",
-    "--format=%(refname)",
-    "refs/forge/lane-close/",
-    "refs/forge/lane-base/",
-  ]);
+  const listed =
+    (await bestEffortGit(executor, git, cwd, env, [
+      "for-each-ref",
+      "--format=%(refname)",
+      "refs/forge/lane-close/",
+      "refs/forge/lane-base/",
+    ])) ?? "";
   const candidates = listed.split(/\r?\n/).flatMap((ref) => {
     const match = PRIVATE_REF.exec(ref);
     return match !== null &&
@@ -7144,7 +7161,14 @@ const cleanup = {
       const clean = async () => {
         const saving =
           !!input.setAside && (!!dropped || head === pull.headRefOid);
-        ignored = await checkClean(worktree, branch, head, resume, saving);
+        ignored = await checkClean(
+          worktree,
+          branch,
+          head,
+          resume,
+          saving,
+          saving ? ignored : undefined,
+        );
         if (!saving) return;
         if (!captured && !progress) {
           captured = await snapshot();
@@ -7168,6 +7192,7 @@ const cleanup = {
         head: string,
         resume: string[],
         snapshotFollows = false,
+        previousIgnored?: string[],
       ) {
         const discardable = (config as WorkConfig | undefined)?.lanes
           ?.discardIgnored ?? ["node_modules/", "dist/"];
@@ -7218,25 +7243,31 @@ const cleanup = {
             "INPUT_CONFLICT",
             `Clear assume-unchanged or skip-worktree flags before closing the lane: ${hidden.slice(0, 5).join(", ")}${hidden.length > 5 ? ` and ${hidden.length - 5} more` : ""}`,
           );
-        const ignored = (
-          await run(
-            [
-              "status",
-              "--porcelain",
-              "--ignored",
-              ...("setAside" in input && input.setAside
-                ? ["--no-renames"]
-                : []),
-              "--untracked-files=normal",
-              ...skip,
-              "-z",
-            ],
-            worktree,
-          )
-        )
-          .split("\0")
-          .filter((row) => row.startsWith("!! "))
-          .map((row) => row.slice(3));
+        const ignored =
+          snapshotFollows &&
+          baseline !== undefined &&
+          !retained &&
+          previousIgnored !== undefined
+            ? previousIgnored
+            : (
+                await run(
+                  [
+                    "status",
+                    "--porcelain",
+                    "--ignored",
+                    ...("setAside" in input && input.setAside
+                      ? ["--no-renames"]
+                      : []),
+                    "--untracked-files=normal",
+                    ...skip,
+                    "-z",
+                  ],
+                  worktree,
+                )
+              )
+                .split("\0")
+                .filter((row) => row.startsWith("!! "))
+                .map((row) => row.slice(3));
         if (!("worktree" in input) && (ignored.length || dirty || retained)) {
           forceSubmodule = await checkLaneModules(
             files,
@@ -7280,7 +7311,8 @@ const cleanup = {
         }
         return ignored;
       }
-      if (exists()) await clean();
+      const initialWorktree = exists();
+      if (initialWorktree) await clean();
       else if (!progress) refuse("INPUT_CONFLICT", "Lane checkout is missing");
       current = issueView(state, ids, id, input.id);
       const linked = deliveryLinks(state, id).some(
@@ -7340,7 +7372,19 @@ const cleanup = {
         current.status === "closed" &&
         matchesLanding();
       if (!resumingLanding) assertHeld(state, id);
-      if (!dropped) await proveMain(pull.baseRefName, mergeCommit);
+      const fastForwarding = !dropped && head !== pull.headRefOid;
+      const prefetchedPull = dropped
+        ? undefined
+        : await proveMain(
+            pull.baseRefName,
+            mergeCommit,
+            fastForwarding &&
+              hasBranch &&
+              initialWorktree &&
+              input.pr !== undefined
+              ? input.pr
+              : undefined,
+          );
       async function verifyFiles(merge: string, head: string) {
         return readMergeFiles(
           (args, stdin) =>
@@ -7350,7 +7394,11 @@ const cleanup = {
           refuse,
         );
       }
-      async function proveMain(base: string | undefined, mergeCommit: string) {
+      async function proveMain(
+        base: string | undefined,
+        mergeCommit: string,
+        pullNumber?: number,
+      ) {
         if (git.kind !== "resolved") return refuse("UNAVAILABLE", git.reason);
         // A merge into another branch has not landed. Check before any write.
         const main = await laneMainBranch(config, () =>
@@ -7381,11 +7429,26 @@ const cleanup = {
             recoverDeadOwner: true,
           }),
           mainRef = privateRefName("lane-close", mainId, clock());
+        let pullLock: ReturnType<FilesService["lock"]> | undefined;
+        let pullRef: string | undefined;
+        let handedOff = false;
         try {
+          if (pullNumber !== undefined) {
+            const pullId = bound.crypto?.randomUUID();
+            if (pullId !== undefined) {
+              pullLock = files.lock([privateRefLock(pullId)], {
+                recoverDeadOwner: true,
+              });
+              pullRef = privateRefName("lane-close", pullId, clock());
+            }
+          }
           await run([
             "fetch",
             "origin",
             `+refs/heads/${main}:${mainRef}`,
+            ...(pullNumber !== undefined && pullRef !== undefined
+              ? [`+refs/pull/${pullNumber}/head:${pullRef}`]
+              : []),
             ...PRIVATE_FETCH_FLAGS,
           ]);
           const common = await run(
@@ -7410,45 +7473,74 @@ const cleanup = {
               );
             refuse("PR_NOT_MERGED", `Merge commit is not on ${main}`);
           }
+          if (pullRef !== undefined && pullLock !== undefined) {
+            handedOff = true;
+            return { mainRef, mainLock, pullRef, pullLock };
+          }
+          return undefined;
         } finally {
-          // Best effort: a leftover private ref is harmless and must not mask
-          // the check result. The next lane command sweeps it.
-          await dropPrivateRefs(executor, git, checkout, env, [mainRef]);
-          releaseRefLock(mainLock);
+          if (!handedOff) {
+            // Best effort: a leftover private ref is harmless and must not mask
+            // the check result. The next lane command sweeps it.
+            await dropPrivateRefs(
+              executor,
+              git,
+              checkout,
+              env,
+              pullRef === undefined ? [mainRef] : [mainRef, pullRef],
+              pullRef !== undefined,
+            );
+            if (pullLock !== undefined) releaseRefLock(pullLock);
+            releaseRefLock(mainLock);
+          }
         }
       }
-      const fastForwarding = !dropped && head !== pull.headRefOid;
-      if (fastForwarding) {
-        next = fastForward();
-        if (!hasBranch || !exists())
-          refuse("INPUT_CONFLICT", "Local head differs from PR head");
-        await run(["fetch", "origin", `pull/${input.pr}/head`], worktree);
-        if (
-          (await run(["rev-parse", "FETCH_HEAD"], worktree)) !== pull.headRefOid
-        )
-          refuse("INPUT_CONFLICT", "Fetched PR head changed");
-        await run(
-          ["merge-base", "--is-ancestor", head, pull.headRefOid!],
-          worktree,
-        );
-        await run(
-          [
-            "merge",
-            "--ff-only",
-            ...(input.setAside ? ["--no-overwrite-ignore"] : []),
-            pull.headRefOid!,
-          ],
-          worktree,
-        );
-        if (input.setAside) {
-          head = pull.headRefOid!;
-          await clean();
-        } else {
-          head = await run(["rev-parse", "HEAD"], worktree);
-          if (head !== pull.headRefOid)
-            refuse("INPUT_CONFLICT", "Fast-forward missed the PR head");
+      try {
+        if (fastForwarding) {
+          next = fastForward();
+          if (!hasBranch || !exists())
+            refuse("INPUT_CONFLICT", "Local head differs from PR head");
+          if (prefetchedPull === undefined)
+            await run(["fetch", "origin", `pull/${input.pr}/head`], worktree);
+          if (
+            (await run(
+              ["rev-parse", prefetchedPull?.pullRef ?? "FETCH_HEAD"],
+              worktree,
+            )) !== pull.headRefOid
+          )
+            refuse("INPUT_CONFLICT", "Fetched PR head changed");
+          await run(
+            [
+              "merge",
+              "--ff-only",
+              ...(input.setAside ? ["--no-overwrite-ignore"] : []),
+              pull.headRefOid!,
+            ],
+            worktree,
+          );
+          if (input.setAside) {
+            head = pull.headRefOid!;
+            await clean();
+          } else {
+            head = await run(["rev-parse", "HEAD"], worktree);
+            if (head !== pull.headRefOid)
+              refuse("INPUT_CONFLICT", "Fast-forward missed the PR head");
+          }
+          next = [resume];
         }
-        next = [resume];
+      } finally {
+        if (prefetchedPull !== undefined) {
+          await dropPrivateRefs(
+            executor,
+            git,
+            checkout,
+            env,
+            [prefetchedPull.mainRef, prefetchedPull.pullRef],
+            true,
+          );
+          releaseRefLock(prefetchedPull.pullLock);
+          releaseRefLock(prefetchedPull.mainLock);
+        }
       }
       if (dropped && !noPr && head !== pull.headRefOid)
         await run(["fetch", "origin", `pull/${input.pr}/head`]);
@@ -7591,12 +7683,16 @@ const cleanup = {
         save();
       }
       if (dropped || keepOpen) assertHeld(state, id);
-      if (hasBranch && (await run(["rev-parse", ref])) !== head)
-        refuse("INPUT_CONFLICT", "Lane head changed during close");
       let reason = "The lane directory is no longer a git worktree";
       let found = place(),
         removed = false,
         discardLeftover: string | undefined;
+      if (
+        hasBranch &&
+        found !== "worktree" &&
+        (await run(["rev-parse", ref])) !== head
+      )
+        refuse("INPUT_CONFLICT", "Lane head changed during close");
       if (found === "worktree") {
         await clean();
         let removalPath = worktree;
@@ -7662,6 +7758,7 @@ const cleanup = {
               head,
               resume,
               true,
+              ignored,
             );
             if (canonical(currentIgnored) !== canonical(ignored))
               refuse("INPUT_CONFLICT", "Ignored paths changed during close");
