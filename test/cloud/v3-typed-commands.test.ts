@@ -1791,12 +1791,10 @@ test.each(modes)(
       400,
       bad("ttlMs is over 24 hours"),
     );
-    await refuse(
-      "expiry",
-      { id: "forge-4", ttlSeconds: 7_201 },
-      400,
-      bad("ttlMs would exceed the token expiry"),
-    );
+    await refuse("expiry", { id: "forge-4", ttlSeconds: 7_201 }, 400, {
+      ...bad("ttlMs would exceed the token expiry"),
+      ...(mode === "token" ? { reasonId: "claim.ttl_exceeds_token" } : {}),
+    });
     await replayed(f, seen);
   },
   timeout,
