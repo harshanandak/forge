@@ -1592,21 +1592,34 @@ test("sender shares 1,000 small files across several commits with one cat-file b
   try {
     w.enableSettings();
     let written = 0;
+    const commands: string[] = [];
     for (let c = 0; c < 5; c++) {
+      const message = `batch-${c}`;
+      commands.push(
+        "commit refs/heads/main",
+        `committer desk <desk@example.test> ${1700000000 + c} +0000`,
+        `data ${message.length}`,
+        message,
+      );
+      if (c === 0) commands.push(`from ${w.seedSha}`);
       for (let j = 0; j < 200; j++) {
-        writeText(
-          join(
-            w.deskRepo,
-            `dir-${c % 4}`,
-            `file-${String(written).padStart(4, "0")}.md`,
-          ),
-          `item ${written}\n`,
+        const body = `item ${written}\n`;
+        commands.push(
+          `M 100644 inline dir-${c % 4}/file-${String(written).padStart(4, "0")}.md`,
+          `data ${body.length}`,
+          body,
         );
         written++;
       }
-      git(w.deskRepo, w.gitHome, ["add", "-A"]);
-      git(w.deskRepo, w.gitHome, ["commit", "-m", `batch-${c}`]);
+      commands.push("");
     }
+    git(
+      w.deskRepo,
+      w.gitHome,
+      ["fast-import", "--quiet"],
+      undefined,
+      Buffer.from(commands.join("\n") + "\n"),
+    );
     const headSha = git(w.deskRepo, w.gitHome, ["rev-parse", "HEAD"]).trim();
     const create = processes.createProcessPort;
     let totalCalls = 0;
