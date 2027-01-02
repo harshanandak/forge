@@ -257,6 +257,7 @@ Check all trusted devices and sharing with forge mesh status, or name one device
 - `forge/mesh` / `mesh.key` · CLI `forge mesh key` · MCP human-only
 - `forge/mesh` / `mesh.list` · CLI `forge mesh list` · MCP human-only
 - `forge/mesh` / `mesh.listen` · CLI `forge mesh listen` · MCP human-only
+- `forge/mesh` / `mesh.settings-pull` · CLI `forge mesh settings pull` · MCP human-only
 - `forge/mesh` / `mesh.settings` · CLI `forge mesh settings` · MCP human-only
 - `forge/mesh` / `mesh.status` · CLI `forge mesh status` · MCP human-only
 - `forge/mesh` / `mesh.tools-add` · CLI `forge mesh tools add` · MCP human-only

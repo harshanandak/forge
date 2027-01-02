@@ -264,11 +264,12 @@ export async function runCli(
       verb = undefined;
       initialOp = op = first;
     }
-    while (op !== undefined && !names.has(op)) {
+    while (op !== undefined) {
       const prefix = op.endsWith(".") ? op : `${op}.`;
       const word = tokens[0];
       if (word === undefined) {
         if (
+          !names.has(op) &&
           helpRequested &&
           commands.some((command) => command.op.startsWith(prefix))
         )

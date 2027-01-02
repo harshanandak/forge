@@ -89,6 +89,19 @@
       "callers": ["human"],
       "stability": "experimental"
     },
+    "mesh.settings-pull": {
+      "cli": "mesh.settings.pull",
+      "args": ["name"],
+      "input": "schemas/settings-pull-input.json",
+      "output": "schemas/settings-pull-output.json",
+      "context": "device",
+      "foregroundOnly": true,
+      "timeoutMs": 330000,
+      "effects": ["files:write", "external:network", "external:process"],
+      "idempotent": true,
+      "callers": ["human"],
+      "stability": "experimental"
+    },
     "mesh.list": {
       "args": ["name", "path"],
       "input": "schemas/list-input.json",

@@ -1,12 +1,14 @@
 import { foreground } from "../../../src/assembly/mesh-commands.ts";
 import manifest from "../../../src/blocks/mesh/forge.block.json" with { type: "json" };
 import inputSchema from "../../../src/blocks/mesh/schemas/settings-input.json" with { type: "json" };
+import pullInputSchema from "../../../src/blocks/mesh/schemas/settings-pull-input.json" with { type: "json" };
 import type { OperationDeclaration } from "../../../src/generated/types.ts";
 import { createHash, generateKeyPairSync, type KeyObject } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   realpathSync,
   renameSync,
@@ -37,6 +39,18 @@ import {
   SETTINGS_BUNDLE_BYTES,
   settingsPrefix,
 } from "../../../src/assembly/agent-config/settings-carrier.ts";
+import {
+  pullSettings,
+  SETTINGS_NEXT_STEPS,
+} from "../../../src/assembly/agent-config/settings-pull.ts";
+import type { DeviceConnection } from "../../../src/assembly/artifact-transfer/connect.ts";
+import {
+  selectMcpTools,
+  type McpCandidate,
+} from "../../../src/contract/mcp.ts";
+import { runCli } from "../../../src/surface/cli.ts";
+import { renderSkills } from "../../../src/surface/skills.ts";
+import { candidate } from "../../surface/fixtures/catalog.ts";
 import { parseJsonWithUniqueNames } from "../../../src/contract/json-unique-names.ts";
 import { MESSAGE_BYTES } from "../../../src/assembly/artifact-transfer/format.ts";
 import { digest, refuse } from "../../../src/core/trust/index.ts";
@@ -2310,3 +2324,371 @@ test("sender prepares concurrent first requests once and stops only when all cal
     w.cleanup();
   }
 }, 30_000);
+
+function frameReply(meta: object, body: Uint8Array = Buffer.alloc(0)): Buffer {
+  return Buffer.concat([
+    Buffer.from(`${settingsPrefix}${JSON.stringify(meta)}\n`),
+    body,
+  ]);
+}
+
+function connectTo(
+  exchange: (req: Uint8Array, signal: AbortSignal) => Promise<Uint8Array>,
+): DeviceConnection {
+  return async (_device, _signal, use) => use({ exchange });
+}
+
+function makeRawBundle(
+  repo: string,
+  home: string,
+  file: string,
+  range: readonly string[],
+): Buffer {
+  git(repo, home, ["bundle", "create", file, ...range]);
+  const raw = readFileSync(file);
+  rmSync(file, { force: true });
+  return raw;
+}
+
+function serveRawBundle(commit: string, branch: string, body: Buffer) {
+  return connectTo(() =>
+    Promise.resolve(
+      frameReply(
+        { commit, branch, digest: digest(body), size: body.length },
+        body,
+      ),
+    ),
+  );
+}
+
+test("mesh.settings-pull is human-only, CLI-only, and not an MCP tool", async () => {
+  const entry = manifest.operations["mesh.settings-pull"];
+  expect(entry.callers).toEqual(["human"]);
+  expect(entry.foregroundOnly).toBe(true);
+  expect(entry.cli).toBe("mesh.settings.pull");
+  const candidates = Object.entries(manifest.operations).map(([op, d]) => ({
+    ...candidate(op, d as McpCandidate["declaration"]),
+    builtin: true,
+    blockId: manifest.id,
+    ...(op === "mesh.settings" ? { inputSchema } : {}),
+    ...(op === "mesh.settings-pull" ? { inputSchema: pullInputSchema } : {}),
+  }));
+  expect(selectMcpTools(candidates).tools.map((t) => t.name)).toEqual([]);
+  const [, human] = renderSkills(candidates)[0]!.text.split("## Human only");
+  expect(human).toContain("`mesh.settings-pull`");
+  const seen: string[] = [];
+  const catalog = {
+    list: () => candidates,
+    invoke: (req: { op: string; input: unknown }) => {
+      seen.push(`${req.op}:${JSON.stringify(req.input)}`);
+      return Promise.resolve({
+        ok: true as const,
+        op: req.op,
+        status: "OK" as const,
+        result: {},
+        warnings: [],
+      });
+    },
+  };
+  await runCli(catalog, ["mesh", "settings", "pull", "desk", "--path", "dir"], {
+    caller: "human",
+  });
+  await runCli(catalog, ["mesh", "settings", "on"], { caller: "human" });
+  expect(seen).toEqual([
+    'mesh.settings-pull:{"name":"desk","path":"dir"}',
+    'mesh.settings:{"mode":"on"}',
+  ]);
+}, 5_000);
+
+test("settings pull fetches into an empty folder and never applies", async () => {
+  const w = makeWorld();
+  try {
+    w.enableSettings();
+    const handle = answerSettingsBundle(w.deskDevice);
+    const peer = {
+      nodeId: "laptop",
+      role: "worker" as const,
+      publicKey: w.untrusted.publicKey,
+    };
+    const dest = join(w.work, "pulled-empty");
+    mkdirSync(dest);
+    const result = await pullSettings(
+      dest,
+      "desk",
+      new AbortController().signal,
+      connectTo((req, sig) => handle(req, peer, sig)),
+    );
+    expect(result).toEqual({
+      before: null,
+      after: w.seedSha,
+      changed: true,
+      commit: w.seedSha,
+      branch: "refs/heads/main",
+      next: SETTINGS_NEXT_STEPS,
+    });
+    expect(git(dest, w.gitHome, ["rev-parse", "HEAD"]).trim()).toBe(w.seedSha);
+    expect(existsSync(join(dest, "agent-config.yaml"))).toBe(true);
+    expect(readdirSync(w.work).filter((n) => n.startsWith("run-"))).toEqual([]);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("settings pull fast-forwards a clean folder and reports up to date on repeat", async () => {
+  const w = makeWorld();
+  try {
+    w.enableSettings();
+    const handle = answerSettingsBundle(w.deskDevice);
+    const peer = {
+      nodeId: "laptop",
+      role: "worker" as const,
+      publicKey: w.untrusted.publicKey,
+    };
+    const dest = join(w.work, "pulled-ff");
+    await pullSettings(
+      dest,
+      "desk",
+      new AbortController().signal,
+      connectTo((req, sig) => handle(req, peer, sig)),
+    );
+    writeText(
+      join(w.deskRepo, "instructions/shared/behavior.md"),
+      "Updated.\n",
+    );
+    git(w.deskRepo, w.gitHome, ["add", "instructions/shared/behavior.md"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "update"]);
+    const nextSha = git(w.deskRepo, w.gitHome, ["rev-parse", "HEAD"]).trim();
+
+    const ff = await pullSettings(
+      dest,
+      "desk",
+      new AbortController().signal,
+      connectTo((req, sig) => handle(req, peer, sig)),
+    );
+    expect(ff).toEqual({
+      before: w.seedSha,
+      after: nextSha,
+      changed: true,
+      commit: nextSha,
+      branch: "refs/heads/main",
+      next: SETTINGS_NEXT_STEPS,
+    });
+    expect(git(dest, w.gitHome, ["rev-parse", "HEAD"]).trim()).toBe(nextSha);
+
+    const same = await pullSettings(
+      dest,
+      "desk",
+      new AbortController().signal,
+      connectTo((req, sig) => handle(req, peer, sig)),
+    );
+    expect(same.changed).toBe(false);
+    expect(same.after).toBe(nextSha);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("settings pull refuses dirty folder, split history, and device with sharing off", async () => {
+  const w = makeWorld();
+  try {
+    w.enableSettings(null);
+    const handle = answerSettingsBundle(w.deskDevice);
+    const peer = {
+      nodeId: "laptop",
+      role: "worker" as const,
+      publicKey: w.untrusted.publicKey,
+    };
+    const dest = join(w.work, "pulled-refuse");
+    await expect(
+      pullSettings(
+        dest,
+        "desk",
+        new AbortController().signal,
+        connectTo((req, sig) => handle(req, peer, sig)),
+      ),
+    ).rejects.toThrow(/turned off/);
+    expect(existsSync(dest)).toBe(false);
+
+    w.enableSettings();
+    await pullSettings(
+      dest,
+      "desk",
+      new AbortController().signal,
+      connectTo((req, sig) => handle(req, peer, sig)),
+    );
+    writeText(join(dest, "local.txt"), "dirty\n");
+    await expect(
+      pullSettings(
+        dest,
+        "desk",
+        new AbortController().signal,
+        connectTo((req, sig) => handle(req, peer, sig)),
+      ),
+    ).rejects.toThrow(/uncommitted changes/);
+    rmSync(join(dest, "local.txt"));
+
+    git(dest, w.gitHome, ["config", "user.name", "Laptop"]);
+    git(dest, w.gitHome, ["config", "user.email", "laptop@example.test"]);
+    git(dest, w.gitHome, ["config", "commit.gpgsign", "false"]);
+    writeText(join(dest, "laptop.txt"), "local\n");
+    git(dest, w.gitHome, ["add", "laptop.txt"]);
+    git(dest, w.gitHome, ["commit", "-m", "laptop commit"]);
+    const laptopHead = git(dest, w.gitHome, ["rev-parse", "HEAD"]).trim();
+
+    writeText(join(w.deskRepo, "desk.txt"), "remote\n");
+    git(w.deskRepo, w.gitHome, ["add", "desk.txt"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "desk commit"]);
+
+    await expect(
+      pullSettings(
+        dest,
+        "desk",
+        new AbortController().signal,
+        connectTo((req, sig) => handle(req, peer, sig)),
+      ),
+    ).rejects.toThrow(/split from this device/);
+    expect(git(dest, w.gitHome, ["rev-parse", "HEAD"]).trim()).toBe(laptopHead);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("settings pull refuses broken bundle, unexpected commit, oversized bundle, and unsafe or secret content", async () => {
+  const w = makeWorld();
+  try {
+    const dest = join(w.work, "pulled-bad");
+    const broken = Buffer.from("# v2 git bundle\n\nnot-a-pack");
+    await expect(
+      pullSettings(
+        dest,
+        "desk",
+        new AbortController().signal,
+        serveRawBundle(w.seedSha, "refs/heads/main", broken),
+      ),
+    ).rejects.toThrow(/invalid/);
+    expect(existsSync(dest)).toBe(false);
+
+    const good = makeRawBundle(w.deskRepo, w.gitHome, join(w.work, "g.b"), [
+      "refs/heads/main",
+    ]);
+    const wrongCommit = "a".repeat(40);
+    await expect(
+      pullSettings(
+        dest,
+        "desk",
+        new AbortController().signal,
+        serveRawBundle(wrongCommit, "refs/heads/main", good),
+      ),
+    ).rejects.toThrow(/offered commit/);
+    expect(existsSync(dest)).toBe(false);
+
+    await expect(
+      pullSettings(
+        dest,
+        "desk",
+        new AbortController().signal,
+        connectTo(() =>
+          Promise.resolve(
+            frameReply(
+              {
+                commit: w.seedSha,
+                branch: "refs/heads/main",
+                digest: digest(Buffer.from("x")),
+                size: SETTINGS_BUNDLE_BYTES + 1,
+              },
+              Buffer.from("x"),
+            ),
+          ),
+        ),
+      ),
+    ).rejects.toThrow(/8 MiB bundle limit/);
+    expect(existsSync(dest)).toBe(false);
+
+    const attrRepo = join(w.work, "attr-repo");
+    git(w.work, w.gitHome, ["clone", w.deskRepo, attrRepo]);
+    git(attrRepo, w.gitHome, ["config", "user.name", "Hostile"]);
+    git(attrRepo, w.gitHome, ["config", "user.email", "h@example.test"]);
+    git(attrRepo, w.gitHome, ["config", "commit.gpgsign", "false"]);
+    writeText(join(attrRepo, ".gitattributes"), "* filter=evil\n");
+    git(attrRepo, w.gitHome, ["add", ".gitattributes"]);
+    git(attrRepo, w.gitHome, ["commit", "-m", "attr"]);
+    const attrSha = git(attrRepo, w.gitHome, ["rev-parse", "HEAD"]).trim();
+    const attrBundle = makeRawBundle(attrRepo, w.gitHome, join(w.work, "a.b"), [
+      "refs/heads/main",
+    ]);
+    await expect(
+      pullSettings(
+        dest,
+        "desk",
+        new AbortController().signal,
+        serveRawBundle(attrSha, "refs/heads/main", attrBundle),
+      ),
+    ).rejects.toThrow(/runs or follows/);
+    expect(existsSync(dest)).toBe(false);
+
+    const secretRepo = join(w.work, "secret-repo");
+    git(w.work, w.gitHome, ["clone", w.deskRepo, secretRepo]);
+    git(secretRepo, w.gitHome, ["config", "user.name", "Hostile"]);
+    git(secretRepo, w.gitHome, ["config", "user.email", "h@example.test"]);
+    git(secretRepo, w.gitHome, ["config", "commit.gpgsign", "false"]);
+    writeText(join(secretRepo, "leak.txt"), `${FAKE_TOKEN}\n`);
+    git(secretRepo, w.gitHome, ["add", "leak.txt"]);
+    git(secretRepo, w.gitHome, ["commit", "-m", "leak"]);
+    const secretSha = git(secretRepo, w.gitHome, ["rev-parse", "HEAD"]).trim();
+    const secretBundle = makeRawBundle(
+      secretRepo,
+      w.gitHome,
+      join(w.work, "s.b"),
+      ["refs/heads/main"],
+    );
+    await expect(
+      pullSettings(
+        dest,
+        "desk",
+        new AbortController().signal,
+        serveRawBundle(secretSha, "refs/heads/main", secretBundle),
+      ),
+    ).rejects.toThrow(/Secret found/);
+    expect(existsSync(dest)).toBe(false);
+    expect(readdirSync(w.work).filter((n) => n.startsWith("run-"))).toEqual([]);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("interrupted settings pull leaves the folder untouched and leaves no temp directory", async () => {
+  const w = makeWorld();
+  try {
+    w.enableSettings();
+    writeFileSync(join(w.deskRepo, "data.bin"), makeLargeBlob());
+    git(w.deskRepo, w.gitHome, ["add", "data.bin"]);
+    git(w.deskRepo, w.gitHome, ["commit", "-m", "large"]);
+    const handle = answerSettingsBundle(w.deskDevice);
+    const peer = {
+      nodeId: "laptop",
+      role: "worker" as const,
+      publicKey: w.untrusted.publicKey,
+    };
+    const dest = join(w.work, "pulled-abort");
+    const control = new AbortController();
+    let calls = 0;
+    await expect(
+      pullSettings(
+        dest,
+        "desk",
+        control.signal,
+        connectTo(async (req, sig) => {
+          calls++;
+          const reply = await handle(req, peer, sig);
+          if (calls === 1) control.abort(new Error("stopped"));
+          return reply;
+        }),
+      ),
+    ).rejects.toThrow(/stopped/);
+    expect(calls).toBe(1);
+    expect(existsSync(dest)).toBe(false);
+    expect(readdirSync(w.work).filter((n) => n.startsWith("run-"))).toEqual([]);
+  } finally {
+    w.cleanup();
+  }
+});

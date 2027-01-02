@@ -39,6 +39,7 @@ import {
   settingsLocation,
   settingsPrefix,
 } from "./agent-config/settings-carrier.ts";
+import { pullSettings } from "./agent-config/settings-pull.ts";
 import { answerByStart } from "./mesh-answer.ts";
 import {
   backupGuard,
@@ -804,6 +805,30 @@ const copy: Run = async ({ from, to }, { paths, signal, warnings }) =>
     }
   });
 
+const settingsPull: Run = async (
+  { name, path },
+  { paths, request, signal, warnings },
+) => {
+  const device = String(name);
+  trustedDevice(paths.deviceRoot, device);
+  const dir = resolve(typeof path === "string" ? path : paths.root);
+  const ask = `Pull settings from ${quoteDisplayText(device)} into ${quoteDisplayText(dir)} without applying them?`;
+  const ok = await paths.attendedApproval?.(ask, ask);
+  if (!ok || !consumeOwnerApproval(ok, request.op, request.input))
+    refuse(
+      "APPROVAL_REQUIRED",
+      "Only a person in a terminal can pull settings.",
+    );
+  return untilStopped(signal, (cancel) =>
+    pullSettings(
+      dir,
+      device,
+      cancel,
+      connectTrusted(paths.deviceRoot, warnOnClose(warnings)),
+    ),
+  );
+};
+
 export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["mesh.guard-set", handler(setGuard)],
   ["mesh.guard-check", handler(checkGuard)],
@@ -820,6 +845,7 @@ export const foreground: ReadonlyMap<string, ForegroundHandler> = new Map([
   ["mesh.listen", handler(listen)],
   ["mesh.files", handler(files)],
   ["mesh.settings", handler(settings)],
+  ["mesh.settings-pull", handler(settingsPull)],
   [
     "mesh.list",
     handler(async ({ name, path = "" }, { paths, signal, warnings }) =>

@@ -12,7 +12,7 @@ import { COMMIT_SHA, gitRunner, type GitRunner } from "./git-sync.ts";
 
 export const settingsPrefix = "forge.mesh-settings/1 ";
 export const SETTINGS_BUNDLE_BYTES: number = 8 * 1024 * 1024;
-const HARDENED = [
+export const HARDENED: readonly string[] = [
   "--no-optional-locks",
   "--no-replace-objects",
   ..."core.fsmonitor=false core.hooksPath=/dev/null core.autocrlf=false core.pager=cat protocol.allow=never submodule.recurse=false gc.auto=0 maintenance.auto=false core.commitGraph=false"
@@ -95,7 +95,7 @@ function signatureBodyLines(
   return body;
 }
 
-function signedCommitBodyLines(lines: string[]): Set<number> {
+export function signedCommitBodyLines(lines: string[]): Set<number> {
   const skip = new Set<number>();
   const blank = lines.indexOf("");
   const headerEnd = blank < 0 ? lines.length : blank;
@@ -111,7 +111,7 @@ function signedCommitBodyLines(lines: string[]): Set<number> {
   return skip;
 }
 
-function stripBundleComments(body: Buffer): Buffer | undefined {
+export function stripBundleComments(body: Buffer): Buffer | undefined {
   const end = body.indexOf("\n\n");
   if (end < 0) return undefined;
   const lines = body.subarray(0, end).toString("latin1").split("\n");
@@ -145,11 +145,11 @@ type BatchObject = {
   readonly header: string;
 };
 
-function parseTreeNames(
+export function parseTreeNames(
   body: Buffer,
   width: number,
   visit: (mode: string, name: string, oid: string) => boolean,
-) {
+): boolean {
   for (let i = 0; i < body.length;) {
     const sp = body.indexOf(32, i),
       nul = body.indexOf(0, sp + 1);
@@ -172,11 +172,16 @@ function parseTreeNames(
   return true;
 }
 
-function createBatchParser(
+export function createBatchParser(
   oids: string[],
   type: string,
   onObject: (oid: string, body: Buffer) => boolean,
-) {
+): {
+  push(chunk: Uint8Array): boolean;
+  error(): "too-large" | "failed";
+  checked(): boolean;
+  done(): boolean;
+} {
   const objects: BatchObject[] = [];
   let over = false;
   let [index, headerLen, bodyPos, failed] = [0, 0, 0, false];

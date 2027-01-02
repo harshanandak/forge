@@ -69,6 +69,9 @@ rules with `forge mesh guard set rules.json` after replacing the file with your 
 
 Use a dedicated Git repository with committed settings. Check its entire history for secrets first.
 On the PC confirm `forge mesh settings on --path "$HOME/settings"` with your repository root.
+On the laptop confirm `forge mesh settings pull desk --path "$HOME/settings"` to fetch the offered
+bundle into an empty or clean settings folder, then run `forge setup check`, `forge setup trust`,
+and `forge setup apply`.
 Check `settings` in `forge mesh key`, then confirm `forge mesh settings off` to stop offering the bundle.
 Mesh cannot apply it. For Git sync see [agent config](../src/blocks/agent-config/README.md).
 

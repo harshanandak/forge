@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["before", "after", "changed", "commit", "branch", "next"],
+  "properties": {
+    "before": { "type": ["string", "null"] },
+    "after": { "type": "string" },
+    "changed": { "type": "boolean" },
+    "commit": { "type": "string" },
+    "branch": { "type": "string" },
+    "next": { "type": "string" }
+  }
+}

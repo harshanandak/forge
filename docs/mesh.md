@@ -293,5 +293,9 @@ beside the new file. This stops honest mistakes and is not a sandbox.
 Confirm `forge mesh settings on` in your settings folder (or `--path <dir>`) to
 offer committed bundles (at most 8 MiB) while listening. Choose the root of a dedicated Git
 repository and inspect its history for secrets first. Sharing starts off and, when enabled,
-blocks pairing new devices. The CLI has no mesh settings pull command.
+blocks pairing new devices.
+On the second device, confirm `forge mesh settings pull <device>` in an empty folder or the
+local settings folder (or `--path <dir>`) to fetch and verify the offered bundle without
+applying it. Existing folders fast-forward only when clean and refuse split histories. After a
+pull, run `forge setup check`, `forge setup trust`, and `forge setup apply`.
 Run `forge mesh settings off` to stop.

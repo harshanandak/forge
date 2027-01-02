@@ -45,6 +45,11 @@
       "summary": "Turn sharing of committed settings bundles on or off for trusted devices. Confirm at a terminal.",
       "examples": [{ "input": { "mode": "on" } }]
     },
+    "mesh.settings-pull": {
+      "title": "Pull shared settings from a paired device",
+      "summary": "Fetch and verify the offered settings bundle into an empty folder or fast-forward a clean settings repository. Never applies settings; confirm at a terminal.",
+      "examples": [{ "input": { "name": "desk" } }]
+    },
     "mesh.list": {
       "title": "List a folder on a trusted device",
       "summary": "List names, kinds, sizes and modification times. Paths start at the remote home folder.",
