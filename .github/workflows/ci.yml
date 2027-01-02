@@ -30,8 +30,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && format('ci-dev-{0}', github.run_id) || github.event_name == 'push' && format('ci-{0}', github.ref_name) || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' && 'ci-dev-push' || github.event_name == 'push' && format('ci-{0}', github.ref_name) || format('ci-{0}', github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}
+  cancel-in-progress: ${{ github.event_name != 'push' || github.ref == 'refs/heads/dev' }}
 
 env:
   # Pinned Bun for check, test, build and pack smoke. `bun fmt` is stable in 1.4.4;
@@ -59,18 +59,20 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       policy: ${{ steps.diff.outputs.fallback_policy == 'owner' && 'owner' || steps.policy.outputs.policy || 'owner' }}
+      title: ${{ steps.title.outcome }}
       reuse: ${{ steps.previous.outputs.reuse }}
       scope: ${{ steps.diff.outputs.scope }}
+      diff_scope: ${{ steps.diff.outputs.diff_scope }}
       windows: ${{ steps.diff.outputs.windows }}
       comment_guard: ${{ steps.diff.outputs.comment_guard }}
       cloud: ${{ steps.diff.outputs.cloud }}
       team: ${{ steps.diff.outputs.team }}
       native: ${{ steps.diff.outputs.native }}
       packed: ${{ steps.diff.outputs.packed }}
-      main_jobs: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}
+      main_jobs: ${{ (github.event_name == 'push' && github.ref != 'refs/heads/dev' || github.event_name == 'workflow_dispatch' || github.base_ref == 'main' && github.head_ref == 'dev' && !github.event.pull_request.draft || steps.main-jobs.outputs.selected == 'true') && 'true' || 'false' }}
       source_manifest: ${{ steps.upload-source-manifest.outputs.artifact-id }}
       started: ${{ steps.start.outputs.at }}
-      tier: ${{ inputs.run || (github.event_name == 'push' && 'main') || (github.event_name == 'workflow_dispatch' && 'full') || (github.base_ref != 'dev' && github.event.pull_request.draft && 'quick') || 'merge' }}
+      tier: ${{ inputs.run || (github.event_name == 'push' && 'main') || (github.event_name == 'workflow_dispatch' && 'full') || (github.event.pull_request.draft && 'quick') || (github.base_ref == 'main' && github.head_ref == 'dev' && 'full') || 'merge' }}
     steps:
       - id: start
         run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
@@ -86,29 +88,52 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
         run: bun tools/ci/green-base.ts >> "$GITHUB_OUTPUT"
-      - id: previous
-        if: github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null && (github.event.changes.title != null || github.event.changes.body != null) && github.event.pull_request.draft == false && github.base_ref != 'dev'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.id }}
-          PR: ${{ github.event.pull_request.number }}
-        run: bun tools/ci/reuse-gate.ts >> "$GITHUB_OUTPUT"
       - id: policy
         if: github.event_name == 'pull_request' && github.base_ref == 'dev'
         env:
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          policy=owner
+          policy=unknown
           tree="$RUNNER_TEMP/policy-base"
           if git worktree add --detach "$tree" "$BASE_SHA" &&
              decision=$(cd "$tree" && bun tools/ci/pr-policy.ts "$BASE_SHA" "$HEAD_SHA" |
                bun -e 'const {class: value} = await Bun.stdin.json(); if (["clean","flagged","owner"].includes(value)) console.log(value)'); then
             case "$decision" in clean|flagged|owner) policy=$decision ;; esac
           fi
+          if [[ "$policy" != unknown ]]; then
+            key=$(printf '%s\n' "$BASE_SHA" "$policy" "$LABELS" | sha256sum | cut -d' ' -f1)
+            echo "key=$key" >> "$GITHUB_OUTPUT"
+          else
+            policy=owner
+          fi
           echo "policy=$policy" >> "$GITHUB_OUTPUT"
-      - id: diff
+      - id: previous
+        if: github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null && (github.event.changes.title != null || github.event.changes.body != null) && github.event.pull_request.draft == false && !(github.base_ref == 'main' && github.head_ref == 'dev')
         env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.id }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          POLICY_KEY: ${{ steps.policy.outputs.key }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          tree="$RUNNER_TEMP/policy-base"
+          if [[ "$GITHUB_BASE_REF" != dev ]]; then
+            git worktree add --detach "$tree" "$BASE_SHA" || exit 0
+          fi
+          [[ -f "$tree/tools/ci/reuse-gate.ts" ]] || exit 0
+          cd "$tree"
+          [[ "$(git rev-parse HEAD)" == "$BASE_SHA" ]] || exit 0
+          if [[ "$GITHUB_BASE_REF" == dev ]]; then
+            [[ -n "$POLICY_KEY" ]] && grep -Fq 'env.POLICY_KEY' tools/ci/reuse-gate.ts || exit 0
+          fi
+          bun tools/ci/reuse-gate.ts >> "$GITHUB_OUTPUT"
+      - id: diff
+        name: Scope ${{ steps.policy.outputs.key }}
+        env:
+          DEV_WINDOWS: ${{ contains(github.event.pull_request.labels.*.name, 'ci:windows') }}
+          PROMOTION: ${{ github.base_ref == 'main' && github.head_ref == 'dev' && !github.event.pull_request.draft }}
           DEV_POLICY: ${{ steps.policy.outputs.policy }}
           REUSE: ${{ steps.previous.outputs.reuse }}
           VERIFIED_BEFORE: ${{ steps.predecessor.outputs.verified }}
@@ -157,12 +182,12 @@ jobs:
         env:
           LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'ci:main-jobs') }}
         run: |
-          if [ "$LABELED" = true ]; then
+          if [ "$LABELED" = true ] && [ "$GITHUB_BASE_REF" != dev ]; then
             echo 'Main jobs selected by ci:main-jobs'
             echo 'selected=true' >> "$GITHUB_OUTPUT"
           fi
       - id: manifest-cache
-        if: &ready-code-pr-diff github.event_name == 'pull_request' && (!github.event.pull_request.draft || github.base_ref == 'dev') && steps.diff.outputs.scope == 'full'
+        if: &ready-code-pr-diff github.event_name == 'pull_request' && !github.event.pull_request.draft && steps.diff.outputs.scope == 'full'
         uses: ./.github/actions/bun-cache
       - id: source-manifest
         if: *ready-code-pr-diff
@@ -194,14 +219,10 @@ jobs:
           name: pr-source-manifest-${{ github.run_attempt }}
           path: ${{ runner.temp }}/pr-source-manifest.json
           if-no-files-found: error
-
-  pr-title:
-    name: PR title
-    needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.reuse != 'true' && needs.changes.outputs.tier != 'quick'
-    runs-on: ubuntu-latest
-    steps:
-      - env:
+      - id: title
+        if: github.event_name == 'pull_request' && steps.previous.outputs.reuse != 'true' && !github.event.pull_request.draft
+        continue-on-error: true
+        env:
           TITLE: ${{ github.event.pull_request.title }}
         run: &check-title |
           pattern='^(feat|fix|docs|chore|refactor|test|ci|build|perf|revert)(\([a-z0-9._/-]+\))?!?: .+'
@@ -399,7 +420,7 @@ jobs:
   speed:
     name: Speed (${{ matrix.os }}, Node 24)
     needs: changes
-    if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.policy != 'clean' && needs.changes.outputs.tier != 'quick'
+    if: needs.changes.outputs.scope == 'full' && needs.changes.outputs.packed == 'true' && needs.changes.outputs.tier != 'quick' || needs.changes.outputs.scope == 'full' && github.base_ref != 'dev' && github.ref != 'refs/heads/dev' && needs.changes.outputs.tier != 'quick'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -538,7 +559,7 @@ jobs:
   verify:
     name: Verify (ubuntu-latest, Node 24, tests, shard ${{ matrix.shard }})
     needs: changes
-    if: github.event_name != 'pull_request' && needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick'
+    if: github.event_name != 'pull_request' && needs.changes.outputs.scope == 'full' && needs.changes.outputs.tier != 'quick' || needs.changes.outputs.tier == 'full'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -738,7 +759,7 @@ jobs:
         os: [ubuntu-latest]
         node: ["24"]
         suite: [tests]
-        shard: ${{ fromJSON(needs.changes.outputs.policy == 'clean' && '["1/12","2/12","3/12","4/12","5/12","6/12","7/12","8/12","9/12","10/12","11/12","12/12"]' || '["1/2","2/2"]') }}
+        shard: ["1/2", "2/2"]
     steps: *verify-steps
 
   verify-windows:
@@ -978,7 +999,6 @@ jobs:
     needs:
       [
         changes,
-        pr-title,
         structure,
         static,
         pack,
@@ -1006,12 +1026,14 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft }}
           TIER: ${{ needs.changes.outputs.tier }}
           SCOPE: ${{ needs.changes.outputs.scope }}
+          DIFF_SCOPE: ${{ needs.changes.outputs.diff_scope }}
           MAIN_JOBS: ${{ needs.changes.outputs.main_jobs }}
           POLICY: ${{ needs.changes.outputs.policy }}
           BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
           REF: ${{ github.ref }}
           CHANGES: ${{ needs.changes.result }}
-          PR_TITLE: ${{ needs.pr-title.result }}
+          PR_TITLE: ${{ needs.changes.outputs.title }}
           STRUCTURE: ${{ needs.structure.result }}
           STATIC: ${{ needs.static.result }}
           PACK: ${{ needs.pack.result }}
@@ -1062,11 +1084,23 @@ jobs:
           done
 
           if [ "$EVENT:$BASE_REF" = pull_request:dev ]; then
+            case "$DIFF_SCOPE" in
+              docs|full) ;;
+              *) echo "::error::Invalid dev diff scope"; ok=0 ;;
+            esac
+            if [ "$POLICY" = owner ]; then
+              require "owner dev scope" "$SCOPE:$PACKED_CHANGED" "full:true"
+            fi
             case "$POLICY" in
-              clean) ;;
-              flagged|owner) require "dev selection" "$SCOPE:$WINDOWS_CHANGED:$PACKED_CHANGED" "full:true:true" ;;
+              clean|flagged|owner)
+                require "dev selection" "$WINDOWS_CHANGED:$NATIVE_CHANGED:$MAIN_JOBS" "$PACKED_CHANGED:$PACKED_CHANGED:false"
+                if [ "$SCOPE" = docs ]; then require "dev scope" "$POLICY:$PACKED_CHANGED:$DIFF_SCOPE" clean:false:docs; fi
+                ;;
               *) echo "::error::Missing dev policy"; ok=0 ;;
             esac
+          fi
+          if [ "$EVENT:$BASE_REF:$HEAD_REF:$DRAFT" = pull_request:main:dev:false ]; then
+            require "promotion" "$TIER:$SCOPE:$MAIN_JOBS:$PACKED_CHANGED" "full:full:true:true"
           fi
           title=skipped
           structure=success
@@ -1092,11 +1126,20 @@ jobs:
               title=success
               ;;
             merge_group::merge) ;;
-            push::main|workflow_dispatch::full)
-              expected_guard=true
-              if [ "$EVENT:$GUARD_CHANGED" = push:false ]; then expected_guard=false; fi
-              require "full tier selections" "$WINDOWS_CHANGED:$GUARD_CHANGED:$NATIVE_CHANGED" "true:$expected_guard:true"
-              require "full tier subsystem selections" "$CLOUD_CHANGED:$TEAM_CHANGED" "true:true"
+            push::main|workflow_dispatch::full|pull_request:false:full)
+              if [ "$EVENT" = pull_request ]; then
+                require "promotion refs" "$BASE_REF:$HEAD_REF" "main:dev"
+                title=success
+              fi
+              if [ "$EVENT:$REF" = push:refs/heads/dev ]; then
+                require "dev push" "$WINDOWS_CHANGED:$NATIVE_CHANGED:$PACKED_CHANGED:$MAIN_JOBS" "false:false:false:false"
+                require "dev push subsystems" "$CLOUD_CHANGED:$TEAM_CHANGED" "true:true"
+              else
+                expected_guard=true
+                if [ "$EVENT:$GUARD_CHANGED" = push:false ]; then expected_guard=false; fi
+                require "full tier selections" "$WINDOWS_CHANGED:$GUARD_CHANGED:$NATIVE_CHANGED" "true:$expected_guard:true"
+                require "full tier subsystem selections" "$CLOUD_CHANGED:$TEAM_CHANGED" "true:true"
+              fi
               ;;
             schedule::mac|schedule::packages)
               require "scheduled run selections" "$WINDOWS_CHANGED:$GUARD_CHANGED:$NATIVE_CHANGED" "false:false:false"
@@ -1121,6 +1164,7 @@ jobs:
           main_jobs=skipped
           case "$EVENT:$DRAFT:$MAIN_JOBS" in
             pull_request:false:true|push::true|workflow_dispatch::true) main_jobs=success ;;
+            push::false) if [ "$REF" != refs/heads/dev ]; then echo "::error::unexpected main job selection"; ok=0; fi ;;
             pull_request:*:false|merge_group::false|schedule::false) ;;
             *) echo "::error::unexpected main job selection '$MAIN_JOBS' for '$EVENT'"; ok=0 ;;
           esac
@@ -1131,19 +1175,19 @@ jobs:
           pack=$packages
           verify_packed_pr=skipped
           admission=skipped
-          if [ "$EVENT" = pull_request ]; then verify=skipped; fi
-          if [ "$EVENT:$TIER:$SCOPE" = pull_request:merge:full ]; then verify_pr=success; fi
+          if [ "$EVENT" = pull_request ] && [ "$TIER" != full ]; then verify=skipped; fi
+          if [ "$EVENT:$heavy" = pull_request:success ]; then verify_pr=success; fi
           if [ "$verify_pr" = success ] && [ "$PACKED_CHANGED" = true ]; then pack=success; verify_packed_pr=success; fi
           if [ "$heavy" = success ] && [ "$WINDOWS_CHANGED" = true ]; then windows=success; fi
           if [ "$static" = success ] && [ "$GUARD_CHANGED" = true ]; then admission=success; fi
 
-          require "pr-title" "$PR_TITLE" "$title"
+          if [ "$EVENT" = pull_request ]; then require "pr-title" "$PR_TITLE" "$title"; fi
           require "structure" "$STRUCTURE" "$structure"
           require "static" "$STATIC" "$static"
           require "pack" "$PACK" "$pack"
           require "serve-conformance" "$SERVE_CONFORMANCE" "$packages"
           speed=$heavy
-          if [ "$POLICY" = clean ]; then speed=skipped; fi
+          if [ "$EVENT:$REF" = push:refs/heads/dev ] || [ "$EVENT:$BASE_REF:$PACKED_CHANGED" = pull_request:dev:false ]; then speed=skipped; fi
           require "speed" "$SPEED" "$speed"
           require "speed-windows" "$SPEED_WINDOWS" "$main_jobs"
           require "verify" "$VERIFY" "$verify"
