@@ -1,4 +1,4 @@
-import { afterAll, expect, onTestFinished, spyOn, test } from "bun:test";
+import { expect, onTestFinished, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdtempSync,
@@ -15,11 +15,9 @@ import type { ProcessResult } from "../../../src/ports/process.ts";
 import { childStdoutSync } from "./child-stdout-fixture.ts";
 import {
   advisoryProject,
-  copyLaneTemplate,
   laneCommands,
   laneGit,
   laneRepository,
-  laneTemplate,
   pullFiles,
 } from "./lane-repository-fixture.ts";
 
@@ -99,19 +97,6 @@ function fixture(commands: Project, repo: string, root: string) {
   return { call, good, git, start, pull, deliver, commit, repo, receipt };
 }
 
-const deliveryTemplate = laneTemplate((root) => {
-  const { repo } = laneRepository(root, brief, {
-    ignore: ".forge/\n.worktrees/\n",
-    base: "main",
-    checkExit: 0,
-  });
-  writeFileSync(join(repo, "deleted"), "deleted");
-  laneGit(["add", "--", "deleted"], repo);
-  laneGit(["commit", "-m", "deleted"], repo);
-  laneGit(["push", "origin", "main"], repo);
-});
-afterAll(() => deliveryTemplate.teardown());
-
 async function project(
   use: (f: ReturnType<typeof fixture>, id: string) => Promise<void>,
 ) {
@@ -124,11 +109,16 @@ async function project(
       .finally(() => rmSync(dir, { recursive: true, force: true })));
   onTestFinished(dispose);
   try {
-    copyLaneTemplate(await deliveryTemplate.setup(), dir);
-    const repo = join(dir, "project");
+    const { repo } = laneRepository(dir, brief, {
+      ignore: ".forge/\n.worktrees/\n",
+      base: "main",
+      checkExit: 0,
+    });
     pullFiles(dir);
     const commands = await (opening = laneCommands(dir, repo));
     const f = fixture(commands, repo, dir);
+    f.commit(repo, "deleted");
+    f.git(["push", "origin", "main"]);
     const id = String(
       (
         await f.good("issue.create", {
