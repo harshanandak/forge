@@ -79,10 +79,11 @@ const FCT_TOKEN = "fct_[0-9a-f]{16}\\.[A-Za-z0-9_-]{43}";
 const SLACK_ANY = "xox[abcprs]-[0-9A-Za-z-]{10,}";
 const STRIPE_PREFIX = "[sr]k_(?:live|test)_";
 const NEXT_TOKEN = `(?:AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|${FCT_TOKEN}|${GITHUB_PAT}|gh[psour]_[A-Za-z0-9]{36}|sk-proj-[A-Za-z0-9_-]{40}|sk-[A-Za-z0-9]{48}(?![A-Za-z0-9])|xox[abcprs]-[0-9A-Za-z-]{10}|${STRIPE_PREFIX}[0-9A-Za-z]{24})`;
-const GITHUB_TOKEN = `gh[psour]_[A-Za-z0-9]{36,}?(?=${NEXT_TOKEN}|[^A-Za-z0-9]|$)`;
+const GITHUB_TOKEN = "gh[psour]_[A-Za-z0-9]{36,}";
 const PROJECT_KEY = "sk-proj-[A-Za-z0-9_-]{40,}";
 const SLACK_BODY = "[0-9A-Za-z-]{10,48}";
-const STRIPE_BODY = `[0-9A-Za-z]{24,}?(?=${NEXT_TOKEN}|[^0-9A-Za-z]|$)`;
+const STRIPE_BODY = "[0-9A-Za-z]{24,}";
+const TOKEN_END = `?(?=${NEXT_TOKEN}|[^0-9A-Za-z]|$)`;
 
 function tokenRule(
   id: string,
@@ -219,6 +220,8 @@ export const SCAN_RULES: readonly DetectorRuleDefinition[] = [
       ? [rule, { ...rule, source: rule.embeddedSource }]
       : [rule],
   ),
+  gitleaksRule("github-token", GITHUB_TOKEN + TOKEN_END),
+  gitleaksRule("stripe-key", STRIPE_PREFIX + STRIPE_BODY + TOKEN_END),
   forgeRule("forge/token-prefix", FCT_TOKEN),
   forgeRule("forge/token-prefix", EMBEDDED_START + SLACK_ANY),
 ];

@@ -11,7 +11,7 @@ import { SCAN_RULES } from "../../../src/core/classify/rules.ts";
 const cases: Record<string, string[][]> = {
   "aws-access-key-id": [["AKIA0-"]],
   "github-pat": [["github_pat_X_"]],
-  "github-token": [["ghp_-"]],
+  "github-token": [["ghp_-"], ["X", "ghp_"]],
   "google-api-key": [["AIza-"]],
   jwt: [
     ["xeyJ"],
@@ -194,6 +194,8 @@ test("embedded tokens preserve original offsets and overlapping boundary matches
     [token.length + 2, text.length],
     [1, token.length + 1],
     [token.length + 2, text.length],
+    [1, token.length + 1],
+    [token.length + 2, text.length],
   ]);
 }, 5000);
 
@@ -328,6 +330,20 @@ test("a web token after one that ends in a hyphen is completely redacted", () =>
   const first = [segment, segment, body.slice(0, 15) + "-"].join(".");
   for (const lead of ["", "x"])
     expect(classify(lead + first + second).rendered).toBe(lead + "[redacted]");
+}, 5000);
+
+test("a long token keeps its full run when its body looks like another token", () => {
+  const inner = [
+    "AK" + "IA" + "B".repeat(16),
+    "AI" + "za" + "B".repeat(35),
+    "AK" + "IA" + "B".repeat(16) + "AI" + "za" + "B".repeat(35),
+  ];
+  for (const prefix of ["ghr_", "sk_live_", "rk_test_", "rk_live_"])
+    for (const middle of inner)
+      for (const lead of ["", "x"]) {
+        const token = prefix + "A".repeat(36) + middle + "C".repeat(20);
+        expect(classify(lead + token).rendered).toBe(lead + "[redacted]");
+      }
 }, 5000);
 
 const fiveInvisibles: ReadonlyArray<readonly [string, string, boolean]> = [
