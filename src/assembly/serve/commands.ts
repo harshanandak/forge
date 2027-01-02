@@ -922,7 +922,8 @@ const handler =
         "UNAVAILABLE",
         "Could not open serve.lock.sqlite. " +
           (advice ??
-            "Check that it is a readable, writable SQLite file and retry."),
+            "Check that it is a readable, writable SQLite file and retry.") +
+          homeDetail(error, dataDir),
       );
     });
     let meta: OpenMeta;
