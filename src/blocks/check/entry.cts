@@ -1430,7 +1430,7 @@ async function gate(
     const allowsStaleBase = async (name: unknown) => {
       if (
         typeof name !== "string" ||
-        !/^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(name) ||
+        !/^[A-Za-z0-9_][A-Za-z0-9_./+-]*$/.test(name) ||
         name.endsWith(".") ||
         name.includes("..") ||
         name
