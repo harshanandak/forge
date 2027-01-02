@@ -195,13 +195,28 @@ function world(subdirectory = "", source = false, endings = "") {
   copySeededRoot(template.bare, bare);
   const seedSha = template.seedSha;
 
-  const laptop = (name: string, device = name) => {
+  const bareMainSha = (): string | undefined => {
+    const loose = join(bare, "refs/heads/main");
+    if (existsSync(loose)) {
+      const value = readFileSync(loose, "utf8").trim();
+      return value.startsWith("ref:") ? undefined : value;
+    }
+    const packed = join(bare, "packed-refs");
+    if (!existsSync(packed)) return undefined;
+    for (const line of readFileSync(packed, "utf8").split(/\r?\n/)) {
+      const match = /^([0-9a-f]{40,64}) refs\/heads\/main$/.exec(line);
+      if (match) return match[1];
+    }
+    return undefined;
+  };
+
+  const laptop = (name: string, device = name, clone = false) => {
     const checkout = join(work, name, "config");
     const root = join(checkout, subdirectory);
     const home = join(work, name, "home");
     const deviceRoot = join(work, device, "device");
     mkdirSync(home, { recursive: true });
-    if (existsSync(join(bare, "refs/heads/main"))) {
+    if (!clone && bareMainSha() === seedSha) {
       mkdirSync(checkout, { recursive: true });
       copySeededRoot(template.checkout, checkout);
       const configPath = join(checkout, ".git/config");
@@ -1395,7 +1410,7 @@ test("setup rejects a rewound upstream after push and pull and accepts a reviewe
     error: { message: expect.stringContaining("git clone") as string },
   });
   expect(w.headOfBare()).toBe(w.seedSha);
-  const fresh = w.laptop("fresh", "b");
+  const fresh = w.laptop("fresh", "b", true);
 
   expect((await fresh.run("setup.pull")).ok).toBe(true);
 }, 60000);
