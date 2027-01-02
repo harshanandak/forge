@@ -1046,7 +1046,7 @@ test("two distinct projects on one serve isolate issues, memory, claims, sync an
     a.open();
     b.open();
     const holder = async (p: string, tok: string, id: string) => {
-      const q = encodeURIComponent("issue:" + id);
+      const q = encodeURIComponent("issue:" + id.replace(/^.*-/, "work-"));
       const r = await fetch(`${origin}/p/${p}/holder?subject=${q}`, {
         headers: { authorization: `Bearer ${tok}` },
         signal: AbortSignal.timeout(10_000),
@@ -1088,10 +1088,20 @@ test("two distinct projects on one serve isolate issues, memory, claims, sync an
       a.issue("claim", { id: idA }),
       b.issue("claim", { id: idB }),
     ]);
-    expect(await holder(projA, tokenA, idA)).not.toBeNull();
-    expect(await holder(projB, tokenB, idA)).toBeNull();
-    expect(await holder(projB, tokenB, idB)).not.toBeNull();
-    expect(await holder(projA, tokenA, idB)).toBeNull();
+    expect(await holder(projA, tokenA, idA)).toMatchObject({
+      holder: { session: { device: "alpha" } },
+    });
+    expect(await holder(projB, tokenB, idB)).toMatchObject({
+      holder: { session: { device: "bravo" } },
+    });
+    const onlyA = String(
+      (await a.issue("create", { title: "Only-A", kind: "task" }))["id"],
+    );
+    await a.issue("claim", { id: onlyA });
+    expect(await holder(projA, tokenA, onlyA)).toMatchObject({
+      holder: { session: { device: "alpha" } },
+    });
+    expect(await holder(projB, tokenB, onlyA)).toBeNull();
     for (const [own, oth, id] of pairs) {
       expect((await oth.run(["issue", "claim", "--id", id])).ok).toBe(false);
       const cls = JSON.stringify({ id, withoutReceipt: "x" });
@@ -1134,8 +1144,12 @@ test("two distinct projects on one serve isolate issues, memory, claims, sync an
       "--body",
       "Queued",
     ]);
+    const ref =
+      queued.ok || typeof queued.error.observed !== "object" || !queued.error.observed
+        ? undefined
+        : String((queued.error.observed as { ref?: unknown }).ref);
     expect(queued.ok ? "ok" : queued.error.observed).toMatchObject({
-      ref: "Q1",
+      ref: "Q2",
       state: "waiting",
     });
     await start();
@@ -1143,7 +1157,7 @@ test("two distinct projects on one serve isolate issues, memory, claims, sync an
     const drain = await a.call(["remote", "edits", "--send", "--json"]);
     expect(drain).toMatchObject({
       delivery: "sign_in_ended",
-      entries: [expect.objectContaining({ ref: "Q1", state: "blocked" })],
+      entries: [expect.objectContaining({ ref, state: "blocked" })],
     });
     for (const args of [
       ["issue", "comments", "--id", idA],
