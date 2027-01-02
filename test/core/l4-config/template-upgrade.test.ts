@@ -24,9 +24,9 @@ function project(countWrites = false): {
       ? {
           files: (real) => ({
             ...real,
-            write: (...args) => {
+            write: (path, bytes, ...expected) => {
               writeCount += 1;
-              return real.write(...args);
+              return real.write(path, bytes, ...expected);
             },
           }),
         }
