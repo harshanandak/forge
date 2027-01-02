@@ -46,13 +46,79 @@ test("blocks added credential paths on POSIX and Windows and keeps .pub public k
     "id_rsa.pub",
     "id_ed25519_work.pub",
     "id_rsa_prod.pub",
+    "id_rsa_x/readme.txt",
     "C:\\Users\\owner\\id_ed25519_work.pub",
     "C:\\Users\\owner\\id_rsa_prod.pub",
+    "C:\\Users\\owner\\id_rsa_x\\readme.txt",
   ]) {
     expect(pathRule(file)).toBeUndefined();
     expect(commandRule(`cat "${file}"`)).toBeUndefined();
   }
 }, 5000);
+
+test("normalizes path segments before checking credential files", () => {
+  const win = { platform: "win32", homeDir: "C:\\Users\\owner" };
+  for (const file of [
+    "~/.docker//config.json",
+    "~/.kube/./config",
+    "~/.config/gh/./hosts.yml",
+    "~/.docker/x/../config.json",
+    "~/.docker//a/./b/../c/../../config.json",
+    "../.docker/config.json",
+    "../x/../.kube/config",
+    "/.docker//./x/../config.json",
+    "//server/share/.docker/x/../config.json",
+    "/proc/self/./environ",
+    "/proc/123//x/../environ",
+    "~//./.codex/x/../auth.json",
+    "id_rsa_work/.",
+    ".env/x/..",
+  ]) {
+    expect(pathRule(file)).toBe("secret-file");
+    expect(commandRule(`cat "${file}"`)).toBe("secret-file");
+  }
+  const winFile = "C:\\Users\\owner\\.kube\\.\\config";
+  expect(pathRule(winFile)).toBe("secret-file");
+  expect(commandRule(`Get-Content "${winFile}"`, win)).toBe("secret-file");
+  for (const file of [
+    "readme.txt",
+    "src/index.ts",
+    "docs/config.json",
+    "../docs/readme.md",
+    "../../foo.txt",
+    "//server/share/docs/file.txt",
+    ".docker/docker-compose.yml",
+    ".kube/cache/file",
+    ".config/gh/config.yml",
+    "C:\\Users\\owner\\docs\\notes.txt",
+    "id_rsa_x/readme.txt",
+  ]) {
+    expect(pathRule(file)).toBeUndefined();
+    expect(commandRule(`cat "${file}"`)).toBeUndefined();
+  }
+  expect(
+    commandRule('Get-Content "C:\\Users\\owner\\docs\\notes.txt"', win),
+  ).toBeUndefined();
+}, 5000);
+
+test("checks 1 MB hostile paths in pathRule within 2 seconds", () => {
+  const target = 1_000_000;
+  const repeat = (unit: string, suffix = "") =>
+    unit.repeat(Math.floor((target - suffix.length) / unit.length)) + suffix;
+  for (const [file, expected] of [
+    [repeat("/id_rsa_b", ".pub"), undefined],
+    [repeat("/id_rsa_b"), "secret-file"],
+    [repeat("id_rsa_"), "secret-file"],
+    [repeat("id_rsa_", ".pub"), undefined],
+    [repeat("/.docker/x/.."), undefined],
+    [repeat("x/../"), undefined],
+    [repeat("/proc/"), undefined],
+  ] as const) {
+    const start = performance.now();
+    expect(pathRule(file)).toBe(expected);
+    expect(performance.now() - start).toBeLessThan(2_000);
+  }
+}, 30_000);
 
 for (const [rule, commands] of Object.entries({
   "secret-file": [

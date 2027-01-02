@@ -225,8 +225,21 @@ const secretExpansion = (text) =>
       .replace(/\$\{[A-Za-z_]\w*:?\+|\$\{#[A-Za-z_]\w*\}/g, "")
       .matchAll(/\$\{?([A-Za-z_]\w*)/g),
   ].some((match) => secret(match[1]));
+function normalizePath(word) {
+  const value = word.replaceAll("\\", "/");
+  const root =
+    value.match(/^(?:\/\/[^/]+\/[^/]+(?:\/|$)|[a-z]:\/|\/)/i)?.[0] ?? "";
+  const parts = [];
+  for (const part of value.slice(root.length).split("/")) {
+    if (part === "..") {
+      if (parts.length && parts.at(-1) !== "..") parts.pop();
+      else if (!root) parts.push(part);
+    } else if (part && part !== ".") parts.push(part);
+  }
+  return root + parts.join("/");
+}
 function secretPath(word) {
-  const path = word.replaceAll("\\", "/"),
+  const path = normalizePath(word),
     base = basename(path);
   return (
     (/^\.env(?:\.|$)/i.test(base) &&

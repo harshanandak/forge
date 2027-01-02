@@ -151,13 +151,36 @@ test("blocks added credential paths on POSIX and Windows while keeping .pub outs
   for (const path of [
     "/home/owner/id_ed25519_work.pub",
     "/home/owner/id_rsa_prod.pub",
+    "/home/owner/id_rsa_x/readme.txt",
   ])
     expect(checkCall(call("read_file", { path })).result).toBe("run");
   for (const path of [
     "C:\\Users\\owner\\id_ed25519_work.pub",
     "C:\\Users\\owner\\id_rsa_prod.pub",
+    "C:\\Users\\owner\\id_rsa_x\\readme.txt",
   ])
     expect(checkCall({ ...win, arguments: { path } }).result).toBe("run");
+});
+
+test("checks 1 MB hostile paths with repeated key and segment prefixes within 2 seconds", () => {
+  const target = 1_000_000;
+  const repeat = (unit: string, suffix = "") =>
+    unit.repeat(Math.floor((target - suffix.length) / unit.length)) + suffix;
+  for (const [path, expected] of [
+    [repeat("/id_rsa_b", ".pub"), "run"],
+    [repeat("/id_ed25519_b", ".pub"), "run"],
+    [repeat("/id_rsa_b"), "block"],
+    [repeat("id_rsa_"), "block"],
+    [repeat("id_rsa_", ".pub"), "run"],
+    [repeat("id_rsa_/"), "block"],
+    [repeat("/.ssh/"), "block"],
+    [repeat("/.mesh-copy-"), "block"],
+    [repeat("/proc/"), "run"],
+  ] as const) {
+    const start = performance.now();
+    expect(checkCall(call("read_file", { path })).result).toBe(expected);
+    expect(performance.now() - start).toBeLessThan(2_000);
+  }
 });
 const ask = {
   field: "command",
