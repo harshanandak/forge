@@ -327,10 +327,12 @@ export async function report(
     }
     const admittedRuns = runs.filter((run) => targetFor(run) === target);
     for (const run of admittedRuns)
-      if (completion(run) >= cutoff)
-        await reconcile(run, incomplete ? undefined : admittedRuns).catch(
-          (error) => failures.push(diagnostic(error)),
-        );
+      try {
+        if (completion(run) >= cutoff)
+          await reconcile(run, incomplete ? undefined : admittedRuns);
+      } catch (error) {
+        failures.push(diagnostic(error));
+      }
   }
   if (failures.length) throw new ReportError(failures.join("\n"));
 }

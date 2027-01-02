@@ -836,3 +836,15 @@ test("a cancelled run is compared through a separate query when a range cannot b
     expect(transport.store).toEqual([]);
   }
 }, 30_000);
+
+test("a run with a malformed time fails the sweep but the other failed runs are still filed", async () => {
+  const malformed = {
+    ...full,
+    id: 102,
+    created_at: completed,
+    updated_at: "unknown",
+  };
+  const transport = sweepRuns(malformed, full);
+  await expect(report(scheduled, {}, transport.fetch, now)).rejects.toThrow();
+  expect(transport.store.map(({ labels }) => labels?.at(-1))).toEqual([marker]);
+}, 30_000);
