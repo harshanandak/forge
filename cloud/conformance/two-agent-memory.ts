@@ -879,7 +879,7 @@ async function isolation(): Promise<void> {
     scope: `${SCOPE}-p2`,
   });
   expect(
-    !cross1.ok && cross1.status === 403 && cross1.code === "AUTH_FORBIDDEN",
+    !cross1.ok && cross1.status === 401 && cross1.code === "AUTH_INVALID",
     `A token on project B: ${cross1.status} ${cross1.code}`,
   );
   expect(
@@ -890,7 +890,7 @@ async function isolation(): Promise<void> {
     scope: SCOPE,
   });
   expect(
-    !cross2.ok && cross2.status === 403 && cross2.code === "AUTH_FORBIDDEN",
+    !cross2.ok && cross2.status === 401 && cross2.code === "AUTH_INVALID",
     `P token on project A: ${cross2.status} ${cross2.code}`,
   );
   const cross3 = await mcp(cfg.projectB, cfg.tokenB, "memory.search", {

@@ -390,8 +390,8 @@ test("a non-primary project login completes end to end on its project-scoped dev
   expect((await f.holder("beta", token)).status).toBe(200);
   const foreign = await f.holder("alpha", token);
   expect([foreign.status, foreign.body]).toMatchObject([
-    403,
-    { ok: false, error: { code: "AUTH_FORBIDDEN" } },
+    401,
+    { ok: false, error: { code: "AUTH_INVALID" } },
   ]);
 }, 30_000);
 
@@ -455,7 +455,7 @@ test("a member of only beta can sign in to beta and is refused at alpha approval
   expect(alphaDone.credential).toBeUndefined();
 }, 30_000);
 
-test("a token minted for one project is refused with 403 on the other on holder, command, state, status and sync", async () => {
+test("a token minted for one project is refused with 401 on the other on holder, command, state, status and sync", async () => {
   const f = fixture();
   await f.provision("alpha");
   await f.provision("beta");
@@ -500,9 +500,62 @@ test("a token minted for one project is refused with 403 on the other on holder,
         own,
         other,
         route,
-        403,
+        401,
       ]);
-      expect(answered.text).toContain("AUTH_FORBIDDEN");
+      expect(answered.text).toContain("AUTH_INVALID");
+    }
+  }
+}, 30_000);
+
+test("a wrong or foreign token contacts no project other than the one addressed", async () => {
+  const f = fixture(["gamma"]);
+  for (const name of ["alpha", "beta", "gamma"]) await f.provision(name);
+  const alphaToken = await f.mintAdmin("alpha", "alpha-device");
+  const unknownToken = `fct_${"0".repeat(16)}.${"A".repeat(43)}`;
+  for (const [label, token] of [
+    ["foreign", alphaToken],
+    ["unknown", unknownToken],
+  ] as const) {
+    const routes: [string, string[], () => Promise<Reply>][] = [
+      ["holder", ["beta"], () => f.holder("beta", token)],
+      [
+        "command",
+        ["beta"],
+        () => f.send("/p/beta/command", { json: {}, headers: f.bearer(token) }),
+      ],
+      [
+        "state",
+        ["beta"],
+        () =>
+          f.send("/p/beta/state/read", {
+            json: {},
+            headers: f.bearer(token),
+          }),
+      ],
+      [
+        "sync",
+        ["beta"],
+        () =>
+          f.send("/p/beta/sync", {
+            headers: { ...f.bearer(token), upgrade: "websocket" },
+          }),
+      ],
+      [
+        "status",
+        [],
+        () => f.send("/p/beta/status", { headers: f.bearer(token) }),
+      ],
+    ];
+    for (const [route, expectedReached, call] of routes) {
+      f.reached.length = 0;
+      const answered = await call();
+      expect([label, route, answered.status]).toEqual([label, route, 401]);
+      expect(answered.text).toContain("AUTH_INVALID");
+      expect([label, route, f.reached]).toEqual([
+        label,
+        route,
+        expectedReached,
+      ]);
     }
   }
 }, 30_000);
@@ -731,10 +784,10 @@ test("one approval on the bootstrap project mints a working token in every proje
     expect((await f.holder(grant.project, grant.token)).status).toBe(200);
   const crossed = await f.holder("beta", own);
   expect([crossed.status, crossed.body]).toMatchObject([
-    403,
-    { ok: false, error: { code: "AUTH_FORBIDDEN" } },
+    401,
+    { ok: false, error: { code: "AUTH_INVALID" } },
   ]);
-  expect((await f.holder("gamma", grants[0]!.token)).status).toBe(403);
+  expect((await f.holder("gamma", grants[0]!.token)).status).toBe(401);
 }, 30_000);
 
 test("a login that did not ask for fan-out mints only the project it signed in to", async () => {

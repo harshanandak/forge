@@ -108,7 +108,8 @@ const refusalMessages = Object.freeze({
     "The Forge cloud rate limit was reached. Wait up to a minute and try again.",
   UNAVAILABLE: "The Forge cloud is unavailable.",
   AUTH_REQUIRED: "The Forge cloud requires a device credential.",
-  AUTH_INVALID: "The cloud credential is invalid.",
+  AUTH_INVALID:
+    "The cloud credential is invalid. It may be for another project; check the project binding or run forge auth login again.",
   AUTH_REVOKED:
     "The cloud credential was revoked. Mint a replacement device credential and reconnect this checkout.",
   AUTH_EXPIRED: "The cloud credential has expired.",

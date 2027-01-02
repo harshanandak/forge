@@ -5840,7 +5840,7 @@ for (const [name, setup, code, message, requests] of [
     "a refused login",
     { steps: [() => refusing("AUTH_INVALID")] },
     "AUTH_INVALID",
-    "The cloud credential is invalid.",
+    "The cloud credential is invalid. It may be for another project; check the project binding or run forge auth login again.",
     1,
   ],
   ["no saved login", { creds: false }, "AUTH_REQUIRED", undefined, 0],
