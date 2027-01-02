@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
+import { formatProblem } from "../../src/contract/input-error.ts";
 import {
+  closestNames,
   SchemaRegistry,
   type SchemaObject,
 } from "../../src/contract/schema.ts";
@@ -77,4 +79,72 @@ test("diagnostics from rejected alternatives leave evaluation visits for the acc
     { properties: { field: { anyOf: [...branches, true] } } },
   ]);
   expect(registry.validate("#", { field: 1 })).toEqual([]);
+}, 30_000);
+
+test("name suggestions match close misspellings and refuse distant names", () => {
+  const builtins = [
+    "forge/accounts",
+    "forge/agent",
+    "forge/agent-config",
+    "forge/check",
+    "forge/cloud",
+    "forge/memory",
+    "forge/mesh",
+    "forge/policy",
+    "forge/report",
+    "forge/serve",
+    "forge/work",
+  ];
+  expect(closestNames("forge/wrok", builtins)).toEqual(["forge/work"]);
+  expect(closestNames("forge/chekc", builtins)).toEqual(["forge/check"]);
+  expect(closestNames("forge/agnt-confg", builtins)).toEqual([
+    "forge/agent-config",
+  ]);
+  expect(closestNames("forge/board", builtins)).toEqual([]);
+  expect(closestNames("forge/absent", builtins)).toEqual([]);
+  expect(closestNames("forge/foo", builtins)).toEqual([]);
+  expect(closestNames("forge/test", builtins)).toEqual([]);
+  expect(closestNames("other/work", builtins)).toEqual([]);
+  expect(closestNames("a", ["b"])).toEqual([]);
+  expect(closestNames("ab", ["ac"])).toEqual([]);
+  expect(closestNames("check.rnu", ["check.run", "check.list"])).toEqual([
+    "check.run",
+  ]);
+  expect(closestNames("issue.lsit", ["issue.list", "issue.show"])).toEqual([
+    "issue.list",
+  ]);
+  const enumSchema = { type: "string", enum: builtins };
+  const typo = new SchemaRegistry([enumSchema]).validate("#", "forge/wrok");
+  expect(typo[0]?.suggestion).toBe("forge/work");
+  expect(
+    formatProblem(typo[0]!, "forge/wrok", "blocks.work.source.builtin"),
+  ).toBe(
+    `.forge/config.yaml: blocks.work.source.builtin: expected one of ${JSON.stringify(builtins)}; got "forge/wrok". Fix: use "forge/work".`,
+  );
+  const removed = new SchemaRegistry([enumSchema]).validate("#", "forge/board");
+  expect(removed[0]?.suggestion).toBeUndefined();
+  expect(
+    formatProblem(
+      {
+        pointer: "/blocks/board/source",
+        keyword: "required",
+        message: 'missing required property "source"',
+      },
+      { blocks: { board: {} } },
+    ),
+  ).toBe(
+    '.forge/config.yaml: blocks.board.source: missing required property "source"; got missing. Fix: add blocks.board.source, or remove blocks.board.',
+  );
+  expect(
+    formatProblem(
+      {
+        pointer: "/blocks/check/config/commands",
+        keyword: "required",
+        message: 'missing required property "commands"',
+      },
+      { blocks: { check: { config: {} } } },
+    ),
+  ).toBe(
+    '.forge/config.yaml: blocks.check.config.commands: missing required property "commands"; got missing. Fix: add blocks.check.config.commands.',
+  );
 }, 30_000);

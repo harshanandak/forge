@@ -114,19 +114,38 @@ export interface SchemaProblem {
   readonly alternatives?: readonly (readonly SchemaProblem[])[];
 }
 
+function commonNamespaceLength(a: string, b: string): number {
+  let prefix = 0;
+  for (let i = 0; i < Math.min(a.length, b.length) && a[i] === b[i]; i++)
+    if (a[i] === "/" || a[i] === "." || a[i] === ":") prefix = i + 1;
+  return prefix;
+}
+
+function spellingLimit(a: string, b: string): number {
+  if (Math.max(a.length, b.length) < 3) return 0;
+  return Math.min(a.length, b.length) >= 7 ? 2 : 1;
+}
+
 /** Closest declared spelling; the schema, rather than a list of special cases, owns the names. */
 export function closestNames(
   name: string,
   names: readonly string[],
   charge?: Charge,
 ): string[] {
-  const limit = Math.max(2, Math.floor(name.length / 3));
   return names
-    .map((key) => ({
-      key,
-      score: suggestionDistance(name, key, charge, limit),
-    }))
-    .filter(({ score }) => score <= limit)
+    .map((key) => {
+      const prefix = commonNamespaceLength(name, key);
+      const a = name.slice(prefix);
+      const b = key.slice(prefix);
+      const limit = spellingLimit(a, b);
+      if (Math.abs(a.length - b.length) > limit) {
+        charge?.(1);
+        return { key, score: limit + 1, limit };
+      }
+      charge?.((name.length + 1) * (key.length + 1));
+      return { key, score: nameDistance(a, b, limit, true), limit };
+    })
+    .filter(({ score, limit }) => score <= limit)
     .sort((a, b) => a.score - b.score || compareNames(a.key, b.key, charge))
     .slice(0, 8)
     .map(({ key }) => key);

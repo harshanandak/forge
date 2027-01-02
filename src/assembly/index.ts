@@ -93,6 +93,7 @@ import { bindContext } from "../contract/context.ts";
 import { isIntentRequest, withIntentField } from "../contract/retry-key.ts";
 import { validateWithSchema } from "../contract/schema.ts";
 import {
+  formatConfigProblem,
   inputError,
   formatProblem as schemaDiagnostic,
 } from "../contract/input-error.ts";
@@ -2474,7 +2475,17 @@ async function assemble(
               "INPUT_INVALID",
               problems
                 .map((p) =>
-                  schemaDiagnostic(p, builtin, `blocks.${name}.source.builtin`),
+                  p.keyword === "enum" && p.suggestion === undefined
+                    ? formatConfigProblem(
+                        `blocks.${name}.source.builtin`,
+                        `${p.message}; got ${JSON.stringify(builtin)}`,
+                        `use one of the listed blocks for blocks.${name}.source.builtin, or remove blocks.${name}`,
+                      )
+                    : schemaDiagnostic(
+                        p,
+                        builtin,
+                        `blocks.${name}.source.builtin`,
+                      ),
                 )
                 .join("\n"),
             );

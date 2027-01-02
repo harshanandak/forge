@@ -47,7 +47,12 @@ export function formatProblem(
         : problem.keyword === "additionalProperties"
           ? `remove ${path}`
           : problem.keyword === "required"
-            ? `add ${path}`
+            ? prefix === undefined &&
+              segments.length === 3 &&
+              segments[0] === "blocks" &&
+              segments[2] === "source"
+              ? `add ${path}, or remove blocks.${segments[1]}`
+              : `add ${path}`
             : problem.keyword === "oneOf" || problem.keyword === "anyOf"
               ? `use one of the allowed shapes at ${path}`
               : `set ${path} to ${problem.keyword === "type" ? `a valid ${expectation}` : problem.keyword === "enum" || problem.keyword === "const" ? expectation : `a value that ${expectation}`}`;
