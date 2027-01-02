@@ -126,6 +126,91 @@ test("redacts POSIX, Windows, space-containing, device, and temp paths while kee
   ).toEqual([[1], [2]]);
 });
 
+test("keeps assertion text after paths without line numbers when safely bounded", () => {
+  expect(
+    normalizeFailureSignature(
+      "Error at /home/alice/checkout/src/alpha.ts expected 1 received 2",
+    ),
+  ).toBe("Error at [redacted]/alpha.ts expected 1 received 2");
+  expect(
+    normalizeFailureSignature(
+      String.raw`Error at C:\Users\alice\checkout\src\beta.ts expected 1 received 2`,
+    ),
+  ).toBe("Error at [redacted]/beta.ts expected 1 received 2");
+  expect(
+    normalizeFailureSignature(
+      'Error at "/home/alice smith/my repo/src/alpha.ts" expected 1 received 2',
+    ),
+  ).toBe('Error at "[redacted]/alpha.ts" expected 1 received 2');
+  expect(
+    normalizeFailureSignature(
+      "'/home/alice smith/my repo/private file.ts' expected 1 received 2",
+    ),
+  ).toBe("'[redacted]' expected 1 received 2");
+  expect(
+    normalizeFailureSignature(
+      String.raw`Error at "C:\Users\Alice Smith\my repo\src\delta.ts" expected 1 received 2`,
+    ),
+  ).toBe(String.raw`Error at "[redacted]/delta.ts" expected 1 received 2`);
+  expect(
+    normalizeFailureSignature(
+      String.raw`Error at 'C:\Users\Alice Smith\my repo\private file.ts' expected 1 received 2`,
+    ),
+  ).toBe("Error at '[redacted]' expected 1 received 2");
+  expect(
+    normalizeFailureSignature(
+      "Error at /home/alice smith/my repo/src/alpha.ts expected 1 received 2",
+    ),
+  ).toBe("Error at [redacted]");
+  expect(
+    normalizeFailureSignature(
+      "Error at /home/alice.smith/my repo/src/alpha.ts expected 1 received 2",
+    ),
+  ).toBe("Error at [redacted]");
+  expect(
+    normalizeFailureSignature(
+      String.raw`Error at C:\Users\Alice Smith\my repo\private file.ts expected 1 received 2`,
+    ),
+  ).toBe("Error at [redacted]");
+  expect(
+    normalizeFailureSignature(
+      String.raw`Error at C:\Users\alice.smith\my repo\src\delta.ts expected 1 received 2`,
+    ),
+  ).toBe("Error at [redacted]");
+});
+
+test("CLI redacts unreadable file paths in JSON and text error modes", () => {
+  const jsonOutput: string[] = [];
+  const textErrors: string[] = [];
+  const missingPosix = "/home/alice smith/private/missing.log";
+  const missingWin = String.raw`C:\Users\Alice Smith\private\missing.log`;
+  const failRead = (path: string): string => {
+    throw new Error(`ENOENT: no such file or directory, open '${path}'`);
+  };
+  expect(
+    main(["--json", "--input", missingPosix], failRead, (line) =>
+      jsonOutput.push(line),
+    ),
+  ).toBe(2);
+  const parsed = JSON.parse(jsonOutput[0]!) as { ok: boolean; error: string };
+  expect(parsed.ok).toBe(false);
+  expect(parsed.error).not.toContain("alice");
+  expect(parsed.error).not.toContain("missing.log");
+  expect(parsed.error).toContain("[redacted]");
+
+  const origError = console.error;
+  console.error = (...args: unknown[]) => textErrors.push(args.join(" "));
+  try {
+    expect(main(["--input", missingWin], failRead, () => {})).toBe(2);
+  } finally {
+    console.error = origError;
+  }
+  expect(textErrors[0]).toBeDefined();
+  expect(textErrors[0]).not.toContain("Alice");
+  expect(textErrors[0]).not.toContain("missing.log");
+  expect(textErrors[0]).toContain("[redacted]");
+});
+
 test("live collects both FAILURE and TIMED_OUT jobs and skips SUCCESS", () => {
   const calls: string[][] = [];
   const logs = live("harshanandak/forge", (_program, args) => {

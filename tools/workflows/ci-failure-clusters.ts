@@ -13,27 +13,58 @@ const usage =
 const tempSegment =
   /(?:[\\/]_?temp[\\/]|[\\/](?:private[\\/]|var[\\/])?tmp[\\/])/i;
 const safeBase = /^[A-Za-z0-9._-]+\.[A-Za-z0-9]+$/;
-const failurePathPatterns = rootedPaths(/[^\r\n]*?(?=:\d+\b|[\r\n]|$)/u);
+const failurePathPatterns = rootedPaths(/[^\r\n]*/u);
 const failedConclusion = (value: string | undefined) =>
   ["failure", "timed_out"].includes((value ?? "").toLowerCase());
 
-function redactPath(raw: string): string {
+function formatRedactedPath(raw: string): string {
   if (tempSegment.test(raw)) return "<tmp>";
   const slash = Math.max(raw.lastIndexOf("/"), raw.lastIndexOf("\\"));
   const base = slash >= 0 ? raw.slice(slash + 1) : "";
   return safeBase.test(base) ? `[redacted]/${base}` : "[redacted]";
 }
 
+function splitPath(raw: string, quote: string): [string, string] {
+  const endQuote = quote === '"' || quote === "'" ? raw.indexOf(quote) : -1;
+  if (endQuote >= 0) return [raw.slice(0, endQuote), raw.slice(endQuote)];
+  const colon = raw.search(/:\d+\b/);
+  if (colon >= 0) return [raw.slice(0, colon), raw.slice(colon)];
+  const ws = raw.search(/\s/);
+  if (ws < 0) return [raw, ""];
+  const head = raw.slice(0, ws);
+  const rest = raw.slice(ws);
+  const base = head.slice(
+    Math.max(head.lastIndexOf("/"), head.lastIndexOf("\\")) + 1,
+  );
+  if (!/[\\/]/.test(rest) && (tempSegment.test(head) || safeBase.test(base)))
+    return [head, rest];
+  return [raw, ""];
+}
+
+function redactFailurePaths(text: string): string {
+  for (const pattern of failurePathPatterns) {
+    text = text.replace(pattern, (raw, offset: number, source: string) => {
+      const quote = offset > 0 ? (source[offset - 1] ?? "") : "";
+      const [path, trailing] = splitPath(raw, quote);
+      const colon = path.search(/:\d+\b/);
+      const head =
+        colon >= 0
+          ? formatRedactedPath(path.slice(0, colon)) + path.slice(colon)
+          : formatRedactedPath(path);
+      return head + (trailing ? redactFailurePaths(trailing) : "");
+    });
+  }
+  return text;
+}
+
 export function normalizeFailureSignature(line: string): string {
-  let normalized = stripVTControlCharacters(line)
+  const normalized = stripVTControlCharacters(line)
     .replace(/^.*?\b\d{4}-\d\d-\d\dT[\d:.]+Z\s+/, "")
     .replace(
       /^\s*(?:\[(?:runner|worker|shard)[^\]]*\]\s*|\[?\d\d:\d\d:\d\d(?:\.\d+)?\]?\s+|##\[error\]\s*)+/i,
       "",
     );
-  for (const pattern of failurePathPatterns)
-    normalized = normalized.replace(pattern, redactPath);
-  return redactDiagnosticPaths(normalized)
+  return redactFailurePaths(normalized)
     .replace(/\bpid[=:\s]+\d+\b/gi, "<pid>")
     .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|seconds?|minutes?)\b/gi, "<duration>")
     .replace(/[\p{Cc}\p{Cf}]/gu, " ")
@@ -196,9 +227,10 @@ export function main(
     }
     return 0;
   } catch (error) {
+    const message = redactDiagnosticPaths(String(error));
     if (args.includes("--json"))
-      write(JSON.stringify({ ok: false, error: String(error) }));
-    else console.error(String(error));
+      write(JSON.stringify({ ok: false, error: message }));
+    else console.error(message);
     return 2;
   }
 }
