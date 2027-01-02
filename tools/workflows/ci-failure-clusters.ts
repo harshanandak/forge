@@ -135,7 +135,11 @@ function read(path: string) {
   return readFileSync(path === "-" ? 0 : path, "utf8");
 }
 
-export function main(args: string[], load = read, write = console.log): number {
+export function main(
+  args: string[],
+  load = read,
+  write: (line: string) => void = console.log,
+): number {
   try {
     const { values, positionals } = parseArgs({
       args,

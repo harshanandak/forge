@@ -59,7 +59,7 @@ test("JSON CLI reads stdin and rejects malformed inputs with exit 2", () => {
   expect(JSON.parse(output[0]!)).toEqual({ ok: true, clusters: [] });
   for (const value of ["{", '[{"pr":0,"log":"error"}]', "null"]) {
     expect(run(value)).toBe(2);
-    expect(JSON.parse(output.at(-1)!).ok).toBe(false);
+    expect(JSON.parse(output.at(-1)!)).toMatchObject({ ok: false });
   }
 });
 
@@ -72,7 +72,8 @@ test("CLI accepts multiple saved logs", () => {
       (line) => output.push(line),
     ),
   ).toBe(0);
-  expect(JSON.parse(output[0]!).clusters).toEqual([
-    { signature: "saves", prs: [3, 4], status: "shared" },
-  ]);
+  expect(JSON.parse(output[0]!)).toEqual({
+    ok: true,
+    clusters: [{ signature: "saves", prs: [3, 4], status: "shared" }],
+  });
 });
