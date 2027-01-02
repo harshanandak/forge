@@ -1342,3 +1342,51 @@ for (const [job, member] of [
       expect(output.stdout).toContain(`${job}=true`);
     });
   }, 30000);
+
+test("ready dev manifest names unrelated slow omissions and retains area and unmeasured tests", async () => {
+  await withRepo(async ({ cwd, git, write, ancestor }) => {
+    const unrelated = assembly[0]!;
+    const related = workTests[0]!;
+    write(
+      "test/timings.json",
+      JSON.stringify({ files: { [unrelated]: 10, [related]: 9 } }),
+    );
+    git("add", "test/timings.json");
+    git("commit", "-qm", "record timings");
+    const baseSha = git("rev-parse", "HEAD");
+    write(workValue, "export const value=2;");
+    git("commit", "-qam", "change work");
+    const testedSha = git("rev-parse", "HEAD");
+    const input = {
+      event: "pull_request",
+      baseSha,
+      headSha: testedSha,
+      testedSha,
+      commentGuardPaths: [eventOnlyTarget],
+      selectAffected: true as const,
+    };
+    const dev = {
+      base: "dev",
+      draft: false,
+      windows: false,
+      cloud: "true",
+      team: "true",
+    };
+    const before = await classifyChangeManifest(input, cwd);
+    const after = await classifyChangeManifest({ ...input, dev }, cwd);
+    expect(before.tests).toContain(unrelated);
+    expect(after.tests).toEqual(
+      before.tests.filter((file) => file !== unrelated),
+    );
+    expect(after.tests).toContain(related);
+    expect(after.tests).toContain(workTests[1]!);
+    expect(after.reasons).toContain(
+      "slow-unrelated 1 (no changed test, import or area): " + unrelated,
+    );
+    const shared = await classifyChangeManifest(
+      { ...input, baseSha: ancestor, dev },
+      cwd,
+    );
+    expect(shared.tests).toContain(unrelated);
+  });
+}, 30_000);

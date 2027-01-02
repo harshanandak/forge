@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
-import { selectAffectedTests } from "../../tools/ci/affected-domains.ts";
-import { scopeOf } from "../../tools/ci/change-scope.ts";
+import {
+  omittedSlowTests,
+  slowFiles,
+  slowAreas,
+  selectAffectedTests,
+} from "../../tools/ci/affected-domains.ts";
+import { filterSlow, scopeOf } from "../../tools/ci/change-scope.ts";
 
 const assembly = [
   "test/assembly/shared-store/shared-store.integration.test.ts",
@@ -89,3 +94,69 @@ test("editing either orientation timing sibling selects both", () => {
     ).toEqual(siblings);
   }
 }, 1_000);
+
+test("the fifty highest recorded times have known areas and ties break by path", async () => {
+  const { files } = (await Bun.file("test/timings.json").json()) as {
+    files: Record<string, number>;
+  };
+  const slow = slowFiles(files);
+  expect(slow).toHaveLength(50);
+  for (const file of slow) expect(slowAreas(file), file).not.toHaveLength(0);
+  expect(slowFiles({ b: 5, c: 7, a: 5 })).toEqual(["c", "a", "b"]);
+}, 30_000);
+
+test("only a ready dev PR without ci:windows can omit slow tests", () => {
+  const dev = {
+    base: "dev",
+    cloud: "true",
+    team: "true",
+    draft: false,
+    windows: false,
+  };
+  const input = { event: "pull_request", testedSha: "a".repeat(40), dev };
+  expect(filterSlow(input)).toBe(true);
+  for (const event of ["push", "workflow_dispatch", "schedule", "merge_group"])
+    expect(filterSlow({ ...input, event })).toBe(false);
+  for (const override of [
+    { base: "main" },
+    { base: "main", head: "dev" },
+    { draft: true },
+    { windows: true },
+  ])
+    expect(filterSlow({ ...input, dev: { ...dev, ...override } })).toBe(false);
+}, 30_000);
+
+test("slow tests keep direct imports, area changes, fixtures, helpers and shared inputs", () => {
+  const slow = work[0]!;
+  const unmeasured = work[1]!;
+  const source = "src/blocks/check/value.ts";
+  const omit = (...paths: string[]) =>
+    omittedSlowTests(
+      [slow, unmeasured],
+      paths,
+      { [slow]: 42 },
+      () => 'import "../../../src/blocks/check/value.ts";',
+      () => false,
+    );
+  const unrelated = "src/blocks/memory/value.ts";
+  expect(omit(unrelated)).toEqual([slow]);
+  expect(omit()).toEqual([]);
+  for (const path of [
+    slow,
+    source,
+    "src/blocks/work/value.ts",
+    "test/fixtures/data.json",
+    "test/blocks/l7-work/helper.ts",
+    "test/support/helper.ts",
+    "test/timings.json",
+    "unknown/file.ts",
+    "package.json",
+    "cloud/bun.lock",
+    "pnpm-lock.yaml",
+    "tsconfig.build.json",
+    "bunfig.toml",
+    "tools/ci/test-shards.ts",
+    ".github/other.yml",
+  ])
+    expect(omit(unrelated, path), path).toEqual([]);
+}, 30_000);

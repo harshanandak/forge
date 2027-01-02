@@ -143,18 +143,13 @@ export function nodeReferences(
     /["'`]node(?:\.exe)?(?:["'`]|[ \t])|\bNODE_(?:EXE|PATH|BINARY)\b|process\.(?:versions\.node|version)\b|(?:exec|env) node\b/i;
   const npm =
     /\b(?:spawn(?:Sync)?|exec(?:File)?(?:Sync)?)\s*\(\s*\[?\s*["'`](?:npm|npx)(?:\.cmd)?(?:["'`]|[ \t])/i;
-  const imports =
-    /(?:from\s*|import\s*\(|require\s*\(|import\s*)["'](\.[^"']+)["']/g;
   const references = (path: string, seen: Set<string>): boolean => {
     if (seen.has(path)) return false;
     seen.add(path);
     const text = byPath.get(path);
     if (text === undefined) return false;
     if (node.test(text) || npm.test(text)) return true;
-    return [...text.matchAll(imports)].some((match) => {
-      const dependency = posix.normalize(
-        posix.join(posix.dirname(path), match[1]!),
-      );
+    return relativeImports(path, text).some((dependency) => {
       return /^(test|tools)\//.test(dependency) && references(dependency, seen);
     });
   };
@@ -166,4 +161,12 @@ export function nodeReferences(
         references(path, new Set()),
     )
     .map(({ path }) => path);
+}
+
+export function relativeImports(path: string, text: string) {
+  const imports =
+    /(?:from\s*|import\s*\(\s*|require\s*\(\s*|import\s*)["'](\.[^"']+)["']/g;
+  return [...text.matchAll(imports)].map((match) =>
+    posix.join(posix.dirname(path), match[1]!),
+  );
 }

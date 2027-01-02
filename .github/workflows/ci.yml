@@ -180,6 +180,9 @@ jobs:
       - id: source-manifest
         if: *ready-code-pr-diff
         env:
+          DEV_WINDOWS: ${{ contains(github.event.pull_request.labels.*.name, 'ci:windows') }}
+          CI_CLOUD: ${{ steps.diff.outputs.cloud }}
+          CI_TEAM: ${{ steps.diff.outputs.team }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -195,8 +198,10 @@ jobs:
               headSha: HEAD_SHA,
               commentGuardPaths: COMMENT_GUARD_PATHS.trim().split(/\s+/),
               selectAffected: true,
+              dev: {base: process.env.GITHUB_BASE_REF, draft: false, windows: process.env.DEV_WINDOWS !== "false", cloud: process.env.CI_CLOUD, team: process.env.CI_TEAM},
               requireSource: true,
             }, process.cwd());
+            for (const reason of manifest.reasons) if (reason.startsWith("slow-unrelated ")) console.log(reason);
             await Bun.write(join(RUNNER_TEMP, "pr-source-manifest.json"), JSON.stringify(manifest));
             console.log(`PR source manifest: ${manifest.linuxMode}, ${manifest.tests.length} listed files`);
           '
@@ -662,9 +667,11 @@ jobs:
           else
             bun run "$SUITE"
           fi 2>&1 | tee -a "$RUNNER_TEMP/ci-tests.log"
+          if [[ "$SUITE" == test:integration && -n "$SOURCE_TEST_MANIFEST" ]]; then echo "s${SHARD%/*}=ok" >> "$GITHUB_OUTPUT"; fi
       - if: matrix.suite != 'pack'
         uses: ./.github/actions/xcode-git
       - name: Integration tests
+        id: integration
         if: matrix.suite != 'pack'
         env:
           CI_CLOUD: *cloud-scope
@@ -747,7 +754,12 @@ jobs:
         os: [ubuntu-latest]
         node: ["24"]
         suite: [tests]
-        shard: ["1/2", "2/2"]
+        shard: ["1/4", "2/4", "3/4", "4/4"]
+    outputs:
+      s1: ${{ steps.integration.outputs.s1 }}
+      s2: ${{ steps.integration.outputs.s2 }}
+      s3: ${{ steps.integration.outputs.s3 }}
+      s4: ${{ steps.integration.outputs.s4 }}
     steps: *verify-steps
 
   verify-windows:
@@ -1030,6 +1042,7 @@ jobs:
           SPEED_WINDOWS: ${{ needs.speed-windows.result }}
           VERIFY: ${{ needs.verify.result }}
           VERIFY_PR: ${{ needs.verify-pr.result }}
+          PR_SHARDS: ${{ needs.verify-pr.outputs.s1 }}:${{ needs.verify-pr.outputs.s2 }}:${{ needs.verify-pr.outputs.s3 }}:${{ needs.verify-pr.outputs.s4 }}
           VERIFY_WINDOWS: ${{ needs.verify-windows.result }}
           VERIFY_MAIN: ${{ needs.verify-main.result }}
           VERIFY_MACOS: ${{ needs.verify-macos.result }}
@@ -1173,6 +1186,7 @@ jobs:
           require "speed-windows" "$SPEED_WINDOWS" "$main_jobs"
           require "verify" "$VERIFY" "$verify"
           require "verify-pr" "$VERIFY_PR" "$verify_pr"
+          if [ "$verify_pr" = success ]; then require "PR shards" "$PR_SHARDS" ok:ok:ok:ok; fi
           require "verify-windows" "$VERIFY_WINDOWS" "$windows"
           require "verify-main" "$VERIFY_MAIN" "$main_jobs"
           require "verify-macos" "$VERIFY_MACOS" "$mac"

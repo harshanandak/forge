@@ -86,6 +86,12 @@ function parseOptions(args: string[]) {
   return { manifest, list, major, scoped };
 }
 
+export function requireRecorded(files: string[], ran: Record<string, number>) {
+  for (const file of files)
+    if (!Object.hasOwn(ran, file))
+      throw new Error("Missing manifest test: " + file);
+}
+
 function sourcePhases(scripts: Record<string, string>) {
   return suites.flatMap((suite) =>
     scripts[suite]!.split(" && ").map((command) => {
@@ -160,12 +166,18 @@ if (import.meta.main) {
     if (selectedFiles.length === 0)
       throw new Error("Source manifest selects no runnable tests");
   }
+  if (
+    affected &&
+    major === "24" &&
+    selectedFiles.length !== selection.tests.length
+  )
+    throw new Error("Shard inventory is smaller than the source manifest");
   const assigned = assignShards(
     selectedFiles,
     timings,
     count,
     serial,
-    manifest && count === 12 ? 0 : firstShardPackSmokeMs[process.platform],
+    manifest ? 0 : firstShardPackSmokeMs[process.platform],
   )[index - 1]!;
   if (!affected) requireShardFiles(assigned, shard!);
   console.log(
@@ -195,5 +207,17 @@ if (import.meta.main) {
           : []),
         ...selected.map((file) => `./${file}`),
       ]);
+  }
+
+  if (manifest && !list && process.env.CI_TIMINGS) {
+    const ran = JSON.parse(readFileSync(process.env.CI_TIMINGS, "utf8")) as {
+      files: Record<string, number>;
+    };
+    requireRecorded(
+      assigned.filter((file) =>
+        phases.some((phase) => phase.suite === suite && phase.matches(file)),
+      ),
+      ran.files,
+    );
   }
 }

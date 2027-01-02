@@ -222,7 +222,7 @@ test("runs the cross-block consumer and the parallel and serial selections exact
     );
     const args = ["--manifest", "selection.json"];
     const markers: string[] = [];
-    for (const shard of ["1/2", "2/2"]) {
+    for (const shard of ["1/4", "2/4", "3/4", "4/4"]) {
       for (const suite of ["test:unit", "test:integration"]) {
         const result = run(suite, shard, ...args);
         expect(result.status, result.stderr).toBe(0);
@@ -232,7 +232,7 @@ test("runs the cross-block consumer and the parallel and serial selections exact
     expect(markers.sort()).toEqual([unit, unusual, serial].sort());
     const parallelPaths: string[] = [];
     const serialPaths: string[] = [];
-    for (const shard of ["1/2", "2/2"]) {
+    for (const shard of ["1/4", "2/4", "3/4", "4/4"]) {
       const listed = run("test:integration", shard, ...args, "--list");
       expect(listed.status, listed.stderr).toBe(0);
       const phases = listed.stdout.trim().split(/\r?\n/).slice(-2);
@@ -283,7 +283,7 @@ test("keeps Node exclusions while admitting a shard with work elsewhere", async 
       "selection.json",
       seal({ ...manifest, linuxMode: "affected", tests: [unit] }),
     );
-    const occupied = process.platform === "win32" ? "1/3" : "2/3";
+    const occupied = "1/3";
     for (const shard of ["1/3", "2/3", "3/3"]) {
       const result = run(
         "test:unit",

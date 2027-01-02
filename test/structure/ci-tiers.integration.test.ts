@@ -916,7 +916,7 @@ test("additive PR verification transfers one manifest to all Linux shards withou
     os: ["ubuntu-latest"],
     node: ["24"],
     suite: ["tests"],
-    shard: ["1/2", "2/2"],
+    shard: ["1/4", "2/4", "3/4", "4/4"],
   });
   assert.deepEqual(preview.steps, jobs.verify!.steps);
   assert.deepEqual(preview.steps[0]?.with, {
@@ -1018,6 +1018,7 @@ const skippedSubsystems = {
   TEAM_CHANGED: "false",
 };
 const fixture = {
+  PR_SHARDS: "ok:ok:ok:ok",
   EVENT: "pull_request",
   DRAFT: "false",
   TIER: "merge",
@@ -1915,3 +1916,12 @@ test("full dispatch binds all required jobs and installer smoke to the dispatche
     ),
   );
 }, 1000);
+
+test("dev gate requires all four shards", () => {
+  const env = { BASE_REF: "dev", POLICY: "clean" };
+  const passed = docs + " VERIFY_PR";
+  assert.equal(evaluateGate(passed, env).exit, 0);
+  const missing = evaluateGate(passed, { ...env, PR_SHARDS: "ok::ok:ok" });
+  assert.notEqual(missing.exit, 0);
+  assert.match(missing.log, /PR shards/);
+}, 30_000);

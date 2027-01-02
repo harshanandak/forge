@@ -1,3 +1,4 @@
+import { relativeImports } from "./source-selection.ts";
 import { isSharedCiInput } from "./windows-risk.ts";
 
 const blocks = new Map<string, readonly string[]>([
@@ -52,10 +53,13 @@ const testRoots = [
   "test/tools",
   "test/version",
 ];
-const sharedRoots = [
+const fixtureRoots = [
   "test/fixtures",
   "test/node-fixtures",
   "test/assembly/fixtures",
+];
+const sharedRoots = [
+  ...fixtureRoots,
   "src/core",
   "src/ports",
   "src/contract",
@@ -124,4 +128,79 @@ export function selectAffectedTests(
     (test) => selected.has(test) || roots.some((root) => under(test, root)),
   );
   return { tests, linuxPacked };
+}
+
+export function slowFiles(times: Record<string, number>) {
+  return Object.keys(times)
+    .sort((a, b) => times[b]! - times[a]! || (a < b ? -1 : a > b ? 1 : 0))
+    .slice(0, 50);
+}
+
+export function slowAreas(file: string): string[] {
+  for (const [name, roots] of blocks)
+    if (roots.some((root) => under(file, root))) return [name];
+  if (under(file, "test/assembly/agent-config"))
+    return ["agent-config", "agent", "routing", "assembly"];
+  if (under(file, "test/assembly")) {
+    if (/\/cloud-/.test(file)) return ["assembly", "cloud", "memory", "work"];
+    if (/\/report-/.test(file)) return ["assembly", "report"];
+    if (/\/(mirror-source|issue-|authority-)/.test(file))
+      return ["assembly", "work", "cloud"];
+    return ["assembly"];
+  }
+  if (under(file, "test/templates") || under(file, "test/surface"))
+    return ["templates", "surface", "agent-config"];
+  if (under(file, "test/parity")) return ["cloud", "surface", "assembly"];
+  if (under(file, "test/tear")) return ["core", "assembly", "cloud"];
+  if (under(file, "test/e2e")) return ["assembly", "work", "serve"];
+  if (under(file, "test/structure")) return ["ci"];
+  if (file.startsWith("test/tools/lane-")) return ["work", "check"];
+  if (file.startsWith("test/tools/check-")) return ["check"];
+  if (under(file, "test/tools")) return ["assembly", "surface"];
+  return [];
+}
+
+function changedArea(path: string) {
+  const [root, layer, name, file] = path.split("/");
+  if (
+    root === "src" &&
+    layer === "blocks" &&
+    name &&
+    file &&
+    (blocks.has(name) || ["agent-config", "routing", "serve"].includes(name))
+  )
+    return name;
+  if (/^src\/(assembly|surface|core)\/.+\.ts$/.test(path)) return layer;
+  if (path.startsWith("cloud/src/")) return "cloud";
+  if (domain(path)) return root === "templates" ? root : layer;
+  if (testPath(path)) return "test";
+}
+
+export function omittedSlowTests(
+  tests: readonly string[],
+  paths: readonly string[],
+  times: Record<string, number>,
+  read: (file: string) => string,
+  docs: (path: string) => boolean,
+) {
+  const areas = new Set<string>();
+  for (const path of paths) {
+    if (isSharedCiInput(path) || fixtureRoots.some((root) => under(path, root)))
+      return [];
+    if (docs(path)) continue;
+    const area = changedArea(path);
+    if (!area) return [];
+    areas.add(area);
+  }
+  if (!areas.size) return [];
+  return slowFiles(times).filter((file) => {
+    const owners = slowAreas(file);
+    return (
+      tests.includes(file) &&
+      !paths.includes(file) &&
+      owners.length > 0 &&
+      !owners.some((area) => areas.has(area)) &&
+      !relativeImports(file, read(file)).some((dep) => paths.includes(dep))
+    );
+  });
 }

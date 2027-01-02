@@ -3,7 +3,7 @@ import { readiness } from "../../tools/workflows/review-ready.ts";
 setDefaultTimeout(5000);
 const lint = "Lint and format",
   structure = "Structure guards",
-  ubuntu = "Verify affected (ubuntu-latest, Node 24, shard 2/2)",
+  ubuntu = "Verify affected (ubuntu-latest, Node 24, shard 4/4)",
   windows = "Verify (windows-latest, tests, shard 3/4)";
 const job = (
   name: string,

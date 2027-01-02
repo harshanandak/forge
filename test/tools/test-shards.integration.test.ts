@@ -19,7 +19,7 @@ import {
   classifyChangeManifest,
   scopeOf,
 } from "../../tools/ci/change-scope.ts";
-import { assignShards } from "../../tools/ci/test-shards.ts";
+import { assignShards, requireRecorded } from "../../tools/ci/test-shards.ts";
 import { subsystemScope } from "../../tools/ci/subsystem-scope.ts";
 import { listRepoFiles } from "../structure/lib/repo.ts";
 
@@ -1403,3 +1403,11 @@ test.each(
   },
   30_000,
 );
+
+test("a successful phase cannot omit a manifest file from its timings", () => {
+  const files = ["a.test.ts", "b.test.ts"];
+  expect(() =>
+    requireRecorded(files, { "a.test.ts": 42, "extra.test.ts": 10 }),
+  ).toThrow("Missing manifest test: b.test.ts");
+  requireRecorded(files, { "a.test.ts": 42, "b.test.ts": 0 });
+}, 30_000);

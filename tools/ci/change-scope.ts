@@ -472,7 +472,25 @@ function configuredGroups(
   );
 }
 
-type SelectionInput = ChangeManifestInput & { selectAffected?: boolean };
+type SelectionInput = ChangeManifestInput & {
+  selectAffected?: boolean;
+  dev?: {
+    base: string;
+    draft: boolean;
+    windows: boolean;
+    cloud: string;
+    team: string;
+  };
+};
+
+export function filterSlow(input: SelectionInput) {
+  return (
+    input.event === "pull_request" &&
+    input.dev?.base === "dev" &&
+    !input.dev.draft &&
+    !input.dev.windows
+  );
+}
 
 export function classifyChangeManifest(
   input: SelectionInput & { selectAffected: true },
@@ -496,7 +514,7 @@ export function classifyChangeManifest(input: SelectionInput, cwd: string) {
     !data.reasons.includes("affected-selection-inactive")
   )
     return Promise.resolve(finalizeManifest(data));
-  return affectedManifest(
+  const result = affectedManifest(
     data,
     paths,
     data.mergeBaseSha,
@@ -504,6 +522,43 @@ export function classifyChangeManifest(input: SelectionInput, cwd: string) {
     cwd,
     groups,
   );
+  const dev = input.dev;
+  if (!dev || !filterSlow(input)) return result;
+  return result.then(async (manifest) => {
+    const { omittedSlowTests } = await import("./affected-domains.ts");
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const read = (file: string) => readFileSync(join(cwd, file), "utf8");
+    const times = JSON.parse(read("test/timings.json")) as {
+      files: Record<string, number>;
+    };
+    const inactive = inactiveSubsystemRoots({
+      CI_CLOUD: dev.cloud,
+      CI_TEAM: dev.team,
+    });
+    const eligible = manifest.tests.filter(
+      (file) =>
+        !inactive.some((root) => file === root || file.startsWith(root + "/")),
+    );
+    const omitted = omittedSlowTests(
+      eligible,
+      paths,
+      times.files,
+      read,
+      (path) => scopeOf([path]) === "docs",
+    );
+    if (!omitted.length || omitted.length === eligible.length) return manifest;
+    const { digest: _, ...payload } = manifest;
+    return finalizeManifest({
+      ...payload,
+      linuxMode: "affected",
+      tests: eligible.filter((file) => !omitted.includes(file)),
+      reasons: [
+        ...manifest.reasons,
+        `slow-unrelated ${omitted.length} (no changed test, import or area): ${omitted.join(", ")}`,
+      ],
+    });
+  });
 }
 
 async function affectedManifest(
