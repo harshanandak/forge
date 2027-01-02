@@ -49,7 +49,7 @@ const trust = (...extra: string[]) => [
   ...extra,
 ];
 
-async function trustBothWays(port: number, wrongKey?: string) {
+async function trustLaptop() {
   const deskKey = await key(desk, "desk", "hub");
   const laptopKey = await key(laptop, "laptop", "worker");
   save(desk, {
@@ -57,17 +57,28 @@ async function trustBothWays(port: number, wrongKey?: string) {
     role: "worker",
     publicKeyPem: pem(laptopKey),
   });
+  return deskKey;
+}
+function trustDesk(port: number, deskKey: string) {
   save(
     laptop,
     {
       nodeId: "desk",
       role: "hub",
-      publicKeyPem: pem(wrongKey ?? deskKey),
+      publicKeyPem: pem(deskKey),
       lan: { host: "127.0.0.1", port },
     },
     true,
   );
-  return { deskKey, laptopKey };
+}
+async function trustBothWays(port: number) {
+  trustDesk(port, await trustLaptop());
+}
+async function listening(wrongKey?: string) {
+  const deskKey = await trustLaptop();
+  const listener = await desk.listen();
+  trustDesk(listener.port, wrongKey ?? deskKey);
+  return { deskKey, listener };
 }
 function gone(pid: number) {
   expect(() => process.kill(pid, 0)).toThrow();
@@ -184,7 +195,6 @@ test.if(posix)("an agent in a terminal cannot trust a device", async () => {
 test.if(posix)(
   "two devices make keys, trust each other in a terminal, listen, ask and answer",
   async () => {
-    const port = await pickFreePort();
     const deskKey = await key(desk, "desk", "hub");
     const laptopKey = await key(laptop, "laptop", "worker");
     const trust = ["mesh", "trust"];
@@ -198,6 +208,8 @@ test.if(posix)(
         laptopKey,
       ]),
     ).toMatchObject({ ok: true });
+    const listener = await desk.listen();
+    const { port } = listener;
     expect(
       await laptop.typed([
         ...trust,
@@ -212,8 +224,9 @@ test.if(posix)(
         String(port),
       ]),
     ).toMatchObject({ ok: true });
-    const listener = await desk.listen("--port", String(port));
-    expect(listener.port).toBe(port);
+    expect(readMeshNodeConfig(laptop.root).peers[0]?.lan?.port).toBe(
+      listener.port,
+    );
     for (let asked = 0; asked < 2; asked++) {
       const reply = await laptop.run("mesh", "status", "desk", "--json");
       expect(reply).toMatchObject({ ok: true, warnings: [] });
@@ -229,11 +242,11 @@ test.if(posix)(
   },
 );
 test("an untrusted device gets no answer", async () => {
-  const port = await pickFreePort();
-  await trustBothWays(port);
-  const { publicKeyPem } = readMeshNodeConfig(laptop.root).peers[0]!;
+  const deskKey = await trustLaptop();
+  const publicKeyPem = pem(deskKey);
   save(desk, { nodeId: "someone-else", role: "worker", publicKeyPem });
-  const listener = await desk.listen("--port", String(port));
+  const listener = await desk.listen();
+  trustDesk(listener.port, deskKey);
   const reply = await laptop.run("mesh", "status", "desk");
   expect(reply).toMatchObject({
     ok: false,
@@ -243,10 +256,8 @@ test("an untrusted device gets no answer", async () => {
   await listener.stop("SIGTERM");
 });
 test("a wrong key is refused with its own error", async () => {
-  const port = await pickFreePort();
   const wrong = await key(fleet.device("third"), "third", "hub");
-  await trustBothWays(port, wrong);
-  const listener = await desk.listen("--port", String(port));
+  const { listener } = await listening(wrong);
   expect(await laptop.run("mesh", "status", "desk")).toMatchObject({
     ok: false,
     error: {
@@ -344,8 +355,8 @@ test.if(posix)(
 test.if(posix)(
   "one listener refuses the removed key and accepts only the new key for that name",
   async () => {
-    const port = await pickFreePort();
-    const { deskKey } = await trustBothWays(port);
+    const { deskKey, listener } = await listening();
+    const { port } = listener;
     const replacement = fleet.device("replacement");
     const replacementKey = await key(replacement, "laptop", "worker");
     save(
@@ -358,7 +369,6 @@ test.if(posix)(
       },
       true,
     );
-    const listener = await desk.listen("--port", String(port));
     const ask = (device: Device) => device.run("mesh", "status", "desk");
     expect(await ask(laptop)).toMatchObject({ ok: true });
     expect(await desk.typed(removeLaptop)).toMatchObject({ ok: true });
@@ -379,8 +389,7 @@ test.if(posix)(
 test.if(posix)(
   "listing changes live and turning it off restores the old settings",
   async () => {
-    const port = await pickFreePort();
-    await trustBothWays(port);
+    const { listener } = await listening();
     const before = settings();
     const home = join(fleet.folder, "desk-home");
     const folder = join(home, "two words");
@@ -388,7 +397,6 @@ test.if(posix)(
     const names = Array.from({ length: 1063 }, (_, i) => String(i));
     for (const name of names) writeFileSync(join(folder, name), "abc");
     symlinkSync("missing", join(folder, "लिंक"));
-    const listener = await desk.listen("--port", String(port));
     const list = (...args: string[]) =>
       laptop.run("mesh", "list", "desk", ...args);
     const files = ["mesh", "files", "on"];
@@ -434,10 +442,8 @@ test.if(posix)(
 );
 
 test("tool commands keep a paired server alive without changing the status protocol", async () => {
-  const port = await pickFreePort();
-  await trustBothWays(port);
+  const { listener } = await listening();
   mkdirSync(join(fleet.folder, "desk-home"), { recursive: true });
-  const listener = await desk.listen("--port", String(port));
   try {
     const run = (...args: string[]) => laptop.run("mesh", "tools", ...args);
     expect((await run("list", "desk")).ok).toBe(false);

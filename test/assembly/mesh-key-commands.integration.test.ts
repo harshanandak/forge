@@ -25,7 +25,6 @@ import {
 import { connect } from "node:net";
 import { join } from "node:path";
 import { withMeshLock } from "../../src/assembly/mesh-identity.ts";
-import { pickFreePort } from "../../src/assembly/remote-connect.ts";
 import {
   devices,
   forge,
@@ -148,9 +147,9 @@ test("an agent session cannot start listening", async () => {
   });
 });
 test("a port in use is named and nothing keeps running", async () => {
-  const port = await pickFreePort();
   await ready();
-  const listener = await desk.listen("--port", String(port));
+  const listener = await desk.listen();
+  const { port } = listener;
   expect(
     await desk.run("mesh", "listen", "--port", String(port)),
   ).toMatchObject({
