@@ -3,44 +3,38 @@ import {
   attendedSession,
   type TerminalSession,
 } from "../../src/assembly/approval.ts";
+import { fullTierJobNames, macJobNames } from "../ci/full-tier.ts";
 import { gitExecutable } from "../git-executable.ts";
 
-const shards = (prefix: string, count: number, suffix = ")") =>
-  Array.from(
-    { length: count },
-    (_, i) => prefix + " " + (i + 1) + "/" + count + suffix,
-  );
+const macJobs = new Set<string>(macJobNames);
 export const requiredJobs = [
   "Changes",
-  "Structure guards",
-  "Lint and format",
-  "Pack artifact",
-  "Serve conformance (packed)",
-  "Speed (ubuntu-latest, Node 24)",
-  "Speed main (windows-latest, Node 24)",
-  "Comment guard (windows-latest, Node 24)",
-  ...shards("Verify (ubuntu-latest, Node 24, tests, shard", 2),
-  ...shards("Verify (windows-latest, Node 24, tests, shard", 4),
-  ...shards("Verify main (ubuntu-latest, Node 26, tests, shard", 2),
-  ...shards("Verify main (macos-latest, Node 24, tests, shard", 3),
-  ...shards("Verify Node 26 (windows-latest, tests)", 3, ""),
-  ...["ubuntu", "windows", "macos"].flatMap((os) =>
-    [24, 26].map((node) => `Verify packed (${os}-latest, Node ${node})`),
-  ),
-  "Native client (ubuntu-latest)",
-  "Native client (windows-latest)",
-  "Native client on macOS",
-  ..."linux-x64 linux-arm64 darwin-arm64 darwin-x64 win32-x64"
-    .split(" ")
-    .map((key) => `Native packages (${key})`),
-  "CI Gate",
+  ...fullTierJobNames.filter((name) => !macJobs.has(name)),
 ];
+export const skippedMacJobs = [
+  ...macJobNames,
+  "Verify main (macos-latest, Node 24, tests, shard ${{ matrix.shard }})",
+  "Verify packed (${{ matrix.os }}, Node ${{ matrix.node }})",
+  "Native packages (${{ matrix.key }})",
+] as const;
+export const devMacSkipNote =
+  "dev full run skips macOS tests and darwin packages (darwin-arm64, darwin-x64)";
+const allowedSkipped = new Set<string>([
+  "PR title",
+  "Verify affected",
+  "Verify packed affected (ubuntu-latest, Node 24)",
+  "Verify affected (ubuntu-latest, Node 24, shard )",
+  "Verify affected (ubuntu-latest, Node 24, shard ${{ matrix.shard }})",
+  ...skippedMacJobs,
+]);
 type Api = (url: string) => unknown;
 type Row = Record<string, unknown>;
 function rows(value: unknown): Row[] {
   if (!Array.isArray(value)) throw Error("Missing GitHub results");
   return value as Row[];
 }
+const positiveInt = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 const complete = (row: Row) =>
   row.status === "completed" && row.conclusion === "success";
 function evidence(sha: string, api: Api) {
@@ -57,49 +51,63 @@ function evidence(sha: string, api: Api) {
         run.head_branch !== "dev" ||
         run.event !== "workflow_dispatch" ||
         ("tier" in run && run.tier !== "full") ||
-        typeof run.id !== "number" ||
-        !Number.isSafeInteger(run.id) ||
-        typeof run.run_attempt !== "number" ||
-        !Number.isSafeInteger(run.run_attempt)
+        !positiveInt(run.id) ||
+        !positiveInt(run.run_attempt)
       )
         continue;
+      if (!complete(run)) {
+        reason = "Full CI run on dev is not completed successfully";
+        continue;
+      }
       const missing = new Set(requiredJobs);
+      const outcomes = new Map<string, string>();
       const bad: string[] = [];
       let seen = 0;
+      let total = -1;
       for (let p = 1; ; p++) {
         const data = api(
-          `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100&page=${p}`,
+          `actions/runs/${run.id}/jobs?filter=latest&per_page=100&page=${p}`,
         ) as Row;
+        const count = data.total_count;
+        if (
+          typeof count !== "number" ||
+          !Number.isSafeInteger(count) ||
+          count < 0 ||
+          (p > 1 && count !== total)
+        ) {
+          bad.push("incomplete job list");
+          break;
+        }
+        total = count;
         const jobs = rows(data.jobs);
+        if (jobs.length > 100 || seen + jobs.length > total) {
+          bad.push("incomplete job list");
+          break;
+        }
         for (const job of jobs) {
-          const name = String(job.name);
-          if (
-            job.conclusion === "skipped" &&
-            [
-              "PR title",
-              "Verify affected",
-              "Verify packed affected (ubuntu-latest, Node 24)",
-              "Verify affected (ubuntu-latest, Node 24, shard )",
-              "Verify affected (ubuntu-latest, Node 24, shard ${{ matrix.shard }})",
-            ].includes(name)
-          )
+          const name = typeof job.name === "string" ? job.name : "";
+          const label = name || "<unnamed>";
+          const outcome = `${String(job.status)}:${String(job.conclusion)}`;
+          const prior = outcomes.get(label);
+          const identityOk =
+            name.length > 0 &&
+            job.head_sha === sha &&
+            job.run_id === run.id &&
+            positiveInt(job.run_attempt) &&
+            job.run_attempt <= run.run_attempt;
+          if (!identityOk || (prior !== undefined && prior !== outcome)) {
+            bad.push(label);
             continue;
-          if (
-            !complete(job) ||
-            job.head_sha !== sha ||
-            job.run_id !== run.id ||
-            job.run_attempt !== run.run_attempt
-          )
-            bad.push(name);
+          }
+          outcomes.set(label, outcome);
+          if (outcome === "completed:skipped" && allowedSkipped.has(name))
+            continue;
+          if (!complete(job)) bad.push(label);
           missing.delete(name);
         }
         seen += jobs.length;
-        if (seen === data.total_count) break;
-        if (
-          jobs.length < 100 ||
-          typeof data.total_count !== "number" ||
-          seen > data.total_count
-        ) {
+        if (seen === total) break;
+        if (jobs.length === 0) {
           bad.push("incomplete job list");
           break;
         }
@@ -107,7 +115,7 @@ function evidence(sha: string, api: Api) {
       if (missing.size || bad.length)
         reason =
           "Missing or unsuccessful jobs: " + [...missing, ...bad].join(", ");
-      else if (complete(run)) return;
+      else return;
     }
     if (runs.length < 100) throw Error(reason);
   }
@@ -182,7 +190,7 @@ if (import.meta.main) {
       (...args) => command(gitExecutable(), ...args),
       (url) => JSON.parse(command(gh, "api", repo + url)),
     );
-    console.log(mode, sha, "passed");
+    console.log(mode, sha, "passed (" + devMacSkipNote + ")");
   } catch (error) {
     console.error(error instanceof Error ? error.message : "Promotion failed");
     process.exitCode = 1;

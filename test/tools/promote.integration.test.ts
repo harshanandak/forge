@@ -4,7 +4,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitExecutable } from "../../tools/git-executable.ts";
-import { promote, requiredJobs } from "../../tools/workflows/promote.ts";
+import { macJobNames } from "../../tools/ci/full-tier.ts";
+import {
+  devMacSkipNote,
+  promote,
+  requiredJobs,
+  skippedMacJobs,
+} from "../../tools/workflows/promote.ts";
 
 test("promotion binds full dispatch evidence and fast-forward to the observed main", () => {
   const cwd = mkdtempSync(join(tmpdir(), "promotion-"));
@@ -64,23 +70,82 @@ test("promotion binds full dispatch evidence and fast-forward to the observed ma
       status: "completed",
       conclusion: "success",
     };
+    for (const mac of macJobNames) expect(requiredJobs).not.toContain(mac);
+    expect(devMacSkipNote).toContain("darwin-arm64");
+    expect(devMacSkipNote).toContain("darwin-x64");
     const jobs = requiredJobs.map((name) => ({ ...job, name }));
+    let totalOverride: number | undefined;
+    let page2TotalOverride: number | undefined;
+    let requestedUrls: string[] = [];
     const api = (url: string): unknown => {
+      requestedUrls.push(url);
       if (url.includes("ci.yml/runs")) return { workflow_runs: [run] };
-      expect(url).toContain("runs/42/attempts/2/jobs?");
+      expect(url).toContain("runs/42/jobs?filter=latest&per_page=100&page=");
+      const isPage2 = url.endsWith("&page=2");
       return {
-        total_count: jobs.length,
-        jobs: url.endsWith("&page=2") ? jobs.slice(100) : jobs.slice(0, 100),
+        total_count:
+          (isPage2 ? page2TotalOverride : undefined) ??
+          totalOverride ??
+          jobs.length,
+        jobs: isPage2 ? jobs.slice(100) : jobs.slice(0, 100),
       };
     };
-    const check = (id = sha) => promote("check", id, git, api);
+    const check = (id = sha) => {
+      requestedUrls = [];
+      promote("check", id, git, api);
+    };
     expect(() => check("abc")).toThrow("40");
     expect(() => check(other)).toThrow("dev");
     set("main", other);
     expect(() => check()).toThrow("ancestor");
     set("main", main);
     check();
+    expect(requestedUrls).toContain(
+      "actions/runs/42/jobs?filter=latest&per_page=100&page=1",
+    );
     expect(git("rev-parse", "main")).toBe(main);
+
+    const carriedOverIndex = jobs.findIndex(
+      ({ name }) => name === "Structure guards",
+    );
+    expect(carriedOverIndex).toBeGreaterThan(-1);
+    const carriedOver = jobs[carriedOverIndex]!;
+    jobs[carriedOverIndex] = { ...carriedOver, run_attempt: 1 };
+    check();
+    jobs[carriedOverIndex] = { ...carriedOver, run_attempt: 3 };
+    expect(() => check()).toThrow("Structure guards");
+    jobs[carriedOverIndex] = carriedOver;
+
+    for (const name of skippedMacJobs) {
+      jobs.push({ ...job, name, run_attempt: 1, conclusion: "skipped" });
+      check();
+      jobs[jobs.length - 1] = {
+        ...job,
+        name,
+        run_attempt: 1,
+        conclusion: "failure",
+      };
+      expect(() => check()).toThrow(name);
+      jobs[jobs.length - 1] = {
+        ...job,
+        name,
+        run_attempt: 3,
+        conclusion: "skipped",
+      };
+      expect(() => check()).toThrow(name);
+      jobs[jobs.length - 1] = {
+        ...job,
+        name,
+        run_id: 43,
+        conclusion: "skipped",
+      };
+      expect(() => check()).toThrow(name);
+      jobs.pop();
+    }
+    jobs.push({ ...job, name: "Unexpected skipped", conclusion: "skipped" });
+    expect(() => check()).toThrow("Unexpected skipped");
+    jobs.pop();
+
     const skippedMatrix =
       "Verify affected (ubuntu-latest, Node 24, shard ${{ matrix.shard }})";
     jobs.push({ ...job, name: skippedMatrix, conclusion: "skipped" });
@@ -92,12 +157,22 @@ test("promotion binds full dispatch evidence and fast-forward to the observed ma
     };
     expect(() => check()).toThrow(skippedMatrix);
     jobs.pop();
+
+    const first = jobs[0]!;
+    jobs.push({ ...first, conclusion: "failure" });
+    expect(() => check()).toThrow(first.name);
+    jobs.pop();
+    jobs.push({ ...first, run_attempt: 1, conclusion: "skipped" });
+    expect(() => check()).toThrow(first.name);
+    jobs.pop();
+
     for (const patch of [
       { head_sha: other },
       { head_branch: "main" },
       { event: "push" },
       { path: "other.yml" },
       { status: "queued" },
+      { status: "in_progress", conclusion: null },
       { conclusion: "failure" },
       { tier: "quick" },
     ]) {
@@ -130,7 +205,7 @@ test("promotion binds full dispatch evidence and fast-forward to the observed ma
     jobs.push(gate);
     for (const patch of [
       { run_id: 43 },
-      { run_attempt: 1 },
+      { run_attempt: 3 },
       { head_sha: other },
       { status: "in_progress" },
       { conclusion: "skipped" },
@@ -141,10 +216,22 @@ test("promotion binds full dispatch evidence and fast-forward to the observed ma
       expect(() => check()).toThrow(gate.name);
     }
     Object.assign(gate, job);
+    totalOverride = jobs.length + 1;
+    expect(() => check()).toThrow("incomplete job list");
+    totalOverride = undefined;
     while (jobs.length < 100)
       jobs.push({ ...job, name: "Extra " + jobs.length });
     jobs.push({ ...job, name: "Last", conclusion: "failure" });
     expect(() => check()).toThrow("Last");
+    jobs.pop();
+    jobs.push({ ...job, name: "Last", conclusion: "cancelled" });
+    expect(() => check()).toThrow("Last");
+    jobs.pop();
+    jobs.push({ ...job, name: "Last", conclusion: "success" });
+    page2TotalOverride = jobs.length + 1;
+    expect(() => check()).toThrow("incomplete job list");
+    page2TotalOverride = undefined;
+    check();
     jobs.pop();
     const terminal = { stdin: true, stderr: true };
     expect(() =>

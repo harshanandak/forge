@@ -36,3 +36,14 @@ export const fullTierJobNames = [
   "Native packages (darwin-x64)",
   "Native packages (win32-x64)",
 ] as const;
+
+export const macJobNames = [
+  "Verify main (macos-latest, Node 24, tests, shard 1/3)",
+  "Verify main (macos-latest, Node 24, tests, shard 2/3)",
+  "Verify main (macos-latest, Node 24, tests, shard 3/3)",
+  "Verify packed (macos-latest, Node 24)",
+  "Verify packed (macos-latest, Node 26)",
+  "Native client on macOS",
+  "Native packages (darwin-arm64)",
+  "Native packages (darwin-x64)",
+] as const;
