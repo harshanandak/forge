@@ -55,7 +55,7 @@ interface ManifestEntry {
 const REGISTRY_FILE = "serve-meta.sqlite";
 const RESTORE_PREFIX = ".serve-restore-";
 
-function requireCompleteRestore(entries: readonly string[]): void {
+export function requireCompleteRestore(entries: readonly string[]): void {
   if (entries.some((name) => name.startsWith(RESTORE_PREFIX)))
     throw fail(
       "INPUT_CONFLICT",

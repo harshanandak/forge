@@ -99,6 +99,8 @@ cannot replay a restore that activated more than 16 live claims.
 
 ## Backup and restore
 
+For a local project moving to an empty Home project, follow [Import into a Home](reference/store-export.md#import-into-a-home).
+
 The backup omits `admin.token`. After a restore, run `forge serve up` once
 to secure the folder, put your copy there as `admin.token` with the same
 private permissions, then run `forge serve up` again.
