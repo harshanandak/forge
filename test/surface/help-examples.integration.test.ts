@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -33,6 +33,102 @@ const children = createProcessPort({
     maxConcurrent: 1,
   },
 });
+const exampleOps = ["issue.create", "memory.add", "config.preview"] as const;
+const marker = "FORGE_HELP_EXAMPLE_END";
+type ExampleCase = { op: string; example: string };
+type HelpResult = {
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  truncated: boolean;
+};
+
+async function collectExamples(
+  assembly: Awaited<ReturnType<typeof createAssembly>>,
+  shell: string,
+  verifyMissingInput: boolean,
+): Promise<ExampleCase[]> {
+  const cases: ExampleCase[] = [];
+  for (const op of exampleOps) {
+    const help = await runCli(
+      assembly.catalog,
+      [op, "--help"],
+      localCall(assembly),
+    );
+    if (verifyMissingInput && op === "issue.create") {
+      const invalid = await runCli(assembly.catalog, [op], localCall(assembly));
+      expect(invalid.exitCode).toBe(6);
+      if (invalid.envelope.ok) throw new Error("expected input refusal");
+      const example = (invalid.envelope.error.observed as { example: string })
+        .example;
+      expect(example).toBe(
+        'forge issue create --title "First task" --kind task',
+      );
+      expect(help.stdout).toContain(`Example: ${example}`);
+    }
+    const examples = help.stdout.split("\n").flatMap((line) => {
+      const match =
+        /^ {4}(?:Example: )?(?:(POSIX|PowerShell 5.1): )?(forge .+)$/.exec(line);
+      return match && (match[1] === undefined || match[1] === shell)
+        ? [match[2]!]
+        : [];
+    });
+    expect(examples).toHaveLength(1);
+    cases.push({ op, example: examples[0]! });
+  }
+  return cases;
+}
+
+async function verifyHelpRun(
+  shell: string,
+  cases: readonly ExampleCase[],
+  run: () => Promise<{ result: HelpResult; outputBytes: number }>,
+): Promise<HelpResult> {
+  const result = await childStep(`${shell} help examples`, async () => {
+    const { result, outputBytes } = await run();
+    const op = [...result.stderr.matchAll(/^START ([^\r\n]+)/gm)].at(-1)?.[1];
+    const example = cases.find((item) => item.op === op)?.example;
+    const step = `${shell}: ${op ?? "shell startup"}: ${example ?? ""}`;
+    if (result.truncated)
+      throw new Error(`${step}: output truncated after ${outputBytes} bytes`);
+    const diagnostic = `${shell}: ${op ?? "shell startup"}: ${example ?? ""}\n${result.stdout}\n${result.stderr}`;
+    expect(result.timedOut, diagnostic).toBe(false);
+    expect(result.exitCode, diagnostic).toBe(0);
+    expect(
+      result.stdout.trimEnd().endsWith(marker),
+      `${step}: missing final frame terminator`,
+    ).toBe(true);
+    return result;
+  });
+  const outputs = result.stdout.split(marker);
+  outputs.pop();
+  for (const [index, { op, example }] of cases.entries()) {
+    await childStep(`${shell}: ${op}: ${example}`, () => {
+      const diagnostic = `${shell}: ${example}\n${result.stdout}\n${result.stderr}`;
+      expect(outputs, diagnostic).toHaveLength(cases.length);
+      expect(result.timedOut, diagnostic).toBe(false);
+      expect(outputs[index]!, diagnostic).not.toContain("INPUT_INVALID");
+      expect(result.exitCode, diagnostic).toBe(0);
+      expect(JSON.parse(outputs[index]!)).toMatchObject({
+        ok: true,
+        ...(op === "issue.create"
+          ? { result: { title: "First task", kind: "task" } }
+          : op === "memory.add"
+            ? {
+                result: {
+                  note: {
+                    text: { text: "The release job needs a clean tree" },
+                  },
+                },
+              }
+            : {}),
+      });
+    });
+  }
+  return result;
+}
+
 for (const shell of shells) {
   test(`rendered scalar and JSON examples run in ${shell}`, async () => {
     const root = mkdtempSync(join(tmpdir(), "forge-help-example-"));
@@ -49,41 +145,7 @@ for (const shell of shells) {
       let shellStarts = 0;
       const node = Bun.which("node");
       if (!node) throw new Error("Node runtime required");
-      const cases: { op: string; example: string }[] = [];
-      for (const op of ["issue.create", "memory.add", "config.preview"]) {
-        const help = await runCli(
-          assembly.catalog,
-          [op, "--help"],
-          localCall(assembly),
-        );
-        if (op === "issue.create") {
-          const invalid = await runCli(
-            assembly.catalog,
-            [op],
-            localCall(assembly),
-          );
-          expect(invalid.exitCode).toBe(6);
-          if (invalid.envelope.ok) throw new Error("expected input refusal");
-          const example = (
-            invalid.envelope.error.observed as { example: string }
-          ).example;
-          expect(example).toBe(
-            'forge issue create --title "First task" --kind task',
-          );
-          expect(help.stdout).toContain(`Example: ${example}`);
-        }
-        const examples = help.stdout.split("\n").flatMap((line) => {
-          const match =
-            /^ {4}(?:Example: )?(?:(POSIX|PowerShell 5.1): )?(forge .+)$/.exec(
-              line,
-            );
-          return match && (match[1] === undefined || match[1] === shell)
-            ? [match[2]!]
-            : [];
-        });
-        expect(examples).toHaveLength(1);
-        cases.push({ op, example: examples[0]! });
-      }
+      const cases = await collectExamples(assembly, shell, true);
       for (const entry of assembly.catalog.list()) {
         const page = await runCli(
           assembly.catalog,
@@ -107,7 +169,6 @@ for (const shell of shells) {
               process.env.SystemRoot ?? "C:/Windows",
               "System32/WindowsPowerShell/v1.0/powershell.exe",
             );
-      const marker = "FORGE_HELP_EXAMPLE_END";
       // Keep each command's exit code: a later successful example must not hide a failure.
       const script =
         shell === "POSIX"
@@ -127,7 +188,7 @@ for (const shell of shells) {
               .join("; ");
       const args = shell === "POSIX" ? ["-c", script] : powerShellArgs(script);
       const stall = process.env.HELP_FAULT === "stall";
-      const result = await childStep(`${shell} help examples`, async () => {
+      await verifyHelpRun(shell, cases, async () => {
         shellStarts += 1;
         const env: Record<string, string> = {};
         for (const [key, value] of Object.entries(process.env))
@@ -148,49 +209,8 @@ for (const shell of shells) {
             },
           },
         });
-        const op = [...result.stderr.matchAll(/^START ([^\r\n]+)/gm)].at(
-          -1,
-        )?.[1];
-        const example = cases.find((item) => item.op === op)?.example;
-        const step = `${shell}: ${op ?? "shell startup"}: ${example ?? ""}`;
-        if (result.truncated)
-          throw new Error(
-            `${step}: output truncated after ${outputBytes} bytes`,
-          );
-        const diagnostic = `${shell}: ${op ?? "shell startup"}: ${example ?? ""}\n${result.stdout}\n${result.stderr}`;
-        expect(result.timedOut, diagnostic).toBe(false);
-        expect(result.exitCode, diagnostic).toBe(0);
-        expect(
-          result.stdout.trimEnd().endsWith(marker),
-          `${step}: missing final frame terminator`,
-        ).toBe(true);
-        return result;
+        return { result, outputBytes };
       });
-      const outputs = result.stdout.split(marker);
-      outputs.pop();
-      for (const [index, { op, example }] of cases.entries()) {
-        await childStep(`${shell}: ${op}: ${example}`, () => {
-          const diagnostic = `${shell}: ${example}\n${result.stdout}\n${result.stderr}`;
-          expect(outputs, diagnostic).toHaveLength(cases.length);
-          expect(result.timedOut, diagnostic).toBe(false);
-          expect(outputs[index]!, diagnostic).not.toContain("INPUT_INVALID");
-          expect(result.exitCode, diagnostic).toBe(0);
-          expect(JSON.parse(outputs[index]!)).toMatchObject({
-            ok: true,
-            ...(op === "issue.create"
-              ? { result: { title: "First task", kind: "task" } }
-              : op === "memory.add"
-                ? {
-                    result: {
-                      note: {
-                        text: { text: "The release job needs a clean tree" },
-                      },
-                    },
-                  }
-                : {}),
-          });
-        });
-      }
       expect(shellStarts, "all examples share one shell session").toBe(1);
     };
     await childStep(`${shell} help session`, runExamples, async () => {
@@ -200,15 +220,42 @@ for (const shell of shells) {
   }, 120_000);
 }
 
-test.each([
-  "stall",
-  "bad-json",
-  "missing",
-  "mismatch",
-  "bad-exit",
-  "invalid",
-  "overflow",
-])(
+let sharedFaultSession:
+  | {
+      root: string;
+      assembly: Awaited<ReturnType<typeof createAssembly>>;
+      cases: ExampleCase[];
+    }
+  | undefined;
+
+async function faultSession(shell: string) {
+  if (sharedFaultSession === undefined) {
+    const root = mkdtempSync(join(tmpdir(), "forge-help-shared-"));
+    mkdirSync(join(root, ".forge"));
+    writeFileSync(
+      join(root, ".forge/config.yaml"),
+      "blocks:\n  work: {}\n  memory: {}\n",
+    );
+    const assembly = await createAssembly({
+      root,
+      deviceRoot: join(root, "device"),
+    });
+    const cases = await collectExamples(assembly, shell, false);
+    sharedFaultSession = { root, assembly, cases };
+  }
+  return sharedFaultSession;
+}
+
+afterAll(async () => {
+  if (sharedFaultSession !== undefined) {
+    const session = sharedFaultSession;
+    sharedFaultSession = undefined;
+    await session.assembly.close();
+    rmSync(session.root, { recursive: true, force: true });
+  }
+});
+
+test.each(["stall", "overflow"])(
   "help regression: %s identifies the example and stops its child",
   async (mode) => {
     const probe = mkdtempSync(join(tmpdir(), "forge-help-fault-"));
@@ -299,6 +346,56 @@ test.each([
         rmSync(child().cwd, { recursive: true, force: true });
       rmSync(probe, { recursive: true, force: true });
     }
+  },
+  30_000,
+);
+
+test.each(["bad-json", "missing", "mismatch", "bad-exit", "invalid"])(
+  "help regression: %s identifies the example and stops its child",
+  async (mode) => {
+    const shell = windows ? "PowerShell 5.1" : "POSIX";
+    const session = await faultSession(shell);
+    const issueOut = JSON.stringify({
+      ok: true,
+      result: { title: "First task", kind: "task" },
+    });
+    const memoryOut =
+      mode === "invalid"
+        ? "INPUT_INVALID\n"
+        : mode === "missing"
+          ? ""
+          : mode === "bad-json"
+            ? "not-json\n"
+            : `${JSON.stringify({ ok: true, result: {} })}\n`;
+    const previewOut = JSON.stringify({ ok: true, result: {} });
+    const stdout =
+      mode === "bad-exit"
+        ? `${issueOut}\n${marker}\n${memoryOut}`
+        : `${issueOut}\n${marker}\n${memoryOut}${marker}\n${previewOut}\n${marker}\n`;
+    const stderr =
+      mode === "bad-exit"
+        ? "START issue.create\nSTART memory.add\n"
+        : "START issue.create\nSTART memory.add\nSTART config.preview\n";
+    const result: HelpResult = {
+      stdout,
+      stderr,
+      exitCode: mode === "bad-exit" ? 7 : 0,
+      timedOut: false,
+      truncated: false,
+    };
+    let message = "";
+    try {
+      await verifyHelpRun(shell, session.cases, async () => ({
+        result,
+        outputBytes: Buffer.byteLength(stdout, "utf8"),
+      }));
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toMatch(/after \d+ ms/);
+    expect(message).toContain("memory.add");
+    expect(message).toContain("forge memory add --input");
+    expect(message).toMatch(/memory\.add: forge memory add --input/);
   },
   30_000,
 );
