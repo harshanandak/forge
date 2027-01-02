@@ -28,6 +28,7 @@ import type { ForgeHandleStore } from "../ports/secret-provider.ts";
 import type { Unavailable } from "../generated/types.ts";
 import {
   MAX_BOUND_PROJECTS,
+  offlineViews,
   openCloudFiles,
   type CredentialStore,
 } from "./cloud-profile.ts";
@@ -394,8 +395,8 @@ export async function runCloudReplyRefresherProcess(
         wait,
         fatal: authRefresherFailure,
         capacity,
-        fetch: async (row, input) =>
-          client.command(
+        fetch: async (row, input) => {
+          const request = client.command(
             {
               requestId: `refresh-${randomUUID()}`,
               op: row.op,
@@ -408,7 +409,12 @@ export async function runCloudReplyRefresherProcess(
               },
             },
             (value) => validCloudReplyResult(row.op, value),
-          ),
+          );
+          return request.catch((error: unknown) => {
+            if (authRefresherFailure(error)) cache.clear("revoked");
+            throw error;
+          });
+        },
       });
       sync = hub.acquire({
         origin: config.origin,
@@ -460,7 +466,9 @@ export async function runCloudReplyRefresherProcess(
           void refresher.refreshNow(targets, "resync").catch(swallow);
         },
         reselect: swallow,
-        onStop: swallow,
+        onStop: (stop) => {
+          if (stop.kind === "relogin") cache.clear("revoked");
+        },
       });
       const running = (async (): Promise<WorkerOutcome> => {
         try {
@@ -610,8 +618,7 @@ export async function runCloudReplyRefresherProcess(
     attempt.next = Infinity;
     if (now() >= attempt.until) return;
     try {
-      const { enabled } = await import("./comment-admission.ts");
-      if (!enabled(openCloudFiles(location))) return;
+      if (!offlineViews(openCloudFiles(location))) return;
       const { send } = await import("./remote-edits.ts");
       const commands = await import("./command-outbox.ts");
       if (!directoryMarker(deviceRoot, "command-outbox.sqlite").exists())

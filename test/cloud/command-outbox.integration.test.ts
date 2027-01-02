@@ -5,6 +5,7 @@ import {
   restore,
   reserveWake,
 } from "../../src/assembly/command-wake.ts";
+import { present } from "../../src/assembly/comment-views.ts";
 import { admitComment } from "../../src/assembly/comment-admission.ts";
 import { Database } from "bun:sqlite";
 import {
@@ -423,3 +424,34 @@ test("marker recovery skips absent stores and rescans only after a change", asyn
   await restore(root);
   expect(commandsPending(root, dest)).toBe(true);
 }, 30000);
+test("announcing a blocked comment does not imply delivery", async () => {
+  const ref = box.enqueue(command, valid);
+  box.block(ref, "expired");
+  const seen = box.get(ref);
+  box.notify(ref, "blocked");
+  await expect(repeatComment(seen)).rejects.toThrow(/still saved/);
+}, 10000);
+
+test("a comment saved under an earlier project prefix appears on the current id", async () => {
+  box.enqueue({ ...command, input: { id: "old-1", body: "kept" } }, valid);
+  const home = { ...dest, tokenId: "credential-id", device: "device" };
+  const view = (op: string, input: object, result: object) =>
+    present(root, home, op, input, {
+      ok: true,
+      op,
+      status: "OK",
+      warnings: [],
+      result,
+    });
+  const listed = await view(
+    "issue.list",
+    {},
+    { items: [{ id: "new-1" }, { id: "new-11" }] },
+  );
+  const waits = "1 comment waits on this device";
+  expect(listed.local).toEqual([{ id: "new-1", message: waits }]);
+  const comments = await view("issue.comments", { id: "new-1" }, { items: [] });
+  expect(comments.local).toEqual([
+    { id: "new-1", message: "not sent yet (Q1)", body: "kept" },
+  ]);
+}, 10000);

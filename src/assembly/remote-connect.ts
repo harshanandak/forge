@@ -56,6 +56,7 @@ import {
   checkBindingBytes,
   isDeviceOrigin,
   isEphemeralTunnelOrigin,
+  offlineViews,
   openCloudFiles,
   readBinding,
   readBindingSnapshot,
@@ -1637,9 +1638,10 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         });
       const before = await store.snapshot?.(key, credential.device, tokenId);
       await proveToken(deps, key, credential);
-      const admission = await import("./comment-admission.ts");
-      if (admission.enabled(files))
-        await admission.destination(
+      if (offlineViews(files))
+        await (
+          await import("./comment-admission.ts")
+        ).destination(
           files,
           createCloudHttp({
             origin: key.origin,

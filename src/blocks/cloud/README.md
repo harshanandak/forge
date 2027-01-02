@@ -47,6 +47,12 @@ After checking the destination, `forge remote edits --discard Q1` removes the lo
 If an attempt may have reached Home, check there first and add `--maybe-sent` to discard.
 Discarding a confirmation leaves the delivered edit at Home.
 
+With offline edits on, `issue comments` shows waiting text after Home records. `issue show`
+counts it and `issue list --text` marks affected rows. JSON and MCP keep device notes in
+`local` beside `result`. If Home is unreachable, show and comments return `INCOMPLETE`
+with the last copy for that request when available. Check claims again online.
+The next successful cloud command reports delivery or a decision once.
+
 Dump allows 12 days overall. If interrupted, the server is unchanged. Discard any folder marked `.incomplete` and retry in a new folder. Adjust `operationTimeouts["cloud.remote-dump"]` in milliseconds within `runtime.timeoutMs` if needed.
 
 Restore allows 12 days overall. An interruption leaves local pages unchanged. Check server status before restarting at page 0 because the last page may have committed. Adjust `operationTimeouts["cloud.remote-restore"]` in milliseconds within `runtime.timeoutMs` if needed.

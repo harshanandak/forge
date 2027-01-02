@@ -495,9 +495,22 @@ test("a terminal sync close does not spin reconnect timers while polling continu
       expect(syncTimers.delays).toEqual([]);
       releaseFirst();
       await flush();
+      const cache = await openReplyCache(
+        s.home,
+        KEY,
+        cloudReplyCacheSecurity(),
+      );
+      try {
+        expect(cache?.read("issue.show", INPUT, readAt)).toBeUndefined();
+      } finally {
+        cache?.close();
+      }
+      await seeded(s, readAt);
       clock.advance(CLOUD_REPLY_REFRESH_AFTER_MS);
       await flush();
       expect(net.calls).toHaveLength(2);
+      expect(sockets.created).toHaveLength(1);
+      expect(syncTimers.delays).toEqual([]);
       clock.finish();
       await expect(running).resolves.toBe("idle");
     } finally {

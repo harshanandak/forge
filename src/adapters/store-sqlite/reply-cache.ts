@@ -214,9 +214,16 @@ function openWrapped(db: Binding): ReplyCache {
       }
       if (failure !== undefined) throw failure;
     },
-    clear() {
+    clear(reason) {
       open();
-      db.exec("DELETE FROM replies");
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        if (reason === "revoked") bumpInvalidations.run();
+        db.exec("DELETE FROM replies; COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
     },
     invalidations() {
       open();

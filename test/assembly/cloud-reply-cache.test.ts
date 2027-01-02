@@ -1655,6 +1655,7 @@ test("a fresh hit whose stamp write fails carries both warnings and returns the 
     );
     r.time.advance(100);
     spawnNow += CLOUD_REPLY_REFRESH_RESPAWN_MS;
+    openCloudFiles(r.s.home).write("settings.json", "{");
     const hit = (await r.select("issue.show", show())) as {
       ok: boolean;
       result: unknown;
@@ -1720,3 +1721,178 @@ test("oversized ready orders warn on fresh and cached replies", async () => {
     r.close();
   }
 }, 30000);
+for (const mode of [
+  "revoked",
+  "replacement",
+  "age",
+  "gateway",
+  "gateway-json",
+  "settings",
+]) {
+  test(
+    "offline copy after " + mode,
+    async () => {
+      const away = () => {
+        throw new Error("away");
+      };
+      const r = await rig({
+        steps: [
+          () => answer(),
+          ...(mode === "revoked"
+            ? [() => refusing("AUTH_FORBIDDEN", 403)]
+            : mode === "age"
+              ? [() => answer(UPDATED, "issue.update")]
+              : []),
+          mode === "gateway"
+            ? () => new Response("bad gateway", { status: 502 })
+            : mode === "gateway-json"
+              ? () => Response.json({ message: "Bad Gateway" }, { status: 502 })
+              : away,
+        ],
+      });
+      try {
+        const files = openCloudFiles(r.s.home);
+        files.write(
+          "settings.json",
+          mode === "settings" ? "{" : '{"offlineEdits":"on"}',
+        );
+        const show = () => r.select("issue.show", { id: "forge-1" });
+        const first = await show();
+        expect(first).toMatchObject({ ok: true, warnings: [] });
+        if (mode === "settings") return;
+        if (mode === "revoked")
+          await expect(show()).rejects.toMatchObject({
+            error: { code: "AUTH_FORBIDDEN" },
+          });
+        if (mode === "replacement") {
+          const { openCommandOutbox } =
+            await import("../../src/assembly/command-outbox.ts");
+          const box = await openCommandOutbox(r.s.deviceRoot);
+          try {
+            const ref = box.enqueue(
+              {
+                ...KEY,
+                tokenId: fx.entry(NOW).id,
+                epoch: "epoch",
+                requestId: "request",
+                savedAt: NOW,
+                actor: { id: "agent", kind: "agent" },
+                session: { id: "session", device: "dev-1" },
+                op: "issue.comment",
+                input: { id: "forge-1", body: "private text" },
+              },
+              () => true,
+            );
+            box.block(ref, "expired");
+          } finally {
+            await box.close();
+          }
+          rmSync(r.s.credentials);
+          await credentialStore(files).save(
+            fx.entry(NOW, {
+              id: "bbbbbbbbbbbbbbbb",
+              token: fx.tokenFor("bbbbbbbbbbbbbbbb"),
+            }),
+          );
+        }
+        if (mode === "age")
+          await r.select("issue.update", {
+            id: "forge-1",
+            title: "Renamed",
+            expectRevision: 3,
+          });
+        r.time.advance(120000);
+        const reply = await show();
+        if (mode === "replacement") {
+          expect(JSON.stringify(reply)).not.toContain("private text");
+          expect(JSON.stringify(reply)).toContain("Q1 needs a decision");
+          const { inspectCommands } =
+            await import("../../src/assembly/command-outbox.ts");
+          expect(
+            (await inspectCommands(r.s.deviceRoot))[0]?.notified,
+          ).toBeUndefined();
+        }
+        expect(JSON.stringify(reply)).toContain(
+          mode === "replacement" || mode === "revoked"
+            ? "no copy"
+            : "2 minutes ago",
+        );
+      } finally {
+        r.close();
+      }
+    },
+    15000,
+  );
+}
+
+test("offline renewal refuses a sign-in replaced during a read", async () => {
+  const r = await rig({
+    refresher: false,
+    steps: [
+      async () => {
+        const id = "bbbbbbbbbbbbbbbb";
+        await credentialStore(openCloudFiles(r.s.home)).save(
+          fx.entry(NOW, { id, token: fx.tokenFor(id, "B".repeat(43)) }),
+        );
+        return answer();
+      },
+    ],
+  });
+  try {
+    openCloudFiles(r.s.home).write("settings.json", '{"offlineEdits":"on"}');
+    await expect(
+      r.select("issue.show", { id: "forge-1" }),
+    ).rejects.toMatchObject({ error: { code: "AUTH_REQUIRED" } });
+    expect(await storedRows(r.cache)).toEqual([]);
+  } finally {
+    r.close();
+  }
+});
+
+test("a copy cleared while Home is being asked is not shown", async () => {
+  const r = await rig({
+    refresher: false,
+    steps: [
+      () => answer(),
+      async () => {
+        const refresher = await openReplyCache(r.s.home, KEY);
+        refresher?.clear("revoked");
+        refresher?.close();
+        throw new Error("away");
+      },
+    ],
+  });
+  try {
+    openCloudFiles(r.s.home).write("settings.json", '{"offlineEdits":"on"}');
+    await r.select("issue.show", { id: "forge-1" });
+    const reply = await r.select("issue.show", { id: "forge-1" });
+    expect(JSON.stringify(reply)).toContain("no copy");
+    expect(reply).not.toHaveProperty("result");
+  } finally {
+    r.close();
+  }
+}, 15000);
+
+test("a refused read that is never cached clears the offline copies", async () => {
+  const r = await rig({
+    refresher: false,
+    steps: [
+      () => answer(),
+      () => refusing("AUTH_FORBIDDEN", 403),
+      () => {
+        throw new Error("away");
+      },
+    ],
+  });
+  try {
+    openCloudFiles(r.s.home).write("settings.json", '{"offlineEdits":"on"}');
+    await r.select("issue.show", { id: "forge-1" });
+    await expect(
+      r.select("issue.list", { after: "1:abc" }),
+    ).rejects.toMatchObject({ error: { code: "AUTH_FORBIDDEN" } });
+    const reply = await r.select("issue.show", { id: "forge-1" });
+    expect(JSON.stringify(reply)).toContain("no copy");
+  } finally {
+    r.close();
+  }
+}, 15000);
