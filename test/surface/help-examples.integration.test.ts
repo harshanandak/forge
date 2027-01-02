@@ -69,7 +69,9 @@ async function collectExamples(
     }
     const examples = help.stdout.split("\n").flatMap((line) => {
       const match =
-        /^ {4}(?:Example: )?(?:(POSIX|PowerShell 5.1): )?(forge .+)$/.exec(line);
+        /^ {4}(?:Example: )?(?:(POSIX|PowerShell 5.1): )?(forge .+)$/.exec(
+          line,
+        );
       return match && (match[1] === undefined || match[1] === shell)
         ? [match[2]!]
         : [];
@@ -83,7 +85,9 @@ async function collectExamples(
 async function verifyHelpRun(
   shell: string,
   cases: readonly ExampleCase[],
-  run: () => Promise<{ result: HelpResult; outputBytes: number }>,
+  run: () =>
+    | { result: HelpResult; outputBytes: number }
+    | Promise<{ result: HelpResult; outputBytes: number }>,
 ): Promise<HelpResult> {
   const result = await childStep(`${shell} help examples`, async () => {
     const { result, outputBytes } = await run();
@@ -385,7 +389,7 @@ test.each(["bad-json", "missing", "mismatch", "bad-exit", "invalid"])(
     };
     let message = "";
     try {
-      await verifyHelpRun(shell, session.cases, async () => ({
+      await verifyHelpRun(shell, session.cases, () => ({
         result,
         outputBytes: Buffer.byteLength(stdout, "utf8"),
       }));
