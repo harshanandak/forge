@@ -486,6 +486,54 @@ function rawNameOf(text, token, budget) {
     .toLowerCase()
     .replace(/\.exe$/, "");
 }
+function parseCli(args, valueFlags) {
+  const words = [],
+    flags = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--") break;
+    if (arg.startsWith("-")) {
+      flags.push(arg);
+      if (valueFlags.test(arg)) i++;
+    } else words.push(arg);
+  }
+  return { sub: words.join(" "), flags };
+}
+function flagOn(flags, flag) {
+  return flags.some(
+    (arg) =>
+      arg === flag ||
+      (arg.startsWith(`${flag}=`) &&
+        !/=(?:false|0|f)$/i.test(arg.slice(flag.length))),
+  );
+}
+function providerSecretRead(cmd, args) {
+  if (cmd !== "op" && cmd !== "deadbolt") return false;
+  const valueFlags =
+    cmd === "op"
+      ? /^--(?:account|config|encoding|format|session|vault|env-file|environment)$/
+      : /^(?:-v|--vault)$/;
+  const { sub, flags } = parseCli(args, valueFlags);
+  if (flags.includes("--help") || flags.includes("-h")) return false;
+  if (cmd === "op") {
+    return (
+      /^(?:read|inject|item get|document get|environment (?:read|secret get))( |$)/.test(
+        sub,
+      ) ||
+      (/^(?:item (?:create|edit|move)|environment secret (?:create|edit|list))( |$)/.test(
+        sub,
+      ) &&
+        flagOn(flags, "--reveal")) ||
+      (/^run( |$)/.test(sub) && flagOn(flags, "--no-masking"))
+    );
+  }
+  return (
+    /^(?:read|inject|get|code|show|receive|send open|export|totp)( |$)/.test(
+      sub,
+    ) ||
+    (/^run( |$)/.test(sub) && flagOn(flags, "--no-mask"))
+  );
+}
 function check(tokens, depth, text, device, budget, heredocRule) {
   const raw = tokens.map((token) => token.text);
   const inputs = raw.flatMap((word, index) =>
@@ -599,7 +647,8 @@ function check(tokens, depth, text, device, budget, heredocRule) {
     (cmd === "heroku" && /^config(?::get)?( |$)/.test(provider)) ||
     (cmd === "netlify" && /^env:(list|get)( |$)/.test(provider)) ||
     (cmd === "railway" && /^variables( |$)/.test(provider)) ||
-    (cmd === "doppler" && /^secrets( |$)/.test(provider))
+    (cmd === "doppler" && /^secrets( |$)/.test(provider)) ||
+    providerSecretRead(cmd, args)
   )
     return "provider-env";
   if (cmd === "rm") {

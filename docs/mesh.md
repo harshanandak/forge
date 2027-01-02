@@ -102,7 +102,7 @@ rules block:
 - Environment dumps (`printenv`, `set`, `export -p`, `env`, Windows `env:*`)
   and expansions of secret-named variables (`env-dump`, `secret-variable`).
 - Provider secret CLI reads (`convex`, `heroku`, `netlify`, `railway`,
-  `doppler`) (`provider-env`).
+  `doppler`, `op`, `deadbolt`) (`provider-env`).
 - Recursive delete of root or home folders (`rm-root`) and access to Forge's
   own device folder (`forge-directory`).
 - Unknown tool names on `desktop-commander` (`unknown-tool`).
