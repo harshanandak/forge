@@ -548,3 +548,27 @@ test("a fresh creation keeps its operation and request id after a lost reply", a
     state: "attempting",
   });
 }, 10000);
+
+for (const createFirst of [true, false]) {
+  test(
+    "a connected edit waits behind an earlier offline edit, creation first=" +
+      createFirst,
+    async () => {
+      const creation = {
+        op: "issue.create",
+        input: { title: "waiting" },
+      } as const;
+      box.enqueue({ ...command, ...(createFirst ? creation : {}) }, valid);
+      const later = createFirst ? command : creation;
+      await expect(repeatComment(undefined, later)).rejects.toThrow(
+        "Saved on this device as Q2",
+      );
+      expect(box.get("Q2")).toMatchObject({ op: later.op, state: "waiting" });
+      await expect(repeatComment(box.get("Q2"), later)).rejects.toThrow(
+        "Saved on this device as Q2",
+      );
+      expect(box.count(dest)).toBe(2);
+    },
+    10000,
+  );
+}

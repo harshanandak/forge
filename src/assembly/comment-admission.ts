@@ -297,7 +297,17 @@ export async function reserveEdit(
       });
     }
     const attempting = old?.state === "attempting";
-    if (!home) throw saved(attempting ? "attempting" : "waiting");
+    const first = box
+      .list(http)
+      .find(
+        (entry) =>
+          entry.tokenId === credential.id &&
+          entry.session.device === credential.device &&
+          (entry.op === "issue.create" || entry.op === "issue.comment") &&
+          (entry.state === "waiting" || entry.state === "attempting"),
+      );
+    if (!home || first?.ref !== ref)
+      throw saved(attempting ? "attempting" : "waiting");
     const deadline = attempting
       ? old.replayDeadline
       : Math.min(home.now + 86400000, home.expiresAt);
