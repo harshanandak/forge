@@ -171,7 +171,7 @@ export function openLink(
   socket.on("data", receive).once("end", left);
   for (const stream of [socket, raw])
     stream.on("error", fail).on("close", fail);
-  if (raw.destroyed) fail();
+  if (raw.destroyed || signal.aborted) fail();
   const ended = { done: done.promise, over: over.signal };
   return { ...ended, arm, close, fail, read, reply, send };
 }

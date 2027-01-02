@@ -277,3 +277,63 @@ test("overflow closes the reader at the first excess name", async () => {
   expect(reads).toBe(2);
   expect(closed).toBe(true);
 }, 5000);
+
+test("a signal aborted before reserving a listing releases the slot immediately", async () => {
+  const base = mkdtempSync(join(tmpdir(), "mesh-pages-abort-"));
+  const root = join(base, "desk");
+  const folder = join(base, "files");
+  mkdirSync(folder);
+  writeMeshNodeConfig(root, { v: 1, files: true });
+  const peer = {
+    nodeId: "laptop",
+    role: "worker" as const,
+    publicKey: generateKeyPairSync("ed25519").publicKey,
+  };
+  const items = Array.from({ length: 513 }, (_, i) => ({
+    name: "item" + String(i).padStart(6, "0"),
+    kind: "other" as const,
+  }));
+  const links = Array.from({ length: 3 }, () => new AbortController());
+  const aborted = new AbortController();
+  const probe = new AbortController();
+  const originalCanonical = io.canonicalPath;
+  const canonicalSpy = spyOn(io, "canonicalPath");
+  let call = 0;
+  let fifthEnteredNames = false;
+  const send = async (link: AbortController, path: string) => {
+    const request = Buffer.from(
+      listPrefix + JSON.stringify({ path, cursor: "" }),
+    );
+    return JSON.parse(
+      Buffer.from(await handle(request, peer, link.signal)).toString(),
+    ) as { cursor?: string; entries?: { name: string }[]; error?: string };
+  };
+  const handle = answerList(root, undefined, async function* () {
+    const index = ++call;
+    if (index <= 3) {
+      for (const item of items) yield item;
+      return;
+    }
+    if (index === 4) {
+      await send(probe, folder);
+      return;
+    }
+    fifthEnteredNames = true;
+  });
+  try {
+    for (const link of links)
+      expect((await send(link, "~")).cursor).toBe("item000511");
+    canonicalSpy.mockImplementation((path) => {
+      if (path === folder && !aborted.signal.aborted) aborted.abort();
+      return originalCanonical(path);
+    });
+    await send(aborted, folder);
+    expect(fifthEnteredNames).toBe(true);
+  } finally {
+    canonicalSpy.mockRestore();
+    for (const link of links) link.abort();
+    aborted.abort();
+    probe.abort();
+    rmSync(base, { recursive: true, force: true });
+  }
+}, 15000);

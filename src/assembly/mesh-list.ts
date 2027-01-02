@@ -84,6 +84,7 @@ export function answerList(
 
     active.set(signal, listing);
     signal.addEventListener("abort", release, { once: true });
+    if (signal.aborted) release();
 
     return listing;
   }
