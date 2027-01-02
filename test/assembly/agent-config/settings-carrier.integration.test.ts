@@ -1588,11 +1588,17 @@ test("merge commit refuses a secret full path and a reused pin blob with hostile
 });
 
 test("sender shares 1,000 small files across several commits with one cat-file batch", async () => {
+  const tStart = performance.now();
   const w = makeWorld();
+  const tWorld = performance.now();
   try {
     w.enableSettings();
     let written = 0;
+    let writeMs = 0;
+    let addMs = 0;
+    let commitMs = 0;
     for (let c = 0; c < 5; c++) {
+      const tw = performance.now();
       for (let j = 0; j < 200; j++) {
         writeText(
           join(
@@ -1604,10 +1610,20 @@ test("sender shares 1,000 small files across several commits with one cat-file b
         );
         written++;
       }
+      writeMs += performance.now() - tw;
+      const ta = performance.now();
       git(w.deskRepo, w.gitHome, ["add", "-A"]);
+      addMs += performance.now() - ta;
+      const tc = performance.now();
       git(w.deskRepo, w.gitHome, ["commit", "-m", `batch-${c}`]);
+      commitMs += performance.now() - tc;
     }
+    const tRev = performance.now();
     const headSha = git(w.deskRepo, w.gitHome, ["rev-parse", "HEAD"]).trim();
+    const tRevEnd = performance.now();
+    console.log(
+      `DIAG setup: world=${Math.round(tWorld - tStart)}ms writes=${Math.round(writeMs)}ms add=${Math.round(addMs)}ms commit=${Math.round(commitMs)}ms revParse=${Math.round(tRevEnd - tRev)}ms totalSetup=${Math.round(tRevEnd - tStart)}ms`,
+    );
     const create = processes.createProcessPort;
     let totalCalls = 0;
     let batchCalls = 0;
@@ -1617,7 +1633,7 @@ test("sender shares 1,000 small files across several commits with one cat-file b
         const port = create(options);
         return {
           ...port,
-          run(command, args, settings) {
+          async run(command, args, settings) {
             totalCalls++;
             if (args.includes("--batch")) batchCalls++;
             if (
@@ -1628,15 +1644,23 @@ test("sender shares 1,000 small files across several commits with one cat-file b
                   args.includes("tree")))
             )
               perObjectCalls++;
-            return port.run(command, args, settings);
+            const tc0 = performance.now();
+            const res = await port.run(command, args, settings);
+            const label = args.filter((a) => !a.startsWith("core.") && !a.startsWith("protocol.") && !a.startsWith("submodule.") && !a.startsWith("gc.") && !a.startsWith("maintenance.") && a !== "-c").slice(0, 4).join(" ");
+            console.log(
+              `DIAG call#${totalCalls}: ${Math.round(performance.now() - tc0)}ms exit=${res.exitCode} timedOut=${res.timedOut} truncated=${res.truncated} stdinBytes=${settings.stdin?.length ?? 0} durMs=${res.durationMs} args=[${label}]`,
+            );
+            return res;
           },
         };
       },
     );
     try {
+      const tFetch = performance.now();
       const reply = await w.askInProcess({}, (ex, sig) =>
         fetchSettingsBundle(ex, w.seedSha, sig),
       );
+      console.log(`DIAG fetch=${Math.round(performance.now() - tFetch)}ms`);
       expect(reply.kind).toBe("bundle");
       if (reply.kind === "bundle") expect(reply.commit).toBe(headSha);
       expect(batchCalls).toBe(1);
@@ -1646,7 +1670,11 @@ test("sender shares 1,000 small files across several commits with one cat-file b
       spy.mockRestore();
     }
   } finally {
+    const tClean = performance.now();
     w.cleanup();
+    console.log(
+      `DIAG cleanup=${Math.round(performance.now() - tClean)}ms total=${Math.round(performance.now() - tStart)}ms`,
+    );
   }
 });
 
