@@ -2,6 +2,11 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { yamlConfigCodec } from "../../../src/adapters/config-yaml/index.ts";
 import { compileBundle } from "../../../src/blocks/agent-config/index.ts";
 import { renderMcp } from "../../../src/blocks/agent-config/mcp.ts";
+import {
+  buildSecretLaunch,
+  SECRET_PROVIDERS,
+  type SecretProviderDescription,
+} from "../../../src/blocks/agent-config/secret-providers.ts";
 
 setDefaultTimeout(30_000);
 
@@ -580,6 +585,192 @@ test("unselected commands are checked once at their own paths even when excluded
     ]);
   }
 }, 30_000);
+
+test("multi-secret Doppler and Deadbolt launches match origin/dev output byte-for-byte", () => {
+  const variables = {
+    Z_TOKEN: "secret://personal/z-item",
+    A_TOKEN: "secret://personal/a-item",
+  };
+  const servers = {
+    docs: {
+      command: "npx",
+      args: ["docs", "--verbose"],
+      env: {
+        Z_TOKEN: variables.Z_TOKEN,
+        MODE: "ro",
+        A_TOKEN: variables.A_TOKEN,
+      },
+    },
+  };
+  const dopplerArgs = [
+    "run",
+    "--project",
+    "agents",
+    "--config",
+    "dev_personal",
+    "--only-secrets",
+    "A_TOKEN,Z_TOKEN",
+    "--",
+    "npx",
+    "docs",
+    "--verbose",
+  ];
+  const dopplerEntry = {
+    command: "doppler",
+    args: dopplerArgs,
+    env: { MODE: "ro" },
+  };
+  expect(
+    JSON.stringify(
+      rendered(servers, { secretBlock: DOPPLER, variables }).rendered.map(
+        ({ servers: items }) => items["docs"],
+      ),
+    ),
+  ).toBe(
+    JSON.stringify([
+      { type: "stdio", ...dopplerEntry },
+      { ...dopplerEntry, env_vars: ["DOPPLER_TOKEN"] },
+      {
+        type: "local",
+        command: ["doppler", ...dopplerArgs],
+        environment: { MODE: "ro" },
+      },
+      dopplerEntry,
+      dopplerEntry,
+      {
+        ...dopplerEntry,
+        env: { DOPPLER_TOKEN: "${DOPPLER_TOKEN}", MODE: "ro" },
+      },
+    ]),
+  );
+  const deadboltArgs = [
+    "run",
+    "--env",
+    "A_TOKEN=deadbolt://personal/a-item",
+    "--env",
+    "Z_TOKEN=deadbolt://personal/z-item",
+    "--",
+    "npx",
+    "docs",
+    "--verbose",
+  ];
+  const deadboltEntry = {
+    command: "deadbolt",
+    args: deadboltArgs,
+    env: { MODE: "ro" },
+  };
+  expect(
+    JSON.stringify(
+      rendered(servers, { secretBlock: DEADBOLT, variables }).rendered.map(
+        ({ servers: items }) => items["docs"],
+      ),
+    ),
+  ).toBe(
+    JSON.stringify([
+      { type: "stdio", ...deadboltEntry },
+      deadboltEntry,
+      {
+        type: "local",
+        command: ["deadbolt", ...deadboltArgs],
+        environment: { MODE: "ro" },
+      },
+      deadboltEntry,
+      deadboltEntry,
+      deadboltEntry,
+    ]),
+  );
+});
+
+test("a provider description with no limit on secret names is refused", () => {
+  const secrets = [{ name: "DOCS_VALUE", reference: DOCS_REF }];
+  const block = {
+    provider: "doppler" as const,
+    project: "agents",
+    config: "dev_personal",
+  };
+  const missingLimit = {
+    program: "unlimited",
+    run: ["run"],
+    experimental: false,
+    fields: [],
+  } as unknown as SecretProviderDescription;
+  const blankFlag: SecretProviderDescription = {
+    program: "blank",
+    run: ["run"],
+    experimental: false,
+    fields: [],
+    limit: { kind: "only", flag: "  ", sep: "," },
+  };
+  const unknownLimit = {
+    program: "unknown",
+    run: ["run"],
+    experimental: false,
+    fields: [],
+    limit: { kind: "none" },
+  } as unknown as SecretProviderDescription;
+  for (const description of [missingLimit, blankFlag, unknownLimit]) {
+    expect(() =>
+      buildSecretLaunch(description, block, secrets, "npx", ["docs"]),
+    ).toThrow(/limit which secret names/);
+  }
+  expect(
+    buildSecretLaunch(
+      SECRET_PROVIDERS.deadbolt,
+      { provider: "deadbolt" },
+      secrets,
+      "npx",
+      ["docs"],
+    ),
+  ).toBeUndefined();
+});
+
+test("missing provider config and HTTP header refusals keep today's messages", () => {
+  const docs = { command: "docs", env: { DOCS_VALUE: DOCS_REF } };
+  const expected =
+    "Set secretBlock to doppler with a project and config, or deadbolt with experimental true, to start this server.";
+  for (const secretBlock of [
+    "",
+    "{ provider: doppler }",
+    "{ provider: doppler, config: dev_personal }",
+  ]) {
+    const result = render({ docs }, { secretBlock });
+    expect(result.ok ? [] : result.problems).toEqual([
+      {
+        code: "SECRET_PROVIDER",
+        path: "mcp/servers.json",
+        at: "/mcpServers/docs",
+        message: expected,
+      },
+    ]);
+  }
+  const url = "https://docs.example/mcp";
+  const antigravity = render(
+    { docs: { url, headers: { Authorization: `Bearer ${DOCS_REF}` } } },
+    { harnesses: "[antigravity]", secretBlock: DOPPLER },
+  );
+  expect(antigravity.ok ? [] : antigravity.problems).toEqual([
+    {
+      code: "SECRET_HEADER_UNSUPPORTED",
+      path: "mcp/servers.json",
+      at: "/mcpServers/docs",
+      message:
+        "Antigravity does not document reading a header from the environment.",
+    },
+  ]);
+  const codex = render(
+    { docs: { url, headers: { Authorization: `Token=${DOCS_REF}` } } },
+    { harnesses: "[codex]", secretBlock: DOPPLER },
+  );
+  expect(codex.ok ? [] : codex.problems).toEqual([
+    {
+      code: "SECRET_HEADER_UNSUPPORTED",
+      path: "mcp/servers.json",
+      at: "/mcpServers/docs",
+      message:
+        "Codex reads a secret header as a whole value or as Authorization: Bearer.",
+    },
+  ]);
+});
 
 test("command maps and selectors are closed and nonempty", () => {
   for (const command of [

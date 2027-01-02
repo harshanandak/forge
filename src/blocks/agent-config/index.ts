@@ -18,6 +18,7 @@ import {
   type ConfigProblem,
 } from "../../contract/secrets.ts";
 import { deniedProviderUses, parseSource, readSources } from "./source.ts";
+import type { SecretBlockConfig } from "./secret-providers.ts";
 
 export const MANIFEST_PATH = "agent-config.yaml";
 const EXTERNAL_SKILLS_PATH = "skills/external.json";
@@ -50,12 +51,7 @@ export interface AgentConfigManifest {
     readonly workflows?: readonly string[];
     readonly hooks?: readonly string[];
     readonly blocks?: string;
-    readonly secretBlock?: {
-      readonly provider: "doppler" | "deadbolt";
-      readonly project?: string;
-      readonly config?: string;
-      readonly experimental?: true;
-    };
+    readonly secretBlock?: SecretBlockConfig;
   };
   readonly budgets?: Readonly<Record<string, number>>;
   readonly harnessHygiene?: HarnessHygiene;

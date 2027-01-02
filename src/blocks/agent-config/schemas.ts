@@ -3,13 +3,9 @@ import config from "../../../schemas/config.json" with { type: "json" };
 import { closed, list } from "../../contract/config-schema.ts";
 import { PACKAGE_NAME } from "../../contract/naming.ts";
 import type { SchemaObject } from "../../contract/schema.ts";
-import { SECRET_PROVIDERS } from "./mcp.ts";
+import { secretBlockSchema } from "./secret-providers.ts";
 
 export { closed, list };
-
-const EXPERIMENTAL = Object.entries(SECRET_PROVIDERS)
-  .filter(([, provider]) => provider.experimental)
-  .map(([name]) => name);
 export const HARNESSES: string[] =
   "claude codex opencode antigravity pi hermes t3".split(" ");
 const fileIn = (folder: string): SchemaObject => ({
@@ -99,23 +95,7 @@ export const MANIFEST_SCHEMA: SchemaObject = closed(
             pattern: "^blocks(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)+\\.json$",
           },
           delivery: { const: ["fs"] },
-          secretBlock: {
-            ...closed(
-              {
-                provider: { enum: Object.keys(SECRET_PROVIDERS) },
-                project: NAME,
-                config: {
-                  type: "string",
-                  pattern: "^[a-z0-9][a-z0-9_-]*$",
-                  maxLength: 64,
-                },
-                experimental: { const: true },
-              },
-              ["provider"],
-            ),
-            if: { properties: { provider: { enum: EXPERIMENTAL } } },
-            then: { required: ["experimental"] },
-          },
+          secretBlock: secretBlockSchema(),
         },
         ["name", "dataRule", "harnesses"],
       ),

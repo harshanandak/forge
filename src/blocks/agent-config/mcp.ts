@@ -5,6 +5,14 @@ import {
   type ConfigProblem,
 } from "../../contract/secrets.ts";
 
+import {
+  buildSecretLaunch,
+  PROVIDER_REQUIREMENTS,
+  SECRET_PROVIDERS,
+  secretProviderLogin,
+  type SecretEnv,
+} from "./secret-providers.ts";
+
 const PLACEHOLDER = /^!|\$\{|\{(?:env|file):/;
 
 type Entry = Readonly<Record<string, unknown>>;
@@ -26,60 +34,9 @@ interface Remote {
   readonly secrets: readonly SecretHeader[];
 }
 
-type SecretBlock = NonNullable<
-  CompiledSystemBundle["manifest"]["profile"]["secretBlock"]
->;
-
-interface SecretEnvironment {
-  readonly name: string;
-  readonly reference: string;
-}
-
-interface Provider {
-  readonly login?: string;
-  readonly experimental?: true;
-  readonly flags: (
-    block: SecretBlock,
-    secrets: readonly SecretEnvironment[],
-  ) => string[] | undefined;
-}
-
-export const SECRET_PROVIDERS: Readonly<
-  Record<SecretBlock["provider"], Provider>
-> = {
-  doppler: {
-    login: "DOPPLER_TOKEN",
-    flags: ({ project, config }, secrets) =>
-      project && config
-        ? [
-            "--project",
-            project,
-            "--config",
-            config,
-            "--only-secrets",
-            secrets.map(({ name }) => name).join(","),
-          ]
-        : undefined,
-  },
-  deadbolt: {
-    experimental: true,
-    flags: (_, secrets) =>
-      secrets.flatMap(({ name, reference }) => [
-        "--env",
-        `${name}=${reference.replace(/^secret:\/\//, "deadbolt://")}`,
-      ]),
-  },
-};
-
 function loginVariables({ command }: Stdio): string[] {
-  const login = Object.entries(SECRET_PROVIDERS).find(
-    ([name]) => name === command,
-  )?.[1].login;
-  return login ? [login] : [];
+  return secretProviderLogin(command);
 }
-
-const PROVIDER_REQUIREMENTS =
-  "Set secretBlock to doppler with a project and config, or deadbolt with experimental true, to start this server.";
 
 interface Target {
   readonly path: string;
@@ -296,7 +253,7 @@ export function renderMcp(
     for (const [index, value] of args.entries())
       checkArgument(value, `${at}/args/${index}`);
     const plain: Record<string, string> = {};
-    const secrets: SecretEnvironment[] = [];
+    const secrets: SecretEnv[] = [];
     for (const [name, value] of Object.entries(env)) {
       const place = below(`${at}/env`, name);
       if (secretIn(value, place) === undefined) plain[name] = value;
@@ -323,16 +280,22 @@ export function renderMcp(
     secrets.sort(({ name: left }, { name: right }) =>
       left < right ? -1 : left > right ? 1 : 0,
     );
-    const flags =
+    const launch =
       secretBlock &&
-      SECRET_PROVIDERS[secretBlock.provider].flags(secretBlock, secrets);
-    if (!secretBlock || !flags) {
+      buildSecretLaunch(
+        SECRET_PROVIDERS[secretBlock.provider],
+        secretBlock,
+        secrets,
+        executable,
+        args,
+      );
+    if (!launch) {
       refuse("SECRET_PROVIDER", at, PROVIDER_REQUIREMENTS);
       return;
     }
     return {
-      command: secretBlock.provider,
-      args: ["run", ...flags, "--", executable, ...args],
+      command: launch.command,
+      args: launch.args,
       env: plain,
     };
   };
