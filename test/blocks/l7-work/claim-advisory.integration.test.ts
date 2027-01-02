@@ -1,8 +1,11 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ResultEnvelope } from "../../../src/generated/types.ts";
-import { advisoryProject, laneCli } from "./lane-repository-fixture.ts";
+import { advisoryProjects, laneCli } from "./lane-repository-fixture.ts";
+
+const projects = advisoryProjects(".worktrees/briefs/overlap.md");
+afterAll(() => projects.teardown());
 
 const dataModule = (source: string) =>
   `data:text/javascript,${encodeURIComponent(source)}`;
@@ -253,148 +256,145 @@ for (const [mode, reason] of [
   ["expires between registry read chunks", "read timed out"],
 ] as const) {
   test(`a claim keeps its lease when its advisory ${mode}`, async () => {
-    await advisoryProject(
-      ".worktrees/briefs/overlap.md",
-      async ({ good }, repo, root) => {
-        const plan = { title: "Deadline", expectedFiles: ["tracked"] };
-        const holder =
-          reason === null
-            ? String((await good("issue.create", plan)).id)
-            : undefined;
-        if (holder !== undefined)
-          await good("issue.claim", { id: holder }, "holder");
-        if (mode === "malformed registry") {
-          const undeclared = await good("issue.create", {
-            title: "Undeclared",
-          });
-          await good("issue.claim", { id: undeclared.id }, "undeclared");
-          writeFileSync(join(repo, ".git", "forge-lanes.json"), "{");
-        }
-        const id = String((await good("issue.create", plan)).id);
-        if (mode === "expires between registry read chunks")
-          writeFileSync(join(repo, ".git", "forge-lanes.json"), "[]");
-        const report = join(root, "response.json");
-        const reply = laneCli(
-          root,
-          repo,
-          ["issue", "claim", id],
-          "reader",
-          {
-            FORGE_DEVICE_ID: "lane-fixture",
-          },
-          ["--import", claimPreload(mode, report)],
-        );
-        expect(reply).toMatchObject({ exit: 0, ok: true, result: { id } });
-        const { generation, expiresAt } = reply.result;
-        expect(await good("issue.show", { id })).toMatchObject({
-          id,
-          lease: { generation, expiresAt },
+    await projects.project(async ({ good }, repo, root) => {
+      const plan = { title: "Deadline", expectedFiles: ["tracked"] };
+      const holder =
+        reason === null
+          ? String((await good("issue.create", plan)).id)
+          : undefined;
+      if (holder !== undefined)
+        await good("issue.claim", { id: holder }, "holder");
+      if (mode === "malformed registry") {
+        const undeclared = await good("issue.create", {
+          title: "Undeclared",
         });
-        const warnings = (
-          reply as typeof reply & Pick<ResultEnvelope, "warnings">
-        ).warnings;
-        const advisory = warnings.filter(({ code }) =>
-          code.startsWith("WORK_FILE"),
-        );
-        if (holder !== undefined) {
-          const expected =
-            mode === "malformed registry"
-              ? ["WORK_FILE_MAP_INCOMPLETE", "WORK_FILE_OVERLAP"]
-              : ["WORK_FILE_OVERLAP"];
-          expect(advisory.map(({ code }) => code)).toEqual(expected);
-          expect(advisory.at(-1)?.message).toContain(holder);
-          if (mode === "malformed registry") {
-            expect(advisory[0]?.message).toContain("undeclared");
-            expect(advisory[0]?.message).toContain("lane registry unavailable");
-          }
-        } else {
-          expect(advisory).toEqual([
-            {
-              code: "WORK_FILE_MAP_INCOMPLETE",
-              message: `File overlap map incomplete (${reason}). Some overlap may be missing.`,
-            },
-          ]);
+        await good("issue.claim", { id: undeclared.id }, "undeclared");
+        writeFileSync(join(repo, ".git", "forge-lanes.json"), "{");
+      }
+      const id = String((await good("issue.create", plan)).id);
+      if (mode === "expires between registry read chunks")
+        writeFileSync(join(repo, ".git", "forge-lanes.json"), "[]");
+      const report = join(root, "response.json");
+      const reply = laneCli(
+        root,
+        repo,
+        ["issue", "claim", id],
+        "reader",
+        {
+          FORGE_DEVICE_ID: "lane-fixture",
+        },
+        ["--import", claimPreload(mode, report)],
+      );
+      expect(reply).toMatchObject({ exit: 0, ok: true, result: { id } });
+      const { generation, expiresAt } = reply.result;
+      expect(await good("issue.show", { id })).toMatchObject({
+        id,
+        lease: { generation, expiresAt },
+      });
+      const warnings = (
+        reply as typeof reply & Pick<ResultEnvelope, "warnings">
+      ).warnings;
+      const advisory = warnings.filter(({ code }) =>
+        code.startsWith("WORK_FILE"),
+      );
+      if (holder !== undefined) {
+        const expected =
+          mode === "malformed registry"
+            ? ["WORK_FILE_MAP_INCOMPLETE", "WORK_FILE_OVERLAP"]
+            : ["WORK_FILE_OVERLAP"];
+        expect(advisory.map(({ code }) => code)).toEqual(expected);
+        expect(advisory.at(-1)?.message).toContain(holder);
+        if (mode === "malformed registry") {
+          expect(advisory[0]?.message).toContain("undeclared");
+          expect(advisory[0]?.message).toContain("lane registry unavailable");
         }
-        const supervision = warnings.filter(
-          ({ code }) => code === "PROCESS_SUPERVISION",
-        );
-        if (mode === "kill returns false" || mode === "kill throws late") {
-          const completion = JSON.parse(
-            readFileSync(report + ".exit", "utf8"),
-          ) as {
-            elapsed: number;
-            missedCutoff: boolean;
-            pipesClosed: boolean;
-            released: boolean;
-            reaped: boolean;
-          };
-          expect({
-            cutoff: completion.elapsed <= 5000 && !completion.missedCutoff,
-            pipesClosed: completion.pipesClosed,
-            released: completion.released,
-            reaped: completion.reaped,
-            warnings: supervision.length,
-            evidence:
-              supervision[0]?.message.includes("2147483647") &&
-              supervision[0]?.message.includes("stop unconfirmed"),
-            bounded: (supervision[0]?.message.length ?? Infinity) <= 2000,
-          }).toEqual({
-            cutoff: true,
-            pipesClosed: true,
-            released: true,
-            reaped: false,
-            warnings: 1,
-            evidence: true,
-            bounded: true,
-          });
-        }
-        if (mode === "malformed registry")
-          expect(supervision).toEqual([
-            {
-              code: "PROCESS_SUPERVISION",
-              message: "Claim advisory process stop unconfirmed (PID 1234).",
-            },
-          ]);
-        if (mode === "stalls") {
-          expect(supervision).toEqual([]);
-          const response = JSON.parse(readFileSync(report, "utf8")) as {
-            remaining: number;
-            elapsed: number;
-          };
-          expect(response).toMatchObject({
-            started: true,
-            stopped: true,
-          });
-          expect(response.remaining).toBeLessThanOrEqual(1000);
-          expect(response.elapsed).toBeLessThanOrEqual(5000);
-          expect(readFileSync(report + ".reaped", "utf8")).toBe("SIGKILL");
-          const completion = JSON.parse(
-            readFileSync(report + ".exit", "utf8"),
-          ) as {
-            elapsed: number;
-          };
-          expect(completion.elapsed).toBeLessThanOrEqual(5000);
-          expect(completion).toMatchObject({ reaped: true, cleanupSleeps: 0 });
-        }
-        if (mode === "too late to launch") {
-          expect(JSON.parse(readFileSync(report, "utf8"))).toMatchObject({
-            started: false,
-          });
-        }
-        if (
-          mode === "finishes across a wall-clock step" ||
-          mode === "finishes across a backward wall-clock step"
-        ) {
-          expect(JSON.parse(readFileSync(report, "utf8"))).toMatchObject({
-            stepped: true,
-          });
-        }
-        if (mode === "expires between registry read chunks") {
-          expect(JSON.parse(readFileSync(report, "utf8"))).toMatchObject({
-            chunks: 1,
-          });
-        }
-      },
-    );
+      } else {
+        expect(advisory).toEqual([
+          {
+            code: "WORK_FILE_MAP_INCOMPLETE",
+            message: `File overlap map incomplete (${reason}). Some overlap may be missing.`,
+          },
+        ]);
+      }
+      const supervision = warnings.filter(
+        ({ code }) => code === "PROCESS_SUPERVISION",
+      );
+      if (mode === "kill returns false" || mode === "kill throws late") {
+        const completion = JSON.parse(
+          readFileSync(report + ".exit", "utf8"),
+        ) as {
+          elapsed: number;
+          missedCutoff: boolean;
+          pipesClosed: boolean;
+          released: boolean;
+          reaped: boolean;
+        };
+        expect({
+          cutoff: completion.elapsed <= 5000 && !completion.missedCutoff,
+          pipesClosed: completion.pipesClosed,
+          released: completion.released,
+          reaped: completion.reaped,
+          warnings: supervision.length,
+          evidence:
+            supervision[0]?.message.includes("2147483647") &&
+            supervision[0]?.message.includes("stop unconfirmed"),
+          bounded: (supervision[0]?.message.length ?? Infinity) <= 2000,
+        }).toEqual({
+          cutoff: true,
+          pipesClosed: true,
+          released: true,
+          reaped: false,
+          warnings: 1,
+          evidence: true,
+          bounded: true,
+        });
+      }
+      if (mode === "malformed registry")
+        expect(supervision).toEqual([
+          {
+            code: "PROCESS_SUPERVISION",
+            message: "Claim advisory process stop unconfirmed (PID 1234).",
+          },
+        ]);
+      if (mode === "stalls") {
+        expect(supervision).toEqual([]);
+        const response = JSON.parse(readFileSync(report, "utf8")) as {
+          remaining: number;
+          elapsed: number;
+        };
+        expect(response).toMatchObject({
+          started: true,
+          stopped: true,
+        });
+        expect(response.remaining).toBeLessThanOrEqual(1000);
+        expect(response.elapsed).toBeLessThanOrEqual(5000);
+        expect(readFileSync(report + ".reaped", "utf8")).toBe("SIGKILL");
+        const completion = JSON.parse(
+          readFileSync(report + ".exit", "utf8"),
+        ) as {
+          elapsed: number;
+        };
+        expect(completion.elapsed).toBeLessThanOrEqual(5000);
+        expect(completion).toMatchObject({ reaped: true, cleanupSleeps: 0 });
+      }
+      if (mode === "too late to launch") {
+        expect(JSON.parse(readFileSync(report, "utf8"))).toMatchObject({
+          started: false,
+        });
+      }
+      if (
+        mode === "finishes across a wall-clock step" ||
+        mode === "finishes across a backward wall-clock step"
+      ) {
+        expect(JSON.parse(readFileSync(report, "utf8"))).toMatchObject({
+          stepped: true,
+        });
+      }
+      if (mode === "expires between registry read chunks") {
+        expect(JSON.parse(readFileSync(report, "utf8"))).toMatchObject({
+          chunks: 1,
+        });
+      }
+    });
   }, 30_000);
 }
