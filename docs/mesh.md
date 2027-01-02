@@ -218,7 +218,8 @@ If the other device cannot be reached, the error lists the routes tried.
 Forge reports a failed identity check by route and tries the next configured
 route. If none proves the expected identity and you see
 `PEER_IDENTITY_MISMATCH`, compare both device keys.
-`AUTH_FORBIDDEN` means the other device does not trust this one.
+`AUTH_FORBIDDEN` means the other device may be busy, or it may not trust this
+one. Try again shortly; if it keeps happening, check trust on the other device.
 
 ## List folders on another device
 
